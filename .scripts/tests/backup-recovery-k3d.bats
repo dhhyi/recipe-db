@@ -111,7 +111,10 @@ setup() {
     > write-propagation-function.sh
   # shellcheck source=/dev/null
   source ./write-propagation-function.sh
-  die() { printf '%s\n' "$*" >&2; exit 1; }
+  die() {
+    printf '%s\n' "$*" >&2
+    exit 1
+  }
   sleep() { :; }
   graphql_at() {
     if [[ $2 == mutation* ]]; then
@@ -138,7 +141,10 @@ setup() {
   local reset_state=state package_manifest=manifest archive=archive backup_id=backup-123 recipe_name=Recipe
   local phase label suffix
   mkdir -p "$result_directory/logs"
-  run_logged() { shift; "$@"; }
+  run_logged() {
+    shift
+    "$@"
+  }
   release_lifecycle() { printf '%s\n' "$1" >> "$result_directory/calls"; }
   approve_restore() { printf 'approve %s\n' "$4" >> "$result_directory/calls"; }
   verify_fixture_recipe() { printf 'read %s\n' "$2" >> "$result_directory/calls"; }
@@ -163,7 +169,7 @@ setup() {
 @test "failed post-reopen propagation stops the recovery phase" {
   mkdir -p "$result_directory/logs"
   sed -n '/^phase=idle-site-recovery-restore$/,/^mark$/p' .scripts/backup-recovery-k3d.sh > recovery-phase.sh
-  cat > recovery-failure.sh <<'SH'
+  cat > recovery-failure.sh << 'SH'
 set -e
 target_values=values.yaml
 reset_state=state
