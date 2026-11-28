@@ -64,18 +64,22 @@ setup() {
   }
   die() {
     printf '%s\n' "$*" >&2
-    return 1
+    exit 1
   }
   release_lifecycle() {
     printf '%s\n' "$*" >> "$calls"
     if [[ $* != *--ignore-not-found* ]]; then
+      jq -n --arg uid "${LEASE_UID:-lease-uid}" \
+        '{metadata:{uid:$uid},spec:{holderIdentity:"restore-holder"}}'
+    elif [[ ${LEASE_REMAINS:-false} == true ]]; then
       jq -n '{metadata:{uid:"lease-uid"},spec:{holderIdentity:"restore-holder"}}'
     fi
   }
   local response="$result_directory/response.json"
   graphql_at() {
     printf '%s\n' "graphql $*" >> "$calls"
-    printf '%s\n' '{"data":{"maintenance":false}}' > "$response"
+    jq -n --argjson maintenance "${MAINTENANCE:-false}" \
+      '{data:{maintenance:$maintenance}}' > "$response"
   }
   approve_restore values.yaml "$state" backup-123 rehearsal
   grep -Fq "release_lifecycle restore-status values.yaml $state" "$calls"
@@ -83,6 +87,20 @@ setup() {
   grep -Fq 'get lease recipe-db-deploy --ignore-not-found -o json' "$calls"
   grep -Fq 'graphql values.yaml query { maintenance }' "$calls"
   jq -e '.status == "succeeded" and .writesMayHaveOpened' "$state/restore-state.json"
+
+  : > "$calls"
+  LEASE_UID=other run approve_restore values.yaml "$state" backup-123 rehearsal
+  [ "$status" -ne 0 ]
+  [[ $output == *'Lease does not match'* ]]
+  ! grep -Fq 'restore-reopen' "$calls"
+
+  LEASE_REMAINS=true run approve_restore values.yaml "$state" backup-123 rehearsal
+  [ "$status" -ne 0 ]
+  [[ $output == *'Lease still exists'* ]]
+
+  MAINTENANCE=true run approve_restore values.yaml "$state" backup-123 rehearsal
+  [ "$status" -ne 0 ]
+  [[ $output == *'did not enter production mode'* ]]
 }
 
 @test "each existing-cluster recovery checks write and search propagation after reopening" {
