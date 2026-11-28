@@ -33,7 +33,7 @@ setup() {
 
 @test "restore handoff checks status and requires a separate explicit reopening" {
   mkdir -p "$result_directory/logs" "$result_directory/state"
-  local state="$result_directory/state/restore" calls="$result_directory/calls"
+  local state="$result_directory/state/restore" calls="$result_directory/calls" driver=driver.sh
   mkdir -p "$state"
   jq -n '{backupId:"backup-123",holder:"restore-holder",leaseUid:"lease-uid",
     status:"awaiting-signoff",import:{status:"complete"},
@@ -66,8 +66,9 @@ setup() {
     printf '%s\n' "$*" >&2
     exit 1
   }
-  release_lifecycle() {
+  bash() {
     printf '%s\n' "$*" >> "$calls"
+    [[ $1 == "$driver" && $2 == kubectl ]] || return 1
     if [[ $* != *--ignore-not-found* ]]; then
       jq -n --arg uid "${LEASE_UID:-lease-uid}" \
         '{metadata:{uid:$uid},spec:{holderIdentity:"restore-holder"}}'
@@ -101,6 +102,35 @@ setup() {
   MAINTENANCE=true run approve_restore values.yaml "$state" backup-123 rehearsal
   [ "$status" -ne 0 ]
   [[ $output == *'did not enter production mode'* ]]
+}
+
+@test "write propagation rejects a stale longer indexed name before accepting the exact token" {
+  local response="$result_directory/response.json" recipe_id=recipe-1 attempts=0
+  mkdir -p "$result_directory"
+  sed -n '/^verify_write_propagation() {/,/^}/p' .scripts/backup-recovery-k3d.sh \
+    > write-propagation-function.sh
+  # shellcheck source=/dev/null
+  source ./write-propagation-function.sh
+  die() { printf '%s\n' "$*" >&2; exit 1; }
+  sleep() { :; }
+  graphql_at() {
+    if [[ $2 == mutation* ]]; then
+      return 0
+    fi
+    jq -e '.options.q == "RecipeName" and .options.query_by == "name"
+      and .options.prefix == false and .options.num_typos == 0
+      and .options.split_join_tokens == "off"' <<< "$3" > /dev/null \
+      || return 1
+    attempts=$((attempts + 1))
+    if ((attempts == 1)); then
+      printf '%s\n' '{"data":{"searchRecipes":{"recipes":[]}}}' > "$response"
+    else
+      printf '%s\n' '{"data":{"searchRecipes":{"recipes":[{"id":"recipe-1","name":"RecipeName"}]}}}' > "$response"
+    fi
+  }
+  verify_fixture_recipe() { [[ $1 == values.yaml && $2 == RecipeName ]]; }
+  verify_write_propagation values.yaml RecipeName
+  [ "$attempts" -eq 2 ]
 }
 
 @test "each existing-cluster recovery checks write and search propagation after reopening" {

@@ -94,7 +94,7 @@ approve_restore() {
   ' "$status_log" > /dev/null || die "$label restore status is not safe for operator-approved reopening"
   holder=$(jq -er .holder "$state/restore-state.json")
   lease_uid=$(jq -er '.leaseUid // .reset.leaseUid' "$state/restore-state.json")
-  release_lifecycle kubectl "$values" --namespace kube-system get lease recipe-db-deploy -o json \
+  bash "$driver" kubectl "$values" --namespace kube-system get lease recipe-db-deploy -o json \
     > "$result_directory/logs/$label-lease-before.json"
   jq -e --arg holder "$holder" --arg uid "$lease_uid" \
     '.metadata.uid == $uid and .spec.holderIdentity == $holder' \
@@ -106,7 +106,7 @@ approve_restore() {
     and .status == "succeeded" and .phase == "operator-reopened"
     and .writesMayHaveOpened == true' "$state/restore-state.json" > /dev/null \
     || die "$label restore did not record explicit reopening"
-  release_lifecycle kubectl "$values" --namespace kube-system get lease recipe-db-deploy \
+  bash "$driver" kubectl "$values" --namespace kube-system get lease recipe-db-deploy \
     --ignore-not-found -o json > "$result_directory/logs/$label-lease-after.json"
   [[ ! -s $result_directory/logs/$label-lease-after.json ]] \
     || die "$label restore Lease still exists after reopening"
@@ -360,7 +360,7 @@ verify_write_propagation() {
     if graphql_at "$values" \
       'query($options: JSON!) { searchRecipes(options: $options) { recipes { id name } found } }' \
       "$(jq -nc --arg name "$updated_name" \
-        '{options:{q:$name,query_by:"name",per_page:100}}')" \
+        '{options:{q:$name,query_by:"name",per_page:100,prefix:false,num_typos:0,split_join_tokens:"off"}}')" \
       && jq -e --arg id "$recipe_id" \
         'any(.data.searchRecipes.recipes[]; .id == $id)' "$response" > /dev/null; then
       search_found=true
