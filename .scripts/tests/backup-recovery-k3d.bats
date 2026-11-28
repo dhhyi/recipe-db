@@ -120,7 +120,7 @@ setup() {
     jq -e '.options.q == "RecipeName" and .options.query_by == "name"
       and .options.prefix == false and .options.num_typos == 0
       and .options.split_join_tokens == "off"' <<< "$3" > /dev/null \
-      || return 1
+      || exit 1
     attempts=$((attempts + 1))
     if ((attempts == 1)); then
       printf '%s\n' '{"data":{"searchRecipes":{"recipes":[]}}}' > "$response"
@@ -134,14 +134,29 @@ setup() {
 }
 
 @test "each existing-cluster recovery checks write and search propagation after reopening" {
+  local result_directory="$FIXTURE_ROOT/results" target_values=values.yaml
+  local reset_state=state package_manifest=manifest archive=archive backup_id=backup-123 recipe_name=Recipe
+  local phase label suffix
+  mkdir -p "$result_directory/logs"
+  run_logged() { shift; "$@"; }
+  release_lifecycle() { printf '%s\n' "$1" >> "$result_directory/calls"; }
+  approve_restore() { printf 'approve %s\n' "$4" >> "$result_directory/calls"; }
+  verify_fixture_recipe() { printf 'read %s\n' "$2" >> "$result_directory/calls"; }
+  verify_write_propagation() { printf 'write %s\n' "$2" >> "$result_directory/calls"; }
+  verify_preserved_storage() { printf 'storage\n' >> "$result_directory/calls"; }
+  mark() { printf 'mark\n' >> "$result_directory/calls"; }
   for label in idle-site-recovery reset-again-recovery after-closeout-recovery; do
-    run awk -v label="$label" '
-      $0 ~ "^approve_restore .* " label "$" { seen=1; next }
-      seen && /^mark$/ { exit !checked }
-      seen && /^verify_write_propagation / { checked=1 }
-      END { if (!seen) exit 1 }
-    ' .scripts/backup-recovery-k3d.sh
-    [ "$status" -eq 0 ]
+    case "$label" in
+      idle-site-recovery) suffix=IdleRecovery ;;
+      reset-again-recovery) suffix=ResetAgain ;;
+      after-closeout-recovery) suffix=CloseoutRecovery ;;
+    esac
+    sed -n "/^phase=$label-restore$/,/^mark$/p" .scripts/backup-recovery-k3d.sh > recovery-phase.sh
+    : > "$result_directory/calls"
+    # shellcheck source=/dev/null
+    source ./recovery-phase.sh
+    [ "$(cat "$result_directory/calls")" = \
+      "recovery-restore"$'\n'"approve $label"$'\n'"read Recipe"$'\n'"write Recipe$suffix"$'\n'"write Recipe"$'\n'"storage"$'\n'"mark" ]
   done
 }
 
