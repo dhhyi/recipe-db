@@ -93,7 +93,7 @@ setup() {
   LEASE_UID=other run approve_restore values.yaml "$state" backup-123 rehearsal
   [ "$status" -ne 0 ]
   [[ $output == *'Lease does not match'* ]]
-  ! grep -Fq 'restore-reopen' "$calls"
+  run ! grep -Fq 'restore-reopen' "$calls"
 
   LEASE_REMAINS=true run approve_restore values.yaml "$state" backup-123 rehearsal
   [ "$status" -ne 0 ]
@@ -105,6 +105,8 @@ setup() {
 }
 
 @test "write propagation rejects a stale longer indexed name before accepting the exact token" {
+  # Used by the sourced write-propagation helper.
+  # shellcheck disable=SC2034
   local response="$result_directory/response.json" recipe_id=recipe-1 attempts=0
   mkdir -p "$result_directory"
   sed -n '/^verify_write_propagation() {/,/^}/p' .scripts/backup-recovery-k3d.sh \
@@ -138,6 +140,8 @@ setup() {
 
 @test "each existing-cluster recovery checks write and search propagation after reopening" {
   local result_directory="$FIXTURE_ROOT/results" target_values=values.yaml
+  # Used by the sourced recovery phase.
+  # shellcheck disable=SC2034
   local reset_state=state package_manifest=manifest archive=archive backup_id=backup-123 recipe_name=Recipe
   local phase label suffix
   mkdir -p "$result_directory/logs"

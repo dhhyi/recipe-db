@@ -110,9 +110,10 @@ approve_restore() {
     --ignore-not-found -o json > "$result_directory/logs/$label-lease-after.json"
   [[ ! -s $result_directory/logs/$label-lease-after.json ]] \
     || die "$label restore Lease still exists after reopening"
-  graphql_at "$values" 'query { maintenance }' \
-    && jq -e '.data.maintenance == false' "$response" > /dev/null \
-    || die "$label GraphQL did not enter production mode after reopening"
+  if ! graphql_at "$values" 'query { maintenance }' \
+    || ! jq -e '.data.maintenance == false' "$response" > /dev/null; then
+    die "$label GraphQL did not enter production mode after reopening"
+  fi
 }
 
 write_result() {
