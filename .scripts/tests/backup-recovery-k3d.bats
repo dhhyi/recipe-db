@@ -175,13 +175,14 @@ run_logged() { shift; "$@"; }
 release_lifecycle() { :; }
 approve_restore() { :; }
 verify_fixture_recipe() { :; }
-verify_write_propagation() { return 1; }
+verify_write_propagation() { printf 'propagation failed\n'; return 1; }
 verify_preserved_storage() { printf 'unexpected storage check\n'; }
 mark() { printf 'unexpected completion\n'; }
 source ./recovery-phase.sh
 SH
   run bash recovery-failure.sh
   [ "$status" -ne 0 ]
+  [[ $output == *'propagation failed'* ]]
   [[ $output != *unexpected* ]]
 }
 
