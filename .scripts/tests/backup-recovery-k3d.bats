@@ -160,6 +160,31 @@ setup() {
   done
 }
 
+@test "failed post-reopen propagation stops the recovery phase" {
+  mkdir -p "$result_directory/logs"
+  sed -n '/^phase=idle-site-recovery-restore$/,/^mark$/p' .scripts/backup-recovery-k3d.sh > recovery-phase.sh
+  cat > recovery-failure.sh <<'SH'
+set -e
+target_values=values.yaml
+reset_state=state
+package_manifest=manifest
+archive=archive
+backup_id=backup-123
+recipe_name=Recipe
+run_logged() { shift; "$@"; }
+release_lifecycle() { :; }
+approve_restore() { :; }
+verify_fixture_recipe() { :; }
+verify_write_propagation() { return 1; }
+verify_preserved_storage() { printf 'unexpected storage check\n'; }
+mark() { printf 'unexpected completion\n'; }
+source ./recovery-phase.sh
+SH
+  run bash recovery-failure.sh
+  [ "$status" -ne 0 ]
+  [[ $output != *unexpected* ]]
+}
+
 @test "normal source cluster deploy retains its current-checkout contract without immutable-source flag" {
   mkdir -p "$result_directory"
   local driver=driver.sh source_values=source.yaml release=immutable-release
