@@ -35,7 +35,7 @@ setup() {
   mkdir -p "$result_directory/logs" "$result_directory/state"
   local state="$result_directory/state/restore" calls="$result_directory/calls"
   mkdir -p "$state"
-  jq -n '{backupId:"backup-123",holder:"restore-holder",
+  jq -n '{backupId:"backup-123",holder:"restore-holder",leaseUid:"lease-uid",
     status:"awaiting-signoff",import:{status:"complete"},
     readChecks:{status:"passed"},writesMayHaveOpened:false}' \
     > "$state/restore-state.json"
@@ -66,10 +66,35 @@ setup() {
     printf '%s\n' "$*" >&2
     return 1
   }
+  release_lifecycle() {
+    printf '%s\n' "$*" >> "$calls"
+    if [[ $* != *--ignore-not-found* ]]; then
+      jq -n '{metadata:{uid:"lease-uid"},spec:{holderIdentity:"restore-holder"}}'
+    fi
+  }
+  local response="$result_directory/response.json"
+  graphql_at() {
+    printf '%s\n' "graphql $*" >> "$calls"
+    printf '%s\n' '{"data":{"maintenance":false}}' > "$response"
+  }
   approve_restore values.yaml "$state" backup-123 rehearsal
   grep -Fq "release_lifecycle restore-status values.yaml $state" "$calls"
   grep -Fq "release_lifecycle restore-reopen values.yaml $state OPEN-RESTORE-backup-123-restore-holder" "$calls"
+  grep -Fq 'get lease recipe-db-deploy --ignore-not-found -o json' "$calls"
+  grep -Fq 'graphql values.yaml query { maintenance }' "$calls"
   jq -e '.status == "succeeded" and .writesMayHaveOpened' "$state/restore-state.json"
+}
+
+@test "each existing-cluster recovery checks write and search propagation after reopening" {
+  for label in idle-site-recovery reset-again-recovery after-closeout-recovery; do
+    run awk -v label="$label" '
+      $0 ~ "^approve_restore .* " label "$" { seen=1; next }
+      seen && /^mark$/ { exit !checked }
+      seen && /^verify_write_propagation / { checked=1 }
+      END { if (!seen) exit 1 }
+    ' .scripts/backup-recovery-k3d.sh
+    [ "$status" -eq 0 ]
+  done
 }
 
 @test "normal source cluster deploy retains its current-checkout contract without immutable-source flag" {
