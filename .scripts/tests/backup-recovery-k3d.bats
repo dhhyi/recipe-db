@@ -79,6 +79,7 @@ setup() {
   local response="$result_directory/response.json"
   graphql_at() {
     printf '%s\n' "graphql $*" >> "$calls"
+    [[ ${GRAPHQL_FAIL:-false} != true ]] || return 1
     jq -n --argjson maintenance "${MAINTENANCE:-false}" \
       '{data:{maintenance:$maintenance}}' > "$response"
   }
@@ -100,6 +101,11 @@ setup() {
   [[ $output == *'Lease still exists'* ]]
 
   MAINTENANCE=true run approve_restore values.yaml "$state" backup-123 rehearsal
+  [ "$status" -ne 0 ]
+  [[ $output == *'did not enter production mode'* ]]
+
+  printf '%s\n' '{"data":{"maintenance":false}}' > "$response"
+  GRAPHQL_FAIL=true run approve_restore values.yaml "$state" backup-123 rehearsal
   [ "$status" -ne 0 ]
   [[ $output == *'did not enter production mode'* ]]
 }
