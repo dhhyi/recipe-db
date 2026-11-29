@@ -6,6 +6,7 @@ load production-k3d-setup
 load production-k3d-restore-setup
 
 @test "pending restore can select another backup through preview reset and recovery restore" {
+  export MOCK_STARTUP_GROUPS=true
   restore_real_package_fixture
   set_value '.timeoutSeconds=8'
   run_restore

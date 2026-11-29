@@ -4,9 +4,10 @@
 prepare_grouped_backup() {
   export MOCK_BACKUP=true MOCK_STARTUP_GROUPS=true
   jq '.items |= map(.metadata.labels["recipe-db.io/startup-group"] =
-    (if (["nats","typesense","redis"] | index(.metadata.name)) then "foundation"
+    (.metadata.name as $name |
+     if (["nats","typesense","redis"] | index($name)) then "foundation"
      elif .metadata.name == "search" then "projection"
-     elif (["graphql","browse","browse-maintenance","oauth2-proxy"] | index(.metadata.name)) then "gateway"
+     elif (["graphql","browse","browse-maintenance","oauth2-proxy"] | index($name)) then "gateway"
      else "backend" end))
     | (.items[] | select(.metadata.name == "browse") | .spec.replicas, .status.readyReplicas) = 0
     | .items += ["nats","typesense","browse-maintenance"] |
