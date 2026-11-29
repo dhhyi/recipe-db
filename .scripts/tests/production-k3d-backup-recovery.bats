@@ -454,6 +454,25 @@ assert_backup_preopen_drift_blocks() {
   [ ! -e "$MOCK_LOG.lease" ]
 }
 
+@test "unmarked migration frontend mode never passes an empty provenance cache" {
+  local test_work="$FIXTURE_ROOT/empty-mode-cache"
+  mkdir -p "$test_work"
+  printf '[{"name":"browse","mode":"production"}]\n' > "$test_work/prior-workloads.json"
+  printf '{"name":"browse","category":"frontend"}\n' > "$test_work/projects.jsonl"
+  {
+    printf '%s\n' 'set -u' 'work="$FIXTURE_ROOT/empty-mode-cache"' 'command=release-migration-recover'
+    sed -n '/^backup_validate_saved_frontend_modes() {/,/^}/p' "$BATS_TEST_DIRNAME/../production-k3d.sh"
+    printf '%s\n' 'if [[ $1 == empty ]]; then snapshot=; else unset snapshot; fi'
+    printf '%s\n' 'backup_validate_saved_frontend_modes'
+  } > "$test_work/harness.sh"
+  local snapshot_case
+  for snapshot_case in empty unset; do
+    run bash "$test_work/harness.sh" "$snapshot_case"
+    [ "$status" -ne 0 ]
+    [[ $output == *"historical frontend MODE provenance cannot be proved"* ]]
+  done
+}
+
 @test "backup-exit refuses saved-zero search and infrastructure without starting them" {
   prepare_grouped_backup
   local snapshot="$FIXTURE_ROOT/backups/zero-recovery" holder name state_hash lease_hash before

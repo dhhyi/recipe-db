@@ -1665,7 +1665,7 @@ restore_validate_replica_support() {
   }
   unsupported=$(jq -r --slurpfile projects "$work/projects.jsonl" '
     .[] | . as $saved |
-    select(.replicas == 0 and .name != "browse" and
+    select(.replicas == 0 and
       (any($projects[]; .name == $saved.name and .category == "frontend") | not)) |
     "deployment/\(.name)"' "$work/prior-workloads.json") || return 1
   if [[ -n $unsupported ]]; then
@@ -1950,6 +1950,7 @@ restore_start_production_backends() {
 
 restore_projection_reads_start() {
   local name
+  restore_validate_replica_support || return 1
   jq -c '[.[] | select(.name == "browse" and .replicas == 0) | .name]' \
     "$work/prior-workloads.json" > "$work/restore-temporary-projections.json" || return 1
   jq -r '.[]' "$work/restore-temporary-projections.json" > "$work/restore-temporary-projections" || return 1

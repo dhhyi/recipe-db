@@ -855,21 +855,46 @@ recovery_validate_live_deployments() {
 }
 
 recovery_validate_cross_release_replicas() {
-  local state=$1 blocked
+  local state=$1 blocked previous_artifact previous_revision selected_work=$work
+  if ! jq -e '.reset.pendingRestore == true or (.reset | has("previousRestore"))' \
+    "$state/restore-state.json" > /dev/null; then
+    return 0
+  fi
   jq -c '.reset.pendingRestoreState // .reset.previousRestore // null' \
     "$state/restore-state.json" > "$work/reset-previous-restore.json" || return 1
-  if jq -e --arg artifact "$artifact" '. == null or .artifact == $artifact' \
+  jq -e 'type == "object" and (.artifact | type == "string" and length > 0)
+    and (.revision | type == "string" and length > 0)' \
+    "$work/reset-previous-restore.json" > /dev/null || {
+    printf 'production: prior release identity or replica evidence is missing; preserve the pending restore and storage\n' >&2
+    return 1
+  }
+  if jq -e --arg artifact "$artifact" '.artifact == $artifact' \
     "$work/reset-previous-restore.json" > /dev/null; then
     return 0
   fi
-  jq -e '
-    (.priorWorkloads | type == "array" and length > 0) and
-    ([.priorWorkloads[].name] | unique | length) == (.priorWorkloads | length) and
-    all(.priorWorkloads[];
-      (.name | type == "string" and test("^[a-z][a-z0-9-]+$")) and
-      (.replicas | type == "number" and . >= 0 and floor == .))' \
-    "$work/reset-previous-restore.json" > /dev/null || {
-    printf 'production: prior release replica evidence is missing or invalid; preserve the pending restore and storage\n' >&2
+  previous_artifact=$(jq -er .artifact "$work/reset-previous-restore.json") || return 1
+  previous_revision=$(jq -er .revision "$work/reset-previous-restore.json") || return 1
+  (
+    work="$selected_work/reset-previous-release"
+    mkdir -p "$work" || return 1
+    cp "$selected_work/config.json" "$work/config.json" || return 1
+    pull_release "$previous_artifact" || return 1
+    [[ $revision == "$previous_revision" ]] || return 1
+    render || return 1
+    restore_prepare_workloads "$selected_work/reset-previous-restore.json" || return 1
+    jq -e --arg artifact "$artifact" '
+      length > 0 and all(.[]; .release == $artifact)' \
+      "$work/restore-rendered-workloads.json" > /dev/null || return 1
+    jq -en --slurpfile projects "$work/projects.jsonl" \
+      --slurpfile workloads "$work/prior-workloads.json" '
+      all($workloads[0][]; .name as $name |
+        [$projects[] | select(.name == $name)] as $matches |
+        ($matches | length) <= 1 and
+        all($matches[]; .category == "frontend" or .category == "api" or .category == "backend"))' \
+      > /dev/null || return 1
+    restore_validate_replica_support
+  ) || {
+    printf 'production: prior release replica evidence is incomplete, invalid or unsupported; preserve the pending restore and storage\n' >&2
     return 1
   }
   yq -o=json -I=0 'select(.kind == "Deployment")' "$work/rendered.yml" \

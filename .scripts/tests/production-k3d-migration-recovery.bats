@@ -196,6 +196,23 @@ PY
   export MOCK_IMAGE_INDEX_FAIL=false
   cp "$STATE/backup-state.json" "$FIXTURE_ROOT/preflight-state.saved"
   cp "$MOCK_LOG.lease" "$FIXTURE_ROOT/preflight-lease.saved"
+  jq '(.priorWorkloads[] | select(.name == "browse")) |= del(.modeSource)' \
+    "$FIXTURE_ROOT/preflight-state.saved" > "$STATE/backup-state.json"
+  local legacy_mode_calls
+  legacy_mode_calls=$(wc -l < "$MOCK_LOG")
+  run bash .scripts/production-k3d.sh release-migration-recover \
+    "$VALUES" "$STATE" "$CANDIDATE" "$PACKAGE_MANIFEST" "$PACKAGE_ARCHIVE" "$HOLDER" \
+    "CLEAR-AND-RESTORE-$HOLDER-$revision-ATTEMPT-1"
+  [ "$status" -ne 0 ]
+  [[ $output == *"historical frontend MODE provenance cannot be proved"* ]]
+  [[ $output == *"preserve recovery state and investigate before clearing storage"* ]]
+  jq -e '.phase == "migration-failed"' "$STATE/backup-state.json" > /dev/null
+  jq -e --arg holder "$HOLDER" '.spec.holderIdentity == $holder' "$MOCK_LOG.lease" > /dev/null
+  sed -n "$((legacy_mode_calls + 1)),\$p" "$MOCK_LOG" > "$MOCK_LOG.legacy-mode-calls"
+  run ! grep -Eq 'create -f .*restore-volume-pod|exec restore-volume-|delete pvc|set env deployment/graphql MODE=production' \
+    "$MOCK_LOG.legacy-mode-calls"
+  cp "$FIXTURE_ROOT/preflight-state.saved" "$STATE/backup-state.json"
+  cp "$FIXTURE_ROOT/preflight-lease.saved" "$MOCK_LOG.lease"
   local invalid_groups_calls
   invalid_groups_calls=$(wc -l < "$MOCK_LOG")
   export MOCK_BAD_RESTORE_GROUPS=true

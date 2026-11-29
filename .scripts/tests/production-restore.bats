@@ -629,7 +629,8 @@ EOF
 
 @test "restore replica preflight preserves zero frontends but rejects unknown zero backend dependencies" {
   printf '%s\n' '{"name":"mcp","category":"frontend"}' \
-    '{"name":"recipes","category":"api"}' > work/projects.jsonl
+    '{"name":"recipes","category":"api"}' '{"name":"search","category":"api"}' \
+    '{"name":"browse","category":"frontend"}' > work/projects.jsonl
   printf '[{"name":"nats","replicas":1},{"name":"graphql","replicas":1},{"name":"recipes","replicas":1},{"name":"mcp","replicas":0},{"name":"search","replicas":1},{"name":"browse","replicas":0}]\n' \
     > work/prior-workloads.json
   cat > replica-support.sh << 'EOF'
@@ -641,6 +642,20 @@ restore_validate_replica_support
 EOF
   run bash replica-support.sh
   [ "$status" -eq 0 ]
+  for category in backend missing; do
+    if [[ $category == missing ]]; then
+      jq -c 'select(.name != "browse")' work/projects.jsonl > work/projects.next
+    else
+      jq -c 'if .name == "browse" then .category="backend" else . end' \
+        work/projects.jsonl > work/projects.next
+    fi
+    cp work/projects.jsonl work/projects.original
+    mv work/projects.next work/projects.jsonl
+    run bash replica-support.sh
+    [ "$status" -ne 0 ]
+    [[ $output == *"deployment/browse"* ]]
+    mv work/projects.original work/projects.jsonl
+  done
   jq 'map(if .name == "recipes" or .name == "nats" or .name == "search" then .replicas=0 else . end)' \
     work/prior-workloads.json > work/unsupported.json
   mv work/unsupported.json work/prior-workloads.json
@@ -821,6 +836,7 @@ EOF
 @test "zero-replica browse runs temporarily and failures retain the restore barrier" {
   printf '[{"name":"recipes","replicas":1,"release":"release"},{"name":"search","replicas":1,"release":"release"},{"name":"browse","replicas":0,"release":"release","mode":"production"}]\n' \
     > work/prior-workloads.json
+  printf '%s\n' '{"name":"browse","category":"frontend"}' > work/projects.jsonl
   cat > projection-reads.sh << 'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -882,6 +898,14 @@ EOF
   FAIL_STOP=true run bash projection-reads.sh
   [ "$status" -ne 0 ]
   grep -Fxq stop-workers "$MOCK_LOG"
+  grep -Fxq 'lease-retained true' "$MOCK_LOG"
+  : > "$MOCK_LOG"
+  printf '%s\n' '{"name":"browse","category":"backend"}' > work/projects.jsonl
+  run bash projection-reads.sh
+  [ "$status" -ne 0 ]
+  [[ $output == *"deployment/browse"* ]]
+  run ! grep -q '^scale deployment/browse --replicas=1' "$MOCK_LOG"
+  grep -Fxq barrier "$MOCK_LOG"
   grep -Fxq 'lease-retained true' "$MOCK_LOG"
 }
 

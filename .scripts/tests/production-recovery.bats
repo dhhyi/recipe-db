@@ -231,7 +231,20 @@ recovery_identity() {
     > "$work/reset-identity.json"
 }
 production_secrets() { :; }
-render() { printf 'kind: Deployment\nmetadata: {name: recipes}\n' > "$work/rendered.yml"; }
+pull_release() { artifact=$1; revision=old-revision; }
+application_project_metadata_to_jsonl() {
+  printf '%s\n' '{"name":"recipes","category":"backend"}' \
+    '{"name":"browse","category":"frontend"}' '{"name":"old-only","category":"backend"}' > "$2"
+}
+render() {
+  application_project_metadata_to_jsonl ignored "$work/projects.jsonl"
+  if [[ $artifact == old-release ]]; then
+    printf 'kind: Deployment\nmetadata: {name: old-only}\nspec: {template: {metadata: {annotations: {"recipe-db/release": old-release}}}}\n' \
+      > "$work/rendered.yml"
+  else
+    printf 'kind: Deployment\nmetadata: {name: recipes}\n' > "$work/rendered.yml"
+  fi
+}
 connect() { echo connect >> "$MOCK_LOG"; }
 recovery_command_acquire() { echo recovery-command-claim >> "$MOCK_LOG"; }
 restore_guard_remove_expired() { echo expired-guard-checked >> "$MOCK_LOG"; }
@@ -544,18 +557,24 @@ recovery_validate_pending_restore_handoff() {
 }
 recovery_summary() { :; }
 render() {
-  printf '%s\n' 'kind: Deployment' 'metadata: {name: recipes}' 'spec: {replicas: 1}' \
-    '---' 'kind: Deployment' 'metadata: {name: browse}' \
-    "spec: {replicas: ${BROWSE_REPLICAS:-1}}" > "$work/rendered.yml"
+  application_project_metadata_to_jsonl ignored "$work/projects.jsonl"
+  jq -n --arg artifact "$artifact" --arg case "${CASE:-backend}" '
+    (["recipes","browse"] + (if $artifact == "old-release" then ["old-only"] else [] end)) |
+    .[] | {kind:"Deployment",metadata:{name:.},spec:{
+      replicas:(if . == "browse" and $case == "safe" then 0 else 1 end),
+      template:{metadata:{annotations:{"recipe-db/release":$artifact}},spec:{containers:[]}}}} |
+    "---\n" + @json' -r > "$work/rendered.yml"
 }
 recovery_identity
-jq --arg missing "${MISSING_EVIDENCE:-false}" --argjson recipes "${RECIPES_REPLICAS:-0}" '
+jq --arg case "${CASE:-backend}" '
   . + {version:1,status:"awaiting-signoff",phase:"pending-signoff",
     backupId:"old-backup",artifact:"old-release",revision:"old-revision",
     holder:"old-holder",leaseUid:"lease-1"} |
-  if $missing == "true" then . else .priorWorkloads=[
-    {name:"recipes",replicas:$recipes,release:"old-release"},
-    {name:"browse",replicas:0,release:"old-release"}] end' \
+  if $case == "missing" then . else .priorWorkloads=([
+    {name:"recipes",replicas:(if $case == "backend" then 0 else 1 end),release:"old-release"},
+    {name:"browse",replicas:(if $case == "frontend" or $case == "safe" then 0 else 1 end),release:"old-release"}] +
+    (if $case == "incomplete" then [] else [
+      {name:"old-only",replicas:(if $case == "old-only" then 0 else 1 end),release:"old-release"}] end)) end' \
   "$work/reset-identity.json" > "$FIXTURE_ROOT/pending.json"
 mkdir -m 700 "$RECOVERY_STATE"
 cp "$FIXTURE_ROOT/pending.json" "$RECOVERY_STATE/restore-state.json"
@@ -568,16 +587,17 @@ cp "$RECOVERY_STATE/restore-state.json" "$FIXTURE_ROOT/planned.json"
 cp lease.json lease.saved
 recovery_reset "$MANIFEST" "$ARCHIVE" "$BACKUP_ID" "$RECOVERY_STATE" "RESET-$BACKUP_ID"
 EOF
-  for missing in false true; do
+  for case in backend frontend old-only incomplete missing; do
     rm -rf "$RECOVERY_STATE" lease.json lease.saved
     : > "$MOCK_LOG"
-    run env MISSING_EVIDENCE="$missing" bash harness.sh
+    run env CASE="$case" bash harness.sh
     [ "$status" -ne 0 ]
-    if [[ $missing == false ]]; then
-      [[ $output == *"deployment/recipes"* && $output == *"deployment/browse"* ]]
-    else
-      [[ $output == *"replica evidence is missing or invalid"* ]]
-    fi
+    case "$case" in
+      backend) [[ $output == *"deployment/recipes"* ]] ;;
+      frontend) [[ $output == *"deployment/browse"* ]] ;;
+      old-only) [[ $output == *"deployment/old-only"* ]] ;;
+      incomplete|missing) [[ $output == *"replica evidence is incomplete"* ]] ;;
+    esac
     cmp "$RECOVERY_STATE/restore-state.json" planned.json
     cmp lease.json lease.saved
     grep -Fxq 'public barrier retained' barrier.json
@@ -585,7 +605,7 @@ EOF
   done
   rm -rf "$RECOVERY_STATE" lease.json lease.saved
   : > "$MOCK_LOG"
-  run env RECIPES_REPLICAS=1 BROWSE_REPLICAS=0 bash harness.sh
+  run env CASE=safe bash harness.sh
   [ "$status" -eq 0 ]
   grep -q '^wipe$' "$MOCK_LOG"
 }

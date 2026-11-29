@@ -674,7 +674,8 @@ backup_validate_saved_frontend_modes() {
   ' > /dev/null; then
     return 0
   fi
-  if [[ ${backup_legacy_frontend_modes_verified:-} == "$snapshot" ]]; then return 0; fi
+  if [[ -n ${backup_legacy_frontend_modes_verified:-} &&
+    ${backup_legacy_frontend_modes_verified} == "${snapshot:-}" ]]; then return 0; fi
   case $command in
     backup-exit | backup-capture | maintenance-restore) ;;
     *)
