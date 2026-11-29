@@ -228,7 +228,6 @@ default_migration_job() {
 }
 
 printf 'kubectl %s\n' "$*" >> "$MOCK_LOG"
-  [[ $* != *"--resource-version="* ]] || { echo 'unknown flag: --resource-version' >&2; exit 1; }
   case "$*" in
     *" get job backup-cleanup --ignore-not-found -o json"*)
       if [[ -f $MOCK_LOG.cleanup-job ]]; then
@@ -689,7 +688,20 @@ printf 'kubectl %s\n' "$*" >> "$MOCK_LOG"
         yq -o=json -I=0 'select(.kind == "Deployment")' "${*: -1}" | jq -s '{items:map(. + {status:{readyReplicas:.spec.replicas}})}' \
           > "$MOCK_LOG.restore-deployments"; exit ;;
       *"scale deployment/"*"--replicas="*)
-        name="${*: -2:1}"; name="${name#deployment/}"; replicas="${*: -1}"; replicas="${replicas#--replicas=}"
+        name= replicas= resource_version=
+        for argument in "$@"; do
+          case "$argument" in
+            deployment/*) name="${argument#deployment/}" ;;
+            --replicas=*) replicas="${argument#--replicas=}" ;;
+            --resource-version=*) resource_version="${argument#--resource-version=}" ;;
+          esac
+        done
+        [[ -n $name && -n $replicas ]] || exit 1
+        if [[ -n $resource_version ]]; then
+          jq -e --arg name "$name" --arg version "$resource_version" '
+            any(.items[]; .metadata.name == $name and .metadata.resourceVersion == $version)' \
+            "$MOCK_LOG.restore-deployments" > /dev/null || exit 1
+        fi
         jq -e --arg name "$name" 'any(.items[]; .metadata.name == $name)' \
           "$MOCK_LOG.restore-deployments" > /dev/null || exit 1
         if [[ ${MOCK_CUTOVER_CAPTURE:-false} == true ]]; then
@@ -700,8 +712,13 @@ printf 'kubectl %s\n' "$*" >> "$MOCK_LOG"
               status:{containerStatuses:[{state:{terminated:{exitCode:0,signal:15,reason:"Completed"}}}]}}}
           ' "$MOCK_LOG.restore-deployments" >> "$MOCK_LOG.events"
         fi
-        jq --arg name "$name" --argjson replicas "$replicas" '
-          (.items[] | select(.metadata.name == $name)) |= (.spec.replicas=$replicas | .status.readyReplicas=$replicas)' \
+        jq --arg name "$name" --argjson replicas "$replicas" \
+          --arg resource_version "$resource_version" '
+          (.items[] | select(.metadata.name == $name)) |=
+            (.spec.replicas=$replicas | .status.readyReplicas=$replicas |
+              if $resource_version == "" then . else
+                .metadata.resourceVersion=((.metadata.resourceVersion | tonumber) + 1 | tostring)
+              end)' \
           "$MOCK_LOG.restore-deployments" > "$MOCK_LOG.restore-deployments.next"
         mv "$MOCK_LOG.restore-deployments.next" "$MOCK_LOG.restore-deployments"; exit ;;
       *"set env deployment/"*"MODE="*)
