@@ -860,6 +860,18 @@ recovery_prepare_live_inventory() {
   local state=$1 phase selected_phase=false
   recovery_new_inventory_generation=false
   phase=$(jq -er .phase "$state/restore-state.json") || return 1
+  jq -e 'all((.reset.liveInventory, .reset.pendingRestoreState.reset.liveInventory) |
+    select(. != null and .source == "selected");
+    (.artifact | type == "string" and length > 0) and
+    (.revision | type == "string" and length > 0))' "$state/restore-state.json" > /dev/null || {
+    printf 'production: legacy selected inventory lacks release identity; preserve recovery evidence and investigate\n' >&2
+    return 1
+  }
+  jq -e '.reset.pendingRestoreState as $pending |
+    if $pending.reset.liveInventory.source == "selected" then
+      $pending.reset.liveInventory.artifact == $pending.artifact and
+      $pending.reset.liveInventory.revision == $pending.revision
+    else true end' "$state/restore-state.json" > /dev/null || return 1
   if [[ $phase == import-* || $phase == rebuilding || $phase == verifying-reads ||
     $phase == pending-signoff ]]; then
     selected_phase=true
@@ -914,8 +926,10 @@ recovery_prepare_live_inventory() {
   fi
   recovery_inventory_source=empty
   printf '[]\n' > "$work/reset-expected-live.json"
+  printf 'null\n' > "$work/reset-prior-uid-journal.json"
   if [[ $selected_phase == true ]]; then
     cp "$work/reset-startup-rendered.json" "$work/reset-expected-live.json" || return 1
+    jq '.reset.liveInventory // null' "$state/restore-state.json" > "$work/reset-prior-uid-journal.json" || return 1
     recovery_inventory_source=selected
     recovery_new_inventory_generation=true
   elif [[ $phase == reset-prepared || $phase == reset-stopping-workers ||
@@ -936,6 +950,10 @@ recovery_prepare_live_inventory() {
     [[ -f $work/reset-previous-release/rendered.yml ]] || return 1
     yq -o=json -I=0 'select(.kind == "Deployment")' \
       "$work/reset-previous-release/rendered.yml" | jq -s '.' > "$work/reset-expected-live.json" || return 1
+    if jq -e '.reset.pendingRestore == true' "$state/restore-state.json" > /dev/null; then
+      jq '.reset.pendingRestoreState.reset.liveInventory // null' \
+        "$state/restore-state.json" > "$work/reset-prior-uid-journal.json" || return 1
+    fi
     recovery_inventory_source=previous
   elif [[ $phase == discard-preview ]]; then
     jq -e '(.reset.pendingRestore // false) == false and .reset.previousRestore == null
@@ -957,6 +975,7 @@ recovery_prepare_live_inventory() {
 recovery_validate_live_deployments() {
   local stage=${1:-running}
   [[ -f $work/reset-initial-live.json ]] || printf 'null\n' > "$work/reset-initial-live.json"
+  [[ -f $work/reset-prior-uid-journal.json ]] || printf 'null\n' > "$work/reset-prior-uid-journal.json"
   kube get deployments -o json > "$work/reset-live-deployments.json" || return 1
   jq -e --arg ns "$namespace" --arg stage "$stage" \
     --arg source "$recovery_inventory_source" \
@@ -964,6 +983,7 @@ recovery_validate_live_deployments() {
     --slurpfile expected "$work/reset-expected-live.json" \
     --slurpfile selected "$work/reset-startup-rendered.json" \
     --slurpfile initial "$work/reset-initial-live.json" \
+    --slurpfile inherited "$work/reset-prior-uid-journal.json" \
     --slurpfile state "$restore_state/restore-state.json" '
     (if $newGeneration then null else $state[0].reset.liveInventory end) as $saved |
     ($saved.removed // []) as $removed | ($saved.pending // null) as $pending |
@@ -971,6 +991,30 @@ recovery_validate_live_deployments() {
     ($live | type == "array") and ($expected[0] | type == "array")
     and ([$expected[0][].metadata.name] | length) == ([$expected[0][].metadata.name] | unique | length)
     and ([$live[].metadata.name] | length) == ([$live[].metadata.name] | unique | length)
+    and (if $inherited[0] == null then true else
+      $inherited[0] as $prior |
+      ($prior.source == "empty" or $prior.source == "previous" or $prior.source == "selected")
+      and ($prior.entries | type == "array") and ($prior.removed | type == "array")
+      and $prior.pending == null
+      and ([$prior.entries[].name] | unique | length) == ($prior.entries | length)
+      and ($prior.removed | unique | length) == ($prior.removed | length)
+      and all($prior.entries[]; (.name | type == "string" and length > 0)
+        and (.uid | type == "string" and length > 0))
+      and all($prior.removed[]; . as $name | any($prior.entries[]; .name == $name))
+      and (if $prior.source == "empty" then $prior.entries == [] and $prior.removed == []
+        elif $prior.source == "selected" then $prior.removed == []
+        else true end)
+      and all($prior.entries[]; . as $entry |
+        if any($expected[0][]; .metadata.name == $entry.name) then
+          ($prior.removed | index($entry.name)) == null
+          and (if any($live[]; .metadata.name == $entry.name) then
+            any($live[]; .metadata.name == $entry.name and .metadata.uid == $entry.uid)
+          else
+            (($removed | index($entry.name)) != null or $pending == $entry.name)
+            and any($saved.entries[]; .name == $entry.name and .uid == $entry.uid)
+          end)
+        else true end)
+      end)
     and (if $saved == null then true else
       $saved.source == $source
       and ($saved.entries | type == "array")
