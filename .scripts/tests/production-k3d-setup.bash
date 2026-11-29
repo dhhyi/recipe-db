@@ -1706,7 +1706,14 @@ if jq -e 'has("config")' "$2" > /dev/null; then
             volumes:(if $durable then [{name:"data",persistentVolumeClaim:{claimName:$name}}] else [] end)
           }
         }}
-      }' "$2" |
+      } |
+      if env.MOCK_STARTUP_GROUPS == "true" then
+        .metadata.labels["recipe-db.io/startup-group"] =
+          (if (["nats","typesense","redis"] | index($name)) then "foundation"
+           elif $name == "search" then "projection"
+           elif (["graphql","browse","browse-maintenance","oauth2-proxy"] | index($name)) then "gateway"
+           else "backend" end)
+      else . end' "$2" |
       while IFS= read -r doc; do printf '%s\n---\n' "$doc"; done
     printf 'apiVersion: batch/v1\nkind: Job\nmetadata:\n  name: nats-init\n  namespace: recipe-db\n  labels:\n    app.kubernetes.io/part-of: recipe-db\nspec:\n  template:\n    spec:\n      containers:\n        - name: provision\n          image: ghcr.io/dhhyi/recipe-db-graphql@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n          args: [provision-events]\n      volumes: []\n---\n'
     printf 'apiVersion: batch/v1\nkind: Job\nmetadata:\n  name: backup-cleanup\n  namespace: recipe-db\n  labels:\n    app.kubernetes.io/part-of: recipe-db\nspec:\n  suspend: true\n---\n'

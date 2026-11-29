@@ -105,6 +105,80 @@ EOF
   run ! grep -q deployment/redis "$MOCK_LOG"
 }
 
+@test "unlabeled historical restore uses the real shared selector and retains barriers on failure" {
+  sed -n '/^lifecycle_inventory() {/,/^}/p' "$BATS_TEST_DIRNAME/../production-k3d.sh" > selector.sh
+  jq -n '["nats","typesense","recipes","graphql","browse-maintenance","search","browse"] |
+    map({kind:"Deployment",metadata:{name:.},spec:{replicas:1,
+      template:{metadata:{annotations:{"recipe-db/release":"release"}},
+        spec:{containers:[{name:.,env:[{name:"MODE",value:"production"}]}]}}}})' > work/expected.json
+  jq -r '.[] | "---\n" + @json' work/expected.json > work/rendered.yml
+  cp work/rendered.yml work/restore-stopped.yml
+  jq '{items:map(.spec.replicas=0 | .status={replicas:0} |
+    if .metadata.name == "graphql"
+    then .spec.template.spec.containers[0].env[0].value="backup" else . end)}' \
+    work/expected.json > work/live.json
+  jq '[.[] | {name:.metadata.name,replicas:1,release:"release"}]' work/expected.json \
+    > work/prior-workloads.json
+  jq -c '.[] | select(.metadata.name == "recipes" or .metadata.name == "graphql" or
+    .metadata.name == "search" or .metadata.name == "browse") |
+    {name:.metadata.name,category:(if .metadata.name == "browse" then "frontend" else "api" end)}' \
+    work/expected.json > work/projects.jsonl
+  cat > historical-start.sh << 'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+source "$FIXTURE_ROOT/.scripts/production-restore.sh"
+source "$FIXTURE_ROOT/selector.sh"
+work="$FIXTURE_ROOT/work"
+artifact=release
+timeout=3
+google_enabled=false
+command=restore
+restore_started=true
+restore_barrier=true
+restore_application_installed=true
+restore_current_phase=rebuilding
+restore_state="$work"
+lock_holder=fixture
+retain_lock=false
+kube() {
+  printf '%s\n' "$*" >> "$MOCK_LOG"
+  if [[ $* == 'get deployments -o json' ]]; then cat "$work/live.json"; fi
+}
+backup_validate_workload_images() { :; }
+backup_projection_route() { printf 'route %s\n' "$1" >> "$MOCK_LOG"; }
+backup_refresh_projections() { echo refresh >> "$MOCK_LOG"; }
+restore_routes_apply() { echo barrier >> "$MOCK_LOG"; }
+backup_reblock_graphql() { echo reblock >> "$MOCK_LOG"; }
+recovery_stop_workers() { echo stop-workers >> "$MOCK_LOG"; }
+restore_guard_stop() { :; }
+restore_state_write() { :; }
+cluster_operation_lock_update() { :; }
+trap 'result=$?; restore_cleanup "$result"; echo "lease-retained $retain_lock" >> "$MOCK_LOG"' EXIT
+restore_start
+EOF
+  local before
+  before=$(sha256sum work/projects.jsonl work/expected.json)
+  run bash historical-start.sh
+  [ "$status" -eq 0 ]
+  [ "$(sha256sum work/projects.jsonl work/expected.json)" = "$before" ]
+  [ "$(cat work/startup-mode)" = legacy ]
+  grep -Fxq 'scale deployment/recipes --replicas=1' "$MOCK_LOG"
+  grep -Fxq 'wait --for=condition=complete job/nats-init --timeout=3s' "$MOCK_LOG"
+  [ "$(grep -n '^rollout status deployment/graphql ' "$MOCK_LOG" | cut -d: -f1)" -lt \
+    "$(grep -n '^refresh$' "$MOCK_LOG" | cut -d: -f1)" ]
+
+  jq '(.items[] | select(.metadata.name == "graphql") |
+    .spec.template.spec.containers[0].env[0].value)="production"' work/live.json > work/drift.json
+  mv work/drift.json work/live.json
+  : > "$MOCK_LOG"
+  run bash historical-start.sh
+  [ "$status" -ne 0 ]
+  run ! grep -q '^scale ' "$MOCK_LOG"
+  grep -Fxq barrier "$MOCK_LOG"
+  grep -Fxq reblock "$MOCK_LOG"
+  grep -Fxq 'lease-retained true' "$MOCK_LOG"
+}
+
 @test "recovery recreates an owned completed NATS initializer after clearing stream storage" {
   printf '[{"name":"nats","replicas":1},{"name":"typesense","replicas":1},{"name":"graphql","replicas":1},{"name":"browse-maintenance","replicas":1},{"name":"search","replicas":1},{"name":"browse","replicas":1}]\n' \
     > work/prior-workloads.json
@@ -145,6 +219,53 @@ EOF
   run ! grep -Eq '^(delete|apply) ' "$MOCK_LOG"
 }
 
+@test "migration restore removes only stopped owned candidate-only deployments using UID preconditions" {
+  sed -n '/^release_recovery_remove_candidate_only_deployments() {/,/^}/p' \
+    "$BATS_TEST_DIRNAME/../production-k3d.sh" > candidate-cleanup.sh
+  cat > work/backup-state.json << 'EOF'
+{"priorWorkloads":[{"name":"graphql"}],
+ "candidate":{"artifact":"candidate","workloads":[{"name":"candidate-only"},{"name":"graphql"}]}}
+EOF
+  jq -n '{items:[
+    {metadata:{name:"graphql"}},
+    {metadata:{name:"candidate-only",uid:"candidate-uid",resourceVersion:"12",
+      labels:{"app.kubernetes.io/part-of":"recipe-db"}},
+      spec:{replicas:0,template:{metadata:{annotations:{"recipe-db/release":"candidate"}}}},
+      status:{replicas:0,readyReplicas:0}}
+  ]}' > work/candidate-live.json
+  cat > candidate-harness.sh << 'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+source "$FIXTURE_ROOT/candidate-cleanup.sh"
+work="$FIXTURE_ROOT/work"
+snapshot="$work"
+namespace=fixture
+timeout=3
+production_fail() { printf '%s\n' "$*" >&2; exit 1; }
+backup_wait_pods_gone() { printf 'pods-gone %s\n' "$1" >> "$MOCK_LOG"; }
+kube() {
+  printf '%s\n' "$*" >> "$MOCK_LOG"
+  case "$*" in
+    'get deployments -o json') cat "$work/candidate-live.json" ;;
+    'delete --raw '*)
+      jq -e '.preconditions == {uid:"candidate-uid",resourceVersion:"12"}' \
+        "$work/recovery-cleanup-delete.json" > /dev/null ;;
+  esac
+}
+release_recovery_remove_candidate_only_deployments
+EOF
+  run bash candidate-harness.sh
+  [ "$status" -eq 0 ]
+  grep -Fxq 'pods-gone candidate-only' "$MOCK_LOG"
+  grep -q '^delete --raw /apis/apps/v1/namespaces/fixture/deployments/candidate-only ' "$MOCK_LOG"
+  jq '.items[1].spec.replicas=1' work/candidate-live.json > work/invalid.json
+  mv work/invalid.json work/candidate-live.json
+  : > "$MOCK_LOG"
+  run bash candidate-harness.sh
+  [ "$status" -ne 0 ]
+  run ! grep -q '^delete ' "$MOCK_LOG"
+}
+
 @test "grouped restore scales independent workloads before waiting and preserves dependency barriers" {
   jq -n '[
     {name:"nats",group:"foundation",replicas:2},
@@ -152,13 +273,28 @@ EOF
     {name:"recipes",group:"backend",replicas:2},
     {name:"images",group:"backend",replicas:0},
     {name:"graphql",group:"gateway",replicas:2},
-    {name:"mcp",group:"gateway",replicas:1},
+    {name:"mcp",group:"gateway",replicas:1,mode:"maintenance"},
     {name:"browse",group:"gateway",replicas:1},
     {name:"search",group:"projection",replicas:1},
     {name:"other-projection",group:"projection",replicas:1}
   ] | map(. + {release:"release"})' > work/test-inventory.json
-  jq '[.[] | {name,replicas,release}]' work/test-inventory.json > work/prior-workloads.json
+  jq '[.[] | {name,replicas,release,mode}]' work/test-inventory.json > work/prior-workloads.json
+  printf '%s\n' '{"name":"mcp","category":"frontend"}' \
+    '{"name":"recipes","category":"api","backupRole":"authoritative-read-only"}' > work/projects.jsonl
   printf 'kind: Deployment\nmetadata: {name: fixture}\n' > work/rendered.yml
+  cat > work/restore-stopped.yml << 'EOF'
+kind: Deployment
+metadata: {name: recipes}
+spec:
+  template:
+    spec:
+      initContainers:
+        - name: storage-version-gate
+          env: [{name: MODE, value: backup}]
+      containers:
+        - name: recipes
+          env: [{name: MODE, value: backup}]
+EOF
   cat > grouped-start.sh << 'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -179,9 +315,15 @@ kube() {
   printf '%s\n' "$*" >> "$MOCK_LOG"
   case "$*" in
     'get deployments -o json')
-      jq -cn --arg mode "${GRAPHQL_MODE:-backup}" '{items:[{
+      jq -cn --arg mode "${GRAPHQL_MODE:-backup}" --arg backend "${BACKEND_MODE:-backup}" \
+        --arg helper "${HELPER_MODE:-backup}" '{items:[{
         metadata:{name:"graphql"},
         spec:{replicas:0,template:{spec:{containers:[{name:"graphql",env:[{name:"MODE",value:$mode}]}]}}},
+        status:{replicas:0}
+      },{
+        metadata:{name:"recipes"},
+        spec:{replicas:0,template:{spec:{containers:[{name:"recipes",env:[{name:"MODE",value:$backend}]}],
+          initContainers:[{name:"storage-version-gate",env:[{name:"MODE",value:$helper}]}]}}},
         status:{replicas:0}
       }]}' ;;
     *"${FAIL_COMMAND:-no-such-command}"*) return 1 ;;
@@ -222,6 +364,7 @@ EOF
   [ "$gateway_wait" -lt "$refresh" ]
   grep -Fxq 'scale deployment/nats --replicas=2' "$MOCK_LOG"
   grep -Fxq 'scale deployment/recipes --replicas=2' "$MOCK_LOG"
+  grep -Fxq 'set env deployment/mcp MODE=maintenance --containers=mcp' "$MOCK_LOG"
   grep -Fxq 'scale deployment/images --replicas=0' "$MOCK_LOG"
   run ! grep -q '^rollout status deployment/images ' "$MOCK_LOG"
   run ! grep -q '^scale deployment/search ' "$MOCK_LOG"
@@ -236,6 +379,15 @@ EOF
   [ "$status" -ne 0 ]
   run ! grep -q '^scale ' "$MOCK_LOG"
   grep -Fxq 'lease-retained true' "$MOCK_LOG"
+
+  for bad in BACKEND_MODE HELPER_MODE; do
+    : > "$MOCK_LOG"
+    run env "$bad=production" bash grouped-start.sh
+    [ "$status" -ne 0 ]
+    run ! grep -q '^scale ' "$MOCK_LOG"
+    grep -Fxq barrier "$MOCK_LOG"
+    grep -Fxq 'lease-retained true' "$MOCK_LOG"
+  done
 
   : > "$MOCK_LOG"
   FAIL_COMMAND='rollout status deployment/graphql' run bash grouped-start.sh
@@ -260,6 +412,62 @@ EOF
   run ! grep -q '^scale ' "$MOCK_LOG"
 }
 
+@test "grouped restore uses shared selector and projection refresh after the GraphQL barrier" {
+  for function in lifecycle_inventory backup_projection_route backup_refresh_projections; do
+    sed -n "/^$function() {/,/^}/p" "$BATS_TEST_DIRNAME/../production-k3d.sh"
+  done > shared-lifecycle.sh
+  jq -n '[
+    {name:"nats",group:"foundation"},{name:"typesense",group:"foundation"},
+    {name:"recipes",group:"backend"},{name:"graphql",group:"gateway"},
+    {name:"browse-maintenance",group:"gateway"},{name:"browse",group:"gateway"},
+    {name:"search",group:"projection"},{name:"extra-projection",group:"projection"}
+  ] | map({kind:"Deployment",metadata:{name:.name,labels:{"recipe-db.io/startup-group":.group}},
+    spec:{replicas:1,template:{metadata:{annotations:{"recipe-db/release":"release"}},
+      spec:{containers:[{name:.name,env:[{name:"MODE",value:"production"}]}]}}}})' > work/expected.json
+  jq -r '.[] | "---\n" + @json' work/expected.json > work/rendered.yml
+  jq '{items:map(.spec.replicas=0 | .status={replicas:0} |
+    if .metadata.name == "graphql" or .metadata.name == "recipes"
+    then .spec.template.spec.containers[0].env[0].value="backup" else . end)}' \
+    work/expected.json > work/live.json
+  jq -r '.items[] | "---\n" + @json' work/live.json > work/restore-stopped.yml
+  jq '[.[] | {name:.metadata.name,replicas:1,release:"release",mode:"production"}]' work/expected.json \
+    > work/prior-workloads.json
+  jq -c '.[] | select(.metadata.name == "recipes" or .metadata.name == "graphql" or
+    .metadata.name == "search" or .metadata.name == "extra-projection" or .metadata.name == "browse") |
+    {name:.metadata.name,category:(if .metadata.name == "browse" then "frontend" else "api" end),
+     startupGroup:.metadata.labels["recipe-db.io/startup-group"]} +
+     (if .metadata.name == "recipes" then {backupRole:"authoritative-read-only"} else {} end)' \
+    work/expected.json > work/projects.jsonl
+  cat > grouped-shared.sh << 'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+source "$FIXTURE_ROOT/.scripts/production-restore.sh"
+source "$FIXTURE_ROOT/shared-lifecycle.sh"
+work="$FIXTURE_ROOT/work"
+artifact=release
+timeout=3
+command=restore
+google_enabled=false
+kube() {
+  printf '%s\n' "$*" >> "$MOCK_LOG"
+  if [[ $* == 'get deployments -o json' ]]; then cat "$work/live.json"; fi
+}
+backup_validate_workload_images() { :; }
+backup_set_backend_mode() { printf 'mode %s %s\n' "$1" "$2" >> "$MOCK_LOG"; }
+cluster_operation_lock_update() { :; }
+backup_state_write() { :; }
+restore_start
+EOF
+  run bash grouped-shared.sh
+  [ "$status" -eq 0 ]
+  [ "$(cat work/startup-mode)" = grouped ]
+  [ "$(grep -n '^rollout status deployment/graphql ' "$MOCK_LOG" | cut -d: -f1)" -lt \
+    "$(grep -n '^mode search production$' "$MOCK_LOG" | cut -d: -f1)" ]
+  [ "$(grep -n '^scale deployment/extra-projection ' "$MOCK_LOG" | cut -d: -f1)" -lt \
+    "$(grep -n '^rollout status deployment/search ' "$MOCK_LOG" | cut -d: -f1)" ]
+  run ! grep -q '^rollout restart deployment/extra-projection' "$MOCK_LOG"
+}
+
 @test "restore workload inventory preserves rendered and saved replica counts and rejects mismatched state" {
   cat > work/rendered.yml << 'EOF'
 kind: Deployment
@@ -269,6 +477,10 @@ spec:
   template:
     metadata:
       annotations: {recipe-db/release: release}
+    spec:
+      containers:
+        - name: nats
+          env: [{name: MODE, value: maintenance}]
 ---
 kind: Deployment
 metadata: {name: graphql}
@@ -297,6 +509,7 @@ EOF
   run bash workload-harness.sh
   [ "$status" -eq 0 ]
   jq -e 'map(.replicas) == [2,3,1]' work/prior-workloads.json
+  jq -e 'map(.mode) == ["maintenance","production","production"]' work/prior-workloads.json
   jq '{priorWorkloads:map(if .name == "nats" then .replicas=4
     elif .name == "recipes" then .replicas=0 else .replicas=1 end)}' \
     work/prior-workloads.json > work/saved.json
@@ -309,6 +522,145 @@ EOF
   jq '.priorWorkloads |= .[0:1]' work/saved.json > work/bad-saved.json
   run bash workload-harness.sh work/bad-saved.json
   [ "$status" -ne 0 ]
+}
+
+@test "restore stopped manifest derives backup-mode participants from release metadata" {
+  printf '%s\n' '{"name":"future","category":"backend","backupRole":"cleanup-participant"}' \
+    '{"name":"independent","category":"api","backupRole":"derived-stateless"}' > work/projects.jsonl
+  cat > work/rendered.yml << 'EOF'
+kind: Deployment
+metadata: {name: future}
+spec:
+  replicas: 2
+  template:
+    spec:
+      initContainers:
+        - name: storage-version-gate
+          env: [{name: MODE, value: production}]
+      containers:
+        - name: future
+          env: [{name: MODE, value: production}]
+        - name: storage-version
+          env: [{name: MODE, value: production}]
+---
+kind: Deployment
+metadata: {name: independent}
+spec:
+  replicas: 1
+  template:
+    spec:
+      containers:
+        - name: independent
+          env: [{name: MODE, value: production}]
+EOF
+  cat > stopped-manifest.sh << 'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+source "$FIXTURE_ROOT/.scripts/production-restore.sh"
+work="$FIXTURE_ROOT/work"
+restore_build_stopped_manifest
+EOF
+  run bash stopped-manifest.sh
+  [ "$status" -eq 0 ]
+  yq -o=json -I=0 '.' work/restore-stopped.yml | jq -se '
+    all(.[]; .spec.replicas == 0) and
+    ([.[] | select(.metadata.name == "future") |
+      (.spec.template.spec.containers[], .spec.template.spec.initContainers[]) |
+      .env[] | select(.name == "MODE") | .value] == ["backup","backup","backup"]) and
+    ([.[] | select(.metadata.name == "independent") |
+      .spec.template.spec.containers[].env[] | select(.name == "MODE") | .value] == ["production"])
+  '
+}
+
+@test "saved restore initializes startup inventory without requiring stopped backup-mode workloads" {
+  printf 'kind: Deployment\nmetadata: {name: fixture}\n' > work/rendered.yml
+  cat > saved-selector.sh << 'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+source "$FIXTURE_ROOT/.scripts/production-restore.sh"
+work="$FIXTURE_ROOT/work"
+artifact=release
+kube() {
+  echo '{"items":[{"metadata":{"name":"graphql"},"spec":{"replicas":2,"template":{"spec":{"containers":[{"name":"graphql","env":[{"name":"MODE","value":"maintenance"}]}]}}},"status":{"replicas":2}}]}'
+}
+backup_validate_workload_images() { :; }
+lifecycle_inventory() {
+  echo grouped > "$work/startup-mode"
+  echo '[{"name":"nats","group":"foundation","replicas":1},{"name":"graphql","group":"gateway","replicas":2},{"name":"search","group":"projection","replicas":1},{"name":"browse","group":"gateway","replicas":1}]' > "$work/startup-inventory.json"
+}
+restore_load_startup_inventory
+EOF
+  run bash saved-selector.sh
+  [ "$status" -eq 0 ]
+  [ "$(cat work/startup-mode)" = grouped ]
+}
+
+@test "zero-replica read projections run temporarily and failures retain the restore barrier" {
+  printf '[{"name":"recipes","replicas":1,"release":"release"},{"name":"search","replicas":0,"release":"release"},{"name":"browse","replicas":0,"release":"release","mode":"production"}]\n' \
+    > work/prior-workloads.json
+  cat > projection-reads.sh << 'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+source "$FIXTURE_ROOT/.scripts/production-restore.sh"
+work="$FIXTURE_ROOT/work"
+timeout=3
+command=restore
+restore_started=true
+restore_barrier=true
+restore_application_installed=true
+restore_current_phase=verifying-reads
+restore_state="$work"
+lock_holder=fixture
+retain_lock=false
+kube() {
+  printf '%s\n' "$*" >> "$MOCK_LOG"
+  case "$*" in
+    'get deployments -o json') jq -n '{items:[
+      {metadata:{name:"search"},spec:{replicas:1,template:{metadata:{annotations:{"recipe-db/release":"release"}},spec:{containers:[{name:"search",env:[{name:"MODE",value:"production"}]}]}}},status:{readyReplicas:1}},
+      {metadata:{name:"browse"},spec:{replicas:1,template:{metadata:{annotations:{"recipe-db/release":"release"}},spec:{containers:[{name:"browse",env:[{name:"MODE",value:"production"}]}]}}},status:{readyReplicas:1}}
+    ]}' ;;
+    'rollout status deployment/browse '*) [[ ${FAIL_WAIT:-false} == false ]] ;;
+  esac
+}
+backup_validate_workload_images() { :; }
+backup_verify_recovered_workloads() {
+  [[ $1 == '["recipes"]' && $2 == maintenance ]]
+  echo verified-others >> "$MOCK_LOG"
+}
+backup_stop() {
+  [[ $1 == '["search","browse"]' ]]
+  echo stopped-temporary >> "$MOCK_LOG"
+  [[ ${FAIL_STOP:-false} == false ]]
+}
+restore_routes_apply() { echo barrier >> "$MOCK_LOG"; }
+restore_reblock_graphql_maintenance() { echo reblock >> "$MOCK_LOG"; }
+recovery_stop_workers() { echo stop-workers >> "$MOCK_LOG"; }
+restore_guard_stop() { :; }
+restore_state_write() { :; }
+cluster_operation_lock_update() { :; }
+trap 'result=$?; restore_cleanup "$result"; echo "lease-retained $retain_lock" >> "$MOCK_LOG"' EXIT
+restore_projection_reads_start
+restore_projection_reads_verify
+echo read-check >> "$MOCK_LOG"
+restore_projection_reads_stop
+EOF
+  run bash projection-reads.sh
+  [ "$status" -eq 0 ]
+  [ "$(grep -n '^scale deployment/browse ' "$MOCK_LOG" | cut -d: -f1)" -lt \
+    "$(grep -n '^rollout status deployment/search ' "$MOCK_LOG" | cut -d: -f1)" ]
+  [ "$(grep -n '^read-check$' "$MOCK_LOG" | cut -d: -f1)" -lt \
+    "$(grep -n '^stopped-temporary$' "$MOCK_LOG" | cut -d: -f1)" ]
+  : > "$MOCK_LOG"
+  FAIL_WAIT=true run bash projection-reads.sh
+  [ "$status" -ne 0 ]
+  grep -Fxq stopped-temporary "$MOCK_LOG"
+  grep -Fxq barrier "$MOCK_LOG"
+  grep -Fxq 'lease-retained true' "$MOCK_LOG"
+  : > "$MOCK_LOG"
+  FAIL_STOP=true run bash projection-reads.sh
+  [ "$status" -ne 0 ]
+  grep -Fxq stop-workers "$MOCK_LOG"
+  grep -Fxq 'lease-retained true' "$MOCK_LOG"
 }
 
 @test "restore fails rather than silently skipping members when group selection fails" {

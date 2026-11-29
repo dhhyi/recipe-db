@@ -1,6 +1,19 @@
 # Bats supplies status and output through run.
 # shellcheck disable=SC2030,SC2031,SC2153,SC2154
 
+prepare_grouped_backup() {
+  export MOCK_BACKUP=true MOCK_STARTUP_GROUPS=true
+  jq '.items |= map(.metadata.labels["recipe-db.io/startup-group"] =
+    (if .metadata.name == "search" then "projection"
+     elif (.metadata.name == "graphql" or .metadata.name == "browse") then "gateway" else "backend" end))
+    | (.items[] | select(.metadata.name == "browse") | .spec.replicas, .status.readyReplicas) = 0
+    | .items += [{metadata:{name:"nats",labels:{"recipe-db.io/startup-group":"foundation"}},
+        spec:{replicas:1,template:{metadata:{annotations:{"recipe-db/release":env.ARTIFACT}},
+          spec:{containers:[{name:"nats",image:"nats"}]}}},status:{readyReplicas:1}}]' \
+    "$MOCK_LOG.deployments" > deployments.next
+  mv deployments.next "$MOCK_LOG.deployments"
+}
+
 prepare_captured_release() {
   export MOCK_BACKUP=true MOCK_RELEASE_LIFECYCLE=false
   STATE="$FIXTURE_ROOT/backups/maintenance"

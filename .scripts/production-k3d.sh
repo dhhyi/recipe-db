@@ -1212,7 +1212,7 @@ backup_projection_route() {
 }
 
 backup_refresh_projections() {
-  local name replicas refresh_replicas startup_mode
+  local name replicas refresh_replicas startup_mode saved_mode current_mode category
   startup_mode=$(cat "$work/startup-mode") || return 1
   [[ $startup_mode == legacy || $startup_mode == grouped ]] || return 1
   [[ $startup_mode != grouped || -f $work/startup-inventory.json ]] || return 1
@@ -1244,11 +1244,37 @@ backup_refresh_projections() {
     if [[ $name == search || $name == browse ]] && ((refresh_replicas == 0)); then
       refresh_replicas=1
     fi
-    if [[ $startup_mode == legacy || $name == browse ]]; then
-      kube set env "deployment/$name" MODE=production "--containers=$name" > /dev/null || return 1
-    elif jq -e --arg name "$name" 'select(.name == $name and (.category == "api" or .category == "backend"))' \
-      "$work/projects.jsonl" > /dev/null; then
-      backup_set_backend_mode "$name" production "$work/projection-deployments.json" || return 1
+    if [[ $startup_mode == legacy ]]; then
+      saved_mode=production
+      if [[ $name == browse ]]; then
+        saved_mode=$(jq -er --arg name "$name" '.[] | select(.name == $name) | .mode // "production"' \
+          "$work/prior-workloads.json") || return 1
+      fi
+      kube set env "deployment/$name" "MODE=$saved_mode" "--containers=$name" > /dev/null || return 1
+    else
+      category=$(jq -er --arg name "$name" 'select(.name == $name) | .category' \
+        "$work/projects.jsonl") || return 1
+      case "$category" in
+        frontend)
+          saved_mode=$(jq -er --arg name "$name" '.[] | select(.name == $name) | .mode // "production"' \
+            "$work/prior-workloads.json") || return 1
+          current_mode=$(jq -er --arg name "$name" '
+            [.items[] | select(.metadata.name == $name) | .spec.template.spec.containers[] |
+              select(.name == $name) | [.env[]? | select(.name == "MODE") | .value]] |
+            if length != 1 then error("missing frontend container")
+            elif .[0] == [] then "production"
+            elif (.[0] | length) == 1 and (.[0][0] | type) == "string" then .[0][0]
+            else error("invalid frontend mode") end
+          ' "$work/projection-deployments.json") || return 1
+          if [[ $current_mode != "$saved_mode" ]]; then
+            kube set env "deployment/$name" "MODE=$saved_mode" "--containers=$name" > /dev/null || return 1
+          fi
+          ;;
+        api | backend)
+          backup_set_backend_mode "$name" production "$work/projection-deployments.json" || return 1
+          ;;
+        *) return 1 ;;
+      esac
     fi
     if [[ $name == search || $name == browse ]]; then
       kube rollout restart "deployment/$name" > /dev/null || return 1
@@ -1283,7 +1309,34 @@ backup_refresh_projections() {
 }
 
 backup_verify_recovered_workloads() {
-  local names=$1 graphql_mode=${2:-production} name expected_mode
+  local names=$1 graphql_mode=${2:-production} name expected_mode startup_mode category allow_unset
+  startup_mode=$(cat "$work/startup-mode") || return 1
+  [[ $startup_mode == legacy || $startup_mode == grouped ]] || return 1
+  jq -en --slurpfile prior "$work/prior-workloads.json" --argjson names "$names" '
+    ($names | type == "array") and
+    ($names | length) == ($names | unique | length) and
+    all($names[]; . as $name | any($prior[0][]; .name == $name))
+  ' > /dev/null || return 1
+  if [[ $startup_mode == grouped ]]; then
+    jq -en --slurpfile projects "$work/projects.jsonl" '
+      ($projects | length) > 0 and
+      all($projects[]; (.name | type == "string" and length > 0) and
+        (.category == "frontend" or .category == "api" or .category == "backend")) and
+      ([$projects[].name] | unique | length) == ($projects | length)
+    ' > /dev/null || return 1
+    jq -nr --slurpfile projects "$work/projects.jsonl" --argjson names "$names" '
+      ([$projects[] | select(.category == "frontend" or .category == "api" or .category == "backend") | .name]
+        + ["graphql"] | unique)[] | select(. as $name | $names | index($name))
+    ' > "$work/verify-mode-workloads" || return 1
+  else
+    jq -r --argjson names "$names" '
+      if type != "array" or any(.[]; type != "string") then
+        error("invalid maintenance workload inventory")
+      else
+        (. + ["graphql"])[] | select(. as $name | $names | index($name))
+      end
+    ' "$work/maintenance-workloads.json" > "$work/verify-mode-workloads" || return 1
+  fi
   kube get deployments -o json > "$work/recovered-deployments.json" || return 1
   backup_validate_workload_images "$work/recovered-deployments.json" "$names" || return 1
   jq -e --slurpfile prior "$work/prior-workloads.json" --argjson names "$names" '
@@ -1295,29 +1348,36 @@ backup_verify_recovered_workloads() {
       and $found[0].spec.template.metadata.annotations["recipe-db/release"] == $wanted.release)
   ' "$work/recovered-deployments.json" > /dev/null || return 1
   while IFS= read -r name; do
-    if [[ $name != graphql && -f $work/startup-mode && $(cat "$work/startup-mode") == grouped ]] &&
-      ! jq -e --arg name "$name" 'select(.name == $name and (.category == "api" or .category == "backend"))' \
-        "$work/projects.jsonl" > /dev/null; then
-      continue
-    fi
     expected_mode=production
+    allow_unset=false
     [[ $name != graphql ]] || expected_mode=$graphql_mode
-    jq -e --arg name "$name" --arg expectedMode "$expected_mode" '
+    if [[ $name != graphql ]]; then
+      category=$(jq -er --arg name "$name" 'select(.name == $name) | .category' \
+        "$work/projects.jsonl") || return 1
+      if [[ $category == frontend ]]; then
+        expected_mode=$(jq -er --arg name "$name" '.[] | select(.name == $name) | .mode // "production"' \
+          "$work/prior-workloads.json") || return 1
+        [[ $expected_mode != production ]] || allow_unset=true
+      elif [[ $category != api && $category != backend ]]; then
+        return 1
+      fi
+    fi
+    jq -e --arg name "$name" --arg expectedMode "$expected_mode" --argjson allowUnset "$allow_unset" '
       any(.items[]; .metadata.name == $name and
         any(.spec.template.spec.containers[];
-          .name == $name and any(.env[]?; .name == "MODE" and .value == $expectedMode)) and
+          .name == $name and
+          ([.env[]? | select(.name == "MODE") | .value] as $m |
+            $m == [$expectedMode] or ($allowUnset and $m == []))) and
         all(.spec.template.spec.initContainers[]? | select(.name == "storage-version" or .name == "storage-version-gate");
           [.env[]? | select(.name == "MODE") | .value] == ["production"]) and
         all(.spec.template.spec.containers[] | select(.name == "storage-version");
           [.env[]? | select(.name == "MODE") | .value] == ["production"]))
       ' "$work/recovered-deployments.json" > /dev/null || return 1
-  done < <(jq --argjson names "$names" -r '
-    (. + ["graphql"])[] | select(. != "browse" and (. as $name | $names | index($name)))
-  ' "$work/maintenance-workloads.json")
+  done < "$work/verify-mode-workloads"
 }
 
 backup_resume_workloads() {
-  local startup_mode name replicas group entry
+  local startup_mode name replicas group entry category saved_mode
   startup_mode=$(cat "$work/startup-mode") || return 1
   [[ $startup_mode == legacy || $startup_mode == grouped ]] || return 1
   if [[ $startup_mode == legacy ]]; then
@@ -1325,7 +1385,17 @@ backup_resume_workloads() {
       else error("invalid maintenance workload inventory") end' \
       "$work/maintenance-workloads.json" > "$work/resume-legacy-workloads" || return 1
     while IFS= read -r name; do
-      backup_set_backend_mode "$name" production "$work/mode-deployments.json" || return 1
+      category=$(jq -er --arg name "$name" 'select(.name == $name) | .category' \
+        "$work/projects.jsonl") || return 1
+      if [[ $category == frontend ]]; then
+        saved_mode=$(jq -er --arg name "$name" '.[] | select(.name == $name) | .mode // "production"' \
+          "$work/prior-workloads.json") || return 1
+        kube set env "deployment/$name" "MODE=$saved_mode" "--containers=$name" > /dev/null || return 1
+      elif [[ $category == api || $category == backend ]]; then
+        backup_set_backend_mode "$name" production "$work/mode-deployments.json" || return 1
+      else
+        return 1
+      fi
       replicas=$(jq -er --arg name "$name" '.[] | select(.name == $name) | .replicas' \
         "$work/prior-workloads.json") || return 1
       kube scale "deployment/$name" "--replicas=$replicas" > /dev/null || return 1
@@ -1345,9 +1415,12 @@ backup_resume_workloads() {
     while IFS= read -r entry; do
       name=$(jq -r .name <<< "$entry")
       replicas=$(jq -r .replicas <<< "$entry")
-      if jq -e --arg name "$name" 'select(.name == $name and (.category == "api" or .category == "backend"))' \
-        "$work/projects.jsonl" > /dev/null; then
+      category=$(jq -er --arg name "$name" 'select(.name == $name) | .category' \
+        "$work/projects.jsonl") || return 1
+      if [[ $category == api || $category == backend ]]; then
         backup_set_backend_mode "$name" production "$work/mode-deployments.json" || return 1
+      elif [[ $category != frontend ]]; then
+        return 1
       fi
       kube scale "deployment/$name" "--replicas=$replicas" > /dev/null || return 1
     done < "$work/resume-group.jsonl"

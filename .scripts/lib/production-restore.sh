@@ -293,7 +293,7 @@ restore_preflight_workload_images() {
 }
 
 restore_cleanup() {
-  local result=$1 pid retry_safe=true failure_reason preserve_readable=false
+  local result=$1 pid retry_safe=true failure_reason preserve_readable=false projection_safe=true
   for pid in "${restore_forward_pid:-}" "${restore_browse_pid:-}"; do
     [[ -n $pid ]] || continue
     kill "$pid" 2> /dev/null || true
@@ -361,8 +361,15 @@ restore_cleanup() {
       fi
     fi
   fi
+  if [[ ${restore_projection_reads_active:-false} == true ]]; then
+    restore_projection_reads_stop || {
+      printf 'production: temporary projection workloads could not be stopped; preserve the barrier and inspect workers\n' >&2
+      projection_safe=false
+    }
+  fi
   if [[ (${command:-} == restore || ${command:-} == cutover-restore || ${command:-} == restore-recheck ||
     ${command:-} == recovery-restore) &&
+    $projection_safe == true &&
     ${restore_current_phase:-} == verifying-reads &&
     -f ${restore_state:-}/restore-state.json ]] \
     && jq -e '.import.status == "complete" and (.writesMayHaveOpened // false) == false' \
@@ -1628,8 +1635,10 @@ restore_import() {
 restore_prepare_workloads() {
   local saved=${1:-}
   yq -o=json -I=0 'select(.kind == "Deployment")' "$work/rendered.yml" | jq -s \
-    '[.[] | {name:.metadata.name,replicas:(.spec.replicas // 1),
-      release:.spec.template.metadata.annotations["recipe-db/release"]}]' \
+    '[.[] | .metadata.name as $name | {name:$name,replicas:(.spec.replicas // 1),
+      release:.spec.template.metadata.annotations["recipe-db/release"],
+      mode:([.spec.template.spec.containers[]? | select(.name == $name) |
+        .env[]? | select(.name == "MODE") | .value][0] // "production")}]' \
     > "$work/restore-rendered-workloads.json" || return 1
   if [[ -n $saved ]]; then
     jq -e --slurpfile expected "$work/restore-rendered-workloads.json" --arg artifact "$artifact" '
@@ -1638,7 +1647,8 @@ restore_prepare_workloads() {
       ([$saved[].name] | sort) == ([$expected[0][].name] | sort) and
       ([$saved[].name] | unique | length) == ($saved | length) and
       all($saved[]; .release == $artifact and
-        (.replicas | type == "number" and . >= 0 and floor == .)) |
+        (.replicas | type == "number" and . >= 0 and floor == .) and
+        ((.mode // "production") | type == "string" and length > 0)) |
       if . then $saved else error("invalid saved workload inventory") end
     ' "$saved" > "$work/prior-workloads.json" || return 1
   else
@@ -1646,19 +1656,40 @@ restore_prepare_workloads() {
   fi
 }
 
-restore_validate_startup_inventory() {
+restore_build_stopped_manifest() {
+  local participants
+  participants=$(jq -sr '[.[] | select(.backupRole == "authoritative-read-only" or
+    .backupRole == "cleanup-participant") | .name] | join(",")' "$work/projects.jsonl") || return 1
+  RESTORE_BACKENDS="$participants" yq '(select(.kind == "Deployment").spec.replicas) = 0 |
+    (select(.kind == "Deployment" and
+      (.metadata.name as $name | strenv(RESTORE_BACKENDS) | split(",") | contains([$name])) and
+      .spec.template.spec.initContainers != null and
+      (.spec.template.spec.initContainers | map(select(.name == "storage-version" or .name == "storage-version-gate")) | length > 0)).spec.template.spec.initContainers[] |
+      select(.name == "storage-version" or .name == "storage-version-gate").env[] |
+      select(.name == "MODE").value) = "backup" |
+    (select(.kind == "Deployment" and
+      (.metadata.name as $name | strenv(RESTORE_BACKENDS) | split(",") | contains([$name])) and
+      (.spec.template.spec.containers | map(select(.name == "storage-version")) | length > 0)).spec.template.spec.containers[] |
+      select(.name == "storage-version").env[] | select(.name == "MODE").value) = "backup" |
+    (. as $deployment | select(.kind == "Deployment" and
+      (.metadata.name as $name | strenv(RESTORE_BACKENDS) | split(",") | contains([$name]))) |
+      .spec.template.spec.containers[] | select(.name == $deployment.metadata.name).env[] |
+      select(.name == "MODE").value) = "backup" |
+    (select(.kind == "Deployment" and .metadata.name == "graphql").spec.template.spec.containers[] |
+      select(.name == "graphql").env[] | select(.name == "MODE").value) = "backup" |
+    (select(.kind == "Deployment" and (.metadata.name == "browse" or .metadata.name == "mcp")).spec.template.spec.containers[].env[] |
+      select(.name == "GRAPHQL_URL").value) = "http://traefik:3000/graphql"' \
+    "$work/rendered.yml" > "$work/restore-stopped.yml"
+}
+
+restore_load_startup_inventory() {
   kube get deployments -o json > "$work/restore-startup-live.json" || return 1
   yq -o=json -I=0 'select(.kind == "Deployment")' "$work/rendered.yml" \
     | jq -s '.' > "$work/restore-startup-rendered.json" || return 1
   backup_validate_workload_images "$work/restore-startup-live.json" || return 1
   lifecycle_inventory "$work/restore-startup-live.json" "$work/restore-startup-rendered.json" \
     "$work/prior-workloads.json" "$artifact" || return 1
-  jq -e 'all(.items[]; (.spec.replicas // 1) == 0 and (.status.replicas // 0) == 0)
-    and any(.items[]; .metadata.name == "graphql" and
-      ([.spec.template.spec.containers[] | select(.name == "graphql") |
-        .env[]? | select(.name == "MODE") | .value] == ["backup"]))' \
-    "$work/restore-startup-live.json" > /dev/null \
-    && jq -e --arg mode "$(cat "$work/startup-mode")" '
+  jq -e --arg mode "$(cat "$work/startup-mode")" '
       any(.[]; .name == "nats" and .replicas > 0) and
       any(.[]; .name == "graphql" and .replicas > 0) and
       (if $mode == "legacy" then true
@@ -1674,14 +1705,58 @@ restore_validate_startup_inventory() {
   }
 }
 
+restore_validate_startup_inventory() {
+  restore_load_startup_inventory || return 1
+  yq -o=json -I=0 'select(.kind == "Deployment")' "$work/restore-stopped.yml" \
+    | jq -s '.' > "$work/restore-startup-stopped.json" || return 1
+  jq -e 'all(.items[]; (.spec.replicas // 1) == 0 and (.status.replicas // 0) == 0)
+    and any(.items[]; .metadata.name == "graphql" and
+      ([.spec.template.spec.containers[] | select(.name == "graphql") |
+        .env[]? | select(.name == "MODE") | .value] == ["backup"]))' \
+    "$work/restore-startup-live.json" > /dev/null || {
+    printf 'production: restore workloads are not stopped behind the GraphQL backup barrier\n' >&2
+    return 1
+  }
+  jq -en --slurpfile projects "$work/projects.jsonl" \
+    --slurpfile expected "$work/restore-startup-stopped.json" \
+    --slurpfile live "$work/restore-startup-live.json" '
+    def mode: [.env[]? | select(.name == "MODE") | .value];
+    def helpers: [(.spec.template.spec.initContainers[]?, .spec.template.spec.containers[]?) |
+      select(.name == "storage-version" or .name == "storage-version-gate") |
+      {name, mode:mode}] | sort_by(.name);
+    all($projects[] | select(.backupRole == "authoritative-read-only" or .backupRole == "cleanup-participant");
+      .name as $name |
+      [$expected[0][] | select(.metadata.name == $name)] as $wanted |
+      [$live[0].items[] | select(.metadata.name == $name)] as $actual |
+      ($wanted | length) == 1 and ($actual | length) == 1 and
+      ([$wanted[0].spec.template.spec.containers[] | select(.name == $name) | mode] == [["backup"]]) and
+      ([$actual[0].spec.template.spec.containers[] | select(.name == $name) | mode] == [["backup"]]) and
+      ($wanted[0] | helpers) == ($actual[0] | helpers) and
+      all($wanted[0] | helpers[]; .mode == ["backup"]))
+  ' > /dev/null || {
+    printf 'production: restore backend or storage helper mode differs from the backup barrier\n' >&2
+    return 1
+  }
+}
+
 restore_scale_group() {
-  local group=$1 name replicas entry
+  local group=$1 name replicas entry mode category
   jq -c --arg group "$group" '
     .[] | select(.group == $group and .name != "browse")' \
     "$work/startup-inventory.json" > "$work/restore-scale-group.jsonl" || return 1
   while IFS= read -r entry; do
     name=$(jq -r .name <<< "$entry")
     replicas=$(jq -r .replicas <<< "$entry")
+    category=$(jq -sr --arg name "$name" '
+      map(select(.name == $name)) |
+      if length == 0 then "infrastructure"
+      elif length == 1 then .[0].category
+      else error("duplicate project metadata") end' "$work/projects.jsonl") || return 1
+    if [[ $category == frontend ]]; then
+      mode=$(jq -er --arg name "$name" '.[] | select(.name == $name) | .mode // "production"' \
+        "$work/prior-workloads.json") || return 1
+      kube set env "deployment/$name" "MODE=$mode" "--containers=$name" > /dev/null || return 1
+    fi
     kube scale "deployment/$name" "--replicas=$replicas" > /dev/null || return 1
   done < "$work/restore-scale-group.jsonl"
 }
@@ -1770,6 +1845,53 @@ restore_start_production_backends() {
     ((replicas > 0)) || continue
     kube rollout status "deployment/$name" --timeout="${timeout}s" || return 1
   done < "$work/restore-mode-workloads"
+}
+
+restore_projection_reads_start() {
+  local name
+  jq -c '[.[] | select((.name == "search" or .name == "browse") and .replicas == 0) | .name]' \
+    "$work/prior-workloads.json" > "$work/restore-temporary-projections.json" || return 1
+  jq -r '.[]' "$work/restore-temporary-projections.json" > "$work/restore-temporary-projections" || return 1
+  [[ -s $work/restore-temporary-projections ]] || return 0
+  restore_projection_reads_active=true
+  while IFS= read -r name; do
+    kube scale "deployment/$name" --replicas=1 > /dev/null || return 1
+  done < "$work/restore-temporary-projections"
+  while IFS= read -r name; do
+    kube rollout status "deployment/$name" --timeout="${timeout}s" || return 1
+  done < "$work/restore-temporary-projections"
+}
+
+restore_projection_reads_verify() {
+  local names
+  names=$(jq -c --slurpfile temporary "$work/restore-temporary-projections.json" '
+    [.[] | select(.name as $name | $temporary[0] | index($name) | not) | .name]' \
+    "$work/prior-workloads.json") || return 1
+  backup_verify_recovered_workloads "$names" maintenance || return 1
+  names=$(jq -c . "$work/restore-temporary-projections.json") || return 1
+  [[ $names != '[]' ]] || return 0
+  kube get deployments -o json > "$work/restore-temporary-deployments.json" || return 1
+  backup_validate_workload_images "$work/restore-temporary-deployments.json" "$names" || return 1
+  jq -e --argjson names "$names" --slurpfile prior "$work/prior-workloads.json" '
+    . as $live | all($names[]; . as $name |
+      [$prior[0][] | select(.name == $name)] as $saved |
+      [$live.items[] | select(.metadata.name == $name)] as $found |
+      ($saved | length) == 1 and ($found | length) == 1 and
+      $saved[0].replicas == 0 and
+      ($found[0].spec.replicas // 1) == 1 and
+      ($found[0].status.readyReplicas // 0) == 1 and
+      $found[0].spec.template.metadata.annotations["recipe-db/release"] == $saved[0].release and
+      ([$found[0].spec.template.spec.containers[] | select(.name == $name) |
+        .env[]? | select(.name == "MODE") | .value] as $m |
+        (if $name == "search" then "production" else ($saved[0].mode // "production") end) as $mode |
+        $m == [$mode] or ($name == "browse" and $mode == "production" and $m == [])))
+  ' "$work/restore-temporary-deployments.json" > /dev/null
+}
+
+restore_projection_reads_stop() {
+  [[ ${restore_projection_reads_active:-false} == true ]] || return 0
+  backup_stop "$(jq -c . "$work/restore-temporary-projections.json")" || return 1
+  restore_projection_reads_active=false
 }
 
 restore_set_graphql_mode() {
@@ -2129,6 +2251,8 @@ restore_prepare_saved_release() {
   else
     restore_prepare_workloads || production_fail "cannot reconstruct legacy restore workloads"
   fi
+  restore_load_startup_inventory \
+    || production_fail "saved restore workload inventory differs from the immutable release"
   jq -sc '[.[] | select(.category == "api" or .category == "backend" or .name == "browse") |
     .name | select(. != "graphql")]' "$work/projects.jsonl" \
     > "$work/maintenance-workloads.json"
@@ -2326,6 +2450,10 @@ restore_recheck() {
   restore_application_installed=true
   restore_barrier=true
   restore_current_phase=verifying-reads
+  restore_projection_reads_start \
+    || production_fail "temporary read projections could not be started; restore remains blocked"
+  restore_projection_reads_verify \
+    || production_fail "temporary read projections or restored workloads are not ready"
   restore_forward deployment/traefik 3000 "$work/restore-forward.log" > "$work/restore-port"
   restore_graphql_port=$(cat "$work/restore-port")
   restore_forward service/browse 3000 "$work/restore-browse-forward.log" > "$work/restore-browse-port"
@@ -2333,6 +2461,10 @@ restore_recheck() {
   restore_mode=$(jq -er .restoreMode "$restore_state/restore-state.json")
   restore_current_phase=verifying-reads
   restore_wait_reads || production_fail "read-only recheck failed; restore remains blocked and requires operator investigation"
+  restore_projection_reads_stop \
+    || production_fail "temporary read projections could not be stopped after recheck"
+  backup_verify_recovered_workloads "$(jq -c '[.[].name]' "$work/prior-workloads.json")" maintenance \
+    || production_fail "saved workload counts could not be verified after recheck"
   restore_mark_pending_signoff \
     || production_fail "passed read-only recheck could not be durably recorded"
   restore_expose_readonly_routes \
@@ -2794,27 +2926,8 @@ restore_run() {
   # Standalone restore checks empty volumes; recovery has verified every cleared destination.
   restore_current_phase=installing-stopped-workloads
   restore_phase "$restore_current_phase"
-  yq '(select(.kind == "Deployment").spec.replicas) = 0 |
-    (select(.kind == "Deployment" and (.metadata.name == "recipes" or .metadata.name == "images" or .metadata.name == "ratings" or .metadata.name == "tags" or .metadata.name == "inspirations") and .spec.template.spec.initContainers != null and (.spec.template.spec.initContainers | map(select(.name == "storage-version" or .name == "storage-version-gate")) | length > 0)).spec.template.spec.initContainers[] |
-      select(.name == "storage-version" or .name == "storage-version-gate").env[] |
-      select(.name == "MODE").value) = "backup" |
-    (select(.kind == "Deployment" and (.metadata.name == "recipes" or .metadata.name == "images" or .metadata.name == "ratings" or .metadata.name == "tags" or .metadata.name == "inspirations") and (.spec.template.spec.containers | map(select(.name == "storage-version")) | length > 0)).spec.template.spec.containers[] |
-      select(.name == "storage-version").env[] | select(.name == "MODE").value) = "backup" |
-    (select(.kind == "Deployment" and .metadata.name == "recipes").spec.template.spec.containers[] |
-      select(.name == "recipes").env[] | select(.name == "MODE").value) = "backup" |
-    (select(.kind == "Deployment" and .metadata.name == "images").spec.template.spec.containers[] |
-      select(.name == "images").env[] | select(.name == "MODE").value) = "backup" |
-    (select(.kind == "Deployment" and .metadata.name == "ratings").spec.template.spec.containers[] |
-      select(.name == "ratings").env[] | select(.name == "MODE").value) = "backup" |
-    (select(.kind == "Deployment" and .metadata.name == "tags").spec.template.spec.containers[] |
-      select(.name == "tags").env[] | select(.name == "MODE").value) = "backup" |
-    (select(.kind == "Deployment" and .metadata.name == "inspirations").spec.template.spec.containers[] |
-      select(.name == "inspirations").env[] | select(.name == "MODE").value) = "backup" |
-    (select(.kind == "Deployment" and .metadata.name == "graphql").spec.template.spec.containers[] |
-      select(.name == "graphql").env[] | select(.name == "MODE").value) = "backup" |
-    (select(.kind == "Deployment" and (.metadata.name == "browse" or .metadata.name == "mcp")).spec.template.spec.containers[].env[] |
-      select(.name == "GRAPHQL_URL").value) = "http://traefik:3000/graphql"' \
-    "$work/rendered.yml" > "$work/restore-stopped.yml"
+  restore_build_stopped_manifest \
+    || production_fail "cannot prepare stopped backup-mode workloads from release metadata"
   yq 'select(.metadata.namespace == "kube-system")' "$work/restore-stopped.yml" > "$work/infrastructure.yml"
   yq 'select(.metadata.namespace != "kube-system" and .kind != "PersistentVolumeClaim"
     and .kind != "StorageClass" and (.kind != "Job" or .metadata.name != "nats-init"))' \
@@ -2831,6 +2944,8 @@ restore_run() {
   kube apply -f "$work/application.yml" > /dev/null
   barrier_established=true
   if [[ $mode == migration-recovery ]]; then
+    release_recovery_remove_candidate_only_deployments \
+      || production_fail "candidate-only workloads could not be safely removed before restore"
     while IFS= read -r name; do
       restore_volume_pod "$name" \
         || production_fail "could not prepare cleared recovery destination $name for the complete import"
@@ -2847,7 +2962,9 @@ restore_run() {
   restore_set_graphql_mode maintenance \
     || production_fail "GraphQL could not be verified in read-only maintenance; public ingress remains blocked"
   backup_projection_route 4000
-  backup_verify_recovered_workloads "$(jq -c '[.[].name]' "$work/prior-workloads.json")" maintenance \
+  restore_projection_reads_start \
+    || production_fail "temporary read projections could not be started; public ingress remains blocked"
+  restore_projection_reads_verify \
     || production_fail "restored workloads are not ready in read-only maintenance"
   restore_current_phase=verifying-reads
   restore_phase "$restore_current_phase"
@@ -2857,6 +2974,10 @@ restore_run() {
   restore_forward service/browse 3000 "$work/restore-browse-forward.log" > "$work/restore-browse-port"
   restore_browse_port=$(cat "$work/restore-browse-port")
   restore_wait_reads
+  restore_projection_reads_stop \
+    || production_fail "temporary read projections could not be stopped after verification"
+  backup_verify_recovered_workloads "$(jq -c '[.[].name]' "$work/prior-workloads.json")" maintenance \
+    || production_fail "saved workload counts could not be verified after read checks"
   if [[ $mode == migration-recovery ]]; then
     restore_set_graphql_mode backup \
       || production_fail "restored previous release could not reassert the GraphQL access barrier"

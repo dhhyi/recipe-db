@@ -6,6 +6,19 @@ load production-k3d-setup
 
 load production-k3d-backup-helpers
 
+@test "grouped saved maintenance capture restores the read-only handoff" {
+  prepare_grouped_backup
+  prepare_captured_release
+  jq -e '.status == "captured" and .phase == "captured" and .maintenanceRestored == true' \
+    "$STATE/backup-state.json"
+  [ -e "$MOCK_LOG.lease" ]
+  jq -e 'any(.items[]; .metadata.name == "graphql" and
+    any(.spec.template.spec.containers[]; .name == "graphql" and
+      any(.env[]?; .name == "MODE" and .value == "maintenance")))
+    and any(.items[]; .metadata.name == "browse" and .spec.replicas == 0)' \
+    "$MOCK_LOG.deployments"
+}
+
 @test "manual backup enter status and exit preserve the durable lock and restore prior counts" {
   export MOCK_BACKUP=true
   local snapshot="$FIXTURE_ROOT/backups/manual"
