@@ -103,13 +103,21 @@ Feature: Search recipes on the deployed stack
 
   Scenario: Tag assignment, rebuild and confirmed empty tags update exact eligibility
     When I add an isolated tag to "soup" through GraphQL
-    And I search for scoped recipes with that exact tag
+    And I search for that tag's display name
+    Then eventually the results are exactly "soup"
+    When I search for that tag's display name only in recipe names
+    Then the results are empty
+    When I search for scoped recipes with that exact tag
     Then eventually the results are exactly "soup"
     When I rebuild the search index successfully
-    And I search for scoped recipes with that exact tag
+    And I search for that tag's display name
+    Then the results are exactly "soup"
+    When I search for scoped recipes with that exact tag
     Then the results are exactly "soup"
     When I remove that tag from "soup" through GraphQL
-    And I search for scoped recipes with that exact tag
+    And I search for that tag's display name
+    Then eventually the results are empty
+    When I search for scoped recipes with that exact tag
     Then eventually the results are empty
 
   Scenario: Image presence survives a rebuild

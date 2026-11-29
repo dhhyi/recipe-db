@@ -211,6 +211,14 @@ def remove_tag(context, recipe):
 def search_tag(context):
     search(context, filter_by=context.client.filter + f" && tag_ids:=`{context.tag_id}`")
 
+@when("I search for that tag's display name")
+def search_tag_name(context):
+    search(context, q=context.client.tag_name)
+
+@when("I search for that tag's display name only in recipe names")
+def search_tag_name_in_recipe_names(context):
+    search(context, q=context.client.tag_name, query_by="name")
+
 
 @when('I upload the fixture image to "{recipe}" through GraphQL')
 def upload_image(context, recipe):

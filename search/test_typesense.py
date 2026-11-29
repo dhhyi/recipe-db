@@ -89,7 +89,8 @@ class TypesenseSortTests(unittest.TestCase):
     def test_populated_collection_accepts_optional_tag_schema_migration(self):
         schema = json.loads((Path(__file__).parent / "src/schema.json").read_text())
         schema["name"] = "tag_migration_" + uuid.uuid4().hex
-        schema["fields"] = [field for field in schema["fields"] if field["name"] != "tag_ids"]
+        schema["fields"] = [field for field in schema["fields"]
+                            if field["name"] not in ("tag_ids", "tag_names")]
         path = "/collections/" + schema["name"]
         self.call("POST", "/collections", schema)
         self.addCleanup(lambda: self.call("DELETE", path))
@@ -97,6 +98,8 @@ class TypesenseSortTests(unittest.TestCase):
         self.call("POST", path + "/documents", doc)
         self.call("PATCH", path, {"fields": [
             {"name": "tag_ids", "type": "string[]", "optional": True, "facet": True},
+            {"name": "tag_names", "type": "string[]", "optional": True,
+             "facet": False, "locale": "de"},
         ]})
         migrated = self.call("GET", path)
         field, = [field for field in migrated["fields"] if field["name"] == "tag_ids"]
@@ -105,11 +108,52 @@ class TypesenseSortTests(unittest.TestCase):
         self.assertEqual(migrated["num_documents"], 1)
         self.assertNotIn("tag_ids", self.call("GET", path + "/documents/a"))
         doc["tag_ids"] = ["exact-tag"]
+        doc["tag_names"] = ["Fenchel"]
         self.call("POST", path + "/documents?action=upsert", doc)
         result = self.call("GET", path + "/documents/search?" + urllib.parse.urlencode({
             "q": "*", "query_by": "name", "filter_by": "tag_ids:=`exact-tag`",
         }))
         self.assertEqual([hit["document"]["id"] for hit in result["hits"]], ["a"])
+        result = self.call("GET", path + "/documents/search?" + urllib.parse.urlencode({
+            "q": "Fenchel", "query_by": "name,tag_names,method,ingredients",
+        }))
+        self.assertEqual([hit["document"]["id"] for hit in result["hits"]], ["a"])
+
+    def test_default_fields_use_soft_native_relevance(self):
+        schema = json.loads((Path(__file__).parent / "src/schema.json").read_text())
+        schema["name"] = "tag_relevance_" + uuid.uuid4().hex
+        path = "/collections/" + schema["name"]
+        self.call("POST", "/collections", schema)
+        self.addCleanup(lambda: self.call("DELETE", path))
+        base = {
+            "name": "Gericht", "name_sort": "gericht", "method": "",
+            "ingredients": [], "ingredient_units": [], "tag_ids": [], "tag_names": [],
+            "created_at": 1, "updated_at": 1, "rating_average": 0, "rating_count": 0,
+        }
+        for recipe_id, fields in (
+            ("ingredient", {"ingredients": ["Safran"]}),
+            ("method", {"method": "Safran"}),
+            ("tag", {"tag_ids": ["spice"], "tag_names": ["Safran"]}),
+            ("name", {"name": "Safran"}),
+        ):
+            self.call("POST", path + "/documents", {
+                **base, "id": recipe_id, "recipe_id_sort": recipe_id, **fields,
+            })
+        def find(query, **options):
+            result = self.call("GET", path + "/documents/search?" + urllib.parse.urlencode({
+                "q": query, "query_by": "name,tag_names,method,ingredients",
+                "prefix": "false", **options,
+            }))
+            self.assertIs(result["search_cutoff"], False)
+            return [hit["document"]["id"] for hit in result["hits"]]
+
+        self.assertEqual(find("Safran", num_typos=0), ["name", "tag", "method", "ingredient"])
+        self.call("POST", path + "/documents", {
+            **base, "id": "typo-name", "recipe_id_sort": "typo-name", "name": "Safrn",
+        })
+        results = find("Safran", num_typos=1)
+        self.assertLess(results.index("ingredient"), results.index("typo-name"))
+        self.assertEqual(find("Safran", num_typos=0, query_by="name"), ["name"])
 
     def test_tag_similarity_native_matching_and_exact_eligibility(self):
         schema = json.loads((Path(__file__).parent / "src/schema.json").read_text())

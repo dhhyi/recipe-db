@@ -137,9 +137,10 @@ class SearchSession:
             gql("mutation($id: ID!) { deleteTag(id: $id) }", {"id": tag_id})
 
     def create_tag(self):
+        self.tag_name = self.scope + "tag"
         tag_id = gql(
             "mutation($name: String!) { createTag(category: COURSE, name: $name) { id } }",
-            {"name": self.scope})["createTag"]["id"]
+            {"name": self.tag_name})["createTag"]["id"]
         self.tag_ids.append(tag_id)
         return tag_id
 
