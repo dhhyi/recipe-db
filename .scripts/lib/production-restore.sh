@@ -1784,6 +1784,7 @@ PY
 restore_verify_reads() {
   local recipe candidate id name encoded url request_url status
   local image_recipe=false
+  local require_image_reads=${restore_require_image_reads:-false}
   restore_graphql 'query { maintenance recipes { id name } }' || return 1
   jq -e '.data.maintenance == true and (.data.recipes | type == "array" and
     all(.[]; (.id | type == "string" and length > 0) and (.name | type == "string")))' \
@@ -1824,8 +1825,11 @@ restore_verify_reads() {
   name=$(jq -r .name <<< "$recipe")
   restore_graphql 'query($id: ID!) { recipe(id:$id) { id name image { url thumbUrl } rating { count } } }' \
     "$(jq -cn --arg id "$id" '{id:$id}')" || return 1
-  jq -e --arg id "$id" --arg name "$name" '.data.recipe.id == $id and .data.recipe.name == $name
-    and .data.recipe.rating != null and (.data.recipe.image == null or
+  jq -e --arg id "$id" --arg name "$name" --arg requireImageReads "$require_image_reads" '
+    .data.recipe.id == $id and .data.recipe.name == $name
+    and .data.recipe.rating != null
+    and (.data.recipe.image != null or $requireImageReads != "true")
+    and (.data.recipe.image == null or
       ((.data.recipe.image.url | type == "string" and length > 0) and
        (.data.recipe.image.thumbUrl | type == "string" and length > 0)))' \
     "$work/restore-response.json" > /dev/null || return 1

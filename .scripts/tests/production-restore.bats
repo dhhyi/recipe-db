@@ -911,7 +911,10 @@ restore_graphql() {
     *'recipe(id:$id)'*)
       id=$(jq -r .id <<< "$variables")
       [[ $id == "${EXPECTED_RECIPE_ID:?}" ]] || return 1
-      if [[ ${RESTORE_IMAGE_FREE:-false} == true || ${RESTORE_LARGE:-false} == true ]]; then
+      if [[ ${RESTORE_IMAGE_DISAPPEARS:-false} == true ]]; then
+        jq -n --arg id "$id" '{data:{recipe:{id:$id,name:"Image",image:null,rating:{count:1}}}}' \
+          > "$work/restore-response.json"
+      elif [[ ${RESTORE_IMAGE_FREE:-false} == true || ${RESTORE_LARGE:-false} == true ]]; then
         jq -n --arg id "$id" '{data:{recipe:{id:$id,name:"First",image:null,rating:{count:1}}}}' \
           > "$work/restore-response.json"
       else
@@ -965,6 +968,12 @@ EOF
   [ "$status" -eq 0 ]
   run env REQUIRE_IMAGE_READS=true EXPECTED_RECIPE_ID=recipe-with-image bash restore-image-harness.sh
   [ "$status" -eq 0 ]
+  run env RESTORE_IMAGE_DISAPPEARS=true EXPECTED_RECIPE_ID=recipe-with-image \
+    bash restore-image-harness.sh
+  [ "$status" -eq 0 ]
+  run env REQUIRE_IMAGE_READS=true RESTORE_IMAGE_DISAPPEARS=true \
+    EXPECTED_RECIPE_ID=recipe-with-image bash restore-image-harness.sh
+  [ "$status" -ne 0 ]
   : > "$MOCK_LOG"
   run env EXPECTED_RECIPE_ID=recipe-with-image \
     IMAGE_URL='https://RECIPE.test:443/public/image.bin?signature=abc' \

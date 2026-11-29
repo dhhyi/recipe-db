@@ -1074,14 +1074,14 @@ YAML
   grep -Fq 'release-accept' "$scenario_lifecycle_log"
   grep -Fq 'release-finalize' "$scenario_lifecycle_log"
   local reopen_line readonly_line smoke_line backup_verify_line acceptance_line finalization_line
-  reopen_line=$(awk '/^release-reopen / { print NR; exit }' "$scenario_lifecycle_log")
+  reopen_line=$(awk '/^true release-reopen / { print NR; exit }' "$scenario_lifecycle_log")
   readonly_line=$(awk '/^true release-readonly-result / { print NR; exit }' "$scenario_lifecycle_log")
   smoke_line=$(awk '/^post-release successful-upgrade / { print NR; exit }' "$scenario_lifecycle_log")
-  backup_verify_line=$(awk '/^release-backup-verify / { print NR; exit }' "$scenario_lifecycle_log")
-  acceptance_line=$(awk '/^release-accept / { print NR; exit }' "$scenario_lifecycle_log")
-  finalization_line=$(awk '/^release-finalize / { print NR; exit }' "$scenario_lifecycle_log")
-  [ "$reopen_line" -lt "$readonly_line" ]
-  [ "$readonly_line" -lt "$smoke_line" ]
+  backup_verify_line=$(awk '/^true release-backup-verify / { print NR; exit }' "$scenario_lifecycle_log")
+  acceptance_line=$(awk '/^true release-accept / { print NR; exit }' "$scenario_lifecycle_log")
+  finalization_line=$(awk '/^true release-finalize / { print NR; exit }' "$scenario_lifecycle_log")
+  [ "$readonly_line" -lt "$reopen_line" ]
+  [ "$reopen_line" -lt "$smoke_line" ]
   [ "$smoke_line" -lt "$backup_verify_line" ]
   [ "$backup_verify_line" -lt "$acceptance_line" ]
   [ "$acceptance_line" -lt "$finalization_line" ]
