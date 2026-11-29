@@ -836,24 +836,8 @@ recovery_preflight_restore_workloads() {
       any(.[]; .name == "redis") and any(.[]; .name == "oauth2-proxy")
       else true end)' "$work/prior-workloads.json" > /dev/null \
     || production_fail "release lacks required restore workloads; storage has not been cleared"
-  yq -o=json -I=0 'select(.kind == "Deployment")' "$work/rendered.yml" \
-    | jq -s '.' > "$work/reset-startup-rendered.json" \
-    || production_fail "cannot inspect selected release startup inventory; storage has not been cleared"
-  jq '{items:.}' "$work/reset-startup-rendered.json" > "$work/reset-startup-prospective.json"
-  lifecycle_inventory "$work/reset-startup-prospective.json" "$work/reset-startup-rendered.json" \
-    "$work/prior-workloads.json" "$artifact" \
-    || production_fail "selected release startup inventory cannot be validated; storage has not been cleared"
-  jq -e --arg mode "$(cat "$work/startup-mode")" '
-    any(.[]; .name == "nats" and .replicas > 0) and
-    any(.[]; .name == "graphql" and .replicas > 0) and
-    (if $mode == "legacy" then true
-     elif $mode == "grouped" then
-       any(.[]; .name == "nats" and .group == "foundation") and
-       any(.[]; .name == "graphql" and .group == "gateway") and
-       any(.[]; .name == "search" and .group == "projection") and
-       any(.[]; .name == "browse" and .group == "gateway")
-     else false end)' "$work/startup-inventory.json" > /dev/null \
-    || production_fail "selected release startup dependencies cannot be validated; storage has not been cleared"
+  restore_preflight_startup_inventory \
+    || production_fail "selected release startup inventory or modes cannot be validated; storage has not been cleared"
 }
 
 recovery_validate_live_deployments() {

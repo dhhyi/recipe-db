@@ -324,6 +324,7 @@ recovery_validate_package() {
   revision=$(jq -er .source.revision "$MANIFEST")
   printf '%s\n' '{"name":"recipes","category":"api","backupRole":"authoritative-read-only"}' \
     '{"name":"images","category":"backend","backupRole":"cleanup-participant"}' \
+    '{"name":"search","category":"backend","backupRole":"derived-stateless"}' \
     '{"name":"browse","category":"frontend"}' > "$work/projects.jsonl"
   if [[ ${BAD_ROLES:-false} == true ]]; then
     sed -i 's/cleanup-participant/invalid/' "$work/projects.jsonl"
@@ -363,6 +364,11 @@ case ${BAD_STATE:-none} in
     jq -n --arg artifact "$artifact" '[ "nats","typesense","recipes","images","graphql","search","browse" |
       {name:.,replicas:(if . == "browse" then 0 else 1 end),release:$artifact}] |
       {priorWorkloads:.}' > "$work/bad-workloads.json" ;;
+  zero-backend)
+    jq -n --arg artifact "$artifact" --arg bad "$BAD_STATE" '
+      ["nats","typesense","recipes","images","graphql","search","browse"] |
+      map({name:.,replicas:(if $bad == "zero-backend" and . == "recipes" then 0 else 1 end),
+        release:$artifact,mode:"production"}) | {priorWorkloads:.}' > "$work/bad-workloads.json" ;;
   probe)
     printf '{"probeRecipeId":"retained"}\n' > "$work/bad-workloads.json" ;;
   *) printf '{}\n' > "$work/bad-workloads.json" ;;
@@ -372,7 +378,7 @@ jq --slurpfile bad "$work/bad-workloads.json" '. + $bad[0]' \
 mv "$work/state.next" "$RECOVERY_STATE/restore-state.json"
 recovery_reset "$MANIFEST" "$ARCHIVE" "$BACKUP_ID" "$RECOVERY_STATE" "RESET-$BACKUP_ID"
 EOF
-  for bad in stale-release missing invalid-replicas probe; do
+  for bad in stale-release missing invalid-replicas probe zero-backend; do
     rm -rf "$RECOVERY_STATE"
     : > "$MOCK_LOG"
     run env REAL_RESTORE_PREFLIGHT=true BAD_STATE="$bad" bash harness.sh
@@ -406,6 +412,14 @@ EOF
     ! grep -q '^wipe$' "$MOCK_LOG"
     [ ! -e lease.json ]
   done
+
+  rm -rf "$RECOVERY_STATE" lease.json
+  : > "$MOCK_LOG"
+  run env REAL_RESTORE_PREFLIGHT=true BAD_MODE=search bash harness.sh
+  [ "$status" -ne 0 ]
+  [[ $output == *"rendered nonparticipant backend modes"* ]]
+  ! grep -q '^wipe$' "$MOCK_LOG"
+  [ ! -e lease.json ]
 
   for bad in recipes graphql helper; do
     rm -rf "$RECOVERY_STATE" lease.json

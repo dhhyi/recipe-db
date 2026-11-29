@@ -1744,6 +1744,37 @@ restore_validate_stopped_manifest() {
   }
 }
 
+restore_preflight_startup_inventory() {
+  yq -o=json -I=0 'select(.kind == "Deployment")' "$work/rendered.yml" \
+    | jq -s '.' > "$work/reset-startup-rendered.json" || return 1
+  jq '{items:.}' "$work/reset-startup-rendered.json" > "$work/reset-startup-prospective.json" || return 1
+  lifecycle_inventory "$work/reset-startup-prospective.json" "$work/reset-startup-rendered.json" \
+    "$work/prior-workloads.json" "$artifact" || return 1
+  jq -e --arg mode "$(cat "$work/startup-mode")" '
+    any(.[]; .name == "nats" and .replicas > 0) and
+    any(.[]; .name == "graphql" and .replicas > 0) and
+    (if $mode == "legacy" then true
+     elif $mode == "grouped" then
+       any(.[]; .name == "nats" and .group == "foundation") and
+       any(.[]; .name == "graphql" and .group == "gateway") and
+       any(.[]; .name == "search" and .group == "projection") and
+       any(.[]; .name == "browse" and .group == "gateway")
+     else false end)' "$work/startup-inventory.json" > /dev/null || return 1
+  jq -en --slurpfile projects "$work/projects.jsonl" \
+    --slurpfile rendered "$work/reset-startup-rendered.json" '
+    all($projects[] | select((.category == "api" or .category == "backend")
+      and .name != "graphql"
+      and .backupRole != "authoritative-read-only" and .backupRole != "cleanup-participant");
+      .name as $name |
+      [$rendered[0][] | select(.metadata.name == $name) |
+        .spec.template.spec.containers[]? | select(.name == $name) |
+        [.env[]? | select(.name == "MODE") | .value]] == [["production"]])
+  ' > /dev/null || {
+    printf 'production: rendered nonparticipant backend modes are not safely restorable\n' >&2
+    return 1
+  }
+}
+
 restore_load_startup_inventory() {
   restore_validate_backup_roles || return 1
   kube get deployments -o json > "$work/restore-startup-live.json" || return 1
@@ -2975,6 +3006,8 @@ restore_run() {
     restore_phase "$restore_current_phase"
     restore_build_stopped_manifest && restore_validate_stopped_manifest \
       || production_fail "previous release stopped manifest cannot be validated before storage clearing"
+    restore_preflight_startup_inventory \
+      || production_fail "previous release startup inventory or modes cannot be validated before storage clearing"
     restore_preflight_workload_images \
       || production_fail "a previous-release workload image could not be pulled before storage clearing"
     restore_guard_start \

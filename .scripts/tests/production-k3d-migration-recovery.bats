@@ -7,7 +7,7 @@ load production-k3d-setup
 load production-k3d-backup-helpers
 
 @test "complete recovery failure retains diagnostics and requires a fresh retry approval" {
-  export MOCK_MIGRATIONS=true MOCK_MULTI_MIGRATIONS=true
+  export MOCK_MIGRATIONS=true MOCK_MULTI_MIGRATIONS=true MOCK_MIGRATION_INFRASTRUCTURE=true
   set_value '.timeoutSeconds=8'
   printf '{"anonymous":{"role":"anonymous"},"tokens":[{"role":"owner","secret":"recovery-test-token"}],"googleAccounts":{}}\n' \
     > auth-accounts.json
@@ -194,6 +194,25 @@ PY
   jq -e '.phase == "migration-failed" and .migrationExecution.status == "failed"' \
     "$STATE/backup-state.json" > /dev/null
   export MOCK_IMAGE_INDEX_FAIL=false
+  cp "$STATE/backup-state.json" "$FIXTURE_ROOT/preflight-state.saved"
+  cp "$MOCK_LOG.lease" "$FIXTURE_ROOT/preflight-lease.saved"
+  local invalid_groups_calls
+  invalid_groups_calls=$(wc -l < "$MOCK_LOG")
+  export MOCK_BAD_RESTORE_GROUPS=true
+  run bash .scripts/production-k3d.sh release-migration-recover \
+    "$VALUES" "$STATE" "$CANDIDATE" "$PACKAGE_MANIFEST" "$PACKAGE_ARCHIVE" "$HOLDER" \
+    "CLEAR-AND-RESTORE-$HOLDER-$revision-ATTEMPT-1"
+  [ "$status" -ne 0 ]
+  [[ $output == *"previous release startup inventory or modes cannot be validated before storage clearing"* ]]
+  jq -e '.status == "recovery-required" and .phase == "migration-recovery-failed"' \
+    "$STATE/backup-state.json" > /dev/null
+  [ -s "$MOCK_LOG.lease" ]
+  jq -e '.http.routers["restore-public-barrier"] != null' "$MOCK_LOG.restore-routes" > /dev/null
+  sed -n "$((invalid_groups_calls + 1)),\$p" "$MOCK_LOG" > "$MOCK_LOG.invalid-groups"
+  run ! grep -Eq 'create -f .*restore-volume-pod|exec restore-volume-' "$MOCK_LOG.invalid-groups"
+  export MOCK_BAD_RESTORE_GROUPS=false
+  cp "$FIXTURE_ROOT/preflight-state.saved" "$STATE/backup-state.json"
+  cp "$FIXTURE_ROOT/preflight-lease.saved" "$MOCK_LOG.lease"
   export MOCK_RESTORE_IMAGE_PULL_FAIL=true
   run bash .scripts/production-k3d.sh release-migration-recover \
     "$VALUES" "$STATE" "$CANDIDATE" "$PACKAGE_MANIFEST" "$PACKAGE_ARCHIVE" "$HOLDER" \

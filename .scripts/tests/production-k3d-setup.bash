@@ -119,6 +119,10 @@ application_project_metadata_to_jsonl() {
       printf '%s\n' '{"name":"graphql","category":"api","startupGroup":"gateway","backupRole":"derived-stateless","devcontainer":{"ports":[4000],"environment":{}}}' >> "$2.next"
       mv "$2.next" "$2"
     fi
+    if [[ ${MOCK_BAD_RESTORE_GROUPS:-false} == true ]]; then
+      jq -c 'if .name == "recipes" then .startupGroup="backend" else . end' "$2" > "$2.next"
+      mv "$2.next" "$2"
+    fi
     return
   fi
   printf '%s\n' \
@@ -1698,7 +1702,9 @@ if jq -e 'has("config")' "$2" > /dev/null; then
     printf 'apiVersion: batch/v1\nkind: Job\nmetadata:\n  name: backup-cleanup\n  namespace: recipe-db\n  labels:\n    app.kubernetes.io/part-of: recipe-db\nspec:\n  suspend: true\n---\n'
   elif [[ $MOCK_RELEASE_LIFECYCLE = true ]]; then
     jq -c '. as $input |
-      (["graphql","recipes","images","tags","search","browse","nats","typesense","browse-maintenance"])[] |
+      (["graphql","recipes","images","tags","search","browse","nats","typesense","browse-maintenance"] +
+        (if env.MOCK_MIGRATION_INFRASTRUCTURE == "true" and .config.runtime.googleOAuthClientId
+         then ["redis","oauth2-proxy"] else [] end))[] |
       . as $name | ($input.config.volumes | has($name)) as $durable |
       {apiVersion:"apps/v1",kind:"Deployment",metadata:{name:$name,namespace:"recipe-db"},
         spec:{replicas:1,template:{
@@ -1782,7 +1788,10 @@ if jq -e 'has("config")' "$2" > /dev/null; then
   elif [[ $MOCK_BACKUP = true ]]; then
     jq -c '. as $input |
       (["graphql","recipes","images","tags","search","browse"] +
-        (if env.MOCK_STARTUP_GROUPS == "true" then ["nats"] else [] end))[] as $name |
+        (if env.MOCK_MIGRATION_INFRASTRUCTURE == "true" then
+          ["nats","typesense","browse-maintenance"] +
+          (if .config.runtime.googleOAuthClientId then ["redis","oauth2-proxy"] else [] end)
+         elif env.MOCK_STARTUP_GROUPS == "true" then ["nats"] else [] end))[] as $name |
       {apiVersion:"apps/v1",kind:"Deployment",metadata:{name:$name},
         spec:{replicas:1,template:{metadata:{annotations:{"recipe-db/release":$input.artifact}}}}} |
       if env.MOCK_STARTUP_GROUPS == "true" then
