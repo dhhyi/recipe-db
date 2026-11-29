@@ -243,7 +243,7 @@ recovery_install_barrier() {
 # Stop every owned controller, not just the normal Deployments. Foreign workloads
 # are never changed; any foreign mount prevents clearing.
 recovery_stop_workers() {
-  local kind name pod deadline resource
+  local kind name pod deadline resource rv
   kube get deployments,statefulsets,replicasets,replicationcontrollers,daemonsets,jobs,cronjobs,horizontalpodautoscalers,pods \
     -o json > "$work/reset-workers.json" || return 1
   jq -e --argjson claims "$(jq -c '.volumes | keys' "$work/config.json")" '
@@ -261,7 +261,22 @@ recovery_stop_workers() {
     while IFS= read -r name; do
       case "$kind" in
         HorizontalPodAutoscaler) kube delete "$resource/$name" --wait=true > /dev/null || return 1 ;;
-        Deployment | StatefulSet | ReplicaSet | ReplicationController)
+        Deployment)
+          if [[ ${command:-} == recovery-reset && -f $work/reset-live-deployments.json ]]; then
+            rv=$(jq -er --arg name "$name" --slurpfile verified "$work/reset-live-deployments.json" '
+              [.items[] | select(.kind == "Deployment" and .metadata.name == $name)] as $found |
+              [$verified[0].items[] | select(.metadata.name == $name)] as $expected |
+              if ($found | length) == 1 and ($expected | length) == 1
+                and $found[0].metadata.uid == $expected[0].metadata.uid
+                and $found[0].metadata.resourceVersion == $expected[0].metadata.resourceVersion
+              then $found[0].metadata.resourceVersion else error("deployment changed") end' \
+              "$work/reset-workers.json") || return 1
+            kube scale "$resource/$name" --replicas=0 "--resource-version=$rv" > /dev/null || return 1
+          else
+            kube scale "$resource/$name" --replicas=0 > /dev/null || return 1
+          fi
+          ;;
+        StatefulSet | ReplicaSet | ReplicationController)
           kube scale "$resource/$name" --replicas=0 > /dev/null || return 1
           ;;
         CronJob | Job)
@@ -840,18 +855,169 @@ recovery_preflight_restore_workloads() {
     || production_fail "selected release startup inventory or modes cannot be validated; storage has not been cleared"
 }
 
+recovery_prepare_live_inventory() {
+  local state=$1 phase selected_phase=false
+  phase=$(jq -er .phase "$state/restore-state.json") || return 1
+  if [[ $phase == import-* || $phase == rebuilding || $phase == verifying-reads ||
+    $phase == pending-signoff ]]; then
+    selected_phase=true
+    jq -e --arg phase "$phase" --slurpfile config "$work/config.json" '
+      has("priorWorkloads") and
+      (if ($phase | startswith("import-")) then
+        ($phase | ltrimstr("import-")) as $name | ($config[0].volumes | has($name))
+      elif $phase == "pending-signoff" then
+        .status == "awaiting-signoff" and .import.status == "complete" and .readChecks.status == "passed"
+      else .import.status == "complete" end)' "$state/restore-state.json" > /dev/null || return 1
+  fi
+  if [[ $selected_phase == true ]] \
+    || jq -e '.reset.liveInventory != null' "$state/restore-state.json" > /dev/null; then
+    kube get configmap recipe-db-restore -o json > "$work/reset-inventory-state.json" || return 1
+    jq -e --arg ns "$namespace" --slurpfile local "$state/restore-state.json" '
+      .metadata.namespace == $ns and .metadata.labels["app.kubernetes.io/part-of"] == "recipe-db"
+      and ((.data["restore-state.json"] | fromjson) as $saved |
+        ($saved | {backupId,artifact,revision,holder,status,phase,priorWorkloads,
+          leaseUid:(.leaseUid // .reset.leaseUid),previousRestore:.reset.previousRestore,
+          liveInventory:.reset.liveInventory}) ==
+        ($local[0] | {backupId,artifact,revision,holder,status,phase,priorWorkloads,
+          leaseUid:(.leaseUid // .reset.leaseUid),previousRestore:.reset.previousRestore,
+          liveInventory:.reset.liveInventory}))' \
+      "$work/reset-inventory-state.json" > /dev/null || return 1
+  fi
+  recovery_inventory_source=empty
+  printf '[]\n' > "$work/reset-expected-live.json"
+  if jq -e '.reset.pendingRestore == true' "$state/restore-state.json" > /dev/null \
+    || { [[ $phase == reset-prepared || $phase == reset-stopping-workers ||
+      $phase == reset-clearing-application-data || $phase == clearing-application-data ||
+      $phase == empty-target ]] \
+      && jq -e '.reset.previousRestore != null' "$state/restore-state.json" > /dev/null; }; then
+    [[ -f $work/reset-previous-release/rendered.yml ]] || return 1
+    yq -o=json -I=0 'select(.kind == "Deployment")' \
+      "$work/reset-previous-release/rendered.yml" | jq -s '.' > "$work/reset-expected-live.json" || return 1
+    recovery_inventory_source=previous
+  elif [[ $selected_phase == true ]]; then
+    cp "$work/reset-startup-rendered.json" "$work/reset-expected-live.json" || return 1
+    recovery_inventory_source=selected
+  elif [[ $phase == discard-preview ]]; then
+    jq -e '(.reset.pendingRestore // false) == false and .reset.previousRestore == null
+      and .reset.liveInventory == null and (has("priorWorkloads") | not)
+      and (.reset.adoptedStandaloneRestore // false) == false
+      and .restoreMode == null' "$state/restore-state.json" > /dev/null || return 1
+  elif [[ $phase == reset-prepared || $phase == reset-stopping-workers ||
+    $phase == reset-clearing-application-data || $phase == clearing-application-data ||
+    $phase == empty-target ]]; then
+    jq -e '.reset.liveInventory.source == "empty" and .reset.liveInventory.entries == []
+      and .reset.liveInventory.removed == [] and .reset.liveInventory.pending == null' \
+      "$state/restore-state.json" > /dev/null || return 1
+  else
+    printf 'production: retained restore phase does not establish a complete live inventory; preserve storage and investigate\n' >&2
+    return 1
+  fi
+}
+
 recovery_validate_live_deployments() {
+  local stage=${1:-running}
+  [[ -f $work/reset-initial-live.json ]] || printf 'null\n' > "$work/reset-initial-live.json"
   kube get deployments -o json > "$work/reset-live-deployments.json" || return 1
-  jq -e --slurpfile expected "$work/reset-startup-rendered.json" '
-    (.items | type == "array") and
-    all(.items[]; . as $live |
-      $live.metadata.labels["app.kubernetes.io/part-of"] == "recipe-db"
-      and $live.metadata.deletionTimestamp == null
-      and any($expected[0][]; .metadata.name == $live.metadata.name))' \
+  jq -e --arg ns "$namespace" --arg stage "$stage" \
+    --arg source "$recovery_inventory_source" \
+    --slurpfile expected "$work/reset-expected-live.json" \
+    --slurpfile selected "$work/reset-startup-rendered.json" \
+    --slurpfile initial "$work/reset-initial-live.json" \
+    --slurpfile state "$restore_state/restore-state.json" '
+    $state[0].reset.liveInventory as $saved |
+    ($saved.removed // []) as $removed | ($saved.pending // null) as $pending |
+    .items as $live |
+    ($live | type == "array") and ($expected[0] | type == "array")
+    and ([$expected[0][].metadata.name] | length) == ([$expected[0][].metadata.name] | unique | length)
+    and ([$live[].metadata.name] | length) == ([$live[].metadata.name] | unique | length)
+    and (if $saved == null then true else
+      $saved.source == $source
+      and ($saved.entries | type == "array")
+      and ($removed | type == "array" and length == (unique | length))
+      and ([$saved.entries[].name] | sort) == ([$expected[0][].metadata.name] | sort)
+      and all(($removed[], $pending | select(. != null)); . as $n |
+        $source == "previous"
+        and any($saved.entries[]; .name == $n)
+        and (any($selected[0][]; .metadata.name == $n) | not))
+      and ($pending == null or ($removed | index($pending)) == null)
+      end)
+    and all($expected[0][]; . as $wanted |
+      [$live[] | select(.metadata.name == $wanted.metadata.name)] as $matches |
+      if ($removed | index($wanted.metadata.name)) != null then
+        ($matches | length) == 0
+      elif $pending == $wanted.metadata.name and ($matches | length) == 0 then true
+      else ($matches | length) == 1 end)
+    and all($live[]; . as $item |
+      [$expected[0][] | select(.metadata.name == $item.metadata.name)] as $matches |
+      ($matches | length) == 1
+      and $item.metadata.namespace == $ns
+      and $item.metadata.labels["app.kubernetes.io/part-of"] == "recipe-db"
+      and $item.metadata.labels["app.kubernetes.io/name"] == $item.metadata.name
+      and $item.metadata.labels["recipe-db.io/startup-group"] ==
+        $matches[0].metadata.labels["recipe-db.io/startup-group"]
+      and $item.spec.template.metadata.annotations["recipe-db/release"] ==
+        $matches[0].spec.template.metadata.annotations["recipe-db/release"]
+      and ($item.spec.template.metadata.annotations["recipe-db/release"] | type == "string" and length > 0)
+      and ($item.metadata.uid | type == "string" and length > 0)
+      and ($item.metadata.resourceVersion | type == "string" and length > 0)
+      and ($item.metadata.ownerReferences // [] | length) == 0
+      and $item.metadata.deletionTimestamp == null
+      and (if $initial[0] == null then true else
+        any($initial[0][]; .name == $item.metadata.name and .uid == $item.metadata.uid) end)
+      and (if $saved == null then true else
+        any($saved.entries[]; .name == $item.metadata.name and .uid == $item.metadata.uid) end)
+      and (if $stage == "stopped" then
+        ($item.spec.replicas // 1) == 0 and ($item.status.replicas // 0) == 0
+        and ($item.status.readyReplicas // 0) == 0 else true end))' \
     "$work/reset-live-deployments.json" > /dev/null || {
-    printf 'production: live deployments are unowned, deleting, or absent from the selected release; storage has not been cleared\n' >&2
+    printf 'production: live deployment membership, ownership, release, group or UID differs from retained evidence; storage has not been cleared\n' >&2
     return 1
   }
+  if jq -e '. == null' "$work/reset-initial-live.json" > /dev/null; then
+    jq '[.items[] | {name:.metadata.name,uid:.metadata.uid}]' \
+      "$work/reset-live-deployments.json" > "$work/reset-initial-live.next" \
+      && mv "$work/reset-initial-live.next" "$work/reset-initial-live.json" || return 1
+  fi
+}
+
+recovery_delete_old_deployments() {
+  local name entry
+  [[ $recovery_inventory_source == previous ]] || return 0
+  jq -r --slurpfile selected "$work/reset-startup-rendered.json" \
+    --slurpfile state "$restore_state/restore-state.json" '
+    [.[] | .metadata.name as $name |
+      select(any($selected[0][]; .metadata.name == $name) | not) | $name] |
+    sort_by(if . == $state[0].reset.liveInventory.pending then 0 else 1 end)[]' \
+    "$work/reset-expected-live.json" > "$work/reset-old-only-names" || return 1
+  while IFS= read -r name; do
+    jq -e --arg name "$name" '.reset.liveInventory.removed | index($name) != null' \
+      "$restore_state/restore-state.json" > /dev/null && continue
+    restore_guard_check && recovery_assert_lease && recovery_assert_identity \
+      && restore_verify_installed_public_barrier || return 1
+    recovery_validate_live_deployments stopped || return 1
+    restore_state_update --arg name "$name" '.reset.liveInventory.pending=$name' || return 1
+    recovery_validate_live_deployments stopped || return 1
+    entry=$(jq -c --arg name "$name" '.items[] | select(.metadata.name == $name)' \
+      "$work/reset-live-deployments.json") || return 1
+    if [[ -n $entry ]]; then
+      backup_wait_pods_gone "$name" || return 1
+      restore_guard_check && recovery_assert_lease && recovery_assert_identity \
+        && restore_verify_installed_public_barrier && recovery_validate_live_deployments stopped || return 1
+      entry=$(jq -c --arg name "$name" '.items[] | select(.metadata.name == $name)' \
+        "$work/reset-live-deployments.json") || return 1
+      if [[ -n $entry ]]; then
+        jq '{apiVersion:"v1",kind:"DeleteOptions",
+          preconditions:{uid:.metadata.uid,resourceVersion:.metadata.resourceVersion}}' \
+          <<< "$entry" > "$work/reset-old-delete.json" || return 1
+        kube delete --raw "/apis/apps/v1/namespaces/$namespace/deployments/$name" \
+          -f "$work/reset-old-delete.json" > /dev/null || return 1
+        kube wait --for=delete "deployment/$name" "--timeout=${timeout}s" > /dev/null || return 1
+      fi
+    fi
+    restore_state_update --arg name "$name" '
+      .reset.liveInventory.removed += [$name] | .reset.liveInventory.pending=null' || return 1
+  done < "$work/reset-old-only-names"
+  recovery_validate_live_deployments stopped
 }
 
 recovery_validate_cross_release_replicas() {
@@ -957,8 +1123,10 @@ recovery_reset() {
   recovery_preflight_restore_workloads "$state"
   recovery_validate_cross_release_replicas "$state" \
     || production_fail "cross-release replica safety cannot be established; storage has not been cleared"
+  recovery_prepare_live_inventory "$state" \
+    || production_fail "cannot establish the retained live workload inventory; storage has not been cleared"
   recovery_validate_live_deployments \
-    || production_fail "cannot validate live deployments against the selected release; storage has not been cleared"
+    || production_fail "cannot validate live deployments against retained release evidence; storage has not been cleared"
   yq -o=json -I=0 'select(.kind == "Deployment")' "$work/rendered.yml" \
     | jq -s '[.[] | {name:.metadata.name}]' > "$work/prior-workloads.json"
   if [[ $(jq -r .status "$state/restore-state.json") != reset-planned ]]; then
@@ -1088,6 +1256,15 @@ recovery_reset() {
   restore_cluster_state=true
   recovery_started=true
   recovery_initializing=false
+  recovery_validate_live_deployments \
+    || production_fail "live deployments changed while acquiring recovery ownership"
+  if ! jq -e '.reset.liveInventory != null' "$state/restore-state.json" > /dev/null; then
+    restore_state_update --arg source "$recovery_inventory_source" \
+      --argjson entries "$(jq -c '[.items[] | {name:.metadata.name,uid:.metadata.uid}]' \
+        "$work/reset-live-deployments.json")" \
+      '.reset.liveInventory={source:$source,entries:$entries,removed:[],pending:null}' \
+      || production_fail "cannot retain live workload identities before shutdown"
+  fi
   jq 'del(.reset.previewedAt)' "$state/restore-state.json" > "$state/restore-state.next"
   mv "$state/restore-state.next" "$state/restore-state.json"
   restore_current_phase=reset-stopping-workers
@@ -1097,11 +1274,18 @@ recovery_reset() {
   kube get deployments,statefulsets,replicasets,replicationcontrollers,daemonsets,jobs,cronjobs,horizontalpodautoscalers,pods \
     -o json > "$work/recovery-controller-inventory.json"
   restore_guard_start || production_fail "cannot arm recovery shutdown guard before worker shutdown"
+  recovery_validate_live_deployments \
+    || production_fail "live deployments changed before stopping workers"
   recovery_stop_workers || production_fail "every application storage user must stop before reset"
   if [[ $target == pi ]]; then production_storage_preflight; fi
   recovery_assert_identity
-  recovery_validate_live_deployments \
+  recovery_validate_live_deployments stopped \
     || production_fail "live deployments changed before clearing storage"
+  recovery_delete_old_deployments \
+    || production_fail "old-only deployments could not be safely removed; storage has not been cleared"
+  restore_guard_check && recovery_assert_lease && recovery_assert_identity \
+    && restore_verify_installed_public_barrier && recovery_validate_live_deployments stopped \
+    || production_fail "recovery isolation or workload inventory changed before clearing storage"
   restore_current_phase=reset-clearing-application-data
   restore_state_write in-progress "$restore_current_phase"
   restore_clear_migration_target

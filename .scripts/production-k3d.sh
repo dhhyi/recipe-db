@@ -3280,6 +3280,113 @@ release_migration_recover() {
   restore_run "$3" "$4" "$expected" "$snapshot" "$confirmation" migration-recovery "$candidate"
 }
 
+release_migration_validate_live_inventory() {
+  local saved=$1 candidate_rendered=$2 candidate_projects=$3 provenance
+  local previous_rendered="$work/recovery-previous-rendered.json"
+  local live="$work/recovery-live-inventory.json"
+  provenance=$(jq -er --slurpfile config "$work/config.json" '
+    if .phase == "migration-failed" or .phase == "migration-uncertain" then
+      "candidate"
+    elif .phase == "migration-recovered" and .migrationRecovery.status == "verified" then
+      "previous"
+    else
+      . as $state | .migrationRecovery as $recovery |
+      ($recovery.phase // "") as $phase |
+      ($recovery.attemptNumber // 0) as $attempt |
+      if (($state.phase == "migration-recovery-failed" and $recovery.status == "failed")
+          or ($state.phase == ("migration-recovery-" + $phase)
+            and ($recovery.status == "approved" or $recovery.status == "in-progress")))
+        and ($attempt | type == "number" and floor == . and . > 0) then
+        if ($phase | startswith("import-")) then
+          if ($config[0].volumes | has($phase | ltrimstr("import-"))) then "previous"
+          else error("unknown import phase") end
+        elif (["rebuilding","projection-refresh","projections-ready","verifying-reads"] | index($phase)) != null then
+          "previous"
+        elif $phase == "installing-stopped-workloads" then
+          if $recovery.inventoryRelease == "previous" then "previous"
+          else error("stopped workload installation may be partial") end
+        elif (["preflight","preparing-target","installing-barrier",
+          "preflighting-previous-release-images","clearing-application-data"] | index($phase)) != null then
+          if $recovery.inventoryRelease == "candidate" or $recovery.inventoryRelease == "previous"
+          then $recovery.inventoryRelease
+          elif $recovery.inventoryRelease == null and $attempt == 1
+            and ($recovery.attempts | type == "array" and length == 1)
+            and $recovery.attempts[0].number == 1
+            and $phase != "preparing-target" then "candidate"
+          else error("recovery inventory provenance is unavailable") end
+        else error("unknown recovery phase") end
+      else error("recovery phase is inconsistent") end
+    end
+  ' "$saved") || {
+    printf 'production: retained recovery phase does not prove which workload inventory is installed; keep storage unchanged\n' >&2
+    return 1
+  }
+  yq -o=json -I=0 'select(.kind == "Deployment")' "$work/rendered.yml" \
+    | jq -s '.' > "$previous_rendered" || return 1
+  kube get deployments -o json > "$live" || return 1
+  jq -en --arg provenance "$provenance" --slurpfile state "$saved" \
+    --slurpfile live "$live" --slurpfile previous "$previous_rendered" \
+    --slurpfile candidate "$candidate_rendered" \
+    --slurpfile previousProjects "$work/projects.jsonl" --slurpfile candidateProjects "$candidate_projects" '
+    def names: map(.metadata.name) | sort;
+    def validgroup: . as $g | ["foundation","backend","gateway","projection"] | index($g) != null;
+    def group: .metadata.labels["recipe-db.io/startup-group"];
+    def mode($projects):
+      [$projects[] | select(.category == "frontend" or .category == "api" or .category == "backend")] as $apps |
+      if ($apps | length) > 0 and all($apps[]; has("startupGroup") | not) then "legacy"
+      elif ($apps | length) > 0 and all($apps[]; .startupGroup | validgroup) then "grouped"
+      else "invalid" end;
+    def validrender($rendered; $projects; $release):
+      [$projects[] | select(.category == "frontend" or .category == "api" or .category == "backend")] as $apps |
+      mode($projects) as $mode |
+      ($rendered | type == "array" and length > 0) and
+      ([$rendered[].metadata.name] | unique | length) == ($rendered | length) and
+      ([$apps[].name] | unique | length) == ($apps | length) and
+      all($apps[]; . as $p | any($rendered[]; .metadata.name == $p.name
+        and (if $mode == "grouped" then group == $p.startupGroup else true end))) and
+      all($rendered[]; .spec.template.metadata.annotations["recipe-db/release"] == $release
+        and (if $mode == "grouped" then group | validgroup
+          elif $mode == "legacy" then
+            .metadata.name as $name | if any($apps[]; .name == $name) then group == null else true end
+          else false end));
+    def matching($expected; $projects; $actual):
+      mode($projects) as $mode |
+      all($expected[]; . as $e |
+        [$actual[] | select(.metadata.name == $e.metadata.name)] as $matches |
+        ($matches | length) == 1 and
+        $matches[0].metadata.labels["app.kubernetes.io/part-of"] == "recipe-db" and
+        $matches[0].metadata.deletionTimestamp == null and
+        $matches[0].spec.template.metadata.annotations["recipe-db/release"] ==
+          $e.spec.template.metadata.annotations["recipe-db/release"] and
+        (if $mode == "grouped" then ($matches[0] | group) == ($e | group)
+         elif any($projects[]; .name == $e.metadata.name and
+           (.category == "frontend" or .category == "api" or .category == "backend"))
+         then ($matches[0] | group) == null
+         else (($matches[0] | group) == null or ($matches[0] | group) == ($e | group)) end));
+    $state[0] as $s | $live[0].items as $actual | $previous[0] as $old | $candidate[0] as $new |
+    validrender($old; $previousProjects; $s.source.artifact) and
+    validrender($new; $candidateProjects; $s.candidate.artifact) and
+    ([$s.priorWorkloads[].name] | sort) == ($old | names) and
+    ([$s.candidate.workloads[].name] | sort) == ($new | names) and
+    ([$s.priorWorkloads[].name] | unique | length) == ($s.priorWorkloads | length) and
+    ([$s.candidate.workloads[].name] | unique | length) == ($s.candidate.workloads | length) and
+    all($s.priorWorkloads[]; .release == $s.source.artifact) and
+    ($actual | type == "array") and
+    ([$actual[].metadata.name] | unique | length) == ($actual | length) and
+    if $provenance == "previous" then
+      ($actual | names) == ($old | names) and matching($old; $previousProjects; $actual)
+    else
+      [$old[] | select(.metadata.name as $name | any($new[]; .metadata.name == $name) | not)] as $oldOnly |
+      ($actual | names) == (($new + $oldOnly) | names) and
+      matching($new; $candidateProjects; $actual) and matching($oldOnly; $previousProjects; $actual)
+    end
+  ' > /dev/null || {
+    printf 'production: live recovery workload membership, release or startup groups differ from the retained phase; keep storage unchanged\n' >&2
+    return 1
+  }
+  recovery_inventory_release=$provenance
+}
+
 release_recovery_remove_candidate_only_deployments() {
   local entry name action=${1:-delete}
   [[ $action == delete || $action == validate-only ]] || return 1

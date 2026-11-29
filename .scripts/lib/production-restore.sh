@@ -2663,6 +2663,7 @@ restore_run() {
   local cutover_revision='' source_validation_dir="$work/source-validated"
   local routes_sha256
   local recovery_state_phase='' recovery_attempt='' recovery_attempts=''
+  local recovery_inventory_release='' approved_inventory_release=''
   restore_mode=$mode
   backup_id=$expected
   restore_validate_staging_limit "$max_staging_bytes" \
@@ -2771,11 +2772,17 @@ restore_run() {
     [[ $source_artifact == "$(jq -er .source.artifact "$state/backup-state.json")" ]] \
       || production_fail "recovery backup does not match the retained previous release"
   fi
-  if [[ $mode == migration-recovery &&
-    ($recovery_state_phase == migration-failed || $recovery_state_phase == migration-uncertain) ]]; then
+  if [[ $mode == migration-recovery ]]; then
     artifact=$recovery_candidate
     render
-    restore_expected_graphql
+    application_project_metadata_to_jsonl "$release_root" "$work/recovery-candidate-projects.jsonl" \
+      || production_fail "cannot inspect candidate project inventory"
+    yq -o=json -I=0 'select(.kind == "Deployment")' "$work/rendered.yml" \
+      | jq -s '.' > "$work/recovery-candidate-deployments.json" \
+      || production_fail "cannot render candidate workload inventory"
+    if [[ $recovery_state_phase == migration-failed || $recovery_state_phase == migration-uncertain ]]; then
+      restore_expected_graphql
+    fi
   fi
   pull_release "$source_artifact"
   source_revision=$revision
@@ -2917,6 +2924,12 @@ restore_run() {
     production_ephemeral_secrets
   else
     release_assert_pre_reopen_recovery
+    cp "$state/backup-state.json" "$work/recovery-original-state.json" \
+      || production_fail "cannot retain recovery phase evidence"
+    release_migration_validate_live_inventory "$work/recovery-original-state.json" \
+      "$work/recovery-candidate-deployments.json" "$work/recovery-candidate-projects.jsonl" \
+      || production_fail "live recovery workload inventory cannot be validated before storage clearing"
+    approved_inventory_release=$recovery_inventory_release
     restore_guard_remove_expired
     restore_migration_target
   fi
@@ -2970,25 +2983,28 @@ restore_run() {
         | .writesMayHaveOpened=false | .publicRoutesMayBeOpen=false
         | del(.reopeningStartedAt)'
   fi
-  restore_started=true
   retain_lock=true
-  restore_phase preparing-target
   if [[ $mode == standalone || $mode == existing-reset || $mode == cutover ]]; then
+    restore_started=true
+    restore_phase preparing-target
     if [[ $mode == standalone || $mode == cutover ]]; then ensure_namespace; fi
     restore_cluster_state=true
   else
     release_recovery_state_write recovery-required migration-recovery-preflight \
       "$(jq -cn --arg backupId "$expected" --arg artifact "$artifact" \
         --arg revision "$source_revision" --arg candidate "$recovery_candidate" \
+        --arg inventoryRelease "$approved_inventory_release" \
         --arg approvedAt "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg confirmation "$confirmation" \
         --argjson attempt "$recovery_attempt" --argjson attempts "$recovery_attempts" \
         --arg manifest "$manifest" --arg archive "$archive" '
         {migrationRecovery:{status:"approved",phase:"preflight",
           backupId:$backupId,previousRelease:$artifact,previousRevision:$revision,
           abortedCandidate:$candidate,confirmation:$confirmation,approvedAt:$approvedAt,
+          inventoryRelease:$inventoryRelease,
           attemptNumber:$attempt,attempts:($attempts + [{number:$attempt,approvedAt:$approvedAt,
             confirmation:$confirmation}]),manifest:$manifest,archive:$archive}}')" \
       || production_fail "could not persist approved migration-recovery identity"
+    restore_started=true
   fi
   restore_current_phase=installing-barrier
   if [[ $mode != migration-recovery ]]; then restore_phase "$restore_current_phase"; fi
@@ -3027,6 +3043,11 @@ restore_run() {
       || production_fail "recovery shutdown guard could not be installed before storage clearing"
     release_recovery_remove_candidate_only_deployments validate-only \
       || production_fail "candidate-only workloads are not safely stopped before storage clearing"
+    release_migration_validate_live_inventory "$work/recovery-original-state.json" \
+      "$work/recovery-candidate-deployments.json" "$work/recovery-candidate-projects.jsonl" \
+      || production_fail "live recovery workload inventory changed before storage clearing"
+    [[ $recovery_inventory_release == "$approved_inventory_release" ]] \
+      || production_fail "recovery workload provenance changed before storage clearing"
     restore_clear_migration_target
   else
     restore_phase checking-empty-volumes

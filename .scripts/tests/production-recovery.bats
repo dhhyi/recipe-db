@@ -218,11 +218,22 @@ recovery_preflight_restore_workloads() {
   fi
 }
 eval "$(declare -f recovery_validate_live_deployments | sed '1s/recovery_validate_live_deployments/real_recovery_validate_live_deployments/')"
-recovery_validate_live_deployments() {
+eval "$(declare -f recovery_prepare_live_inventory | sed '1s/recovery_prepare_live_inventory/real_recovery_prepare_live_inventory/')"
+eval "$(declare -f recovery_delete_old_deployments | sed '1s/recovery_delete_old_deployments/real_recovery_delete_old_deployments/')"
+recovery_prepare_live_inventory() {
+  recovery_inventory_source=empty
   if [[ ${REAL_RESTORE_PREFLIGHT:-false} == true ]]; then
-    real_recovery_validate_live_deployments
+    real_recovery_prepare_live_inventory "$@"
   fi
 }
+recovery_validate_live_deployments() {
+  if [[ ${REAL_RESTORE_PREFLIGHT:-false} == true ]]; then
+    real_recovery_validate_live_deployments "$@"
+  else
+    printf '{"items":[]}\n' > "$work/reset-live-deployments.json"
+  fi
+}
+recovery_delete_old_deployments() { :; }
 recovery_identity() {
   jq -n --arg context "$context" --arg cluster "$cluster" --arg target "$target" --arg ns "$namespace" \
     --arg sha "$(sha256sum "$work/config.json" | cut -d ' ' -f 1)" \
@@ -251,6 +262,7 @@ restore_guard_remove_expired() { echo expired-guard-checked >> "$MOCK_LOG"; }
 restore_guard_start() { echo guard-start >> "$MOCK_LOG"; }
 restore_guard_check() { echo guard-check >> "$MOCK_LOG"; }
 restore_guard_stop() { echo guard-stop >> "$MOCK_LOG"; }
+restore_verify_installed_public_barrier() { echo barrier-verified >> "$MOCK_LOG"; }
 recovery_install_barrier() { echo barrier >> "$MOCK_LOG"; }
 recovery_stop_workers() { echo workers-stopped >> "$MOCK_LOG"; }
 restore_clear_migration_target() {
@@ -391,7 +403,7 @@ jq --slurpfile bad "$work/bad-workloads.json" '. + $bad[0]' \
 mv "$work/state.next" "$RECOVERY_STATE/restore-state.json"
 recovery_reset "$MANIFEST" "$ARCHIVE" "$BACKUP_ID" "$RECOVERY_STATE" "RESET-$BACKUP_ID"
 EOF
-  for bad in stale-release missing invalid-replicas probe zero-backend; do
+  for bad in stale-release missing invalid-replicas probe zero-backend valid-saved; do
     rm -rf "$RECOVERY_STATE"
     : > "$MOCK_LOG"
     run env REAL_RESTORE_PREFLIGHT=true BAD_STATE="$bad" bash harness.sh
@@ -447,11 +459,11 @@ EOF
   : > "$MOCK_LOG"
   run env REAL_RESTORE_PREFLIGHT=true EXTRA_LIVE=true bash harness.sh
   [ "$status" -ne 0 ]
-  [[ $output == *"absent from the selected release"* ]]
+  [[ $output == *"live deployment membership"* ]]
   ! grep -q '^wipe$' "$MOCK_LOG"
   [ ! -e lease.json ]
 
-  for valid in none valid-saved; do
+  for valid in none; do
     rm -rf "$RECOVERY_STATE"
     rm -f lease.json
     : > "$MOCK_LOG"
@@ -475,6 +487,264 @@ EOF
   [ "$status" -ne 0 ]
   [[ $output == *"RESET-<backup-id>"* ]]
   [ ! -s "$MOCK_LOG" ]
+}
+
+@test "reset inventory requires complete retained membership, release, group and stable ownership" {
+  cat >> harness.sh << 'EOF'
+restore_state=$FIXTURE_ROOT/state
+recovery_inventory_source=previous
+jq -n '{reset:{}}' > "$restore_state/restore-state.json"
+jq -n '["recipes","old-only"] | map({metadata:{name:.,
+  labels:{"recipe-db.io/startup-group":"backend"}},
+  spec:{template:{metadata:{annotations:{"recipe-db/release":"old-release"}}}}})' \
+  > "$work/reset-expected-live.json"
+printf '[{"metadata":{"name":"recipes"}}]\n' > "$work/reset-startup-rendered.json"
+jq -n --arg ns "$namespace" '{items:(["recipes","old-only"] | map(
+  {metadata:{name:.,namespace:$ns,uid:(. + "-uid"),resourceVersion:"1",
+    labels:{"app.kubernetes.io/part-of":"recipe-db","app.kubernetes.io/name":.,
+      "recipe-db.io/startup-group":"backend"}},
+   spec:{replicas:0,template:{metadata:{annotations:{"recipe-db/release":"old-release"}}}},
+   status:{replicas:0,readyReplicas:0}}))}' > live.json
+kube() { cat live.json; }
+recovery_validate_live_deployments stopped
+cp live.json original.json
+for mutation in missing release group uid owner running extra; do
+  jq --arg mutation "$mutation" '
+    if $mutation == "missing" then .items |= map(select(.metadata.name != "old-only"))
+    elif $mutation == "release" then .items[0].spec.template.metadata.annotations["recipe-db/release"]="other"
+    elif $mutation == "group" then .items[0].metadata.labels["recipe-db.io/startup-group"]="gateway"
+    elif $mutation == "uid" then .items[0].metadata.uid="replacement"
+    elif $mutation == "owner" then .items[0].metadata.ownerReferences=[{uid:"owner"}]
+    elif $mutation == "running" then .items[0].spec.replicas=1
+    else .items += [.items[0] | .metadata.name="extra"] end' original.json > live.json
+  if recovery_validate_live_deployments stopped; then exit 1; fi
+done
+jq '.[].metadata.labels |= del(."recipe-db.io/startup-group")' \
+  "$work/reset-expected-live.json" > "$work/legacy.next"
+mv "$work/legacy.next" "$work/reset-expected-live.json"
+jq '.items[].metadata.labels |= del(."recipe-db.io/startup-group")' original.json > live.json
+recovery_validate_live_deployments stopped
+EOF
+  run bash harness.sh
+  [ "$status" -eq 0 ]
+}
+
+@test "reset rejects ambiguous restore phases and unsynchronized selected evidence" {
+  cat >> harness.sh << 'EOF'
+restore_state=$FIXTURE_ROOT/state
+printf '[]\n' > "$work/reset-startup-rendered.json"
+kube() { cat cluster-state.json; }
+for phase in installing-stopped-workloads import-unknown rebuilding reset-unknown discard-preview; do
+  jq -n --arg phase "$phase" '{phase:$phase,status:"recovery-required",
+    artifact:"selected",revision:"revision",holder:"holder",leaseUid:"lease",
+    priorWorkloads:[],import:{status:"complete"},reset:{}}' > "$restore_state/restore-state.json"
+  jq -n --rawfile state "$restore_state/restore-state.json" --arg ns "$namespace" \
+    '{metadata:{namespace:$ns,labels:{"app.kubernetes.io/part-of":"recipe-db"}},
+      data:{"restore-state.json":($state | fromjson | .phase="different" | tojson)}}' > cluster-state.json
+  if recovery_prepare_live_inventory "$restore_state"; then exit 1; fi
+done
+jq '.phase="import-recipes"' "$restore_state/restore-state.json" > "$work/state.next"
+mv "$work/state.next" "$restore_state/restore-state.json"
+jq -n --rawfile state "$restore_state/restore-state.json" --arg ns "$namespace" \
+  '{metadata:{namespace:$ns,labels:{"app.kubernetes.io/part-of":"recipe-db"}},
+    data:{"restore-state.json":$state}}' > cluster-state.json
+recovery_prepare_live_inventory "$restore_state"
+[[ $recovery_inventory_source == selected ]]
+EOF
+  run bash harness.sh
+  [ "$status" -eq 0 ]
+}
+
+@test "reset accepts retained saved replicas after a completed workload apply" {
+  state_machine_fixture
+  cat >> harness.sh << 'EOF'
+render() {
+  jq -n --arg artifact "$artifact" '
+  ["recipes","browse"] |
+  map({kind:"Deployment",metadata:{name:.,namespace:"recipe-db",
+      labels:{"app.kubernetes.io/part-of":"recipe-db","app.kubernetes.io/name":.}},
+    spec:{replicas:1,template:{metadata:{annotations:{"recipe-db/release":$artifact}},
+      spec:{containers:[{name:.}]}}}})' > "$work/rendered.json"
+  jq -r '.[] | "---\n" + @json' "$work/rendered.json" > "$work/rendered.yml"
+}
+recovery_preflight_restore_workloads() {
+  restore_prepare_workloads "$1/restore-state.json"
+  cp "$work/rendered.json" "$work/reset-startup-rendered.json"
+}
+recovery_prepare_live_inventory() { real_recovery_prepare_live_inventory "$@"; }
+recovery_validate_live_deployments() { real_recovery_validate_live_deployments "$@"; }
+recovery_delete_old_deployments() { real_recovery_delete_old_deployments "$@"; }
+recovery_summary() { :; }
+recovery_stop_workers() {
+  echo workers-stopped >> "$MOCK_LOG"
+  jq '.items[] |= (.spec.replicas=0 | .status={replicas:0,readyReplicas:0})' live.json > "$work/live.next"
+  mv "$work/live.next" live.json
+}
+kube() {
+  case "$1 $2" in
+    "get configmap") cat cluster-state.json ;;
+    "get deployments") cat live.json ;;
+    "get deployments,statefulsets,replicasets,replicationcontrollers,daemonsets,jobs,cronjobs,horizontalpodautoscalers,pods")
+      printf '{"items":[]}\n' ;;
+    "apply -f") cp "$3" cluster-state.json ;;
+    *) return 1 ;;
+  esac
+}
+recovery_identity
+jq --slurpfile manifest "$MANIFEST" '. + {version:1,backupId:$manifest[0].backupId,
+  artifact:$manifest[0].source.artifact,revision:$manifest[0].source.revision,
+  holder:"holder",leaseUid:"lease-1",phase:"import-recipes",status:"recovery-required",
+  priorWorkloads:(["recipes","browse"] |
+    map({name:.,release:$manifest[0].source.artifact,
+      replicas:(if . == "browse" then 0 else 1 end),mode:"production"}))}' \
+  "$work/reset-identity.json" > "$FIXTURE_ROOT/saved.json"
+mkdir -m 700 "$RECOVERY_STATE"
+cp "$FIXTURE_ROOT/saved.json" "$RECOVERY_STATE/restore-state.json"
+jq -n --arg ns "$namespace" --rawfile state "$FIXTURE_ROOT/saved.json" \
+  '{metadata:{namespace:$ns,labels:{"app.kubernetes.io/part-of":"recipe-db"}},
+    data:{"restore-state.json":$state}}' > cluster-state.json
+artifact=$(jq -er .source.artifact "$MANIFEST")
+render
+jq '{items:[.[] | .metadata.uid=(.metadata.name + "-uid") |
+  .metadata.resourceVersion="1"]}' "$work/rendered.json" > live.json
+cluster_operation_lock_acquire holder restore "$artifact"
+jq '.metadata.annotations["recipe-db/phase"]="recovery-required"' lease.json > lease.next
+mv lease.next lease.json
+recovery_plan "$MANIFEST" "$ARCHIVE" "$BACKUP_ID" "$RECOVERY_STATE"
+recovery_reset "$MANIFEST" "$ARCHIVE" "$BACKUP_ID" "$RECOVERY_STATE" "RESET-$BACKUP_ID"
+jq -e '.status == "reset-ready" and any(.priorWorkloads[]; .name == "browse" and .replicas == 0)' \
+  "$RECOVERY_STATE/restore-state.json"
+grep -q '^wipe$' "$MOCK_LOG"
+EOF
+  run bash harness.sh
+  [ "$status" -eq 0 ]
+}
+
+@test "old-only cleanup uses exact delete preconditions behind the guard and barrier" {
+  cat >> harness.sh << 'EOF'
+restore_state=$FIXTURE_ROOT/state
+recovery_inventory_source=previous
+jq -n '{reset:{liveInventory:{source:"previous",entries:[
+  {name:"old-only",uid:"old-uid"}],removed:[],pending:null}}}' > "$restore_state/restore-state.json"
+jq -n '[{metadata:{name:"old-only",labels:{"recipe-db.io/startup-group":"backend"}},
+  spec:{template:{metadata:{annotations:{"recipe-db/release":"old-release"}}}}}]' \
+  > "$work/reset-expected-live.json"
+printf '[]\n' > "$work/reset-startup-rendered.json"
+jq -n --arg ns "$namespace" '{items:[{metadata:{name:"old-only",namespace:$ns,uid:"old-uid",
+  resourceVersion:"17",labels:{"app.kubernetes.io/part-of":"recipe-db",
+  "app.kubernetes.io/name":"old-only","recipe-db.io/startup-group":"backend"}},
+  spec:{replicas:0,template:{metadata:{annotations:{"recipe-db/release":"old-release"}}}},
+  status:{replicas:0,readyReplicas:0}}]}' > live.json
+kube() {
+  case "$1" in
+    get) cat live.json ;;
+    delete)
+      jq -e '.preconditions == {uid:"old-uid",resourceVersion:"18"}' "$5" >/dev/null
+      printf 'delete\n' >> "$MOCK_LOG"
+      printf '{"items":[]}\n' > live.json ;;
+    wait) : ;;
+    *) return 1 ;;
+  esac
+}
+restore_guard_check() {
+  echo guard >> "$MOCK_LOG"
+  [[ ${CASE:-success} != lost-guard || ! -f "$work/pods-waited" ]]
+}
+recovery_assert_lease() { echo lease >> "$MOCK_LOG"; }
+recovery_assert_identity() { echo identity >> "$MOCK_LOG"; }
+restore_verify_installed_public_barrier() { echo barrier >> "$MOCK_LOG"; }
+backup_wait_pods_gone() {
+  echo pods-gone >> "$MOCK_LOG"
+  touch "$work/pods-waited"
+  jq --arg case "${CASE:-success}" '.items[0].metadata.resourceVersion="18"
+    | if $case == "replacement" then .items[0].metadata.uid="replacement" else . end' \
+    live.json > "$work/live.next"
+  mv "$work/live.next" live.json
+}
+restore_cluster_state=false
+recovery_validate_live_deployments stopped
+if [[ ${CASE:-success} != success ]]; then
+  if recovery_delete_old_deployments; then exit 1; fi
+  ! grep -q '^delete$' "$MOCK_LOG"
+  exit 0
+fi
+recovery_delete_old_deployments
+jq -e '.reset.liveInventory.removed == ["old-only"] and .reset.liveInventory.pending == null' \
+  "$restore_state/restore-state.json"
+grep -q '^guard$' "$MOCK_LOG"
+grep -q '^barrier$' "$MOCK_LOG"
+grep -q '^pods-gone$' "$MOCK_LOG"
+grep -q '^delete$' "$MOCK_LOG"
+[[ $(grep -c '^guard$' "$MOCK_LOG") == 2 ]]
+EOF
+  for case in success lost-guard replacement; do
+    rm -f work/reset-initial-live.json work/pods-waited
+    : > "$MOCK_LOG"
+    run env CASE="$case" bash harness.sh
+    [ "$status" -eq 0 ]
+  done
+}
+
+@test "cleanup retry reconciles pending old-only deletion before other names" {
+  cat >> harness.sh << 'EOF'
+restore_state=$FIXTURE_ROOT/state
+recovery_inventory_source=previous
+jq -n '{reset:{liveInventory:{source:"previous",entries:[
+  {name:"old-a",uid:"a-uid"},{name:"old-b",uid:"b-uid"}],
+  removed:[],pending:"old-b"}}}' > "$restore_state/restore-state.json"
+jq -n '["old-a","old-b"] | map({metadata:{name:.},
+  spec:{template:{metadata:{annotations:{"recipe-db/release":"old-release"}}}}})' \
+  > "$work/reset-expected-live.json"
+printf '[]\n' > "$work/reset-startup-rendered.json"
+jq -n --arg ns "$namespace" '{items:[{metadata:{name:"old-a",namespace:$ns,uid:"a-uid",
+  resourceVersion:"17",labels:{"app.kubernetes.io/part-of":"recipe-db",
+  "app.kubernetes.io/name":"old-a"}},
+  spec:{replicas:0,template:{metadata:{annotations:{"recipe-db/release":"old-release"}}}},
+  status:{replicas:0,readyReplicas:0}}]}' > live.json
+kube() {
+  case "$1" in
+    get) cat live.json ;;
+    delete)
+      jq -e '.preconditions == {uid:"a-uid",resourceVersion:"17"}' "$5" >/dev/null
+      jq -e '.reset.liveInventory.removed == ["old-b"] and
+        .reset.liveInventory.pending == "old-a"' "$restore_state/restore-state.json" >/dev/null
+      printf '{"items":[]}\n' > live.json ;;
+    wait) : ;;
+    *) return 1 ;;
+  esac
+}
+restore_guard_check() { :; }
+recovery_assert_lease() { :; }
+recovery_assert_identity() { :; }
+restore_verify_installed_public_barrier() { :; }
+backup_wait_pods_gone() { :; }
+restore_cluster_state=false
+recovery_validate_live_deployments stopped
+recovery_delete_old_deployments
+jq -e '.reset.liveInventory.removed == ["old-b","old-a"] and .reset.liveInventory.pending == null' \
+  "$restore_state/restore-state.json"
+EOF
+  run bash harness.sh
+  [ "$status" -eq 0 ]
+}
+
+@test "cleanup journal cannot excuse a missing selected-release workload" {
+  cat >> harness.sh << 'EOF'
+restore_state=$FIXTURE_ROOT/state
+recovery_inventory_source=previous
+jq -n '[{metadata:{name:"shared"},spec:{template:{metadata:{annotations:{"recipe-db/release":"old"}}}}}]' \
+  > "$work/reset-expected-live.json"
+printf '[{"metadata":{"name":"shared"}}]\n' > "$work/reset-startup-rendered.json"
+kube() { printf '{"items":[]}\n'; }
+for journal in '{"removed":["shared"],"pending":null}' '{"removed":[],"pending":"shared"}'; do
+  jq -n --argjson journal "$journal" \
+    '{reset:{liveInventory:({source:"previous",entries:[{name:"shared",uid:"uid"}]} + $journal)}}' \
+    > "$restore_state/restore-state.json"
+  if recovery_validate_live_deployments stopped; then exit 1; fi
+done
+EOF
+  run bash harness.sh
+  [ "$status" -eq 0 ]
 }
 
 @test "cross-release pending restore preview preserves old evidence without reusing its workloads" {
@@ -544,6 +814,97 @@ EOF
   run bash harness.sh
   [ "$status" -eq 0 ]
   grep -q '^wipe$' "$MOCK_LOG"
+}
+
+@test "reset removes old-only workloads behind the barrier and refuses clearing on delete failure" {
+  state_machine_fixture
+  cat >> harness.sh << 'EOF'
+recovery_validate_pending_restore_handoff() {
+  cp "$FIXTURE_ROOT/pending.json" "$work/pending-restore-state.json"
+  jq -n --slurpfile pending "$work/pending-restore-state.json" \
+    '{data:{"restore-state.json":($pending[0] | tojson)}}' > "$work/pending-restore-configmap.json"
+  recovery_pending_guard_backup_id=
+}
+application_project_metadata_to_jsonl() {
+  printf '%s\n' '{"name":"common","category":"backend"}' \
+    '{"name":"old-only","category":"backend"}' > "$2"
+}
+render() {
+  application_project_metadata_to_jsonl ignored "$work/projects.jsonl"
+  jq -nr --arg artifact "$artifact" --arg ns "$namespace" '
+    (if $artifact == "old-release" then ["common","old-only"] else ["common","new-only"] end)[] |
+    {kind:"Deployment",metadata:{name:.,namespace:$ns,
+      labels:{"app.kubernetes.io/part-of":"recipe-db","app.kubernetes.io/name":.}},
+      spec:{replicas:1,template:{metadata:{annotations:{"recipe-db/release":$artifact}},
+        spec:{containers:[{name:.}]}}}} | "---\n" + @json' > "$work/rendered.yml"
+}
+recovery_preflight_restore_workloads() {
+  yq -o=json -I=0 'select(.kind == "Deployment")' "$work/rendered.yml" |
+    jq -s '.' > "$work/reset-startup-rendered.json"
+}
+recovery_prepare_live_inventory() { real_recovery_prepare_live_inventory "$@"; }
+recovery_validate_live_deployments() { real_recovery_validate_live_deployments "$@"; }
+recovery_delete_old_deployments() { real_recovery_delete_old_deployments "$@"; }
+recovery_summary() { :; }
+recovery_stop_workers() {
+  echo workers-stopped >> "$MOCK_LOG"
+  jq '.items[] |= (.spec.replicas=0 | .status={replicas:0,readyReplicas:0}
+    | .metadata.resourceVersion="2")' live.json > "$work/live.next"
+  mv "$work/live.next" live.json
+}
+backup_wait_pods_gone() { echo pods-gone >> "$MOCK_LOG"; }
+kube() {
+  case "$1 $2" in
+    "get deployments") cat live.json ;;
+    "get deployments,statefulsets,replicasets,replicationcontrollers,daemonsets,jobs,cronjobs,horizontalpodautoscalers,pods")
+      printf '{"items":[]}\n' ;;
+    "apply -f") : ;;
+    "delete --raw")
+      echo delete >> "$MOCK_LOG"
+      [[ ${CASE:-success} != fail ]] || return 1
+      jq '.items |= map(select(.metadata.name != "old-only"))' live.json > "$work/live.next"
+      mv "$work/live.next" live.json ;;
+    "wait --for=delete") : ;;
+    *) return 1 ;;
+  esac
+}
+recovery_identity
+jq '. + {version:1,status:"awaiting-signoff",phase:"pending-signoff",
+  backupId:"old-backup",artifact:"old-release",revision:"old-revision",
+  holder:"old-holder",leaseUid:"lease-1",priorWorkloads:[
+    {name:"common",replicas:1,release:"old-release",mode:"production"},
+    {name:"old-only",replicas:1,release:"old-release",mode:"production"}]}' \
+  "$work/reset-identity.json" > "$FIXTURE_ROOT/pending.json"
+jq -n --arg ns "$namespace" '{items:(["common","old-only"] |
+  map({metadata:{name:.,namespace:$ns,uid:(. + "-uid"),resourceVersion:"1",
+    labels:{"app.kubernetes.io/part-of":"recipe-db","app.kubernetes.io/name":.}},
+    spec:{replicas:1,template:{metadata:{annotations:{"recipe-db/release":"old-release"}}}},
+    status:{replicas:1,readyReplicas:1}}))}' > live.json
+mkdir -m 700 "$RECOVERY_STATE"
+cp "$FIXTURE_ROOT/pending.json" "$RECOVERY_STATE/restore-state.json"
+cluster_operation_lock_acquire old-holder restore old-release
+jq '.metadata.annotations["recipe-db/phase"]="awaiting-signoff"' lease.json > lease.next
+mv lease.next lease.json
+recovery_plan "$MANIFEST" "$ARCHIVE" "$BACKUP_ID" "$RECOVERY_STATE"
+recovery_reset "$MANIFEST" "$ARCHIVE" "$BACKUP_ID" "$RECOVERY_STATE" "RESET-$BACKUP_ID"
+EOF
+  for case in success fail; do
+    rm -rf "$RECOVERY_STATE" lease.json
+    : > "$MOCK_LOG"
+    run env CASE="$case" bash harness.sh
+    if [[ $case == success ]]; then
+      [ "$status" -eq 0 ]
+      awk '/^barrier$/ && !b {b=NR} /^workers-stopped$/ && !s {s=NR}
+        /^pods-gone$/ && !p {p=NR} /^delete$/ && !d {d=NR}
+        /^wipe$/ && !w {w=NR} END {exit !(b && b<s && s<p && p<d && d<w)}' "$MOCK_LOG"
+      jq -e '.reset.liveInventory.removed == ["old-only"]' "$RECOVERY_STATE/restore-state.json"
+    else
+      [ "$status" -ne 0 ]
+      grep -q '^delete$' "$MOCK_LOG"
+      ! grep -q '^wipe$' "$MOCK_LOG"
+      jq -e '.reset.liveInventory.pending == "old-only"' "$RECOVERY_STATE/restore-state.json"
+    fi
+  done
 }
 
 @test "cross-release reset refuses to start pending zero-replica workloads before handoff or clearing" {

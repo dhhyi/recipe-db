@@ -139,7 +139,8 @@ PY
   [ ! -e "$MOCK_LOG.migration-claim" ]
 
   export MOCK_RESTORE=true MOCK_RESTORE_IMPORT_FAIL=false
-  cp "$MOCK_LOG.deployments" "$MOCK_LOG.restore-deployments"
+  jq '.items[].metadata.labels["app.kubernetes.io/part-of"] = "recipe-db"' \
+    "$MOCK_LOG.deployments" > "$MOCK_LOG.restore-deployments"
   : > "$MOCK_LOG.restore-pods"
   local revision
   revision=$(jq -er .candidate.revision "$STATE/backup-state.json")
@@ -194,6 +195,21 @@ PY
   jq -e '.phase == "migration-failed" and .migrationExecution.status == "failed"' \
     "$STATE/backup-state.json" > /dev/null
   export MOCK_IMAGE_INDEX_FAIL=false
+  cp "$MOCK_LOG.restore-deployments" "$MOCK_LOG.candidate-inventory-saved"
+  jq '(.items[] | select(.metadata.name == "recipes")
+    | .metadata.labels["recipe-db.io/startup-group"]) = "unexpected"' \
+    "$MOCK_LOG.candidate-inventory-saved" > "$MOCK_LOG.restore-deployments"
+  local candidate_drift_calls
+  candidate_drift_calls=$(wc -l < "$MOCK_LOG")
+  run bash .scripts/production-k3d.sh release-migration-recover \
+    "$VALUES" "$STATE" "$CANDIDATE" "$PACKAGE_MANIFEST" "$PACKAGE_ARCHIVE" "$HOLDER" \
+    "CLEAR-AND-RESTORE-$HOLDER-$revision-ATTEMPT-1"
+  [ "$status" -ne 0 ]
+  [[ $output == *"live recovery workload membership, release or startup groups differ"* ]]
+  sed -n "$((candidate_drift_calls + 1)),\$p" "$MOCK_LOG" > "$MOCK_LOG.candidate-inventory-drift-calls"
+  run ! grep -Eq 'create -f .*restore-volume-pod|exec restore-volume-' \
+    "$MOCK_LOG.candidate-inventory-drift-calls"
+  cp "$MOCK_LOG.candidate-inventory-saved" "$MOCK_LOG.restore-deployments"
   cp "$STATE/backup-state.json" "$FIXTURE_ROOT/preflight-state.saved"
   cp "$MOCK_LOG.lease" "$FIXTURE_ROOT/preflight-lease.saved"
   jq '(.priorWorkloads[] | select(.name == "browse")) |= del(.modeSource)' \
@@ -220,11 +236,10 @@ PY
     "$VALUES" "$STATE" "$CANDIDATE" "$PACKAGE_MANIFEST" "$PACKAGE_ARCHIVE" "$HOLDER" \
     "CLEAR-AND-RESTORE-$HOLDER-$revision-ATTEMPT-1"
   [ "$status" -ne 0 ]
-  [[ $output == *"previous release startup inventory or modes cannot be validated before storage clearing"* ]]
-  jq -e '.status == "recovery-required" and .phase == "migration-recovery-failed"' \
+  [[ $output == *"live recovery workload membership, release or startup groups differ"* ]]
+  jq -e '.status == "recovery-required" and .phase == "migration-failed"' \
     "$STATE/backup-state.json" > /dev/null
   [ -s "$MOCK_LOG.lease" ]
-  jq -e '.http.routers["restore-public-barrier"] != null' "$MOCK_LOG.restore-routes" > /dev/null
   sed -n "$((invalid_groups_calls + 1)),\$p" "$MOCK_LOG" > "$MOCK_LOG.invalid-groups"
   run ! grep -Eq 'create -f .*restore-volume-pod|exec restore-volume-' "$MOCK_LOG.invalid-groups"
   export MOCK_BAD_RESTORE_GROUPS=false
@@ -243,6 +258,20 @@ PY
     "$STATE/backup-state.json" > /dev/null
   [ ! -e "$MOCK_LOG.migration-claim" ]
   [ "$credential_checksum" = "$(sha256sum "$STATE.previous-runtime-secret.json" | cut -d ' ' -f 1)" ]
+  cp "$STATE/backup-state.json" "$MOCK_LOG.first-failed-recovery-state"
+  jq 'del(.migrationRecovery.inventoryRelease)
+    | .migrationRecovery.attempts += [{number:2}]' \
+    "$MOCK_LOG.first-failed-recovery-state" > "$STATE/backup-state.json"
+  local ambiguous_calls
+  ambiguous_calls=$(wc -l < "$MOCK_LOG")
+  run bash .scripts/production-k3d.sh release-migration-recover \
+    "$VALUES" "$STATE" "$CANDIDATE" "$PACKAGE_MANIFEST" "$PACKAGE_ARCHIVE" "$HOLDER" \
+    "CLEAR-AND-RESTORE-$HOLDER-$revision-ATTEMPT-3"
+  [ "$status" -ne 0 ]
+  [[ $output == *"retained recovery phase does not prove which workload inventory is installed"* ]]
+  sed -n "$((ambiguous_calls + 1)),\$p" "$MOCK_LOG" > "$MOCK_LOG.ambiguous-inventory-calls"
+  run ! grep -Eq 'create -f .*restore-volume-pod|exec restore-volume-' "$MOCK_LOG.ambiguous-inventory-calls"
+  cp "$MOCK_LOG.first-failed-recovery-state" "$STATE/backup-state.json"
   export MOCK_RESTORE_IMAGE_PULL_FAIL=false MOCK_RESTORE_IMPORT_FAIL=true MOCK_RESTORE_CLEANUP_UNSAFE=true
   run bash .scripts/production-k3d.sh release-migration-recover \
     "$VALUES" "$STATE" "$CANDIDATE" "$PACKAGE_MANIFEST" "$PACKAGE_ARCHIVE" "$HOLDER" \
@@ -292,6 +321,42 @@ PY
     "$MOCK_LOG.restore-guard" > "$MOCK_LOG.expired-guard-configmap"
   for resource in job pod configmap; do
     cp "$MOCK_LOG.expired-guard-$resource" "$MOCK_LOG.expired-guard-$resource.saved"
+  done
+  cp "$MOCK_LOG.restore-deployments" "$MOCK_LOG.inventory-saved"
+  for drift in missing release group extra; do
+    case "$drift" in
+      missing)
+        jq 'del(.items[] | select(.metadata.name == "recipes"))' "$MOCK_LOG.inventory-saved" \
+          > "$MOCK_LOG.restore-deployments"
+        ;;
+      release)
+        jq '(.items[] | select(.metadata.name == "recipes")
+          | .spec.template.metadata.annotations["recipe-db/release"]) = "unexpected"' \
+          "$MOCK_LOG.inventory-saved" > "$MOCK_LOG.restore-deployments"
+        ;;
+      group)
+        jq '(.items[] | select(.metadata.name == "recipes")
+          | .metadata.labels["recipe-db.io/startup-group"]) = "unexpected"' \
+          "$MOCK_LOG.inventory-saved" > "$MOCK_LOG.restore-deployments"
+        ;;
+      extra)
+        jq '.items += [(.items[] | select(.metadata.name == "recipes")
+          | .metadata.name = "unexpected")]' "$MOCK_LOG.inventory-saved" \
+          > "$MOCK_LOG.restore-deployments"
+        ;;
+    esac
+    local drift_calls
+    drift_calls=$(wc -l < "$MOCK_LOG")
+    run bash .scripts/production-k3d.sh release-migration-recover \
+      "$VALUES" "$STATE" "$CANDIDATE" "$PACKAGE_MANIFEST" "$PACKAGE_ARCHIVE" "$HOLDER" \
+      "CLEAR-AND-RESTORE-$HOLDER-$revision-ATTEMPT-3"
+    [ "$status" -ne 0 ]
+    [[ $output == *"live recovery workload membership, release or startup groups differ"* ]]
+    sed -n "$((drift_calls + 1)),\$p" "$MOCK_LOG" > "$MOCK_LOG.inventory-drift-calls"
+    run ! grep -Eq 'create -f .*restore-volume-pod|exec restore-volume-' "$MOCK_LOG.inventory-drift-calls"
+    cp "$MOCK_LOG.inventory-saved" "$MOCK_LOG.restore-deployments"
+    cp "$MOCK_LOG.unsafe-recovery-state" "$STATE/backup-state.json"
+    cp "$MOCK_LOG.unsafe-recovery-lease" "$MOCK_LOG.lease"
   done
   local guard_status_calls
   guard_status_calls=$(wc -l < "$MOCK_LOG")

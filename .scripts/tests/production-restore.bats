@@ -737,9 +737,13 @@ work=$root/work
 target=local
 google_enabled=false
 production_fail() { printf '%s\n' "$*" >&2; exit 1; }
-pull_release() { revision=revision; release_root=$root; }
+pull_release() { revision=revision; release_root=$root; release_artifact=$1; }
 application_project_metadata_to_jsonl() {
-  jq -cn --arg scenario "$SCENARIO" '
+  local scenario=$SCENARIO
+  if [[ $scenario == source-valid-candidate-invalid ]]; then
+    if [[ $release_artifact == "$CANDIDATE" ]]; then scenario=bad-group; else scenario=grouped; fi
+  fi
+  jq -cn --arg scenario "$scenario" '
     [{name:"recipes",category:"api",backupRole:"authoritative-read-only",startupGroup:"backend"},
      {name:"images",category:"api",backupRole:"cleanup-participant",startupGroup:"backend"},
      {name:"graphql",category:"api",backupRole:"derived-stateless",
@@ -747,11 +751,18 @@ application_project_metadata_to_jsonl() {
      {name:"search",category:"api",backupRole:"derived-stateless",startupGroup:"projection"},
      {name:"browse",category:"frontend",startupGroup:"gateway"}][] |
     if $scenario == "legacy" then del(.startupGroup) else . end' > "$2"
+  jq -r --arg release "$release_artifact" \
+    'select(.name == "graphql") | "\($release) \(.startupGroup // "legacy")"' "$2" \
+    >> "$work/release-groups.log"
 }
 python3() { cat "$root/package.json"; }
 production_secrets() { :; }
 render() {
-  jq -n --arg artifact "$artifact" --arg scenario "$SCENARIO" '
+  local scenario=$SCENARIO
+  if [[ $scenario == source-valid-candidate-invalid && $artifact == "$CANDIDATE" ]]; then
+    scenario=bad-group
+  fi
+  jq -n --arg artifact "$artifact" --arg scenario "$scenario" '
     ["recipes","images","nats","typesense","graphql","search","browse"][] |
     . as $name |
     (if $name == "nats" or $name == "typesense" then "foundation"
@@ -770,6 +781,17 @@ render() {
 connect() { echo connect >> "$MOCK_LOG"; return 1; }
 cluster_operation_lock_acquire() { echo lease >> "$MOCK_LOG"; return 1; }
 restore_import() { echo import >> "$MOCK_LOG"; return 1; }
+if [[ $SCENARIO == source-valid-candidate-invalid ]]; then
+  artifact=$(jq -r .source.artifact "$root/package.json")
+  pull_release "$artifact"
+  application_project_metadata_to_jsonl "$release_root" "$work/projects.jsonl"
+  render
+  restore_prepare_workloads
+  restore_build_stopped_manifest
+  restore_validate_stopped_manifest
+  restore_preflight_startup_inventory
+  echo source-valid > "$work/release-groups.log"
+fi
 if [[ $RESTORE_KIND == cutover ]]; then
   restore_run "$root/package.json" "$root/package.tar" backup-20260101000000-1 \
     "$root/new-state" CUTOVER-RESTORE-backup-20260101000000-1 cutover "$CANDIDATE" "$root/new-snapshot"
@@ -786,19 +808,32 @@ EOF
       case $scenario in
         bad-group | bad-derived)
           [[ $output == *"startup inventory or modes cannot be validated before ownership or import"* ]]
-          [ ! -s "$MOCK_LOG" ] ;;
+          [ ! -s "$MOCK_LOG" ]
+          ;;
         bad-stopped)
           [[ $output == *"stopped manifest cannot be validated before ownership or import"* ]]
-          [ ! -s "$MOCK_LOG" ] ;;
+          [ ! -s "$MOCK_LOG" ]
+          ;;
         grouped | legacy)
           [ "$(cat "$MOCK_LOG")" = connect ]
-          [ "$(cat work/startup-mode)" = "$scenario" ] ;;
+          [ "$(cat work/startup-mode)" = "$scenario" ]
+          ;;
       esac
       [ ! -e new-state ]
       [ ! -e new-snapshot ]
       [ "$(cat package.tar)" = "unchanged archive" ]
     done
   done
+  : > "$MOCK_LOG"
+  : > work/release-groups.log
+  RESTORE_KIND=cutover SCENARIO=source-valid-candidate-invalid CANDIDATE=$candidate run bash fresh-preflight.sh
+  [ "$status" -ne 0 ]
+  [[ $output == *"startup inventory or modes cannot be validated before ownership or import"* ]]
+  [ "$(cat work/release-groups.log)" = "$(printf 'source-valid\n%s gateway\n%s projection' "$artifact" "$candidate")" ]
+  [ ! -s "$MOCK_LOG" ]
+  [ ! -e new-state ]
+  [ ! -e new-snapshot ]
+  [ "$(cat package.tar)" = "unchanged archive" ]
 }
 
 @test "restore stopped manifest derives backup-mode participants from release metadata" {
