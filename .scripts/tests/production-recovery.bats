@@ -231,7 +231,7 @@ recovery_identity() {
     > "$work/reset-identity.json"
 }
 production_secrets() { :; }
-pull_release() { artifact=$1; revision=old-revision; }
+pull_release() { echo "pull $1" >> "$MOCK_LOG"; artifact=$1; revision=old-revision; }
 application_project_metadata_to_jsonl() {
   printf '%s\n' '{"name":"recipes","category":"backend"}' \
     '{"name":"browse","category":"frontend"}' '{"name":"old-only","category":"backend"}' > "$2"
@@ -606,6 +606,68 @@ EOF
   rm -rf "$RECOVERY_STATE" lease.json lease.saved
   : > "$MOCK_LOG"
   run env CASE=safe bash harness.sh
+  [ "$status" -eq 0 ]
+  grep -q '^wipe$' "$MOCK_LOG"
+  grep -Fxq 'pull old-release' "$MOCK_LOG"
+  yq -o=json -I=0 'select(.kind == "Deployment") | .metadata.name' \
+    work/reset-previous-release/rendered.yml | jq -se 'index("old-only") != null'
+  yq -o=json -I=0 'select(.kind == "Deployment") | .metadata.name' \
+    work/rendered.yml | jq -se 'index("old-only") == null and index("browse") != null'
+}
+
+@test "same-release reset requires the exact retained pending workload inventory before handoff" {
+  state_machine_fixture
+  cat >> harness.sh << 'EOF'
+recovery_validate_pending_restore_handoff() {
+  cp "$FIXTURE_ROOT/pending.json" "$work/pending-restore-state.json"
+  jq -n --slurpfile pending "$work/pending-restore-state.json" \
+    '{data:{"restore-state.json":($pending[0] | tojson)}}' > "$work/pending-restore-configmap.json"
+  recovery_pending_guard_backup_id=
+}
+recovery_summary() { :; }
+render() {
+  application_project_metadata_to_jsonl ignored "$work/projects.jsonl"
+  jq -n --arg artifact "$artifact" '{kind:"Deployment",metadata:{name:"recipes"},
+    spec:{replicas:1,template:{metadata:{annotations:{"recipe-db/release":$artifact}},
+      spec:{containers:[]}}}}' > "$work/rendered.yml"
+}
+recovery_identity
+jq --slurpfile manifest "$MANIFEST" --arg case "${CASE:-valid}" '
+  . + {version:1,status:"awaiting-signoff",phase:"pending-signoff",
+    backupId:"old-backup",artifact:$manifest[0].source.artifact,
+    revision:$manifest[0].source.revision,holder:"old-holder",leaseUid:"lease-1"} |
+  if $case == "missing" then . else .priorWorkloads=[
+    {name:"recipes",replicas:1,release:$manifest[0].source.artifact}] end' \
+  "$work/reset-identity.json" > "$FIXTURE_ROOT/pending.json"
+mkdir -m 700 "$RECOVERY_STATE"
+cp "$FIXTURE_ROOT/pending.json" "$RECOVERY_STATE/restore-state.json"
+cluster_operation_lock_acquire old-holder restore "$(jq -r .artifact "$FIXTURE_ROOT/pending.json")"
+jq '.metadata.annotations["recipe-db/phase"]="awaiting-signoff"' lease.json > lease.next
+mv lease.next lease.json
+printf 'public barrier retained\n' > barrier.json
+recovery_plan "$MANIFEST" "$ARCHIVE" "$BACKUP_ID" "$RECOVERY_STATE"
+if [[ ${CASE:-valid} == mismatch ]]; then
+  jq '.priorWorkloads[0].replicas=2' "$RECOVERY_STATE/restore-state.json" > "$work/state.next"
+  mv "$work/state.next" "$RECOVERY_STATE/restore-state.json"
+fi
+cp "$RECOVERY_STATE/restore-state.json" "$FIXTURE_ROOT/planned.json"
+cp lease.json lease.saved
+recovery_reset "$MANIFEST" "$ARCHIVE" "$BACKUP_ID" "$RECOVERY_STATE" "RESET-$BACKUP_ID"
+EOF
+  for case in missing mismatch; do
+    rm -rf "$RECOVERY_STATE" lease.json lease.saved
+    : > "$MOCK_LOG"
+    run env CASE="$case" bash harness.sh
+    [ "$status" -ne 0 ]
+    [[ $output == *"workload evidence is missing or differs"* ]]
+    cmp "$RECOVERY_STATE/restore-state.json" planned.json
+    cmp lease.json lease.saved
+    grep -Fxq 'public barrier retained' barrier.json
+    ! grep -Eq '^(wipe|barrier|workers-stopped|guard-start|lock-api)' "$MOCK_LOG"
+  done
+  rm -rf "$RECOVERY_STATE" lease.json lease.saved
+  : > "$MOCK_LOG"
+  run env CASE=valid bash harness.sh
   [ "$status" -eq 0 ]
   grep -q '^wipe$' "$MOCK_LOG"
 }

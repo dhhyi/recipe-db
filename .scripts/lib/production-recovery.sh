@@ -868,19 +868,29 @@ recovery_validate_cross_release_replicas() {
     printf 'production: prior release identity or replica evidence is missing; preserve the pending restore and storage\n' >&2
     return 1
   }
-  if jq -e --arg artifact "$artifact" '.artifact == $artifact' \
-    "$work/reset-previous-restore.json" > /dev/null; then
-    return 0
-  fi
   previous_artifact=$(jq -er .artifact "$work/reset-previous-restore.json") || return 1
   previous_revision=$(jq -er .revision "$work/reset-previous-restore.json") || return 1
+  if [[ $previous_artifact == "$artifact" ]]; then
+    [[ $previous_revision == "$revision" ]] || return 1
+    jq -e --slurpfile previous "$work/reset-previous-restore.json" '
+      has("priorWorkloads") and .priorWorkloads == $previous[0].priorWorkloads' \
+      "$state/restore-state.json" > /dev/null || {
+      printf 'production: selected restore workload evidence is missing or differs from the retained prior state; preserve storage and investigate\n' >&2
+      return 1
+    }
+  fi
   (
     work="$selected_work/reset-previous-release"
     mkdir -p "$work" || return 1
     cp "$selected_work/config.json" "$work/config.json" || return 1
-    pull_release "$previous_artifact" || return 1
-    [[ $revision == "$previous_revision" ]] || return 1
-    render || return 1
+    if [[ $previous_artifact == "$artifact" ]]; then
+      cp "$selected_work/rendered.yml" "$work/rendered.yml" || return 1
+      cp "$selected_work/projects.jsonl" "$work/projects.jsonl" || return 1
+    else
+      pull_release "$previous_artifact" || return 1
+      [[ $revision == "$previous_revision" ]] || return 1
+      render || return 1
+    fi
     restore_prepare_workloads "$selected_work/reset-previous-restore.json" || return 1
     jq -e --arg artifact "$artifact" '
       length > 0 and all(.[]; .release == $artifact)' \
@@ -897,6 +907,7 @@ recovery_validate_cross_release_replicas() {
     printf 'production: prior release replica evidence is incomplete, invalid or unsupported; preserve the pending restore and storage\n' >&2
     return 1
   }
+  [[ $previous_artifact != "$artifact" ]] || return 0
   yq -o=json -I=0 'select(.kind == "Deployment")' "$work/rendered.yml" \
     | jq -s '.' > "$work/reset-cross-release-rendered.json" || return 1
   blocked=$(jq -r --slurpfile previous "$work/reset-previous-restore.json" '
