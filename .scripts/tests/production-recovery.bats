@@ -939,7 +939,10 @@ if [[ ${CASE:-success} == import-retry || ${CASE:-success} == rebuild-retry ||
   ${CASE:-success} == signoff-retry || ${CASE:-success} == journal-pending ||
   ${CASE:-success} == cluster-mismatch || ${CASE:-success} == selected-reset-retry ||
   ${CASE:-success} == import-shared-replaced || ${CASE:-success} == signoff-shared-replaced ||
-  ${CASE:-success} == legacy-selected || ${CASE:-success} == selected-reset-legacy ]]; then
+  ${CASE:-success} == legacy-selected || ${CASE:-success} == selected-reset-legacy ||
+  ${CASE:-success} == signoff-interrupted || ${CASE:-success} == signoff-interrupted-replaced ||
+  ${CASE:-success} == signoff-interrupted-mismatch || ${CASE:-success} == signoff-interrupted-synced ||
+  ${CASE:-success} == signoff-interrupted-synced-replaced ]]; then
   jq '.reset.liveInventory' "$RECOVERY_STATE/restore-state.json" > "$FIXTURE_ROOT/previous-journal.json"
   restore_run() {
     [[ $6 == existing-reset ]] || return 1
@@ -948,18 +951,18 @@ if [[ ${CASE:-success} == import-retry || ${CASE:-success} == rebuild-retry ||
       | .priorWorkloads=[{name:"common",replicas:1,release:$release,mode:"production"},
         {name:"new-only",replicas:1,release:$release,mode:"production"}]
       | .writesMayHaveOpened=false | .import={status:"complete"}
-      | if ($case == "signoff-retry" or $case == "signoff-shared-replaced") then
+      | if ($case | startswith("signoff-")) then
           .status="awaiting-signoff" | .phase="pending-signoff" | .readChecks={status:"passed"}
         else .status="recovery-required" |
           .phase=(if ($case == "import-retry" or $case == "import-shared-replaced") then "import-recipes" else "rebuilding" end)
         end' "$RECOVERY_STATE/restore-state.json" > "$work/state.next"
     mv "$work/state.next" "$RECOVERY_STATE/restore-state.json"
-    [[ $CASE == signoff-retry || $CASE == signoff-shared-replaced ]]
+    [[ $CASE == signoff-* ]]
   }
   if recovery_restore "$RECOVERY_STATE" "$MANIFEST" "$ARCHIVE" "$BACKUP_ID" "RESTORE-$BACKUP_ID"; then
-    [[ $CASE == signoff-retry || $CASE == signoff-shared-replaced ]]
+    [[ $CASE == signoff-* ]]
   else
-    [[ $CASE != signoff-retry && $CASE != signoff-shared-replaced ]]
+    [[ $CASE != signoff-* ]]
   fi
   if [[ $CASE == journal-pending ]]; then
     jq '.reset.liveInventory.pending="old-only"' \
@@ -980,7 +983,7 @@ if [[ ${CASE:-success} == import-retry || ${CASE:-success} == rebuild-retry ||
       | .data["restore-state.json"]=$changed' cluster-state.json > "$work/cluster.next"
     mv "$work/cluster.next" cluster-state.json
   fi
-  if [[ $CASE == signoff-retry || $CASE == signoff-shared-replaced ]]; then
+  if [[ $CASE == signoff-* ]]; then
     cp "$RECOVERY_STATE/restore-state.json" "$FIXTURE_ROOT/pending.json"
     cluster_operation_lock_update awaiting-signoff
   else
@@ -999,13 +1002,37 @@ if [[ ${CASE:-success} == import-retry || ${CASE:-success} == rebuild-retry ||
   rm -f "$work/reset-initial-live.json"
   recovery_plan "$MANIFEST" "$ARCHIVE" "$BACKUP_ID" "$RECOVERY_STATE"
   echo replan-completed >> "$MOCK_LOG"
-  if [[ $CASE == signoff-retry || $CASE == signoff-shared-replaced ]]; then
+  if [[ $CASE == signoff-* ]]; then
     jq -e --slurpfile previous "$FIXTURE_ROOT/previous-journal.json" '
       .reset.liveInventory == null and .reset.pendingRestoreState.reset.liveInventory == $previous[0]' \
       "$RECOVERY_STATE/restore-state.json"
   fi
+  if [[ $CASE == signoff-interrupted* ]]; then
+    jq '.reset.previousRestore=.reset.pendingRestoreState |
+      del(.reset.pendingRestore,.reset.pendingRestoreState) |
+      .status="in-progress" | .phase="reset-prepared" | .reset.leaseUid="lease-1"' \
+      "$RECOVERY_STATE/restore-state.json" > "$work/state.next"
+    mv "$work/state.next" "$RECOVERY_STATE/restore-state.json"
+    cluster_operation_lock_update reset-prepared
+    rm -f "$work/reset-initial-live.json"
+    if [[ $CASE == signoff-interrupted-synced* ]]; then
+      jq -n --arg ns "$namespace" --rawfile state "$RECOVERY_STATE/restore-state.json" \
+        '{metadata:{namespace:$ns,labels:{"app.kubernetes.io/part-of":"recipe-db"}},
+          data:{"restore-state.json":$state}}' > cluster-state.json
+    fi
+    if [[ $CASE == signoff-interrupted-replaced || $CASE == signoff-interrupted-synced-replaced ]]; then
+      jq '(.items[] | select(.metadata.name == "common") | .metadata.uid)="replacement-uid"' \
+        live.json > "$work/live.next"
+      mv "$work/live.next" live.json
+    elif [[ $CASE == signoff-interrupted-mismatch ]]; then
+      jq '(.data["restore-state.json"] | fromjson |
+        .reset.liveInventory.entries[0].uid="other-uid" | tojson) as $changed |
+        .data["restore-state.json"]=$changed' cluster-state.json > "$work/cluster.next"
+      mv "$work/cluster.next" cluster-state.json
+    fi
+  fi
   recovery_reset "$MANIFEST" "$ARCHIVE" "$BACKUP_ID" "$RECOVERY_STATE" "RESET-$BACKUP_ID"
-  if [[ $CASE == signoff-retry ]]; then
+  if [[ $CASE == signoff-* ]]; then
     jq -e --slurpfile previous "$FIXTURE_ROOT/previous-journal.json" '
       .reset.previousRestore.reset.liveInventory == $previous[0]' \
       "$RECOVERY_STATE/restore-state.json"
@@ -1065,17 +1092,20 @@ EOF
 @test "reset starts a new inventory generation after restore or signoff" {
   reset_cross_release_fixture
   for case in import-retry rebuild-retry signoff-retry selected-reset-retry journal-pending cluster-mismatch \
-    import-shared-replaced signoff-shared-replaced legacy-selected selected-reset-legacy; do
+    import-shared-replaced signoff-shared-replaced legacy-selected selected-reset-legacy \
+    signoff-interrupted signoff-interrupted-replaced signoff-interrupted-mismatch \
+    signoff-interrupted-synced signoff-interrupted-synced-replaced; do
     rm -rf "$RECOVERY_STATE" lease.json
     rm -f work/reset-initial-live.json
     : > "$MOCK_LOG"
     run env CASE="$case" bash harness.sh
     grep -q '^replan-completed$' "$MOCK_LOG"
-    if [[ $case == journal-pending || $case == cluster-mismatch ]]; then
+    if [[ $case == journal-pending || $case == cluster-mismatch || $case == signoff-interrupted-mismatch ]]; then
       [ "$status" -ne 0 ]
       [[ $output == *"cannot establish the retained live workload inventory"* ]]
       [ "$(grep -c '^wipe$' "$MOCK_LOG")" -eq 1 ]
-    elif [[ $case == import-shared-replaced || $case == signoff-shared-replaced ]]; then
+    elif [[ $case == import-shared-replaced || $case == signoff-shared-replaced ||
+      $case == signoff-interrupted-replaced || $case == signoff-interrupted-synced-replaced ]]; then
       [ "$status" -ne 0 ]
       [[ $output == *"live deployment membership, ownership, release, group or UID differs"* ]]
       [ "$(grep -c '^wipe$' "$MOCK_LOG")" -eq 1 ]

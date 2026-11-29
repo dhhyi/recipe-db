@@ -860,18 +860,20 @@ recovery_prepare_live_inventory() {
   local state=$1 phase selected_phase=false
   recovery_new_inventory_generation=false
   phase=$(jq -er .phase "$state/restore-state.json") || return 1
-  jq -e 'all((.reset.liveInventory, .reset.pendingRestoreState.reset.liveInventory) |
+  jq -e 'all((.reset.liveInventory, .reset.pendingRestoreState.reset.liveInventory,
+    .reset.previousRestore.reset.liveInventory) |
     select(. != null and .source == "selected");
     (.artifact | type == "string" and length > 0) and
     (.revision | type == "string" and length > 0))' "$state/restore-state.json" > /dev/null || {
     printf 'production: legacy selected inventory lacks release identity; preserve recovery evidence and investigate\n' >&2
     return 1
   }
-  jq -e '.reset.pendingRestoreState as $pending |
-    if $pending.reset.liveInventory.source == "selected" then
-      $pending.reset.liveInventory.artifact == $pending.artifact and
-      $pending.reset.liveInventory.revision == $pending.revision
-    else true end' "$state/restore-state.json" > /dev/null || return 1
+  jq -e 'all((.reset.pendingRestoreState, .reset.previousRestore);
+    . as $prior |
+    if $prior.reset.liveInventory.source == "selected" then
+      $prior.reset.liveInventory.artifact == $prior.artifact and
+      $prior.reset.liveInventory.revision == $prior.revision
+    else true end)' "$state/restore-state.json" > /dev/null || return 1
   if [[ $phase == import-* || $phase == rebuilding || $phase == verifying-reads ||
     $phase == pending-signoff ]]; then
     selected_phase=true
@@ -895,6 +897,20 @@ recovery_prepare_live_inventory() {
         ($local[0] | {backupId,artifact,revision,holder,status,phase,priorWorkloads,
           leaseUid:(.leaseUid // .reset.leaseUid),previousRestore:.reset.previousRestore,
           liveInventory:.reset.liveInventory}))' \
+      "$work/reset-inventory-state.json" > /dev/null || return 1
+  fi
+  if jq -e '.reset.liveInventory == null and
+    .reset.previousRestore.reset.liveInventory != null' "$state/restore-state.json" > /dev/null; then
+    kube get configmap recipe-db-restore -o json > "$work/reset-inventory-state.json" || return 1
+    jq -e --arg ns "$namespace" --slurpfile local "$state/restore-state.json" '
+      .metadata.namespace == $ns and .metadata.labels["app.kubernetes.io/part-of"] == "recipe-db"
+      and ((.data["restore-state.json"] | fromjson) as $saved |
+        $saved == $local[0].reset.previousRestore or
+        ($saved.reset.previousRestore == $local[0].reset.previousRestore
+          and ($saved | {backupId,artifact,revision,holder,status,phase,
+            leaseUid:(.leaseUid // .reset.leaseUid),liveInventory:.reset.liveInventory}) ==
+          ($local[0] | {backupId,artifact,revision,holder,status,phase,
+            leaseUid:(.leaseUid // .reset.leaseUid),liveInventory:.reset.liveInventory})))' \
       "$work/reset-inventory-state.json" > /dev/null || return 1
   fi
   if [[ $selected_phase == true ]] \
@@ -950,10 +966,8 @@ recovery_prepare_live_inventory() {
     [[ -f $work/reset-previous-release/rendered.yml ]] || return 1
     yq -o=json -I=0 'select(.kind == "Deployment")' \
       "$work/reset-previous-release/rendered.yml" | jq -s '.' > "$work/reset-expected-live.json" || return 1
-    if jq -e '.reset.pendingRestore == true' "$state/restore-state.json" > /dev/null; then
-      jq '.reset.pendingRestoreState.reset.liveInventory // null' \
-        "$state/restore-state.json" > "$work/reset-prior-uid-journal.json" || return 1
-    fi
+    jq '(.reset.pendingRestoreState // .reset.previousRestore).reset.liveInventory // null' \
+      "$state/restore-state.json" > "$work/reset-prior-uid-journal.json" || return 1
     recovery_inventory_source=previous
   elif [[ $phase == discard-preview ]]; then
     jq -e '(.reset.pendingRestore // false) == false and .reset.previousRestore == null
