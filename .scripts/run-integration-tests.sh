@@ -13,6 +13,7 @@ shift
 known_projects=()
 valid_projects=()
 declare -A integration_scripts=()
+declare -A graphql_mock_projects=()
 tracked_folders=$(git -c core.quotePath=false ls-files | cut -d/ -f1 | LC_ALL=C sort -u)
 while IFS= read -r project; do
   [[ -d "$project" && -f "$project/.project.yaml" ]] || continue
@@ -21,6 +22,9 @@ while IFS= read -r project; do
   if jq -e '.category == "test" and (.integration | type == "string")' <<< "$metadata" > /dev/null; then
     valid_projects+=("$project")
     integration_scripts["$project"]=$(jq -r '.integration' <<< "$metadata")
+  fi
+  if jq -e '.graphqlMock == true' <<< "$metadata" > /dev/null; then
+    graphql_mock_projects["$project"]=true
   fi
 done <<< "$tracked_folders"
 
@@ -78,6 +82,18 @@ HOST_UID=$(id -u)
 HOST_GID=$(id -g)
 export HOST_UID HOST_GID
 
+build_services=(fixtures)
+graphql_mock_required=false
+for project in "${projects[@]}"; do
+  if [[ ${graphql_mock_projects[$project]:-false} == true ]]; then
+    graphql_mock_required=true
+    if [[ ! " ${build_services[*]} " =~ " graphql-mock " ]]; then
+      build_services+=(graphql-mock)
+    fi
+  fi
+  build_services+=("$project")
+done
+
 compose_config=$(docker compose --profile test config --format json)
 if ! jq -e '
   .services.traefik.ports // []
@@ -102,14 +118,45 @@ for project in "${projects[@]}"; do
     echo "The development tags service is missing from the generated Compose configuration." >&2
     exit 2
   fi
+  if [[ ${graphql_mock_projects[$project]:-false} == true ]] \
+    && ! jq -e '.services["graphql-mock"] != null' <<< "$compose_config" > /dev/null; then
+    echo "The GraphQL mock service is missing from the generated Compose configuration." >&2
+    exit 2
+  fi
 done
+if [[ $graphql_mock_required == true ]] && ! jq -e '
+  (.services.traefik.command // [] | index("--providers.file.directory=/etc/traefik/dynamic") != null)
+  and (.services.traefik.volumes // [] | any(
+    if type == "string" then
+      . == "./.generated/graphql-mock-routing:/etc/traefik/dynamic:ro"
+    elif type == "object" then
+      .target == "/etc/traefik/dynamic"
+      and .read_only == true
+      and (.source | endswith("/.generated/graphql-mock-routing"))
+    else
+      false
+    end
+  ))
+' <<< "$compose_config" > /dev/null; then
+  echo "Traefik file-provider routing is missing; regenerate Compose configuration with mise run sync." >&2
+  exit 2
+fi
 
 echo "WARNING: integration tests may modify application data. e2e-test deletes all recipes, ratings, images, inspirations, and tags before each attempt, preserving the final attempt's data; volumes are not reset."
 
 fixture_started=false
 group_open=false
+graphql_mock_started=false
+graphql_mock_route_file=
 cleanup() {
   local status=$?
+  if [[ -n $graphql_mock_route_file ]]; then
+    set +e
+    stop_graphql_mock
+    local mock_status=$?
+    set -e
+    ((status == 0 && mock_status != 0)) && status=$mock_status
+  fi
   if [[ $fixture_started == true ]]; then
     if ! docker compose --profile test stop fixtures; then
       echo "Failed to stop the fixture service started by this test run." >&2
@@ -124,7 +171,7 @@ cleanup() {
 trap cleanup EXIT
 
 if [[ ${GITHUB_ACTIONS:-} == true ]]; then
-  for service in fixtures "${projects[@]}"; do
+  for service in "${build_services[@]}"; do
     if ! image=$(jq -er --arg service "$service" \
       '.services[$service].image | strings | select(length > 0)' <<< "$compose_config"); then
       echo "The prepared Compose image for service $service is missing from the generated configuration." >&2
@@ -136,7 +183,7 @@ if [[ ${GITHUB_ACTIONS:-} == true ]]; then
     fi
   done
 else
-  docker compose --profile test build fixtures "${projects[@]}"
+  docker compose --profile test build "${build_services[@]}"
 fi
 
 if ! docker compose --profile test ps --services --status running | grep -Fxq fixtures; then
@@ -168,8 +215,83 @@ wait_for_fixture() {
   wait_for_http "shared fixture for $1" "http://127.0.0.1:3000/$2" 200
 }
 
+start_graphql_mock() {
+  local project=$1
+  [[ ${graphql_mock_projects[$project]:-false} == true ]] || return 0
+
+  if docker compose --profile test ps --services --status running | grep -Fxq graphql-mock; then
+    echo "The GraphQL mock service is already running; stop it before running $project." >&2
+    return 1
+  fi
+
+  mkdir -p .generated/graphql-mock-routing
+  graphql_mock_route_file=.generated/graphql-mock-routing/graphql-mock.yml
+  if [[ -e $graphql_mock_route_file ]]; then
+    echo "Stale GraphQL mock routing exists at $graphql_mock_route_file; remove it before running $project." >&2
+    graphql_mock_route_file=
+    return 1
+  fi
+  cat > "$graphql_mock_route_file" << 'EOF'
+http:
+  routers:
+    graphql-mock:
+      entryPoints:
+        - web
+      rule: PathPrefix(`/graphql`)
+      priority: 10000
+      service: graphql-mock
+  services:
+    graphql-mock:
+      loadBalancer:
+        servers:
+          - url: http://graphql-mock:4100
+EOF
+  graphql_mock_started=true
+  docker compose --profile test up -d --wait graphql-mock
+  wait_for_http "GraphQL mock router" \
+    http://127.0.0.1:3000/api/http/routers/graphql-mock@file 200
+}
+
+stop_graphql_mock() {
+  local status=0
+  [[ -n $graphql_mock_route_file ]] || return 0
+  if [[ $graphql_mock_started == true ]]; then
+    if docker compose --profile test stop graphql-mock; then
+      graphql_mock_started=false
+      local exit_code
+      if ! exit_code=$(docker inspect --format '{{.State.ExitCode}}' graphql-mock); then
+        echo "Failed to inspect the stopped GraphQL mock container." >&2
+        status=1
+      elif [[ $exit_code != 0 ]]; then
+        echo "GraphQL mock container exited with status $exit_code after SIGTERM." >&2
+        status=1
+      fi
+      if ! wait_for_http "GraphQL mock fail-closed route" \
+        http://127.0.0.1:8080/graphql 502 \
+        --header 'Content-Type: application/json' \
+        --data '{"query":"query GraphQLMockFailClosedProbe { __typename }"}'; then
+        status=1
+      fi
+    else
+      echo "Failed to stop the GraphQL mock service; keeping its higher-priority route enabled." >&2
+      return 1
+    fi
+  fi
+  if ! rm -f -- "$graphql_mock_route_file"; then
+    echo "Failed to remove GraphQL mock routing at $graphql_mock_route_file." >&2
+    status=1
+  else
+    graphql_mock_route_file=
+  fi
+  return "$status"
+}
+
 for project in "${projects[@]}"; do
   case "$project" in
+    browse-test)
+      wait_for_http "browse frontend" http://127.0.0.1:8080/ 204 --head
+      wait_for_http "shared design assets" http://127.0.0.1:8080/design/styles.css 302
+      ;;
     e2e-test)
       wait_for_http "GraphQL API" http://127.0.0.1:8080/graphql 204 --head
       wait_for_http "browse frontend" http://127.0.0.1:8080/ 204 --head
@@ -231,6 +353,7 @@ for project in "${projects[@]}"; do
     echo "::group::integration tests: $project" >&2
     group_open=true
   fi
+  start_graphql_mock "$project"
   started=$SECONDS
   if [[ ${GITHUB_ACTIONS:-} == true && ${INTEGRATION_BAZEL_CACHE:-} == true ]]; then
     identity_file=".generated/integration-identities/$project.json"
@@ -292,8 +415,15 @@ for project in "${projects[@]}"; do
     echo "::endgroup::" >&2
     group_open=false
   fi
+  set +e
+  stop_graphql_mock
+  mock_status=$?
+  set -e
   if ((status != 0)); then
     exit "$status"
+  fi
+  if ((mock_status != 0)); then
+    exit "$mock_status"
   fi
   if [[ ${GITHUB_ACTIONS:-} == true ]]; then
     elapsed=$((SECONDS - started))

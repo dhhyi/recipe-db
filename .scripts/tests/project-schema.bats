@@ -13,6 +13,11 @@ integration_rule = next(
     if item.get("if", {}).get("required") == ["integration"]
 )
 assert integration_rule["then"]["properties"]["category"]["const"] == "test"
+graphql_mock_rule = next(
+    item for item in schema["allOf"]
+    if item.get("if", {}).get("properties", {}).get("graphqlMock", {}).get("const")
+)
+assert graphql_mock_rule["then"]["properties"]["category"]["const"] == "test"
 integration_categories = schema["properties"]["category"]["enum"]
 
 data_roles = ["authoritative-read-only", "cleanup-participant"]
@@ -41,6 +46,10 @@ def valid(project):
             not isinstance(name, str) or not name for name in dependencies
         ) or len(set(dependencies)) != len(dependencies):
             return False
+    if "graphqlMock" in project and type(project["graphqlMock"]) is not bool:
+        return False
+    if project.get("graphqlMock") is True and project.get("category") != "test":
+        return False
     owns_data = project.get("backupRole") in data_roles
     if owns_data and not required <= project.keys():
         return False
@@ -77,6 +86,10 @@ assert dependencies["uniqueItems"] is True
 assert dependencies["items"] == {"type": "string", "minLength": 1}
 assert valid({"category": "test"})
 assert valid({"category": "test", "integration": ""})
+assert valid({"category": "test", "graphqlMock": True})
+assert valid({"category": "backend", "graphqlMock": False})
+assert not valid({"category": "backend", "graphqlMock": True})
+assert not valid({"category": "test", "graphqlMock": "true"})
 assert valid({"integrationDependencies": []})
 assert valid({"integrationDependencies": ["backend", "nats"]})
 assert not valid({"integrationDependencies": None})

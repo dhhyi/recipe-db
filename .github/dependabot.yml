@@ -6,6 +6,7 @@ updates:
       - /browse-test
       - /design
       - /e2e-test
+      - /graphql-mock
       - /images-edit
       - /images-edit-test
       - /recipe-edit-test

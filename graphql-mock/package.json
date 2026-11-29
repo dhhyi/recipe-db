@@ -1,0 +1,22 @@
+{
+  "name": "graphql-mock",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Schema-validated GraphQL mock server for SSR integration tests",
+  "license": "MIT",
+  "devEngines": {
+    "packageManager": {
+      "name": "pnpm",
+      "version": "12.6.0",
+      "onFail": "download"
+    }
+  },
+  "type": "module",
+  "scripts": {
+    "check": "node --check server.js && node --check server.test.js",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "graphql": "16.12.0"
+  }
+}

@@ -14,6 +14,10 @@ for argument in "$@"; do
   url=$argument
 done
 printf 'curl%s %s%s\n' "$method" "$url" "$data" >> "$MOCK_LOG"
+if [[ $url == http://127.0.0.1:8080/graphql && $data == *GraphQLMockFailClosedProbe* ]]; then
+  printf '%s' "${FAIL_CLOSED_STATUS:-502}"
+  exit 0
+fi
 if [[ ${CURL_FAIL_ONCE:-false} == true && ! -e "$MOCK_LOG.curl-failed" ]]; then
   touch "$MOCK_LOG.curl-failed"
   exit 7
@@ -43,6 +47,7 @@ case "$url" in
     http://127.0.0.1:3000/inspirations | \
     http://127.0.0.1:3000/search | \
     http://127.0.0.1:8080/graphql | \
+    http://127.0.0.1:3000/api/http/routers/graphql-mock@file | \
     http://127.0.0.1:8080/mcp | \
     http://127.0.0.1:8080/)
     if [[ $method == " HEAD" ]]; then

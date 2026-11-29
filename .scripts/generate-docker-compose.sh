@@ -11,6 +11,7 @@ project_root=$(cd "$(dirname "$0")/.." && pwd)
 output_compose="$project_root/docker-compose.yml"
 output_oauth="$project_root/oauth2-proxy-alpha.yml"
 generated_directory="$project_root/.generated"
+mkdir -p "$generated_directory/graphql-mock-routing"
 
 yq() {
   mise exec -- yq "$@"

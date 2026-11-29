@@ -34,6 +34,23 @@
     {
       "if": {
         "properties": {
+          "graphqlMock": {
+            "const": true
+          }
+        },
+        "required": ["graphqlMock"]
+      },
+      "then": {
+        "properties": {
+          "category": {
+            "const": "test"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
           "backupCompact": {
             "const": true
           }
@@ -187,6 +204,10 @@
     "integration": {
       "description": "Optional stack integration test command for test projects. Empty values are allowed and skipped by the integration runner.",
       "type": "string"
+    },
+    "graphqlMock": {
+      "description": "Enable fail-closed GraphQL mock routing while this integration suite runs.",
+      "type": "boolean"
     },
     "integrationDependencies": {
       "description": "Projects, categories, or synthetic stack components whose images and runtime inputs this integration suite requires.",
