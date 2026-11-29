@@ -464,6 +464,31 @@ PY
   [ "$status" -ne 0 ]
   cp "$MOCK_LOG.unsafe-recovery-state" "$STATE/backup-state.json"
   export MOCK_RESTORE_IMPORT_FAIL=false
+  jq '.phase = "migration-recovery-import-complete"
+    | .migrationRecovery.status = "in-progress"
+    | .migrationRecovery.phase = "import-tags"
+    | .migrationRecovery.importStatus = "complete"
+    | .migrationRecovery.importCompletedAt = "2026-01-01T00:00:00Z"
+    | .migrationRecovery.leaseTransition = {
+        from:"migration-recovery-import-tags",to:"migration-recovery-import-complete"}
+    | del(.migrationRecovery.safeToRetry, .migrationRecovery.failureReason, .migrationRecovery.failedAt)' \
+    "$STATE/backup-state.json" > "$STATE/backup-state.next"
+  mv "$STATE/backup-state.next" "$STATE/backup-state.json"
+  jq '.metadata.annotations["recipe-db/phase"] = "migration-recovery-import-tags"' \
+    "$MOCK_LOG.lease" > "$MOCK_LOG.lease.next"
+  mv "$MOCK_LOG.lease.next" "$MOCK_LOG.lease"
+  cp "$STATE/backup-state.json" "$MOCK_LOG.import-complete-state"
+  jq 'del(.migrationRecovery.importStatus)' "$MOCK_LOG.import-complete-state" > "$STATE/backup-state.json"
+  local incomplete_import_calls
+  incomplete_import_calls=$(wc -l < "$MOCK_LOG")
+  run bash .scripts/production-k3d.sh release-migration-recover \
+    "$VALUES" "$STATE" "$CANDIDATE" "$PACKAGE_MANIFEST" "$PACKAGE_ARCHIVE" "$HOLDER" \
+    "CLEAR-AND-RESTORE-$HOLDER-$revision-ATTEMPT-3"
+  [ "$status" -ne 0 ]
+  [[ $output == *"retained recovery phase does not prove which workload inventory is installed"* ]]
+  sed -n "$((incomplete_import_calls + 1)),\$p" "$MOCK_LOG" > "$MOCK_LOG.incomplete-import-calls"
+  run ! grep -Eq 'create -f .*restore-volume-pod|exec restore-volume-' "$MOCK_LOG.incomplete-import-calls"
+  cp "$MOCK_LOG.import-complete-state" "$STATE/backup-state.json"
   run bash .scripts/production-k3d.sh release-migration-recover \
     "$VALUES" "$STATE" "$CANDIDATE" "$PACKAGE_MANIFEST" "$PACKAGE_ARCHIVE" "$HOLDER" \
     "CLEAR-AND-RESTORE-$HOLDER-$revision-ATTEMPT-3"

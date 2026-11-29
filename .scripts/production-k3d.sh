@@ -3295,7 +3295,14 @@ release_migration_validate_live_inventory() {
       ($recovery.attemptNumber // 0) as $attempt |
       if (($state.phase == "migration-recovery-failed" and $recovery.status == "failed")
           or ($state.phase == ("migration-recovery-" + $phase)
-            and ($recovery.status == "approved" or $recovery.status == "in-progress")))
+            and ($recovery.status == "approved" or $recovery.status == "in-progress"))
+          or ($state.phase == "migration-recovery-import-complete"
+            and $recovery.status == "in-progress"
+            and ($phase | startswith("import-"))
+            and $recovery.importStatus == "complete"
+            and ($recovery.importCompletedAt | type == "string" and length > 0)
+            and $recovery.leaseTransition.from == ("migration-recovery-" + $phase)
+            and $recovery.leaseTransition.to == $state.phase))
         and ($attempt | type == "number" and floor == . and . > 0) then
         if ($phase | startswith("import-")) then
           if ($config[0].volumes | has($phase | ltrimstr("import-"))) then "previous"

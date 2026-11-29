@@ -560,6 +560,7 @@ recovery_plan() {
             leaseUid:($pending[0].leaseUid // $pending[0].reset.leaseUid),
             pendingRestore:true,pendingRestoreState:$pending[0],
             adoptedStandaloneRestore:(.reset.adoptedStandaloneRestore // true)})
+        | del(.reset.liveInventory)
       ' "$state/restore-state.json" > "$state/restore-state.next"
       mv "$state/restore-state.next" "$state/restore-state.json"
       recovery_assert_identity
@@ -857,6 +858,7 @@ recovery_preflight_restore_workloads() {
 
 recovery_prepare_live_inventory() {
   local state=$1 phase selected_phase=false
+  recovery_new_inventory_generation=false
   phase=$(jq -er .phase "$state/restore-state.json") || return 1
   if [[ $phase == import-* || $phase == rebuilding || $phase == verifying-reads ||
     $phase == pending-signoff ]]; then
@@ -883,9 +885,50 @@ recovery_prepare_live_inventory() {
           liveInventory:.reset.liveInventory}))' \
       "$work/reset-inventory-state.json" > /dev/null || return 1
   fi
+  if [[ $selected_phase == true ]] \
+    && jq -e '.reset.liveInventory != null' "$state/restore-state.json" > /dev/null; then
+    printf '[]\n' > "$work/reset-completed-previous.json"
+    if jq -e '.reset.liveInventory.source == "previous"' "$state/restore-state.json" > /dev/null; then
+      [[ -f $work/reset-previous-release/rendered.yml ]] || return 1
+      yq -o=json -I=0 'select(.kind == "Deployment")' \
+        "$work/reset-previous-release/rendered.yml" | jq -s '.' > "$work/reset-completed-previous.json" || return 1
+    fi
+    jq -e --arg artifact "$artifact" --arg revision "$revision" \
+      --slurpfile previous "$work/reset-completed-previous.json" \
+      --slurpfile selected "$work/reset-startup-rendered.json" '
+      .reset.liveInventory as $saved |
+      ($saved.entries | type == "array") and ($saved.removed | type == "array")
+      and $saved.pending == null
+      and ([$saved.entries[].name] | unique | length) == ($saved.entries | length)
+      and all($saved.entries[]; (.uid | type == "string" and length > 0))
+      and (if $saved.source == "empty" then
+        $saved.entries == [] and $saved.removed == []
+      elif $saved.source == "selected" then
+        $saved.artifact == $artifact and $saved.revision == $revision and $saved.removed == []
+        and ([$saved.entries[].name] | sort) == ([$selected[0][].metadata.name] | sort)
+      elif $saved.source == "previous" then
+        ([$saved.entries[].name] | sort) == ([$previous[0][].metadata.name] | sort)
+        and ($saved.removed | sort) == ([$previous[0][] | .metadata.name as $name |
+          select(any($selected[0][]; .metadata.name == $name) | not) | $name] | sort)
+      else false end)' "$state/restore-state.json" > /dev/null || return 1
+  fi
   recovery_inventory_source=empty
   printf '[]\n' > "$work/reset-expected-live.json"
-  if jq -e '.reset.pendingRestore == true' "$state/restore-state.json" > /dev/null \
+  if [[ $selected_phase == true ]]; then
+    cp "$work/reset-startup-rendered.json" "$work/reset-expected-live.json" || return 1
+    recovery_inventory_source=selected
+    recovery_new_inventory_generation=true
+  elif [[ $phase == reset-prepared || $phase == reset-stopping-workers ||
+    $phase == reset-clearing-application-data || $phase == clearing-application-data ||
+    $phase == empty-target ]] \
+    && jq -e --arg artifact "$artifact" --arg revision "$revision" '
+      .reset.liveInventory.source == "selected"
+      and .reset.liveInventory.artifact == $artifact
+      and .reset.liveInventory.revision == $revision
+      and has("priorWorkloads")' "$state/restore-state.json" > /dev/null; then
+    cp "$work/reset-startup-rendered.json" "$work/reset-expected-live.json" || return 1
+    recovery_inventory_source=selected
+  elif jq -e '.reset.pendingRestore == true' "$state/restore-state.json" > /dev/null \
     || { [[ $phase == reset-prepared || $phase == reset-stopping-workers ||
       $phase == reset-clearing-application-data || $phase == clearing-application-data ||
       $phase == empty-target ]] \
@@ -894,9 +937,6 @@ recovery_prepare_live_inventory() {
     yq -o=json -I=0 'select(.kind == "Deployment")' \
       "$work/reset-previous-release/rendered.yml" | jq -s '.' > "$work/reset-expected-live.json" || return 1
     recovery_inventory_source=previous
-  elif [[ $selected_phase == true ]]; then
-    cp "$work/reset-startup-rendered.json" "$work/reset-expected-live.json" || return 1
-    recovery_inventory_source=selected
   elif [[ $phase == discard-preview ]]; then
     jq -e '(.reset.pendingRestore // false) == false and .reset.previousRestore == null
       and .reset.liveInventory == null and (has("priorWorkloads") | not)
@@ -920,11 +960,12 @@ recovery_validate_live_deployments() {
   kube get deployments -o json > "$work/reset-live-deployments.json" || return 1
   jq -e --arg ns "$namespace" --arg stage "$stage" \
     --arg source "$recovery_inventory_source" \
+    --argjson newGeneration "${recovery_new_inventory_generation:-false}" \
     --slurpfile expected "$work/reset-expected-live.json" \
     --slurpfile selected "$work/reset-startup-rendered.json" \
     --slurpfile initial "$work/reset-initial-live.json" \
     --slurpfile state "$restore_state/restore-state.json" '
-    $state[0].reset.liveInventory as $saved |
+    (if $newGeneration then null else $state[0].reset.liveInventory end) as $saved |
     ($saved.removed // []) as $removed | ($saved.pending // null) as $pending |
     .items as $live |
     ($live | type == "array") and ($expected[0] | type == "array")
@@ -1258,12 +1299,18 @@ recovery_reset() {
   recovery_initializing=false
   recovery_validate_live_deployments \
     || production_fail "live deployments changed while acquiring recovery ownership"
-  if ! jq -e '.reset.liveInventory != null' "$state/restore-state.json" > /dev/null; then
+  if [[ ${recovery_new_inventory_generation:-false} == true ]] \
+    || ! jq -e '.reset.liveInventory != null' "$state/restore-state.json" > /dev/null; then
     restore_state_update --arg source "$recovery_inventory_source" \
+      --arg artifact "$artifact" --arg revision "$revision" \
       --argjson entries "$(jq -c '[.items[] | {name:.metadata.name,uid:.metadata.uid}]' \
         "$work/reset-live-deployments.json")" \
-      '.reset.liveInventory={source:$source,entries:$entries,removed:[],pending:null}' \
+      '(if .reset.liveInventory == null then . else
+        .reset.liveInventoryHistory=((.reset.liveInventoryHistory // []) + [.reset.liveInventory]) end)
+        | .reset.liveInventory={source:$source,artifact:$artifact,revision:$revision,
+          entries:$entries,removed:[],pending:null}' \
       || production_fail "cannot retain live workload identities before shutdown"
+    recovery_new_inventory_generation=false
   fi
   jq 'del(.reset.previewedAt)' "$state/restore-state.json" > "$state/restore-state.next"
   mv "$state/restore-state.next" "$state/restore-state.json"
