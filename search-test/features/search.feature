@@ -105,6 +105,9 @@ Feature: Search recipes on the deployed stack
     When I add an isolated tag to "soup" through GraphQL
     And I search for that tag's display name
     Then eventually the results are exactly "soup"
+    And GraphQL search for that tag returns "soup"
+    When I search for that tag with legacy per-field options
+    Then the results are exactly "soup"
     When I search for that tag's display name only in recipe names
     Then the results are empty
     When I search for scoped recipes with that exact tag

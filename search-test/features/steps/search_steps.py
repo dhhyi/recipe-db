@@ -219,6 +219,18 @@ def search_tag_name(context):
 def search_tag_name_in_recipe_names(context):
     search(context, q=context.client.tag_name, query_by="name")
 
+@then('GraphQL search for that tag returns "{recipe}"')
+def graphql_tag_search(context, recipe):
+    result = gql(
+        "query($options: JSON!) { searchRecipes(options: $options) { recipes { id } } }",
+        {"options": {"q": context.client.tag_name, "filter_by": context.client.filter}})
+    assert [item["id"] for item in result["searchRecipes"]["recipes"]] == [context.recipes[recipe]], result
+
+@when("I search for that tag with legacy per-field options")
+def search_tag_legacy_options(context):
+    search(context, q=context.client.tag_name, query_by_weights="9,5,1",
+           num_typos="0,1,2", prefix="false,true,false", infix="off,off,off")
+
 
 @when('I upload the fixture image to "{recipe}" through GraphQL')
 def upload_image(context, recipe):
