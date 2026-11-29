@@ -346,7 +346,7 @@ prepare_pinned_release() {
   [ "$status" -ne 0 ]
   [[ $output == *"immutable release maintenance page is not available locally"* ]]
   [ ! -e recipe.json ]
-  run ! grep -q '^driver .*deploy ' "$MOCK_LOG"
+  run ! grep -Eq '^curl |^driver (.* )?(deploy |scale |rollout restart )' "$MOCK_LOG"
 }
 
 @test "release smoke refuses a missing or mismatched operation lock before HTTP requests" {
