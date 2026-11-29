@@ -1700,11 +1700,17 @@ restore_reblock_graphql_maintenance() {
     && backup_wait_pods_gone graphql
 }
 
-restore_stop_forward() {
-  [[ -n ${restore_forward_pid:-} ]] || return 0
-  kill "$restore_forward_pid" 2> /dev/null || true
-  wait "$restore_forward_pid" 2> /dev/null || true
+restore_stop_forwards() {
+  local pid
+  for pid in "${restore_forward_pid:-}" "${restore_browse_pid:-}"; do
+    [[ -n $pid ]] || continue
+    kill "$pid" 2> /dev/null || true
+    wait "$pid" 2> /dev/null || true
+  done
   restore_forward_pid=
+  restore_browse_pid=
+  restore_graphql_port=
+  restore_browse_port=
 }
 
 restore_forward() {

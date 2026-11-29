@@ -1679,20 +1679,12 @@ maintenance_restore() {
 }
 
 restore_backup_verify_pending_reads() {
-  local config_file=$1 expected_lease_phase=$2 status_file=$3 pid
+  local config_file=$1 expected_lease_phase=$2 status_file=$3
   restore_state=$work/restore-backup-state
   mkdir -p "$restore_state" || return 1
   jq -er '.data["restore-state.json"]' "$work/restore-backup-configmap.json" \
     > "$restore_state/restore-state.json" || return 1
-  for pid in "${restore_forward_pid:-}" "${restore_browse_pid:-}"; do
-    [[ -n $pid ]] || continue
-    kill "$pid" 2> /dev/null || true
-    wait "$pid" 2> /dev/null || true
-  done
-  restore_forward_pid=
-  restore_browse_pid=
-  restore_graphql_port=
-  restore_browse_port=
+  restore_stop_forwards
   if [[ ${release_sources_from_git:-false} == true ]]; then
     bash "$root/.scripts/production-k3d.sh" --release-sources-from-git \
       restore-status "$config_file" "$restore_state" > "$status_file" \
@@ -4932,7 +4924,7 @@ cutover_capture_snapshot() {
   local cutover_readonly_capture=true
   local locked=true retain_lock=true
   local cutover_status="$work/cutover-restore-status.json"
-  restore_stop_forward
+  restore_stop_forwards
   restore_status "$state" > "$cutover_status"
   jq -e --arg id "$original_backup_id" '
     .savedProgress.status == "awaiting-signoff"
@@ -4983,10 +4975,20 @@ cutover_capture_snapshot() {
     || production_fail "captured cluster did not return to a durable read-only sign-off state"
   restore_expose_readonly_routes \
     || production_fail "captured cluster could not retain read-only public routes"
+  restore_stop_forwards
+  restore_forward deployment/traefik 8000 "$work/cutover-capture-graphql-forward.log" \
+    > "$work/cutover-capture-graphql-port" \
+    || production_fail "captured cluster GraphQL normal-route port-forward could not be established"
+  restore_forward service/browse 3000 "$work/cutover-capture-browse-forward.log" \
+    > "$work/cutover-capture-browse-port" \
+    || production_fail "captured cluster browse normal-route port-forward could not be established"
   restore_graphql 'query { maintenance }' \
     || production_fail "captured cluster GraphQL maintenance could not be verified"
   jq -e '.data.maintenance == true' "$work/restore-response.json" > /dev/null \
     || production_fail "captured cluster is not in GraphQL maintenance"
+  restore_wait_reads \
+    || production_fail "captured cluster failed full application reads after normal public routes were installed"
+  restore_stop_forwards
   cluster_operation_lock_update awaiting-signoff \
     || production_fail "captured cluster restore Lease could not return to awaiting-signoff"
   rm -f -- "$snapshot/backup-state.json" \

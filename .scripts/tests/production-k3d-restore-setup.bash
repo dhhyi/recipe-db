@@ -78,6 +78,11 @@ if [[ $* == *"/public/"* ]]; then
     if [[ $previous == --output ]]; then output=$argument; fi
     previous=$argument
   done
+  if [[ ${MOCK_RESTORE_POST_ROUTE_FAIL:-false} == true &&
+    $(cat "$MOCK_LOG.internal-port" 2>/dev/null || printf 3000) == 8000 ]]; then
+    printf 404
+    exit 22
+  fi
   cat "$FIXTURE_ROOT/tar-data/images/public/$name" > "$output"
   printf 200
   exit
