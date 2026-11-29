@@ -86,6 +86,7 @@ EOF
 }
 
 @test "failed staging retains credentials without invalidating the captured upload inventory" {
+  prepare_grouped_backup
   prepare_captured_release
   export MOCK_FOREIGN_HELM=true
   run bash .scripts/production-k3d.sh release-stage "$VALUES" "$STATE" "$CANDIDATE" \
