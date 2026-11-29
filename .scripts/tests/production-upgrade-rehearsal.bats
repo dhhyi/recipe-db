@@ -916,6 +916,7 @@ YAML
     if [[ $* == *production-smoke* ]]; then
       [[ $1 == bash && $2 == -c &&
         $3 == *'production-smoke "$2" "$3" "$4" "$5"'* ]] || return 96
+      printf 'smoke production-smoke\n' >> "$scenario_lifecycle_log"
       for argument in "$@"; do
         if [[ $argument == *.json ]]; then
           result=$argument
@@ -1073,16 +1074,23 @@ YAML
   grep -Fq 'release-backup-verify' "$scenario_lifecycle_log"
   grep -Fq 'release-accept' "$scenario_lifecycle_log"
   grep -Fq 'release-finalize' "$scenario_lifecycle_log"
-  local reopen_line readonly_line smoke_line backup_verify_line acceptance_line finalization_line
+  local reopen_line readonly_line smoke_line post_smoke_check_line post_backup_capture_line
+  local backup_verify_line acceptance_line finalization_line
   reopen_line=$(awk '/^true release-reopen / { print NR; exit }' "$scenario_lifecycle_log")
   readonly_line=$(awk '/^true release-readonly-result / { print NR; exit }' "$scenario_lifecycle_log")
-  smoke_line=$(awk '/^post-release successful-upgrade / { print NR; exit }' "$scenario_lifecycle_log")
+  smoke_line=$(awk '/^smoke production-smoke$/ { print NR; exit }' "$scenario_lifecycle_log")
+  post_smoke_check_line=$(awk '/^check successful-upgrade-after-smoke$/ { print NR; exit }' \
+    "$scenario_lifecycle_log")
+  post_backup_capture_line=$(awk '/^post-release successful-upgrade / { print NR; exit }' \
+    "$scenario_lifecycle_log")
   backup_verify_line=$(awk '/^true release-backup-verify / { print NR; exit }' "$scenario_lifecycle_log")
   acceptance_line=$(awk '/^true release-accept / { print NR; exit }' "$scenario_lifecycle_log")
   finalization_line=$(awk '/^true release-finalize / { print NR; exit }' "$scenario_lifecycle_log")
   [ "$readonly_line" -lt "$reopen_line" ]
   [ "$reopen_line" -lt "$smoke_line" ]
-  [ "$smoke_line" -lt "$backup_verify_line" ]
+  [ "$smoke_line" -lt "$post_smoke_check_line" ]
+  [ "$post_smoke_check_line" -lt "$post_backup_capture_line" ]
+  [ "$post_backup_capture_line" -lt "$backup_verify_line" ]
   [ "$backup_verify_line" -lt "$acceptance_line" ]
   [ "$acceptance_line" -lt "$finalization_line" ]
   [ "$post_backup_verification_status" = passed ]
