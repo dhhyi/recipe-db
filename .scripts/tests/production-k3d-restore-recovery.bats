@@ -36,7 +36,10 @@ load production-k3d-restore-setup
     > "$MOCK_LOG.expired-guard-pod"
   jq -er '.items[] | select(.kind == "Secret").stringData.routes | @base64d' \
     "$MOCK_LOG.restore-guard" > "$MOCK_LOG.restore-routes"
-  jq '.items |= map(.spec.replicas=0 | .status.replicas=0 | .status.readyReplicas=0)' \
+  jq '.items |= map(
+    .metadata.uid=("deployment-" + .metadata.name)
+    | .metadata.resourceVersion="1"
+    | .spec.replicas=0 | .status.replicas=0 | .status.readyReplicas=0)' \
     "$MOCK_LOG.restore-deployments" > "$MOCK_LOG.restore-deployments.next"
   mv "$MOCK_LOG.restore-deployments.next" "$MOCK_LOG.restore-deployments"
   local alternate_id=backup-20261101123456-43

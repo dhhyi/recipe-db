@@ -1671,7 +1671,7 @@ if jq -e 'has("config")' "$2" > /dev/null; then
       . as $name | select($name != (env.MOCK_RESTORE_MISSING_WORKLOAD // "")) |
       ($input.config.volumes | has($name)) as $durable |
       {apiVersion:"apps/v1",kind:"Deployment",metadata:{name:$name,namespace:"recipe-db",
-        labels:{"app.kubernetes.io/part-of":"recipe-db"}},
+        labels:{"app.kubernetes.io/part-of":"recipe-db","app.kubernetes.io/name":$name}},
         spec:{replicas:1,template:{metadata:{annotations:{"recipe-db/release":$input.artifact}},
           spec:{containers:([{name:$name,image:($input.release.images[$name] // "infrastructure"),
             env:([{name:"MODE",value:"production"}] +
