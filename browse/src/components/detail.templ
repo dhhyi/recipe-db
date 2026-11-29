@@ -161,24 +161,16 @@ templ Detail(resp *gql.RecipeByIdResponse, publicURL string) {
 			<div class="contents" hx-get={ "/recipe/" + recipe.Id + "/controls" } hx-trigger="load" hx-swap="outerHTML"></div>
 		</div>
 		<section class="grid grid-cols-1 gap-3 md:grid-cols-2">
-			if len(recipe.Images) > 1 {
-				<div class="flex flex-col gap-2">
+			<div class="flex flex-col gap-2">
+				if len(recipe.Images) > 1 {
 					@imageCarousel(recipe)
-					@recipeDetailTags(recipe.Id, recipe.Tags)
-				</div>
-			} else if len(recipe.Images) == 1 {
-				<div class="flex flex-col gap-2">
+				} else if len(recipe.Images) == 1 {
 					@image(recipe, recipe.Images[0].Url, recipe.Images[0].Id)
-					@recipeDetailTags(recipe.Id, recipe.Tags)
-				</div>
-			} else if recipe.Images == nil && recipe.Image != nil {
-				<div class="flex flex-col gap-2">
+				} else if recipe.Images == nil && recipe.Image != nil {
 					@image(recipe, recipe.Image.Url, "")
-					@recipeDetailTags(recipe.Id, recipe.Tags)
-				</div>
-			} else {
+				}
 				@recipeDetailTags(recipe.Id, recipe.Tags)
-			}
+			</div>
 			if len(recipe.Ingredients) > 0 {
 				@ingredients(recipe, publicURL)
 			}
