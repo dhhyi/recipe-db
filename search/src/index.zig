@@ -118,7 +118,8 @@ pub const Index = struct {
             const ids = try tagFieldPresent(current, "tag_ids", true);
             const names = try tagFieldPresent(current, "tag_names", false);
             if (ids and names) return;
-            const migrated = try self.typesense(a, "PATCH", collection, try std.fmt.allocPrint(a,
+            const migrated = try self.typesense(a, "PATCH", collection, try std.fmt.allocPrint(
+                a,
                 "{{\"fields\":[{s}{s}{s}]}}",
                 .{
                     if (ids) "" else "{\"name\":\"tag_ids\",\"type\":\"string[]\",\"optional\":true,\"facet\":true}",
