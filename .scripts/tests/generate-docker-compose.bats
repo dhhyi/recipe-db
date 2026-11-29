@@ -288,6 +288,7 @@ assert_compose() {
   run sh .scripts/generate-docker-compose.sh
 
   [ "$status" -eq 0 ]
+  [ -d .generated/graphql-mock-routing ]
   [ "$(cat traefik.yml)" = existing-routes ]
   # jq variables in the expression must remain literal for jq.
   # shellcheck disable=SC2016
@@ -304,6 +305,9 @@ assert_compose() {
     and (.services | has("oauth2-proxy") | not)
     and (.services | has("redis") | not)
     and .services.traefik.ports == ["8080:80", "3000:3000"]
+    and (.services.traefik.command | index("--providers.file.directory=/etc/traefik/dynamic") != null)
+    and (.services.traefik.command | index("--providers.file.watch=true") != null)
+    and (.services.traefik.volumes | index("./.generated/graphql-mock-routing:/etc/traefik/dynamic:ro") != null)
     and ([
       "traefik.http.routers.rest-internal-unrouted.entrypoints=rest-internal",
       "traefik.http.routers.rest-internal-unrouted.rule=PathPrefix(`/`)",

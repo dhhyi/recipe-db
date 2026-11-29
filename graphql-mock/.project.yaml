@@ -1,0 +1,24 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/dhhyi/devcontainer-creator/dist/language_schema.json
+extends: dcc://debian
+devcontainer:
+  name: recipe-db-graphql-mock
+  publish:
+    image: ghcr.io/dhhyi/recipe-db-devcontainer-graphql-mock
+    labels:
+      org.opencontainers.image.source: https://github.com/dhhyi/recipe-db
+  build:
+    user:
+      - RUN mise use -g node@26
+      - RUN mise settings idiomatic_version_file_enable_tools=pnpm
+  environment:
+    MISE_IGNORED_CONFIG_PATHS: "/workspaces/*/mise.toml"
+  instantiate: mise -y install
+  initialize: mise exec -- pnpm install --frozen-lockfile
+traefik:
+  network: intranet
+---
+# yaml-language-server: $schema=../.scripts/project-schema.json
+category: test
+graphqlSchema: "."
+check: pnpm check
+test: pnpm test

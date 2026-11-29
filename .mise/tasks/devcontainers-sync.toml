@@ -98,6 +98,17 @@ outputs = [
   "graphql/.update_devcontainer.sh",
 ]
 
+["sync-devcontainer:graphql-mock"]
+description = "Synchronize the graphql-mock devcontainer"
+shell = "bash -o pipefail -c"
+run = "curl -fsSL https://raw.githubusercontent.com/dhhyi/devcontainer-creator/dist/bundle.js | node - graphql-mock/.project.yaml graphql-mock"
+sources = ["graphql-mock/.project.yaml"]
+outputs = [
+  "graphql-mock/.devcontainer/devcontainer.json",
+  "graphql-mock/.devcontainer/Dockerfile",
+  "graphql-mock/.update_devcontainer.sh",
+]
+
 ["sync-devcontainer:graphql-test"]
 description = "Synchronize the graphql-test devcontainer"
 shell = "bash -o pipefail -c"

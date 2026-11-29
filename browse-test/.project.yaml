@@ -20,6 +20,7 @@ devcontainer:
   environment:
     MISE_IGNORED_CONFIG_PATHS: "/workspaces/*/mise.toml"
     BASE_URL: http://traefik
+    GRAPHQL_MOCK_URL: http://graphql-mock:4100
   ports:
     - 9323
   instantiate: mise -y install
@@ -52,5 +53,7 @@ check: |
   pnpm check
   pnpm exec playwright test --list --reporter=list
 integration: pnpm integration
+graphqlMock: true
 integrationDependencies:
   - browse
+  - graphql-mock

@@ -6,6 +6,11 @@ if [[ "$1 $2" == "image inspect" ]]; then
   [[ ${MISSING_IMAGE:-} != "$3" ]]
   exit
 fi
+if [[ "$1" == inspect ]]; then
+  [[ "$3" == '{{.State.ExitCode}}' && "$4" == graphql-mock ]] || exit 99
+  printf '%s' "${GRAPHQL_MOCK_EXIT_CODE:-0}"
+  exit "${INSPECT_STATUS:-0}"
+fi
 [[ "$1 $2 $3" == "compose --profile test" ]] || exit 99
 shift 3
 case "$1" in
@@ -16,8 +21,18 @@ case "$1" in
     cat "$COMPOSE_CONFIG"
     ;;
   build) exit "${BUILD_STATUS:-0}" ;;
-  ps) printf '%s' "${RUNNING_FIXTURES:-}" ;;
-  up) exit "${UP_STATUS:-0}" ;;
+  ps)
+    [[ ${RUNNING_FIXTURES:-} == fixtures ]] && printf '%s\n' fixtures
+    [[ ${RUNNING_GRAPHQL_MOCK:-} == graphql-mock ]] && printf '%s\n' graphql-mock
+    true
+    ;;
+  up)
+    if [[ " $* " == *" graphql-mock "* ]]; then
+      cp .generated/graphql-mock-routing/graphql-mock.yml "$MOCK_LOG.graphql-mock-route.yml"
+      exit "${UP_GRAPHQL_MOCK_STATUS:-0}"
+    fi
+    exit "${UP_STATUS:-0}"
+    ;;
   stop) exit "${STOP_STATUS:-0}" ;;
   run)
     shift

@@ -112,6 +112,66 @@ EOF
   grep -Fx 'docker compose --profile test run --rm --entrypoint /bin/sh images-edit-test -c echo tested' "$MOCK_LOG"
 }
 
+@test "opted-in integration projects route GraphQL through a temporary mock and remove it" {
+  add_graphql_mock_project
+
+  run bash .scripts/run-integration-tests.sh --development browse-test
+
+  [ "$status" -eq 0 ]
+  grep -Fx 'docker compose --profile test build fixtures graphql-mock browse-test' "$MOCK_LOG"
+  grep -Fx 'docker compose --profile test up -d --wait graphql-mock' "$MOCK_LOG"
+  grep -Fx 'curl http://127.0.0.1:3000/api/http/routers/graphql-mock@file' "$MOCK_LOG"
+  grep -Fx 'docker compose --profile test stop graphql-mock' "$MOCK_LOG"
+  grep -Fx 'curl POST http://127.0.0.1:8080/graphql {"query":"query GraphQLMockFailClosedProbe { __typename }"}' "$MOCK_LOG"
+  grep -F "rule: PathPrefix(\`/graphql\`)" "$MOCK_LOG.graphql-mock-route.yml"
+  grep -F 'priority: 10000' "$MOCK_LOG.graphql-mock-route.yml"
+  grep -F 'url: http://graphql-mock:4100' "$MOCK_LOG.graphql-mock-route.yml"
+  [ ! -e .generated/graphql-mock-routing/graphql-mock.yml ]
+}
+
+@test "opted-in GraphQL routing is removed after suite failures" {
+  add_graphql_mock_project
+
+  run env RUN_STATUS=19 bash .scripts/run-integration-tests.sh --development browse-test
+
+  [ "$status" -eq 19 ]
+  grep -Fx 'docker compose --profile test stop graphql-mock' "$MOCK_LOG"
+  [ ! -e .generated/graphql-mock-routing/graphql-mock.yml ]
+}
+
+@test "GraphQL mock startup failures still stop the server and remove routing" {
+  add_graphql_mock_project
+
+  run env UP_GRAPHQL_MOCK_STATUS=19 \
+    bash .scripts/run-integration-tests.sh --development browse-test
+
+  [ "$status" -eq 19 ]
+  grep -Fx 'docker compose --profile test stop graphql-mock' "$MOCK_LOG"
+  [ ! -e .generated/graphql-mock-routing/graphql-mock.yml ]
+}
+
+@test "fail-closed probe rejects routing that falls through to real GraphQL" {
+  add_graphql_mock_project
+
+  run env FAIL_CLOSED_STATUS=200 bash -c \
+    "sleep() { SECONDS=\$((SECONDS + 40)); }; source .scripts/run-integration-tests.sh --development browse-test"
+
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"Timed out waiting for GraphQL mock fail-closed route"* ]]
+  [ ! -e .generated/graphql-mock-routing/graphql-mock.yml ]
+}
+
+@test "GraphQL mock container must exit cleanly after SIGTERM" {
+  add_graphql_mock_project
+
+  run env GRAPHQL_MOCK_EXIT_CODE=143 \
+    bash .scripts/run-integration-tests.sh --development browse-test
+
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"GraphQL mock container exited with status 143 after SIGTERM."* ]]
+  [ ! -e .generated/graphql-mock-routing/graphql-mock.yml ]
+}
+
 @test "a test-only project is ignored by stack integration discovery" {
   run bash .scripts/run-integration-tests.sh --development unit-only
 
@@ -157,6 +217,29 @@ category: test
 integration: echo tested
 EOF
   git add "$1/.project.yaml"
+}
+
+add_graphql_mock_project() {
+  mkdir -p browse-test
+  cat > browse-test/.project.yaml << 'EOF'
+name: browse-test
+---
+category: test
+integration: echo tested
+graphqlMock: true
+EOF
+  git add browse-test/.project.yaml
+  jq '
+    .services["browse-test"] = {profiles: ["test"]}
+    | .services["graphql-mock"] = {profiles: ["test"]}
+    | .services.traefik.command = ["--providers.file.directory=/etc/traefik/dynamic"]
+    | .services.traefik.volumes = [{
+        source: "/workspace/.generated/graphql-mock-routing",
+        target: "/etc/traefik/dynamic",
+        read_only: true
+      }]
+  ' "$COMPOSE_CONFIG" > next.json
+  mv next.json "$COMPOSE_CONFIG"
 }
 
 @test "requires explicit development acknowledgement and validates project names before Docker" {
