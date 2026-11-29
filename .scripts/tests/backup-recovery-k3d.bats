@@ -33,9 +33,9 @@ setup() {
 
 @test "restore handoff checks status and requires a separate explicit reopening" {
   mkdir -p "$result_directory/logs" "$result_directory/state"
-  local state="$result_directory/state/restore" calls="$result_directory/calls"
+  local state="$result_directory/state/restore" calls="$result_directory/calls" driver=driver.sh
   mkdir -p "$state"
-  jq -n '{backupId:"backup-123",holder:"restore-holder",
+  jq -n '{backupId:"backup-123",holder:"restore-holder",leaseUid:"lease-uid",
     status:"awaiting-signoff",import:{status:"complete"},
     readChecks:{status:"passed"},writesMayHaveOpened:false}' \
     > "$state/restore-state.json"
@@ -64,12 +64,142 @@ setup() {
   }
   die() {
     printf '%s\n' "$*" >&2
-    return 1
+    exit 1
+  }
+  bash() {
+    printf '%s\n' "$*" >> "$calls"
+    [[ $1 == "$driver" && $2 == kubectl ]] || return 1
+    if [[ $* != *--ignore-not-found* ]]; then
+      jq -n --arg uid "${LEASE_UID:-lease-uid}" \
+        '{metadata:{uid:$uid},spec:{holderIdentity:"restore-holder"}}'
+    elif [[ ${LEASE_REMAINS:-false} == true ]]; then
+      jq -n '{metadata:{uid:"lease-uid"},spec:{holderIdentity:"restore-holder"}}'
+    fi
+  }
+  local response="$result_directory/response.json"
+  graphql_at() {
+    printf '%s\n' "graphql $*" >> "$calls"
+    [[ ${GRAPHQL_FAIL:-false} != true ]] || return 1
+    jq -n --argjson maintenance "${MAINTENANCE:-false}" \
+      '{data:{maintenance:$maintenance}}' > "$response"
   }
   approve_restore values.yaml "$state" backup-123 rehearsal
   grep -Fq "release_lifecycle restore-status values.yaml $state" "$calls"
   grep -Fq "release_lifecycle restore-reopen values.yaml $state OPEN-RESTORE-backup-123-restore-holder" "$calls"
+  grep -Fq 'get lease recipe-db-deploy --ignore-not-found -o json' "$calls"
+  grep -Fq 'graphql values.yaml query { maintenance }' "$calls"
   jq -e '.status == "succeeded" and .writesMayHaveOpened' "$state/restore-state.json"
+
+  : > "$calls"
+  LEASE_UID=other run approve_restore values.yaml "$state" backup-123 rehearsal
+  [ "$status" -ne 0 ]
+  [[ $output == *'Lease does not match'* ]]
+  run ! grep -Fq 'restore-reopen' "$calls"
+
+  LEASE_REMAINS=true run approve_restore values.yaml "$state" backup-123 rehearsal
+  [ "$status" -ne 0 ]
+  [[ $output == *'Lease still exists'* ]]
+
+  MAINTENANCE=true run approve_restore values.yaml "$state" backup-123 rehearsal
+  [ "$status" -ne 0 ]
+  [[ $output == *'did not enter production mode'* ]]
+
+  printf '%s\n' '{"data":{"maintenance":false}}' > "$response"
+  GRAPHQL_FAIL=true run approve_restore values.yaml "$state" backup-123 rehearsal
+  [ "$status" -ne 0 ]
+  [[ $output == *'did not enter production mode'* ]]
+}
+
+@test "write propagation rejects a stale longer indexed name before accepting the exact token" {
+  # Used by the sourced write-propagation helper.
+  # shellcheck disable=SC2034
+  local response="$result_directory/response.json" recipe_id=recipe-1 attempts=0
+  mkdir -p "$result_directory"
+  sed -n '/^verify_write_propagation() {/,/^}/p' .scripts/backup-recovery-k3d.sh \
+    > write-propagation-function.sh
+  # shellcheck source=/dev/null
+  source ./write-propagation-function.sh
+  die() {
+    printf '%s\n' "$*" >&2
+    exit 1
+  }
+  sleep() { :; }
+  graphql_at() {
+    if [[ $2 == mutation* ]]; then
+      return 0
+    fi
+    jq -e '.options.q == "RecipeName" and .options.query_by == "name"
+      and .options.prefix == false and .options.num_typos == 0
+      and .options.split_join_tokens == "off"' <<< "$3" > /dev/null \
+      || exit 1
+    attempts=$((attempts + 1))
+    if ((attempts == 1)); then
+      printf '%s\n' '{"data":{"searchRecipes":{"recipes":[]}}}' > "$response"
+    else
+      printf '%s\n' '{"data":{"searchRecipes":{"recipes":[{"id":"recipe-1","name":"RecipeName"}]}}}' > "$response"
+    fi
+  }
+  verify_fixture_recipe() { [[ $1 == values.yaml && $2 == RecipeName ]]; }
+  verify_write_propagation values.yaml RecipeName
+  [ "$attempts" -eq 2 ]
+}
+
+@test "each existing-cluster recovery checks write and search propagation after reopening" {
+  local result_directory="$FIXTURE_ROOT/results" target_values=values.yaml
+  # Used by the sourced recovery phase.
+  # shellcheck disable=SC2034
+  local reset_state=state package_manifest=manifest archive=archive backup_id=backup-123 recipe_name=Recipe
+  local phase label suffix
+  mkdir -p "$result_directory/logs"
+  run_logged() {
+    shift
+    "$@"
+  }
+  release_lifecycle() { printf '%s\n' "$1" >> "$result_directory/calls"; }
+  approve_restore() { printf 'approve %s\n' "$4" >> "$result_directory/calls"; }
+  verify_fixture_recipe() { printf 'read %s\n' "$2" >> "$result_directory/calls"; }
+  verify_write_propagation() { printf 'write %s\n' "$2" >> "$result_directory/calls"; }
+  verify_preserved_storage() { printf 'storage\n' >> "$result_directory/calls"; }
+  mark() { printf 'mark\n' >> "$result_directory/calls"; }
+  for label in idle-site-recovery reset-again-recovery after-closeout-recovery; do
+    case "$label" in
+      idle-site-recovery) suffix=IdleRecovery ;;
+      reset-again-recovery) suffix=ResetAgain ;;
+      after-closeout-recovery) suffix=CloseoutRecovery ;;
+    esac
+    sed -n "/^phase=$label-restore$/,/^mark$/p" .scripts/backup-recovery-k3d.sh > recovery-phase.sh
+    : > "$result_directory/calls"
+    # shellcheck source=/dev/null
+    source ./recovery-phase.sh
+    [ "$(cat "$result_directory/calls")" = \
+      "recovery-restore"$'\n'"approve $label"$'\n'"read Recipe"$'\n'"write Recipe$suffix"$'\n'"write Recipe"$'\n'"storage"$'\n'"mark" ]
+  done
+}
+
+@test "failed post-reopen propagation stops the recovery phase" {
+  mkdir -p "$result_directory/logs"
+  sed -n '/^phase=idle-site-recovery-restore$/,/^mark$/p' .scripts/backup-recovery-k3d.sh > recovery-phase.sh
+  cat > recovery-failure.sh << 'SH'
+set -e
+target_values=values.yaml
+reset_state=state
+package_manifest=manifest
+archive=archive
+backup_id=backup-123
+recipe_name=Recipe
+run_logged() { shift; "$@"; }
+release_lifecycle() { :; }
+approve_restore() { :; }
+verify_fixture_recipe() { :; }
+verify_write_propagation() { printf 'propagation failed\n'; return 1; }
+verify_preserved_storage() { printf 'unexpected storage check\n'; }
+mark() { printf 'unexpected completion\n'; }
+source ./recovery-phase.sh
+SH
+  run bash recovery-failure.sh
+  [ "$status" -ne 0 ]
+  [[ $output == *'propagation failed'* ]]
+  [[ $output != *unexpected* ]]
 }
 
 @test "normal source cluster deploy retains its current-checkout contract without immutable-source flag" {

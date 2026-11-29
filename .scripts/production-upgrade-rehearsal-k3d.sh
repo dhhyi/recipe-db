@@ -166,6 +166,12 @@ failure_recovery_status=not-started
 post_backup_id=''
 post_backup_upload_status=not-run
 post_backup_restore_status=not-run
+local_restore_reopens='[]'
+post_backup_verification_status=not-started
+release_acceptance_status=not-started
+local_finalization_status=not-started
+local_publication_evidence=not-used
+release_lease_released=false
 
 deployed_release=''
 deployed_revision=''
@@ -225,6 +231,12 @@ write_result() {
     --arg failureRecoveryStatus "$failure_recovery_status" \
     --arg postBackupId "$post_backup_id" --arg postBackupUploadStatus "$post_backup_upload_status" \
     --arg postBackupRestoreStatus "$post_backup_restore_status" \
+    --argjson localRestoreReopens "${local_restore_reopens:-[]}" \
+    --arg postBackupVerificationStatus "${post_backup_verification_status:-not-started}" \
+    --arg releaseAcceptanceStatus "${release_acceptance_status:-not-started}" \
+    --arg localFinalizationStatus "${local_finalization_status:-not-started}" \
+    --arg localPublicationEvidence "${local_publication_evidence:-not-used}" \
+    --argjson releaseLeaseReleased "${release_lease_released:-false}" \
     --arg currentCluster "$cluster_name" --argjson deletedClusters "$(printf '%s\n' "${deleted_clusters[@]}" | jq -Rsc 'split("\n") | map(select(length > 0))')" \
     --argjson candidateImages "$candidate_images" --argjson candidateMigrations "$candidate_migrations" \
     --argjson actualVersions "$actual_versions" --argjson remoteStatusVerified "$remote_status_independently_verified" \
@@ -261,9 +273,14 @@ write_result() {
         migratorImages:[$candidateMigrations[]?.image]},
       successfulUpgrade:{status:$successUpgradeStatus,migrationOutcome:$migrationOutcome,
         representativeRecipeLinkedDataVerified:$sampleRelationsVerified,
-        actualStorageVersions:$actualVersions},
+        actualStorageVersions:$actualVersions,
+        finalization:{backupVerification:$postBackupVerificationStatus,
+          acceptance:$releaseAcceptanceStatus,status:$localFinalizationStatus,
+          publicationEvidence:$localPublicationEvidence,
+          githubPublicationVerified:false,leaseReleased:$releaseLeaseReleased}},
       postReleaseBackup:{backupId:(if $postBackupId == "" then null else $postBackupId end),
         uploadStatus:$postBackupUploadStatus,restoreResult:$postBackupRestoreStatus},
+      localRestoreReopens:$localRestoreReopens,
       failureRecovery:{status:$failureRecoveryStatus,
         verification:(if $failureRecoveryStatus == "passed"
           then "guarded complete recovery; internal data/readiness checks; public barrier remained closed"
@@ -481,6 +498,48 @@ approve_restore() {
     and .status == "succeeded" and .phase == "operator-reopened"
     and .writesMayHaveOpened == true' "$state/restore-state.json" > /dev/null \
     || die "$label restore did not record explicit reopening"
+  verify_reopened_restore "$values" "$state" "$expected_backup" "$label" || return 1
+}
+
+verify_reopened_restore() {
+  local values=$1 state=$2 expected_backup=$3 label=$4
+  local status_log="$work/logs/$label-reopened-status.log"
+  local smoke_result="$work/$label-reopened-smoke.json"
+  local artifact cluster
+  artifact=$(jq -er .artifact "$state/restore-state.json")
+  cluster=$(yq -r '.cluster' "$values")
+  run_logged "$status_log" lifecycle "$root" true restore-status "$values" "$state"
+  jq -e --arg id "$expected_backup" '
+    .savedProgress.backupId == $id
+    and .savedProgress.status == "succeeded"
+    and .savedProgress.phase == "operator-reopened"
+    and .savedProgress.import.status == "complete"
+    and .savedProgress.readChecks.status == "passed"
+    and .savedProgress.writesMayHaveOpened == true
+    and .savedStateMatchesCluster
+    and (.lease.present | not) and (.lease.ownedByRestore | not)
+    and .observed.graphql.mode == "production"
+    and .observed.graphql.maintenanceQuery == false
+    and .observed.publicRoutes.normalRoutesObserved
+    and .writesMayHaveOpened
+  ' "$status_log" > /dev/null \
+    || die "$label reopen did not durably release its Lease and restore production reads"
+  run_logged "$work/logs/$label-reopened-smoke.log" \
+    bash -c 'cd "$1" && mise run --raw production-smoke --release-sources-from-git "$2" "$3" "$4" "$5"' \
+    _ "$root" "$values" "$artifact" "$owner_token" "$smoke_result"
+  jq -e --arg artifact "$artifact" '
+    .success and .artifact == $artifact and .cleanupSucceeded
+    and any(.checks[]; . == "recipe-create-read-update")
+    and any(.checks[]; . == "search-and-browse")
+  ' "$smoke_result" > /dev/null \
+    || die "$label reopen did not pass disposable write, read and search propagation checks"
+  local_restore_reopens=$(jq -cn \
+    --argjson previous "${local_restore_reopens:-[]}" \
+    --arg label "$label" --arg id "$expected_backup" \
+    --arg artifact "$artifact" --arg cluster "$cluster" '
+    $previous + [{label:$label,backupId:$id,artifact:$artifact,cluster:$cluster,
+      status:"passed",leaseReleased:true,graphqlProduction:true,
+      writeSearchPropagation:"passed"}]')
 }
 
 create_worktree() {
@@ -873,6 +932,84 @@ sys.exit(uploader.main())
   mark
 }
 
+install_synthetic_github_api() {
+  local candidate=$1 tag=$2 real_curl artifact_link
+  real_curl=$(command -v curl)
+  [[ $real_curl != "$fake_bin/curl" ]] || die "could not resolve the real curl executable"
+  artifact_link="https://ghcr.io/v2/dhhyi/recipe-db-releases/manifests/${candidate##*@}"
+  jq -n --arg tag "$tag" --arg revision "$candidate_revision" \
+    --arg candidate "$candidate" --arg artifactLink "$artifact_link" '
+    {tag_name:$tag,target_commitish:$revision,draft:false,prerelease:false,
+      published_at:"2026-01-01T00:00:00Z",
+      html_url:("https://github.com/dhhyi/recipe-db/releases/tag/" + $tag),
+      body:("Synthetic local rehearsal publication for " + $candidate + " " + $artifactLink)}
+  ' > "$work/synthetic-github-release.json"
+  jq -s '.' "$work/synthetic-github-release.json" > "$work/synthetic-github-releases.json"
+  export REHEARSAL_REAL_CURL="$real_curl"
+  export REHEARSAL_GITHUB_RELEASE="$work/synthetic-github-release.json"
+  export REHEARSAL_GITHUB_RELEASES="$work/synthetic-github-releases.json"
+  export REHEARSAL_GITHUB_API_LOG="$work/synthetic-github-api.log"
+  : > "$REHEARSAL_GITHUB_API_LOG"
+  cat > "$fake_bin/curl" << 'SH'
+#!/usr/bin/env bash
+set -Eeuo pipefail
+url=${*: -1}
+printf '%s\n' "$url" >> "$REHEARSAL_GITHUB_API_LOG"
+case "$url" in
+  https://api.github.com/repos/dhhyi/recipe-db/releases/tags/v1)
+    cat "$REHEARSAL_GITHUB_RELEASE"
+    ;;
+  'https://api.github.com/repos/dhhyi/recipe-db/releases?per_page=100&page=1')
+    cat "$REHEARSAL_GITHUB_RELEASES"
+    ;;
+  https://api.github.com/*)
+    printf 'unexpected external GitHub API request denied by local rehearsal\n' >&2
+    exit 1
+    ;;
+  *)
+    exec "$REHEARSAL_REAL_CURL" "$@"
+    ;;
+esac
+SH
+  chmod 700 "$fake_bin/curl"
+}
+
+finalize_successful_upgrade() {
+  local values=$1 state=$2 package_id=$3 tag=v1
+  local_finalization_status=failed
+  phase=successful-upgrade-backup-verification
+  run_logged "$work/logs/success-backup-verify.log" lifecycle "$candidate_worktree" true \
+    release-backup-verify "$values" "$state" "$candidate" verified-upload \
+    "UPLOADED-$post_backup_id-verified-upload" || return 1
+  post_backup_verification_status=passed
+  phase=successful-upgrade-release-acceptance
+  run_logged "$work/logs/success-release-accept.log" lifecycle "$candidate_worktree" true \
+    release-accept "$values" "$state" "$candidate" "ACCEPT-$package_id" || return 1
+  release_acceptance_status=passed
+  phase=successful-upgrade-local-publication-evidence
+  local_publication_evidence=synthetic-local-github-api
+  install_synthetic_github_api "$candidate" "$tag" || return 1
+  phase=successful-upgrade-release-finalization
+  run_logged "$work/logs/success-release-finalize.log" lifecycle "$candidate_worktree" true \
+    release-finalize "$values" "$state" "$candidate" "$tag" \
+    "PUBLISHED-$package_id-$tag" || return 1
+  jq -Rn --arg tag "$tag" '[inputs]' "$REHEARSAL_GITHUB_API_LOG" \
+    | jq -e --arg tag "$tag" '
+    length == 2
+    and .[0] == ("https://api.github.com/repos/dhhyi/recipe-db/releases/tags/" + $tag)
+    and .[1] == "https://api.github.com/repos/dhhyi/recipe-db/releases?per_page=100&page=1"
+  ' > /dev/null \
+    || die "release finalization did not use only the synthetic local publication API"
+  [[ ! -e $state/backup-state.json && ! -e $state ]] \
+    || die "release finalization did not remove the accepted local operation state"
+  run_logged "$work/logs/success-finalized-lease.log" \
+    lifecycle "$root" false lock-status "$values" || return 1
+  [[ ! -s $work/logs/success-finalized-lease.log ]] \
+    || die "release finalization left the local operation Lease"
+  release_lease_released=true
+  local_finalization_status=passed
+}
+
 run_scenario() {
   local label=$1 source_values=$2 candidate_values=$3
   local state package_id smoke_script_backup
@@ -967,6 +1104,7 @@ run_scenario() {
     success_upgrade_status=passed
     mark
     capture_post_release_backup "$label" "$candidate_values" "$state" "$package_id"
+    finalize_successful_upgrade "$candidate_values" "$state" "$package_id" || return 1
   else
     phase=injected-uncertain-migration-and-complete-recovery
     run_logged "$work/logs/failure-migration-plan.log" lifecycle "$candidate_worktree" true \

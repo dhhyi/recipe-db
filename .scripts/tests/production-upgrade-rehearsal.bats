@@ -112,8 +112,9 @@ load_scenario_functions() {
     deployed_release_images_match_inventory \
     workload_image_inventory_matches_rendered verify_sample \
     run_migration_sequence successful_migration_outcome_is_valid \
-    complete_recovery_state_is_verified approve_restore delete_scenario_cluster \
-    capture_post_release_backup run_scenario \
+    complete_recovery_state_is_verified approve_restore verify_reopened_restore \
+    delete_scenario_cluster capture_post_release_backup install_synthetic_github_api \
+    finalize_successful_upgrade run_scenario \
     run_rehearsal_scenarios; do
     sed -n "/^${function_name}() {/,/^}/p" \
       .scripts/production-upgrade-rehearsal-k3d.sh >> "$FIXTURE_ROOT/scenario-functions.sh"
@@ -627,6 +628,8 @@ YAML
   jq -e '.status == "passed" and .failureReason == null
     and .successfulUpgrade.migrationOutcome == "no-migration-required"
     and .successfulUpgrade.representativeRecipeLinkedDataVerified == true
+    and .successfulUpgrade.finalization.status == "not-started"
+    and .successfulUpgrade.finalization.githubPublicationVerified == false
     and .postReleaseBackup == {backupId:"backup-456-789",uploadStatus:"verified-upload",restoreResult:"passed"}
     and .failureRecovery.status == "passed"
     and .failureRecovery.verification != null
@@ -832,6 +835,14 @@ YAML
   source_values="$FIXTURE_ROOT/source-values.yaml"
   candidate_values="$FIXTURE_ROOT/candidate-values.yaml"
   owner_token="$FIXTURE_ROOT/owner-token"
+  post_backup_id=backup-post-test
+  post_backup_verification_status=not-started
+  release_acceptance_status=not-started
+  local_finalization_status=not-started
+  local_publication_evidence=not-used
+  release_lease_released=false
+  local_restore_reopens='[]'
+  fail_finalization=false
   printf 'synthetic\n' > "$owner_token"
   run_id=0123456789abcdef
   candidate_migration_count=0
@@ -880,7 +891,14 @@ YAML
     printf 'check %s\n' "$2" >> "$scenario_lifecycle_log"
     [[ ${fail_readonly_check:-false} != true || $2 != successful-upgrade-read-only ]]
   }
-  capture_post_release_backup() { printf 'post-release %s\n' "$*" >> "$scenario_lifecycle_log"; }
+  capture_post_release_backup() {
+    printf 'post-release %s\n' "$*" >> "$scenario_lifecycle_log"
+  }
+  install_synthetic_github_api() {
+    REHEARSAL_GITHUB_API_LOG="$work/synthetic-github-api.log"
+    export REHEARSAL_GITHUB_API_LOG
+    : > "$REHEARSAL_GITHUB_API_LOG"
+  }
   prepare_fake_upload() {
     local label=$1 snapshot=$2
     mkdir -p "$work/uploader/$label" "$work/packages/$label"
@@ -893,11 +911,23 @@ YAML
     printf 'archive\n' > "$work/packages/$label/backup.tar.gz"
   }
   run_logged() {
-    local log=$1
+    local log=$1 argument result=''
     shift
     if [[ $* == *production-smoke* ]]; then
-      jq -n --arg artifact "$candidate" '{success:true,artifact:$artifact}' \
-        > "$work/success-smoke-result.json"
+      [[ $1 == bash && $2 == -c &&
+        $3 == *'production-smoke "$2" "$3" "$4" "$5"'* ]] || return 96
+      printf 'smoke production-smoke\n' >> "$scenario_lifecycle_log"
+      for argument in "$@"; do
+        if [[ $argument == *.json ]]; then
+          result=$argument
+          break
+        fi
+      done
+      [[ -n $result ]] || return 96
+      jq -n --arg artifact "$candidate" '
+        {success:true,artifact:$artifact,cleanupSucceeded:true,
+          checks:["recipe-create-read-update","search-and-browse"]}
+      ' > "$result"
       return 0
     fi
     "$@" > "$log" 2>&1 || {
@@ -912,6 +942,32 @@ YAML
     shift
     printf '%s %s %s\n' "$from_git" "$operation" "$*" >> "$scenario_lifecycle_log"
     case "$operation" in
+      release-backup-verify)
+        local state=$2
+        mkdir -p "$state"
+        jq -n --arg candidate "$candidate" --arg id "$post_backup_id" '
+          {status:"access-open",phase:"post-release-backup-verified",
+           candidate:{artifact:$candidate},
+           postReleaseBackup:{backupId:$id,status:"verified-upload"}}
+        ' > "$state/backup-state.json"
+        ;;
+      release-accept)
+        local state=$2
+        jq '.status="release-accepted" | .phase="operator-accepted"' \
+          "$state/backup-state.json" > "$state/backup-state.next"
+        mv "$state/backup-state.next" "$state/backup-state.json"
+        lease_phase='release-accepted'
+        ;;
+      release-finalize)
+        printf '%s\n' \
+          'https://api.github.com/repos/dhhyi/recipe-db/releases/tags/v1' \
+          'https://api.github.com/repos/dhhyi/recipe-db/releases?per_page=100&page=1' \
+          >> "$REHEARSAL_GITHUB_API_LOG"
+        [[ $fail_finalization != true ]] || return 1
+        rm -rf -- "$2"
+        lease_phase=''
+        ;;
+      lock-status) ;;
       restore)
         [ ! -e "$5" ] || return 96
         mkdir -m 700 -- "$5"
@@ -1015,6 +1071,35 @@ YAML
   grep -Fq 'false maintenance-enter' "$scenario_lifecycle_log"
   grep -Fq 'true release-readonly-result' "$scenario_lifecycle_log"
   grep -Fq 'post-release successful-upgrade' "$scenario_lifecycle_log"
+  grep -Fq 'release-backup-verify' "$scenario_lifecycle_log"
+  grep -Fq 'release-accept' "$scenario_lifecycle_log"
+  grep -Fq 'release-finalize' "$scenario_lifecycle_log"
+  local reopen_line readonly_line smoke_line post_smoke_check_line post_backup_capture_line
+  local backup_verify_line acceptance_line finalization_line
+  reopen_line=$(awk '/^true release-reopen / { print NR; exit }' "$scenario_lifecycle_log")
+  readonly_line=$(awk '/^true release-readonly-result / { print NR; exit }' "$scenario_lifecycle_log")
+  smoke_line=$(awk '/^smoke production-smoke$/ { print NR; exit }' "$scenario_lifecycle_log")
+  post_smoke_check_line=$(awk '/^check successful-upgrade-after-smoke$/ { print NR; exit }' \
+    "$scenario_lifecycle_log")
+  post_backup_capture_line=$(awk '/^post-release successful-upgrade / { print NR; exit }' \
+    "$scenario_lifecycle_log")
+  backup_verify_line=$(awk '/^true release-backup-verify / { print NR; exit }' "$scenario_lifecycle_log")
+  acceptance_line=$(awk '/^true release-accept / { print NR; exit }' "$scenario_lifecycle_log")
+  finalization_line=$(awk '/^true release-finalize / { print NR; exit }' "$scenario_lifecycle_log")
+  [ "$readonly_line" -lt "$reopen_line" ]
+  [ "$reopen_line" -lt "$smoke_line" ]
+  [ "$smoke_line" -lt "$post_smoke_check_line" ]
+  [ "$post_smoke_check_line" -lt "$post_backup_capture_line" ]
+  [ "$post_backup_capture_line" -lt "$backup_verify_line" ]
+  [ "$backup_verify_line" -lt "$acceptance_line" ]
+  [ "$acceptance_line" -lt "$finalization_line" ]
+  [ "$post_backup_verification_status" = passed ]
+  [ "$release_acceptance_status" = passed ]
+  [ "$local_finalization_status" = passed ]
+  [ "$local_publication_evidence" = synthetic-local-github-api ]
+  [ "$release_lease_released" = true ]
+  [ ! -e "$work/uploader/successful-upgrade/maintenance" ]
+  [ "$(wc -l < "$REHEARSAL_GITHUB_API_LOG")" -eq 2 ]
 
   rm -rf "$work/uploader/successful-upgrade/maintenance"
   : > "$scenario_lifecycle_log"
@@ -1025,7 +1110,27 @@ YAML
   fail_readonly_check=false
 
   : > "$scenario_lifecycle_log"
+  fail_finalization=true
+  local_finalization_status=not-started
+  release_lease_released=false
+  if run_scenario successful-upgrade "$source_values" "$candidate_values"; then
+    status=0
+  else
+    status=$?
+  fi
+  [ "$status" -ne 0 ]
+  grep -Fq 'release-backup-verify' "$scenario_lifecycle_log"
+  grep -Fq 'release-accept' "$scenario_lifecycle_log"
+  grep -Fq 'release-finalize' "$scenario_lifecycle_log"
+  [ -s "$work/uploader/successful-upgrade/maintenance/backup-state.json" ]
+  [ "$lease_phase" = release-accepted ]
+  [ "$local_finalization_status" = failed ]
+  [ "$release_lease_released" = false ]
+  fail_finalization=false
+
+  : > "$scenario_lifecycle_log"
   scenario_label=failure-recovery
+  lease_phase='candidate-staged'
   run_scenario failure-recovery "$source_values" "$candidate_values"
   [ "$failure_recovery_status" = passed ]
   [ "$cluster" = '' ]
@@ -1069,6 +1174,12 @@ YAML
   failure_recovery_status=not-started
   migration_outcome=not-started
   source_package_status=not-checked
+  post_backup_id=backup-post-test
+  post_backup_verification_status=not-started
+  release_acceptance_status=not-started
+  local_finalization_status=not-started
+  local_publication_evidence=not-used
+  release_lease_released=false
   cluster=''
   cluster_created=false
   deleted_clusters=()
@@ -1095,6 +1206,11 @@ YAML
   take_sample() { sample_id=recipe-with-links; }
   verify_sample() { printf 'check %s\n' "$2" >> "$scenario_lifecycle_log"; }
   capture_post_release_backup() { printf 'post-release %s\n' "$*" >> "$scenario_lifecycle_log"; }
+  install_synthetic_github_api() {
+    REHEARSAL_GITHUB_API_LOG="$work/synthetic-github-api.log"
+    export REHEARSAL_GITHUB_API_LOG
+    : > "$REHEARSAL_GITHUB_API_LOG"
+  }
   prepare_fake_upload() {
     local label=$1 snapshot=$2
     mkdir -p "$work/uploader/$label" "$work/packages/$label"
@@ -1110,6 +1226,8 @@ YAML
     local log=$1
     shift
     if [[ $* == *production-smoke* ]]; then
+      [[ $1 == bash && $2 == -c &&
+        $3 == *'production-smoke "$2" "$3" "$4" "$5"'* ]] || return 96
       jq -n --arg artifact "$candidate" '{success:true,artifact:$artifact}' \
         > "$work/success-smoke-result.json"
       return 0
@@ -1175,6 +1293,27 @@ YAML
         jq '.readOnlyCheck.outcome="passed"' "$2/backup-state.json" > "$2/backup-state.next"
         mv "$2/backup-state.next" "$2/backup-state.json"
         ;;
+      release-backup-verify)
+        jq '.status="access-open" | .phase="post-release-backup-verified"
+          | .postReleaseBackup={backupId:"backup-post-test",status:"verified-upload"}' \
+          "$2/backup-state.json" > "$2/backup-state.next"
+        mv "$2/backup-state.next" "$2/backup-state.json"
+        ;;
+      release-accept)
+        jq '.status="release-accepted" | .phase="operator-accepted"' \
+          "$2/backup-state.json" > "$2/backup-state.next"
+        mv "$2/backup-state.next" "$2/backup-state.json"
+        lease_phase='release-accepted'
+        ;;
+      release-finalize)
+        printf '%s\n' \
+          'https://api.github.com/repos/dhhyi/recipe-db/releases/tags/v1' \
+          'https://api.github.com/repos/dhhyi/recipe-db/releases?per_page=100&page=1' \
+          >> "$REHEARSAL_GITHUB_API_LOG"
+        rm -rf -- "$2"
+        lease_phase=''
+        ;;
+      lock-status) ;;
       kubectl)
         if [[ " $* " == *" get deployments "* ]]; then
           printf '{"items":[]}\n'
@@ -1193,6 +1332,13 @@ YAML
   run_scenario successful-upgrade "$source_values" "$candidate_values"
   [ "$migration_outcome" = migration-succeeded ]
   [ "$success_upgrade_status" = passed ]
+  [ "$post_backup_verification_status" = passed ]
+  [ "$release_acceptance_status" = passed ]
+  [ "$local_finalization_status" = passed ]
+  [ "$local_publication_evidence" = synthetic-local-github-api ]
+  [ "$release_lease_released" = true ]
+  [ ! -e "$work/uploader/successful-upgrade/maintenance" ]
+  [ "$(wc -l < "$REHEARSAL_GITHUB_API_LOG")" -eq 2 ]
   [ "$(cat "$candidate_worktree/.scripts/smoke-production-k3d.sh")" = 'pinned smoke script' ]
   grep -Fq 'release-migration-next' "$scenario_lifecycle_log"
   grep -Fq 'release-reopen' "$scenario_lifecycle_log"
@@ -1270,19 +1416,44 @@ YAML
     if [[ $4 == restore-status ]]; then
       local state=$6 backup_id
       backup_id=$(jq -er .backupId "$state/restore-state.json")
-      jq -n --arg id "$backup_id" '{
-        savedProgress:{status:"awaiting-signoff",backupId:$id,
-          import:{status:"complete"},readChecks:{status:"passed"}},
-        lease:{ownedByRestore:true},
-        observed:{graphql:{mode:"maintenance",maintenanceQuery:true},
-          publicRoutes:{normalRoutesObserved:true}},
-        writesMayHaveOpened:false
-      }' > "$log"
+      if [[ $(jq -r .status "$state/restore-state.json") == succeeded ]]; then
+        jq -n --arg id "$backup_id" '{
+          savedProgress:{status:"succeeded",phase:"operator-reopened",backupId:$id,
+            import:{status:"complete"},readChecks:{status:"passed"},
+            writesMayHaveOpened:true},
+          savedStateMatchesCluster:true,
+          lease:{present:false,ownedByRestore:false},
+          observed:{graphql:{mode:"production",maintenanceQuery:false},
+            publicRoutes:{normalRoutesObserved:true}},
+          writesMayHaveOpened:true
+        }' > "$log"
+      else
+        jq -n --arg id "$backup_id" '{
+          savedProgress:{status:"awaiting-signoff",backupId:$id,
+            import:{status:"complete"},readChecks:{status:"passed"}},
+          lease:{ownedByRestore:true},
+          observed:{graphql:{mode:"maintenance",maintenanceQuery:true},
+            publicRoutes:{normalRoutesObserved:true}},
+          writesMayHaveOpened:false
+        }' > "$log"
+      fi
     elif [[ $4 == restore-reopen ]]; then
       local state=$6
       jq '.status="succeeded" | .phase="operator-reopened" | .writesMayHaveOpened=true' \
         "$state/restore-state.json" > "$state/restore-state.next"
       mv "$state/restore-state.next" "$state/restore-state.json"
+    elif [[ $* == *production-smoke* ]]; then
+      local artifact=$7 result
+      [[ $3 == *'production-smoke --release-sources-from-git "$2" "$3" "$4" "$5"'* ]] || return 96
+      for result in "$@"; do
+        [[ $result != *.json ]] || break
+      done
+      [[ $result == *.json ]] || return 96
+      jq -n --arg artifact "$artifact" '
+        {success:true,artifact:$artifact,cleanupSucceeded:true,
+          checks:["recipe-create-read-update","search-and-browse"]}
+      ' > "$result"
+      return 0
     fi
     "$@"
   }
@@ -1292,7 +1463,9 @@ YAML
     if [[ $1 == restore ]]; then
       local backup_id=$5 state=$6
       mkdir -p "$state"
-      jq -n --arg id "$backup_id" '{backupId:$id,holder:"restore-holder",
+      local artifact=$SOURCE_RELEASE
+      [[ $backup_id != backup-999-888 ]] || artifact=$CANDIDATE_RELEASE
+      jq -n --arg id "$backup_id" --arg artifact "$artifact" '{backupId:$id,artifact:$artifact,holder:"restore-holder",
         status:"awaiting-signoff",import:{status:"complete"},
         readChecks:{status:"passed"},writesMayHaveOpened:false}' \
         > "$state/restore-state.json"
@@ -1308,19 +1481,45 @@ YAML
   grep -Fq "restore source.yaml manifest.json archive.tar.gz $backup_id $work/state/restore RESTORE-$backup_id" "$work/steps"
   [ "$(sed -n '3p' "$work/steps")" = "restore-status source.yaml $work/state/restore" ]
   grep -Fq 'restore-reopen source.yaml' "$work/steps"
-  [ "$(sed -n '5p' "$work/steps")" = 'scenario failure-recovery source.yaml candidate.yaml' ]
+  grep -Fq 'scenario failure-recovery source.yaml candidate.yaml' "$work/steps"
   grep -Fq "release-recovery-reopen source.yaml $work/uploader/failure-recovery/maintenance $source_release OPEN-RECOVERY-backup-789-123-$source_revision" "$work/steps"
-  [ "$(sed -n '7p' "$work/steps")" = 'verify source.yaml recovered-source' ]
-  [ "$(sed -n '8p' "$work/steps")" = 'scenario successful-upgrade source.yaml candidate.yaml' ]
-  [ "$(sed -n '9p' "$work/steps")" = 'delete complete' ]
-  [ "$(sed -n '10p' "$work/steps")" = 'create p post-cluster.yaml' ]
+  grep -Fq 'verify source.yaml recovered-source' "$work/steps"
+  grep -Fq 'scenario successful-upgrade source.yaml candidate.yaml' "$work/steps"
+  grep -Fq 'delete complete' "$work/steps"
+  grep -Fq 'create p post-cluster.yaml' "$work/steps"
   grep -Fq "restore post.yaml $fake_remote/recipe-db-backups/issue-251-$run_id-successful-upgrade/post.json $fake_remote/recipe-db-backups/issue-251-$run_id-successful-upgrade/post.tar.gz backup-999-888" "$work/steps"
-  [ "$(sed -n '14p' "$work/steps")" = 'verify post.yaml post-release-restore' ]
-  [ "$(sed -n '15p' "$work/steps")" = 'delete post-release' ]
+  grep -Fq 'verify post.yaml post-release-restore' "$work/steps"
+  grep -Fq 'delete post-release' "$work/steps"
+  local source_restore source_status source_reopen failure_scenario recovery_reopen successful_upgrade
+  local post_cluster post_restore post_verify
+  source_restore=$(awk '/^restore source.yaml / { print NR; exit }' "$work/steps")
+  source_status=$(awk '/^restore-status source.yaml / { print NR; exit }' "$work/steps")
+  source_reopen=$(awk '/^restore-reopen source.yaml / { print NR; exit }' "$work/steps")
+  failure_scenario=$(awk '/^scenario failure-recovery / { print NR; exit }' "$work/steps")
+  recovery_reopen=$(awk '/^release-recovery-reopen source.yaml / { print NR; exit }' "$work/steps")
+  successful_upgrade=$(awk '/^scenario successful-upgrade / { print NR; exit }' "$work/steps")
+  post_cluster=$(awk '/^create p post-cluster.yaml$/ { print NR; exit }' "$work/steps")
+  post_restore=$(awk '/^restore post.yaml / { print NR; exit }' "$work/steps")
+  post_verify=$(awk '/^verify post.yaml post-release-restore$/ { print NR; exit }' "$work/steps")
+  [ "$source_restore" -lt "$source_status" ]
+  [ "$source_status" -lt "$source_reopen" ]
+  [ "$source_reopen" -lt "$failure_scenario" ]
+  [ "$failure_scenario" -lt "$recovery_reopen" ]
+  [ "$recovery_reopen" -lt "$successful_upgrade" ]
+  [ "$successful_upgrade" -lt "$post_cluster" ]
+  [ "$post_cluster" -lt "$post_restore" ]
+  [ "$post_restore" -lt "$post_verify" ]
   [ "$post_backup_restore_status" = passed ]
   [ "$(grep -c '^restore ' "$work/steps")" -eq 2 ]
-  [ "$(grep -c '^restore-status ' "$work/steps")" -eq 2 ]
+  [ "$(grep -c '^restore-status ' "$work/steps")" -eq 4 ]
   [ "$(grep -c '^restore-reopen ' "$work/steps")" -eq 2 ]
+  [ "$(jq 'length' <<< "$local_restore_reopens")" -eq 2 ]
+  jq -e --arg source "$source_release" --arg candidate "$CANDIDATE_RELEASE" '
+    .[0].status == "passed" and .[0].artifact == $source
+    and .[0].leaseReleased and .[0].graphqlProduction
+    and .[0].writeSearchPropagation == "passed"
+    and .[1].status == "passed" and .[1].artifact == $candidate
+  ' <<< "$local_restore_reopens"
 }
 
 @test "recovery removes only stopped candidate-only Deployments with server preconditions" {

@@ -79,7 +79,7 @@ release_lifecycle() {
 
 approve_restore() {
   local values=$1 state=$2 expected_backup=$3 label=$4
-  local status_log="$result_directory/logs/$label-status.log" holder
+  local status_log="$result_directory/logs/$label-status.log" holder lease_uid
   run_logged "$status_log" release_lifecycle restore-status "$values" "$state"
   jq -e --arg id "$expected_backup" '
     .savedProgress.status == "awaiting-signoff"
@@ -93,12 +93,27 @@ approve_restore() {
     and (.writesMayHaveOpened | not)
   ' "$status_log" > /dev/null || die "$label restore status is not safe for operator-approved reopening"
   holder=$(jq -er .holder "$state/restore-state.json")
+  lease_uid=$(jq -er '.leaseUid // .reset.leaseUid' "$state/restore-state.json")
+  bash "$driver" kubectl "$values" --namespace kube-system get lease recipe-db-deploy -o json \
+    > "$result_directory/logs/$label-lease-before.json"
+  jq -e --arg holder "$holder" --arg uid "$lease_uid" \
+    '.metadata.uid == $uid and .spec.holderIdentity == $holder' \
+    "$result_directory/logs/$label-lease-before.json" > /dev/null \
+    || die "$label restore Lease does not match the saved identity"
   run_logged "$result_directory/logs/$label-reopen.log" release_lifecycle restore-reopen \
     "$values" "$state" "OPEN-RESTORE-$expected_backup-$holder"
   jq -e --arg id "$expected_backup" '.backupId == $id
     and .status == "succeeded" and .phase == "operator-reopened"
     and .writesMayHaveOpened == true' "$state/restore-state.json" > /dev/null \
     || die "$label restore did not record explicit reopening"
+  bash "$driver" kubectl "$values" --namespace kube-system get lease recipe-db-deploy \
+    --ignore-not-found -o json > "$result_directory/logs/$label-lease-after.json"
+  [[ ! -s $result_directory/logs/$label-lease-after.json ]] \
+    || die "$label restore Lease still exists after reopening"
+  if ! graphql_at "$values" 'query { maintenance }' \
+    || ! jq -e '.data.maintenance == false' "$response" > /dev/null; then
+    die "$label GraphQL did not enter production mode after reopening"
+  fi
 }
 
 write_result() {
@@ -335,6 +350,30 @@ verify_fixture_recipe() {
   done
 }
 
+verify_write_propagation() {
+  local values=$1 updated_name=$2 deadline search_found=false
+  graphql_at "$values" \
+    'mutation($id: ID!, $value: RecipeInput!) { updateRecipe(id: $id, value: $value) { id name } }' \
+    "$(jq -nc --arg id "$recipe_id" --arg name "$updated_name" '{id:$id,value:{name:$name}}')" \
+    || die 'disposable rehearsal write failed after reopening'
+  deadline=$((SECONDS + 600))
+  while ((SECONDS < deadline)); do
+    if graphql_at "$values" \
+      'query($options: JSON!) { searchRecipes(options: $options) { recipes { id name } found } }' \
+      "$(jq -nc --arg name "$updated_name" \
+        '{options:{q:$name,query_by:"name",per_page:100,prefix:false,num_typos:0,split_join_tokens:"off"}}')" \
+      && jq -e --arg id "$recipe_id" \
+        'any(.data.searchRecipes.recipes[]; .id == $id)' "$response" > /dev/null; then
+      search_found=true
+      break
+    fi
+    sleep 2
+  done
+  [[ $search_found == true ]] || die 'disposable rehearsal write did not propagate to search'
+  verify_fixture_recipe "$values" "$updated_name" \
+    || die 'disposable rehearsal write did not propagate to recipe reads'
+}
+
 phase=synthetic-source-data
 recipe_name="BackupE2E$(date -u +%Y%m%dT%H%M%SZ)$$"
 inspiration="https://backup-e2e.invalid/$recipe_name"
@@ -436,25 +475,7 @@ mark
 
 phase=post-restore-change-propagation
 updated_name="${recipe_name}Restored"
-graphql_at "$target_values" \
-  'mutation($id: ID!, $value: RecipeInput!) { updateRecipe(id: $id, value: $value) { id name } }' \
-  "$(jq -nc --arg id "$recipe_id" --arg name "$updated_name" '{id:$id,value:{name:$name}}')"
-deadline=$((SECONDS + 600))
-search_found=false
-while ((SECONDS < deadline)); do
-  if graphql_at "$target_values" \
-    'query($options: JSON!) { searchRecipes(options: $options) { recipes { id name } found } }' \
-    "$(jq -nc --arg name "$updated_name" \
-      '{options:{q:$name,query_by:"name",per_page:100}}')" \
-    && jq -e --arg id "$recipe_id" \
-      'any(.data.searchRecipes.recipes[]; .id == $id)' "$response" > /dev/null; then
-    search_found=true
-    break
-  fi
-  sleep 2
-done
-[[ $search_found == true ]]
-verify_fixture_recipe "$target_values" "$updated_name"
+verify_write_propagation "$target_values" "$updated_name"
 target_origin=$(yq -r '.origin' "$target_values")
 curl --silent --show-error --fail --connect-timeout 5 --max-time 30 \
   --config "$curl_config" --header 'Accept: text/html' --get \
@@ -658,6 +679,8 @@ run_logged "$result_directory/logs/idle-recovery-restore.log" \
   "$package_manifest" "$archive" "$backup_id" "RESTORE-$backup_id"
 approve_restore "$target_values" "$reset_state" "$backup_id" idle-site-recovery
 verify_fixture_recipe "$target_values" "$recipe_name"
+verify_write_propagation "$target_values" "${recipe_name}IdleRecovery"
+verify_write_propagation "$target_values" "$recipe_name"
 verify_preserved_storage idle-restored
 mark
 
@@ -705,6 +728,8 @@ run_logged "$result_directory/logs/reset-again-recovery-restore.log" \
   "$archive" "$backup_id" "RESTORE-$backup_id"
 approve_restore "$target_values" "$reset_state" "$backup_id" reset-again-recovery
 verify_fixture_recipe "$target_values" "$recipe_name"
+verify_write_propagation "$target_values" "${recipe_name}ResetAgain"
+verify_write_propagation "$target_values" "$recipe_name"
 verify_preserved_storage reset-again-restored
 mark
 
@@ -804,6 +829,8 @@ run_logged "$result_directory/logs/after-closeout-restore.log" \
   "$archive" "$backup_id" "RESTORE-$backup_id"
 approve_restore "$target_values" "$reset_state" "$backup_id" after-closeout-recovery
 verify_fixture_recipe "$target_values" "$recipe_name"
+verify_write_propagation "$target_values" "${recipe_name}CloseoutRecovery"
+verify_write_propagation "$target_values" "$recipe_name"
 verify_preserved_storage after-closeout-restored
 mark
 

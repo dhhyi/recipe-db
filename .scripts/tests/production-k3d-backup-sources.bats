@@ -6,6 +6,42 @@ load production-k3d-setup
 
 load production-k3d-backup-helpers
 
+@test "local deploy renders immutable release inputs from a different tooling revision" {
+  local old_revision
+  mkdir recipes
+  printf 'old metadata\n' > recipes/.project.yaml
+  # shellcheck disable=SC2016
+  sed -i '/^application_project_metadata_to_jsonl() {/a\  cat "$1/recipes/.project.yaml" >> "$MOCK_LOG.metadata-source"' \
+    .scripts/lib/project-metadata.sh
+  printf '*\n' > .gitignore
+  git add -f .gitignore recipes/.project.yaml .scripts/lib/project-metadata.sh
+  git -c user.name=Test -c user.email=test@example.invalid commit -qm 'Original fixture metadata'
+  old_revision=$(git rev-parse HEAD)
+  printf 'new metadata\n' > recipes/.project.yaml
+  git add -f recipes/.project.yaml
+  git -c user.name=Test -c user.email=test@example.invalid commit -qm 'New tooling inputs'
+  export MOCK_SOURCE_REVISION="$old_revision"
+
+  run bash .scripts/production-k3d.sh --release-sources-from-git deploy "$VALUES" "$ARTIFACT"
+  [ "$status" -eq 0 ]
+  [ "$(cat "$MOCK_LOG.metadata-source")" = 'old metadata' ]
+}
+
+@test "Git release source deploy refuses Pi targets before connecting" {
+  printf '*\n' > .gitignore
+  git add -f .gitignore
+  git -c user.name=Test -c user.email=test@example.invalid commit -qm 'Ignore fixture inputs'
+  set_value '.target="pi" | .cluster="recipe-db-pi" | .context="explicit-pi" |
+    .origin="https://recipes.example.org" | .storageClass="recipe-db-retained" |
+    .https={hostname:"recipes.example.org"} |
+    .piStorage={node:"recipe-db-pi",expectedRootUuid:"02f61d5e-92cb-4f9c-a781-099d97795020",dataRoot:"/srv/recipe-db"} |
+    .secrets."acme-account-email"=(.secrets."auth-accounts.json" | sub("auth-accounts.json$"; "acme-account-email"))'
+  run bash .scripts/production-k3d.sh --release-sources-from-git deploy "$VALUES" "$ARTIFACT"
+  [ "$status" -ne 0 ]
+  [[ $output == *"Git release source deployment is restricted to local rehearsals"* ]]
+  run ! grep -Eq '^(kubectl|k3d|docker|oras)' "$MOCK_LOG"
+}
+
 @test "pinned tooling captures maintenance using the original release sources and existing guards" {
   export MOCK_BACKUP=true
   local snapshot="$FIXTURE_ROOT/backups/pinned-capture" old_revision holder

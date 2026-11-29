@@ -1700,11 +1700,17 @@ restore_reblock_graphql_maintenance() {
     && backup_wait_pods_gone graphql
 }
 
-restore_stop_forward() {
-  [[ -n ${restore_forward_pid:-} ]] || return 0
-  kill "$restore_forward_pid" 2> /dev/null || true
-  wait "$restore_forward_pid" 2> /dev/null || true
+restore_stop_forwards() {
+  local pid
+  for pid in "${restore_forward_pid:-}" "${restore_browse_pid:-}"; do
+    [[ -n $pid ]] || continue
+    kill "$pid" 2> /dev/null || true
+    wait "$pid" 2> /dev/null || true
+  done
   restore_forward_pid=
+  restore_browse_pid=
+  restore_graphql_port=
+  restore_browse_port=
 }
 
 restore_forward() {
@@ -1777,6 +1783,8 @@ PY
 # black-box only; use application interfaces, not stored data formats or application internals
 restore_verify_reads() {
   local recipe candidate id name encoded url request_url status
+  local image_recipe=false
+  local require_image_reads=${restore_require_image_reads:-false}
   restore_graphql 'query { maintenance recipes { id name } }' || return 1
   jq -e '.data.maintenance == true and (.data.recipes | type == "array" and
     all(.[]; (.id | type == "string" and length > 0) and (.name | type == "string")))' \
@@ -1793,9 +1801,14 @@ restore_verify_reads() {
       "$work/restore-response.json" > /dev/null || return 1
     if jq -e '.data.recipe.image != null' "$work/restore-response.json" > /dev/null; then
       recipe=$candidate
+      image_recipe=true
       break
     fi
   done < "$work/restore-recipe-sample.jsonl"
+  if [[ ${restore_require_image_reads:-false} == true && $image_recipe != true ]]; then
+    printf 'production: image-bearing recipe was not found in the restored read sample\n' >&2
+    return 1
+  fi
   if [[ -z $recipe ]]; then
     restore_graphql 'query($options: JSON!) { searchRecipes(options:$options) { recipes { id } found } }' \
       '{"options":{"q":"*","query_by":"name","per_page":1}}' || return 1
@@ -1812,8 +1825,11 @@ restore_verify_reads() {
   name=$(jq -r .name <<< "$recipe")
   restore_graphql 'query($id: ID!) { recipe(id:$id) { id name image { url thumbUrl } rating { count } } }' \
     "$(jq -cn --arg id "$id" '{id:$id}')" || return 1
-  jq -e --arg id "$id" --arg name "$name" '.data.recipe.id == $id and .data.recipe.name == $name
-    and .data.recipe.rating != null and (.data.recipe.image == null or
+  jq -e --arg id "$id" --arg name "$name" --arg requireImageReads "$require_image_reads" '
+    .data.recipe.id == $id and .data.recipe.name == $name
+    and .data.recipe.rating != null
+    and (.data.recipe.image != null or $requireImageReads != "true")
+    and (.data.recipe.image == null or
       ((.data.recipe.image.url | type == "string" and length > 0) and
        (.data.recipe.image.thumbUrl | type == "string" and length > 0)))' \
     "$work/restore-response.json" > /dev/null || return 1
@@ -2057,7 +2073,8 @@ restore_status() {
     "$state/restore-state.json" > /dev/null \
     || production_fail "saved restore state is malformed; preserve it and inspect the target"
   connect
-  current=$(cluster_operation_lock_status) || current=
+  current=$(cluster_operation_lock_status) \
+    || production_fail "could not inspect the current restore Lease"
   if [[ -n $current ]]; then lease=$current; fi
   if kube get deployments -o json > "$work/restore-status-deployments.json" 2> /dev/null; then
     observed_deployments=$work/restore-status-deployments.json

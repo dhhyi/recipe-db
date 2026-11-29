@@ -6,9 +6,11 @@ load production-k3d-setup
 load production-k3d-restore-setup
 
 @test "cutover restore imports the unchanged backup into candidate volumes and captures that release without opening writes" {
+  export MOCK_RESTORE_IMAGE=true MOCK_RESTORE_POST_ROUTE_TRANSIENT=true
   restore_fixture
   export MOCK_CUTOVER_CAPTURE=true
   export MOCK_BACKUP=true
+  set_value '.timeoutSeconds=8'
   local original_revision original_manifest_sha original_archive_sha candidate candidate_revision path
   printf '*\n' > .gitignore
   git add -f .gitignore
@@ -68,10 +70,17 @@ load production-k3d-restore-setup
     "$(stat -c '%a:%u:%g' "$FIXTURE_ROOT/imported/recipes")" ]
   [ ! -e "$MOCK_LOG.restore-mutation-attempt" ]
   run ! grep -Eq 'createRecipe|updateRecipe|deleteRecipe|recipe/probe' "$MOCK_LOG"
-  run ! grep -Eq 'apply -f .*backup-cleanup-job\.yml|patch job backup-cleanup|wait --for=condition=complete job/backup-cleanup' \
-    "$MOCK_LOG"
+  local cleanup copy
+  cleanup=$(awk '/wait --for=condition=complete job\/backup-cleanup/ { print NR; exit }' "$MOCK_LOG")
+  copy=$(awk '/create -f .*copy-pod.json/ { print NR; exit }' "$MOCK_LOG")
+  [ -n "$cleanup" ]
+  [ -n "$copy" ]
+  [ "$cleanup" -lt "$copy" ]
   [ "$(jq -r '.metadata.annotations["recipe-db/phase"]' "$MOCK_LOG.lease")" = awaiting-signoff ]
-  [ "$(wc -l < "$MOCK_LOG.forward-pids-traefik")" -eq 2 ]
+  [ "$(wc -l < "$MOCK_LOG.forward-pids-traefik")" -eq 3 ]
+  [ "$(cat "$MOCK_LOG.latest-forward-target-traefik")" = 8000 ]
+  [ -e "$MOCK_LOG.post-route-transient" ]
+  [ "$(grep -c '/public/' "$MOCK_LOG")" -eq 4 ]
   [ ! -e "$MOCK_LOG.traefik-forward-overlap" ]
   local forward_pid
   while IFS= read -r forward_pid; do
@@ -80,6 +89,47 @@ load production-k3d-restore-setup
   while IFS= read -r forward_pid; do
     run ! kill -0 "$forward_pid" 2> /dev/null
   done < "$MOCK_LOG.forward-pids-browse"
+}
+
+@test "post-route image read failure retains the captured snapshot and restore Lease" {
+  export MOCK_RESTORE_IMAGE=true
+  restore_fixture
+  export MOCK_CUTOVER_CAPTURE=true MOCK_BACKUP=true
+  export MOCK_RESTORE_POST_ROUTE_FAIL=true
+  set_value '.timeoutSeconds=8'
+  printf '*\n' > .gitignore
+  git add -f .gitignore
+  git add -A
+  git -c user.name=Test -c user.email=test@example.invalid commit -qm 'Clean cutover fixture baseline'
+  local original_revision candidate candidate_revision cutover_state cutover_snapshot holder
+  original_revision=$(git rev-parse HEAD)
+  candidate="ghcr.io/dhhyi/recipe-db-releases@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  jq --arg revision "$original_revision" '
+    .source += {target:"pi",cluster:"recipe-db-pi",context:"explicit-pi",namespace:"recipe-db"}
+    | .source.revision=$revision
+  ' "$RESTORE_MANIFEST" > "$FIXTURE_ROOT/cutover-package.json"
+  mv "$FIXTURE_ROOT/cutover-package.json" "$RESTORE_MANIFEST"
+  printf '\n# candidate release fixture\n' >> .scripts/templates/kubernetes-template.yml
+  git add -f .scripts/templates/kubernetes-template.yml
+  git -c user.name=Test -c user.email=test@example.invalid commit -qm 'Candidate cutover release'
+  candidate_revision=$(git rev-parse HEAD)
+  export MOCK_SOURCE_REVISION="$original_revision" MOCK_REVISION="$candidate_revision"
+  cutover_state="$FIXTURE_ROOT/backups/cutover-restore"
+  cutover_snapshot="$FIXTURE_ROOT/backups/cutover-snapshot"
+  chmod 700 "$FIXTURE_ROOT/backups"
+
+  run bash .scripts/production-k3d.sh --release-sources-from-git cutover-restore "$VALUES" \
+    "$RESTORE_MANIFEST" "$RESTORE_ARCHIVE" "$RESTORE_ID" "$cutover_state" \
+    "$candidate" "$cutover_snapshot" "CUTOVER-RESTORE-$RESTORE_ID" 12884901888
+  [ "$status" -ne 0 ]
+  [[ $output == *"failed full application reads after normal public routes were installed"* ]]
+  [ -s "$cutover_snapshot/manifest.json" ]
+  [ -s "$cutover_snapshot/backup-state.json" ]
+  [ -s "$cutover_state/restore-state.json" ]
+  [ -e "$MOCK_LOG.lease" ]
+  holder=$(jq -er .holder "$cutover_state/restore-state.json")
+  jq -e --arg holder "$holder" '.spec.holderIdentity == $holder' "$MOCK_LOG.lease"
+  run ! grep -Eq 'createRecipe|updateRecipe|deleteRecipe|recipe/probe' "$MOCK_LOG"
 }
 
 @test "cutover restore rejects a package revision that differs from its immutable source artifact" {

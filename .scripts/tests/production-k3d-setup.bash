@@ -632,15 +632,19 @@ printf 'kubectl %s\n' "$*" >> "$MOCK_LOG"
             fi
           fi
         fi
+        forward_target="${*: -1}"
+        forward_target="${forward_target##*:}"
+        printf '%s\n' "$forward_target" > "$MOCK_LOG.latest-forward-target-$forward_kind"
         printf '%s\n' "$BASHPID" >> "$MOCK_LOG.forward-pids-$forward_kind"
         printf '%s\n' "$BASHPID" > "$MOCK_LOG.latest-forward-pid"
-        echo "Forwarding from 127.0.0.1:$port -> 3000"
+        echo "Forwarding from 127.0.0.1:$port -> $forward_target"
         exec sleep 600 3>&- ;;
       *"replace -f "*recipe-db-deploy-update.json | *"replace -f "*recovery-lease-next.json)
         [[ $(jq -r '.metadata.annotations["recipe-db/phase"]' "${*: -1}") != reopening ]] \
           || touch "$MOCK_LOG.reopening"
         cp "${*: -1}" "$MOCK_LOG.lease"; exit ;;
       *"get lease recipe-db-deploy"*)
+        [[ ${MOCK_RESTORE_LEASE_QUERY_FAIL:-false} != true ]] || exit 1
         if [[ ${MOCK_RESTORE_LOCK_DRIFT:-false} == true && -e $MOCK_LOG.imported ]]; then
           jq '.spec.holderIdentity="foreign-operation"' "$MOCK_LOG.lease"
           exit

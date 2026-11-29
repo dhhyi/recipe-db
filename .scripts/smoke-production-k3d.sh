@@ -12,7 +12,12 @@ die() {
   printf 'Production smoke: %s\n' "$*" >&2
   exit 1
 }
-[[ $# == 4 || $# == 6 ]] || die 'usage: smoke-production-k3d.sh <absolute values.yaml> <release-artifact@sha256:digest> <absolute bearer-token-file> <absolute result.json> [--release-state <state-directory>]'
+release_sources_from_git=false
+if [[ ${1:-} == --release-sources-from-git ]]; then
+  release_sources_from_git=true
+  shift
+fi
+[[ $# == 4 || $# == 6 ]] || die 'usage: smoke-production-k3d.sh [--release-sources-from-git] <absolute values.yaml> <release-artifact@sha256:digest> <absolute bearer-token-file> <absolute result.json> [--release-state <state-directory>]'
 values=$1 artifact=$2 token_file=$3 result=$4
 release_state=
 if [[ $# == 6 ]]; then
@@ -181,6 +186,14 @@ kube get configmap recipe-db-release -o json > "$work/release.json"
 jq -e --arg artifact "$artifact" '.data.artifact == $artifact and (.data.revision | test("^[a-f0-9]{40}$"))' \
   "$work/release.json" > /dev/null
 revision=$(jq -r '.data.revision' "$work/release.json")
+maintenance_page="$root/browse-maintenance/unavailable.html"
+if $release_sources_from_git; then
+  [[ -z $(git -C "$root" status --porcelain --untracked-files=all) ]] \
+    || die 'Git release sources require a clean tooling checkout'
+  maintenance_page="$work/release-maintenance.html"
+  git -C "$root" show "$revision:browse-maintenance/unavailable.html" > "$maintenance_page" \
+    || die 'immutable release maintenance page is not available locally'
+fi
 for tool in bash curl jq yq k3d kubectl oras ytt docker; do
   if command -v "$tool" > /dev/null; then
     case "$tool" in
@@ -404,7 +417,7 @@ while :; do
   sleep 2
 done
 grep -qi '^content-type: text/html' "$work/headers"
-cmp -s "$root/browse-maintenance/unavailable.html" "$work/body" \
+cmp -s "$maintenance_page" "$work/body" \
   || die 'browse 503 did not contain the actual maintenance page'
 read_recipe
 mcp_read
@@ -435,7 +448,11 @@ if [[ -n $release_state ]]; then
   verify_release_operation
   reapply_mode=release-lock-preserved
 else
-  bash "$driver" deploy "$values" "$artifact"
+  if $release_sources_from_git; then
+    bash "$driver" --release-sources-from-git deploy "$values" "$artifact"
+  else
+    bash "$driver" deploy "$values" "$artifact"
+  fi
   reapply_mode=identical-deploy
 fi
 kube get configmap recipe-db-release -o json > "$work/reapplied.json"

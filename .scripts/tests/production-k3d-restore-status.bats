@@ -49,6 +49,16 @@ load production-k3d-restore-setup
     and (.nextAction | contains("Operator may approve reopening separately") | not)' <<< "$output"
 }
 
+@test "restore status fails closed when the Lease cannot be inspected" {
+  restore_fixture
+  run_restore
+  [ "$status" -eq 0 ]
+  export MOCK_RESTORE_LEASE_QUERY_FAIL=true
+  run bash .scripts/production-k3d.sh restore-status "$VALUES" "$RESTORE_STATE"
+  [ "$status" -ne 0 ]
+  [[ $output == *"could not inspect the current restore Lease"* ]]
+}
+
 @test "restore status reports possible write exposure when maintenance cannot be queried" {
   restore_fixture
   run_restore

@@ -314,6 +314,16 @@ mise exec -- jq -e --arg release "$RELEASE" '
   and .successfulUpgrade.status == "passed"
   and (.successfulUpgrade.migrationOutcome == "no-migration-required"
     or .successfulUpgrade.migrationOutcome == "migration-succeeded")
+  and .successfulUpgrade.finalization.backupVerification == "passed"
+  and .successfulUpgrade.finalization.acceptance == "passed"
+  and .successfulUpgrade.finalization.status == "passed"
+  and .successfulUpgrade.finalization.publicationEvidence == "synthetic-local-github-api"
+  and (.successfulUpgrade.finalization.githubPublicationVerified | not)
+  and .successfulUpgrade.finalization.leaseReleased
+  and (.localRestoreReopens | length > 0)
+  and all(.localRestoreReopens[];
+    .status == "passed" and .leaseReleased and .graphqlProduction
+    and .writeSearchPropagation == "passed")
   and .failureRecovery.status == "passed"
   and .cleanup.status == "passed"
   and .cleanup.activeCluster == ""
@@ -322,7 +332,7 @@ mise exec -- jq -e --arg release "$RELEASE" '
 ' "$RESULT/result.json"
 ```
 
-The synthetic rehearsal clusters may create disposable test snapshots to exercise local lifecycle and candidate-backup behavior; these do not recapture or replace the retained production backup. On success, the runner removes its package and receipt copies, local clusters, pinned worktrees and temporary credentials/data, leaving the private result. Preserve the result with the release record. On failure or interruption, inspect the printed diagnostics and do not stage the candidate until the rehearsal is resolved. Before staging, an operator may explicitly return the previous release to production from the **Pi `piadmin` shell** with the guarded command below. It restores the previous release and releases ownership; no failed rehearsal exits or reopens access automatically.
+The synthetic rehearsal clusters may create disposable test snapshots to exercise local lifecycle and candidate-backup behavior; these do not recapture or replace the retained production backup. The result records guarded local restores followed by write/search checks, and successful local upgrade finalization uses only a synthetic local GitHub API. It does not publish a real release: `githubPublicationVerified` remains false, and the rehearsal does not prove Pi hardware, networking or Drive behavior. On success, the runner removes its package and receipt copies, local clusters, pinned worktrees and temporary credentials/data, leaving the private result. Preserve the result with the release record. On failure or interruption, inspect the printed diagnostics and do not stage the candidate until the rehearsal is resolved. Before staging, an operator may explicitly return the previous release to production from the **Pi `piadmin` shell** with the guarded command below. It restores the previous release and releases ownership; no failed rehearsal exits or reopens access automatically.
 
 ```sh
 HOLDER='<exact-backup-id-from-the-retained-operation>'

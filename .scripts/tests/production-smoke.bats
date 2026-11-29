@@ -7,7 +7,7 @@ setup() {
     FAIL_STORYBOOK_ASSET \
     FAIL_PWA_MANIFEST FAIL_PWA_MANIFEST_CONTENT_TYPE FAIL_PWA_ICON FAIL_PWA_ICON_CONTENT_TYPE \
     FAIL_BACKEND_EXPOSURE FAIL_MCP_MAINTENANCE FAIL_WRONG_MAINTENANCE FAIL_DELETE FAIL_INIT \
-    FAIL_RELEASE_LOCK DELAY_BROWSE_RESTORE
+    FAIL_RELEASE_LOCK DELAY_BROWSE_RESTORE SMOKE_MAINTENANCE_PAGE
   setup_fixture smoke-production-k3d.sh
   FIXTURE_ROOT=$(pwd -P)
   setup_mock_bin
@@ -30,9 +30,14 @@ setup() {
   cat > .scripts/production-k3d.sh << 'EOF'
 #!/usr/bin/env bash
 set -eu
+source_flag=
+if [[ $1 == --release-sources-from-git ]]; then
+  source_flag="$1 "
+  shift
+fi
 command=$1
 shift 2
-printf 'driver %s %s\n' "$command" "$*" >> "$MOCK_LOG"
+printf 'driver %s%s %s\n' "$source_flag" "$command" "$*" >> "$MOCK_LOG"
 case "$command" in
   verify) [[ ${FAIL_VERIFY:-false} != true ]] ;;
   status) printf 'safe resource summary\n' ;;
@@ -224,7 +229,7 @@ case "$path" in
       if [[ ${FAIL_WRONG_MAINTENANCE:-false} == true ]]; then
         printf '<html>unrelated error</html>' > "$output"
       else
-        cat "$SMOKE_ROOT/browse-maintenance/unavailable.html" > "$output"
+        cat "${SMOKE_MAINTENANCE_PAGE:-$SMOKE_ROOT/browse-maintenance/unavailable.html}" > "$output"
       fi
     elif [[ $path == / && ${DELAY_BROWSE_RESTORE:-false} == true &&
       -f $SMOKE_ROOT/restored && ! -f $SMOKE_ROOT/ingress-restored ]]; then
@@ -261,6 +266,19 @@ prepare_release_state() {
     '{backupId:$holder,status:"access-open",phase:"operator-reopened",
       source:{artifact:$source},candidate:{artifact:$artifact}}' \
     > "$FIXTURE_ROOT/release-state/backup-state.json"
+}
+
+prepare_pinned_release() {
+  git init -q
+  printf '*\n' > .gitignore
+  cp browse-maintenance/unavailable.html pinned-maintenance.html
+  git add -f .gitignore browse-maintenance/unavailable.html
+  git -c user.name=Test -c user.email=test@example.invalid commit -qm 'Original release'
+  REVISION=$(git rev-parse HEAD)
+  printf 'different current maintenance page\n' > browse-maintenance/unavailable.html
+  git add -f browse-maintenance/unavailable.html
+  git -c user.name=Test -c user.email=test@example.invalid commit -qm 'New tooling'
+  export SMOKE_MAINTENANCE_PAGE="$FIXTURE_ROOT/pinned-maintenance.html"
 }
 
 @test "smoke verifies cluster first and covers protocols, PVC restarts and identical redeploy" {
@@ -309,6 +327,26 @@ prepare_release_state() {
   jq -e '.success and .cleanupSucceeded
     and .reapplyMode == "release-lock-preserved"
     and .phase == "complete"' result.json
+}
+
+@test "smoke uses immutable release sources for maintenance verification and reapply" {
+  prepare_pinned_release
+  run bash .scripts/smoke-production-k3d.sh --release-sources-from-git \
+    "$FIXTURE_ROOT/values.yaml" "$ARTIFACT" "$FIXTURE_ROOT/.secrets/token" "$FIXTURE_ROOT/result.json"
+  [ "$status" -eq 0 ]
+  grep -qF "driver --release-sources-from-git deploy $ARTIFACT" "$MOCK_LOG"
+  jq -e --arg revision "$REVISION" '.success and .revision == $revision' result.json
+}
+
+@test "smoke refuses unavailable immutable release sources before mutations" {
+  prepare_pinned_release
+  REVISION=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+  run bash .scripts/smoke-production-k3d.sh --release-sources-from-git \
+    "$FIXTURE_ROOT/values.yaml" "$ARTIFACT" "$FIXTURE_ROOT/.secrets/token" "$FIXTURE_ROOT/result.json"
+  [ "$status" -ne 0 ]
+  [[ $output == *"immutable release maintenance page is not available locally"* ]]
+  [ ! -e recipe.json ]
+  run ! grep -Eq '^curl |^driver (.* )?(deploy |scale |rollout restart )' "$MOCK_LOG"
 }
 
 @test "release smoke refuses a missing or mismatched operation lock before HTTP requests" {

@@ -112,7 +112,7 @@ Local Traefik uses a LoadBalancer Service so k3s ServiceLB forwards the k3d load
 
 ### End-to-end backup and recovery rehearsal
 
-The end-to-end runner creates two uniquely named, loopback-only k3d clusters, generates synthetic application credentials and records, captures the source PVCs, packages the snapshot, uploads it through a filesystem-backed fake `rclone` remote, and restores the verified package into a separately fresh target. It also exercises existing-cluster reset, failed-release closeout and interrupted recovery while checking that unrelated application-namespace and `kube-system` ACME storage are preserved. Restore verification checks reads only; it does not claim write propagation. It uses owner-token authentication with Google sign-in disabled, matching `deploy/local.yaml` without OAuth2 Proxy or Redis. It never uses Google OAuth or Drive credentials, accesses the Pi, or contacts a real remote.
+The end-to-end runner creates two uniquely named, loopback-only k3d clusters, generates synthetic application credentials and records, captures the source PVCs, packages the snapshot, uploads it through a filesystem-backed fake `rclone` remote, and restores the verified package into a separately fresh target. It also exercises existing-cluster reset, failed-release closeout and interrupted recovery while checking that unrelated application-namespace and `kube-system` ACME storage are preserved. After each local guarded reopen it checks the exact restore Lease is released, GraphQL has returned to production mode, and a disposable write propagates to recipe reads and search. Restore verification itself checks reads only. The runner uses owner-token authentication with Google sign-in disabled, matching `deploy/local.yaml` without OAuth2 Proxy or Redis. It never uses Google OAuth or Drive credentials, accesses the Pi, or contacts a real remote; it does not verify Pi hardware, HTTPS, systemd or Drive.
 
 Use an immutable release artifact whose revision matches the checkout and a distinct immutable candidate for the retained failed-release scenario, after ensuring the host has the production-k3d prerequisites above. On the workstation in fish:
 
@@ -433,6 +433,7 @@ and mkdir "$RUN_DIRECTORY"
 and set -g BACKUP_DIRECTORY "$RUN_DIRECTORY/backup"
 and mise run --raw retrieve-verified-backup --backup-id '<exact-new-backupId>' \
   "$BACKUP_DIRECTORY" > "$RUN_DIRECTORY/retrieval.json"
+and set -g BACKUP_ID (jq -er .backupId "$RUN_DIRECTORY/retrieval.json")
 ```
 
 Use the returned manifest and archive paths; keep the Pi package and receipt private. Carry the Pi's printed `maxStagingBytes` value to the workstation as `PI_MAX_STAGING_BYTES`; the final restore argument applies the same staging limit to the exact package. For the rehearsal, copy the private local-target values from `.secrets/local-values.yaml`, give them a new `recipe-db-rehearsal-<unique-suffix>` cluster/context and unused loopback HTTP/API ports, and keep the restored release's exact source revision and required local secrets available. Do not deploy application workloads first. Create the separate local cluster, then run the ordinary restore and its read-only checks against that exact Pi package:
@@ -441,6 +442,9 @@ Use the returned manifest and archive paths; keep the Pi package and receipt pri
 set -g PI_MAX_STAGING_BYTES '<maxStagingBytes printed on the Pi; default is 8589934592>'
 set -g LOCAL_VALUES "$RUN_DIRECTORY/local-values.yaml"
 cp "$PWD/.secrets/local-values.yaml" "$LOCAL_VALUES"
+and mise run create-auth-test-fixture
+and set -gx AUTH_ACCOUNTS "$PWD/.secrets/auth-accounts.json"
+and mise exec -- yq -i '.secrets."auth-accounts.json" = strenv(AUTH_ACCOUNTS)' "$LOCAL_VALUES"
 set -gx LOCAL_CLUSTER "recipe-db-rehearsal-$RESTORE_ID"
 and mise exec -- yq -i 'del(.rehearsalId) |
   .cluster = strenv(LOCAL_CLUSTER) |
@@ -452,18 +456,18 @@ and set -g PACKAGE_MANIFEST (jq -er .manifest "$RUN_DIRECTORY/retrieval.json")
 and set -g PACKAGE_ARCHIVE (jq -er .archive "$RUN_DIRECTORY/retrieval.json")
 and set -g LOCAL_STATE "$RUN_DIRECTORY/local-restore"
 and mise run production-k3d --release-sources-from-git restore "$LOCAL_VALUES" \
-  "$PACKAGE_MANIFEST" "$PACKAGE_ARCHIVE" '<exact-new-backupId>' "$LOCAL_STATE" \
-  "RESTORE-<exact-new-backupId>" "$PI_MAX_STAGING_BYTES"
-and mise run production-k3d restore-status "$LOCAL_VALUES" "$LOCAL_STATE" \
+  "$PACKAGE_MANIFEST" "$PACKAGE_ARCHIVE" "$BACKUP_ID" "$LOCAL_STATE" \
+  "RESTORE-$BACKUP_ID" "$PI_MAX_STAGING_BYTES"
+and mise run --raw production-k3d --release-sources-from-git restore-status "$LOCAL_VALUES" "$LOCAL_STATE" \
   > "$RUN_DIRECTORY/local-restore-status.json"
 ```
 
-Replace both `<exact-new-backupId>` values with the `backupId` returned by retrieval. Require `awaiting-signoff`, complete import and passed read checks. Do not reopen the local restore. Save a small data-free evidence record with the exact backup/release identity, local cluster, and restore/read-check result. Only after successful verification, delete the local cluster with its exact `DELETE-<cluster>-AND-ALL-DATA` confirmation and remove the downloaded package and temporary local restore files. Preserve the data-free evidence and verified Pi backup. If rehearsal fails or is interrupted, do not delete or reset the local cluster, data or package: record their paths and stop for investigation.
+For the cutover-capture routing regression, use `prepare-cutover-backup-k3d` with this exact verified Pi package and the candidate release. It runs the production cleanup stage, captures only in isolated local clusters, then verifies reads again after normal routes are restored. This regression requires an image-bearing recipe in the read sample and checks both full-size and thumbnail image URLs; a package without one fails rather than silently passing the image-route check. If no verified image-bearing Pi package is available, leave this real-K3d criterion unverified.
 
-On success, record the result before cleanup and then remove only this rehearsal's local resources:
+First confirm `awaiting-signoff`, complete import and passed read checks with writes blocked. Then reopen only this disposable local restore, never the Pi or a production restore:
 
 ```fish
-jq -e --arg id '<exact-new-backupId>' '
+jq -e --arg id "$BACKUP_ID" '
   .savedProgress.backupId == $id
   and .savedProgress.status == "awaiting-signoff"
   and .savedProgress.phase == "pending-signoff"
@@ -476,28 +480,64 @@ jq -e --arg id '<exact-new-backupId>' '
   and .savedStateMatchesCluster
   and ((.writesMayHaveOpened // false) | not)
 ' "$RUN_DIRECTORY/local-restore-status.json" > /dev/null
-and jq -e --arg id '<exact-new-backupId>' '
+and jq -e --arg id "$BACKUP_ID" '
   .backupId == $id and .status == "awaiting-signoff" and .phase == "pending-signoff"
   and .import.status == "complete" and .readChecks.status == "passed"
   and ((.writesMayHaveOpened // false) | not)
 ' "$LOCAL_STATE/restore-state.json" > /dev/null
-and jq -n --arg id '<exact-new-backupId>' --arg cluster "$LOCAL_CLUSTER" \
+and set -g LOCAL_RELEASE (jq -er .artifact "$LOCAL_STATE/restore-state.json")
+and set -g LOCAL_HOLDER (jq -er .holder "$LOCAL_STATE/restore-state.json")
+and mise run --raw production-k3d --release-sources-from-git restore-reopen "$LOCAL_VALUES" "$LOCAL_STATE" \
+  "OPEN-RESTORE-$BACKUP_ID-$LOCAL_HOLDER"
+and mise run --raw production-k3d --release-sources-from-git restore-status "$LOCAL_VALUES" "$LOCAL_STATE" \
+  > "$RUN_DIRECTORY/local-reopened-status.json"
+and jq -e --arg id "$BACKUP_ID" '
+  .savedProgress.backupId == $id
+  and .savedProgress.status == "succeeded"
+  and .savedProgress.phase == "operator-reopened"
+  and .savedProgress.import.status == "complete"
+  and .savedProgress.readChecks.status == "passed"
+  and .savedStateMatchesCluster
+  and (.lease.present | not)
+  and (.lease.ownedByRestore | not)
+  and .observed.graphql.mode == "production"
+  and .observed.graphql.maintenanceQuery == false
+  and .observed.publicRoutes.normalRoutesObserved
+  and .writesMayHaveOpened
+' "$RUN_DIRECTORY/local-reopened-status.json" > /dev/null
+and set -g OWNER_TOKEN "$RUN_DIRECTORY/owner-token"
+and jq -er '.owner' "$PWD/e2e-test/.secrets/auth-tokens.json" > "$OWNER_TOKEN"
+and chmod 600 "$OWNER_TOKEN"
+and set -g SMOKE_RESULT "$RUN_DIRECTORY/reopen-smoke.json"
+and mise run --raw production-smoke --release-sources-from-git "$LOCAL_VALUES" "$LOCAL_RELEASE" \
+  "$OWNER_TOKEN" "$SMOKE_RESULT"
+and jq -e --arg artifact "$LOCAL_RELEASE" '
+  .success and .artifact == $artifact and .cleanupSucceeded
+  and any(.checks[]; . == "recipe-create-read-update")
+  and any(.checks[]; . == "search-and-browse")
+' "$SMOKE_RESULT" > /dev/null
+and jq -n --arg id "$BACKUP_ID" --arg artifact "$LOCAL_RELEASE" --arg cluster "$LOCAL_CLUSTER" \
   --slurpfile state "$LOCAL_STATE/restore-state.json" '
   {status:"passed",backupId:$id,sourceRelease:{artifact:$state[0].artifact,
-    revision:$state[0].revision},localTarget:{cluster:$cluster,
-    importStatus:$state[0].import.status,readChecksStatus:$state[0].readChecks.status}}
+    revision:$state[0].revision},localTarget:{cluster:$cluster,artifact:$artifact,
+    reopenStatus:"succeeded/operator-reopened",leaseReleased:true,
+    graphqlMode:"production",writeSearchPropagation:"passed"},
+    piOrRemoteBehaviorVerified:false}
 ' > "$RUN_DIRECTORY/evidence.json"
-and jq -e --arg id '<exact-new-backupId>' '
+and jq -e --arg id "$BACKUP_ID" '
   .status == "passed" and .backupId == $id
-  and .localTarget.importStatus == "complete"
-  and .localTarget.readChecksStatus == "passed"
+  and .localTarget.leaseReleased
+  and .localTarget.writeSearchPropagation == "passed"
+  and (.piOrRemoteBehaviorVerified | not)
 ' "$RUN_DIRECTORY/evidence.json" > /dev/null
 and mise run production-k3d delete "$LOCAL_VALUES" \
   "DELETE-$LOCAL_CLUSTER-AND-ALL-DATA"
-and rm -rf "$BACKUP_DIRECTORY" "$LOCAL_STATE" "$LOCAL_VALUES"
+and rm -rf "$BACKUP_DIRECTORY" "$LOCAL_STATE" "$LOCAL_VALUES" "$OWNER_TOKEN" \
+  "$RUN_DIRECTORY/local-restore-status.json" "$RUN_DIRECTORY/local-reopened-status.json" \
+  "$SMOKE_RESULT"
 ```
 
-Do not run the cleanup commands unless the saved restore status and evidence both show a complete import and passed read checks, and cluster deletion succeeds. On any failure or interruption, keep every local copy and the cluster for investigation.
+Only delete the cluster and local package/state copies after both status checks, smoke result and evidence pass. Preserve the data-free evidence and verified Pi backup. Local reopening and smoke evidence do not prove Pi hardware, networking, GitHub publication or Drive behavior. If rehearsal fails or is interrupted, do not delete or reset the local cluster, data or package: record their paths and stop for investigation.
 
 ### Failed migration recovery
 

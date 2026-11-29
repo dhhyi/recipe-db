@@ -78,6 +78,11 @@ if [[ $* == *"/public/"* ]]; then
     if [[ $previous == --output ]]; then output=$argument; fi
     previous=$argument
   done
+  if [[ ${MOCK_RESTORE_POST_ROUTE_FAIL:-false} == true &&
+    $(cat "$MOCK_LOG.internal-port" 2>/dev/null || printf 3000) == 8000 ]]; then
+    printf 404
+    exit 22
+  fi
   cat "$FIXTURE_ROOT/tar-data/images/public/$name" > "$output"
   printf 200
   exit
@@ -93,6 +98,13 @@ fi
 file=
 for argument in "$@"; do case "$argument" in @*) file="${argument#@}" ;; esac; done
 query=$(jq -r .query "$file")
+if [[ ${MOCK_RESTORE_POST_ROUTE_TRANSIENT:-false} == true &&
+  $(cat "$MOCK_LOG.latest-forward-target-traefik" 2>/dev/null || printf 3000) == 8000 &&
+  ! -e $MOCK_LOG.post-route-transient ]]; then
+  touch "$MOCK_LOG.post-route-transient"
+  printf 'Service Unavailable\n'
+  exit
+fi
 if [[ ${MOCK_RESTORE_EMPTY:-false} == true ]]; then
   printf 'graphql %s\n' "$query" >> "$MOCK_LOG"
 fi
