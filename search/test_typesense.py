@@ -151,7 +151,7 @@ class TypesenseSortTests(unittest.TestCase):
         self.call("POST", path + "/documents", {
             **base, "id": "typo-name", "recipe_id_sort": "typo-name", "name": "Safrn",
         })
-        results = find("Safran", num_typos=1)
+        results = find("Safran", num_typos=1, typo_tokens_threshold=100)
         self.assertLess(results.index("ingredient"), results.index("typo-name"))
         self.assertEqual(find("Safran", num_typos=0, query_by="name"), ["name"])
 
