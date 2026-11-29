@@ -2858,6 +2858,12 @@ restore_run() {
     "$work/prior-workloads.json" > /dev/null || production_fail "release lacks required restore workloads"
   jq -sc '[.[] | select(.category == "api" or .category == "backend" or .category == "frontend") |
     .name | select(. != "graphql")]' "$work/projects.jsonl" > "$work/maintenance-workloads.json"
+  if [[ $mode == standalone || $mode == cutover ]]; then
+    restore_build_stopped_manifest && restore_validate_stopped_manifest \
+      || production_fail "restore stopped manifest cannot be validated before ownership or import"
+    restore_preflight_startup_inventory \
+      || production_fail "restore startup inventory or modes cannot be validated before ownership or import"
+  fi
   if [[ $mode == existing-reset ]]; then
     connect
     backup_id=$expected

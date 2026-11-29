@@ -660,8 +660,8 @@ lifecycle_inventory() {
     printf 'production: startup groups, workload membership or release do not match the saved immutable release\n' >&2
     return 1
   }
-  jq -c .workloads "$work/startup-validation.json" > "$work/startup-inventory.json" &&
-    jq -r .mode "$work/startup-validation.json" > "$work/startup-mode"
+  jq -c .workloads "$work/startup-validation.json" > "$work/startup-inventory.json" \
+    && jq -r .mode "$work/startup-validation.json" > "$work/startup-mode"
 }
 
 backup_validate_saved_frontend_modes() {
@@ -1551,10 +1551,10 @@ backup_restore_production() {
     if $barrier_touched; then
       replicas=$(jq -er '.[] | select(.name == "graphql") | .replicas' \
         "$work/prior-workloads.json") || return 1
-      if ! backup_reblock_graphql ||
-        ! kube scale deployment/graphql "--replicas=$replicas" > /dev/null ||
-        ! backup_revalidate_recovery_inventory ||
-        ! backup_verify_recovered_workloads "$(jq -c '[.[] | .name]' "$work/prior-workloads.json")" \
+      if ! backup_reblock_graphql \
+        || ! kube scale deployment/graphql "--replicas=$replicas" > /dev/null \
+        || ! backup_revalidate_recovery_inventory \
+        || ! backup_verify_recovered_workloads "$(jq -c '[.[] | .name]' "$work/prior-workloads.json")" \
           backup "$work/preopen-deployments.json"; then
         backup_reblock_graphql || true
         return 1

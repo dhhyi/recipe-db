@@ -603,8 +603,8 @@ EOF
     case "$case" in
       backend) [[ $output == *"deployment/recipes"* ]] ;;
       frontend) [[ $output == *"deployment/browse"* ]] ;;
-      old-only|retry) [[ $output == *"deployment/old-only"* ]] ;;
-      incomplete|missing) [[ $output == *"replica evidence is incomplete"* ]] ;;
+      old-only | retry) [[ $output == *"deployment/old-only"* ]] ;;
+      incomplete | missing) [[ $output == *"replica evidence is incomplete"* ]] ;;
     esac
     cmp "$RECOVERY_STATE/restore-state.json" planned.json
     cmp lease.json lease.saved

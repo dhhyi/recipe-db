@@ -721,6 +721,86 @@ EOF
   [ "$(cat package.tar)" = "unchanged archive" ]
 }
 
+@test "fresh and cutover restores preflight startup and stopped manifests before ownership" {
+  local artifact=ghcr.io/dhhyi/recipe-db-releases@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  local candidate=ghcr.io/dhhyi/recipe-db-releases@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+  jq -n --arg artifact "$artifact" '{source:{artifact:$artifact,revision:"revision"}}' > package.json
+  printf 'unchanged archive\n' > package.tar
+  sed -n '/^lifecycle_inventory() {/,/^}/p' "$BATS_TEST_DIRNAME/../production-k3d.sh" > selector.sh
+  cat > fresh-preflight.sh << 'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+source "$FIXTURE_ROOT/.scripts/production-restore.sh"
+source "$FIXTURE_ROOT/selector.sh"
+root=$FIXTURE_ROOT
+work=$root/work
+target=local
+google_enabled=false
+production_fail() { printf '%s\n' "$*" >&2; exit 1; }
+pull_release() { revision=revision; release_root=$root; }
+application_project_metadata_to_jsonl() {
+  jq -cn --arg scenario "$SCENARIO" '
+    [{name:"recipes",category:"api",backupRole:"authoritative-read-only",startupGroup:"backend"},
+     {name:"images",category:"api",backupRole:"cleanup-participant",startupGroup:"backend"},
+     {name:"graphql",category:"api",backupRole:"derived-stateless",
+      startupGroup:(if $scenario == "bad-group" then "projection" else "gateway" end)},
+     {name:"search",category:"api",backupRole:"derived-stateless",startupGroup:"projection"},
+     {name:"browse",category:"frontend",startupGroup:"gateway"}][] |
+    if $scenario == "legacy" then del(.startupGroup) else . end' > "$2"
+}
+python3() { cat "$root/package.json"; }
+production_secrets() { :; }
+render() {
+  jq -n --arg artifact "$artifact" --arg scenario "$SCENARIO" '
+    ["recipes","images","nats","typesense","graphql","search","browse"][] |
+    . as $name |
+    (if $name == "nats" or $name == "typesense" then "foundation"
+     elif $name == "recipes" or $name == "images" then "backend"
+     elif $name == "search" or ($name == "graphql" and $scenario == "bad-group") then "projection"
+     else "gateway" end) as $group |
+    {kind:"Deployment",metadata:({name:$name} +
+      (if $scenario == "legacy" then {} else {labels:{"recipe-db.io/startup-group":$group}} end)),
+     spec:{replicas:1,template:{metadata:{annotations:{"recipe-db/release":$artifact}},
+       spec:{containers:[{name:$name,env:
+         (if ($name == "recipes" and $scenario == "bad-stopped") or
+             ($name == "search" and $scenario == "bad-derived")
+          then [] else [{name:"MODE",value:"production"}] end)}]}}}}' \
+    | jq -r '"---\n" + @json' > "$work/rendered.yml"
+}
+connect() { echo connect >> "$MOCK_LOG"; return 1; }
+cluster_operation_lock_acquire() { echo lease >> "$MOCK_LOG"; return 1; }
+restore_import() { echo import >> "$MOCK_LOG"; return 1; }
+if [[ $RESTORE_KIND == cutover ]]; then
+  restore_run "$root/package.json" "$root/package.tar" backup-20260101000000-1 \
+    "$root/new-state" CUTOVER-RESTORE-backup-20260101000000-1 cutover "$CANDIDATE" "$root/new-snapshot"
+else
+  restore_run "$root/package.json" "$root/package.tar" backup-20260101000000-1 \
+    "$root/new-state" RESTORE-backup-20260101000000-1
+fi
+EOF
+  for kind in standalone cutover; do
+    for scenario in bad-group bad-stopped bad-derived grouped legacy; do
+      : > "$MOCK_LOG"
+      RESTORE_KIND=$kind SCENARIO=$scenario CANDIDATE=$candidate run bash fresh-preflight.sh
+      [ "$status" -ne 0 ]
+      case $scenario in
+        bad-group | bad-derived)
+          [[ $output == *"startup inventory or modes cannot be validated before ownership or import"* ]]
+          [ ! -s "$MOCK_LOG" ] ;;
+        bad-stopped)
+          [[ $output == *"stopped manifest cannot be validated before ownership or import"* ]]
+          [ ! -s "$MOCK_LOG" ] ;;
+        grouped | legacy)
+          [ "$(cat "$MOCK_LOG")" = connect ]
+          [ "$(cat work/startup-mode)" = "$scenario" ] ;;
+      esac
+      [ ! -e new-state ]
+      [ ! -e new-snapshot ]
+      [ "$(cat package.tar)" = "unchanged archive" ]
+    done
+  done
+}
+
 @test "restore stopped manifest derives backup-mode participants from release metadata" {
   printf '%s\n' '{"name":"future","category":"backend","backupRole":"cleanup-participant"}' \
     '{"name":"independent","category":"api","backupRole":"derived-stateless"}' \

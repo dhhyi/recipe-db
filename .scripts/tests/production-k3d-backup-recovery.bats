@@ -330,14 +330,14 @@ assert_backup_preopen_drift_blocks() {
   mv deployments.next "$MOCK_LOG.deployments"
   local command snapshot
   for command in backup-run backup-enter; do
-      snapshot="$FIXTURE_ROOT/backups/zero-$command"
-      : > "$MOCK_LOG"
-      run bash .scripts/production-k3d.sh "$command" "$VALUES" "$ARTIFACT" "$snapshot"
-      [ "$status" -ne 0 ]
-      [[ $output == *"positive saved replicas"* && $output == *"recipes"* && $output == *"tags"* ]]
-      [ ! -e "$MOCK_LOG.lease" ]
-      [ ! -e "$snapshot" ]
-      run ! grep -Eq 'create -f .*recipe-db-deploy|replace -f .*recipe-db-deploy|scale deployment/|set env deployment/' "$MOCK_LOG"
+    snapshot="$FIXTURE_ROOT/backups/zero-$command"
+    : > "$MOCK_LOG"
+    run bash .scripts/production-k3d.sh "$command" "$VALUES" "$ARTIFACT" "$snapshot"
+    [ "$status" -ne 0 ]
+    [[ $output == *"positive saved replicas"* && $output == *"recipes"* && $output == *"tags"* ]]
+    [ ! -e "$MOCK_LOG.lease" ]
+    [ ! -e "$snapshot" ]
+    run ! grep -Eq 'create -f .*recipe-db-deploy|replace -f .*recipe-db-deploy|scale deployment/|set env deployment/' "$MOCK_LOG"
   done
 }
 
@@ -347,10 +347,10 @@ assert_backup_preopen_drift_blocks() {
   run bash .scripts/production-k3d.sh maintenance-enter "$VALUES" "$ARTIFACT" "$snapshot"
   [ "$status" -eq 0 ]
   jq '(.priorWorkloads[] | select(.name == "tags").replicas)=0' \
-      "$snapshot/backup-state.json" > "$snapshot/backup-state.next"
+    "$snapshot/backup-state.json" > "$snapshot/backup-state.next"
   mv "$snapshot/backup-state.next" "$snapshot/backup-state.json"
   jq '(.items[] | select(.metadata.name == "tags") | .spec.replicas, .status.readyReplicas)=0' \
-      "$MOCK_LOG.deployments" > deployments.next
+    "$MOCK_LOG.deployments" > deployments.next
   mv deployments.next "$MOCK_LOG.deployments"
   state_hash=$(sha256sum "$snapshot/backup-state.json")
   lease_hash=$(sha256sum "$MOCK_LOG.lease")
@@ -374,7 +374,7 @@ assert_backup_preopen_drift_blocks() {
   jq '(.items[] | select(.metadata.name == "browse").spec.template.spec.containers) |=
         ([{name:"sidecar",image:"sidecar",env:[{name:"MODE",value:"sidecar-mode"}]}] +
           (map(if .name == "browse" then .env=[{name:"MODE",value:"preview"}] else . end)))' \
-        "$MOCK_LOG.deployments" > deployments.next
+    "$MOCK_LOG.deployments" > deployments.next
   mv deployments.next "$MOCK_LOG.deployments"
   run bash .scripts/production-k3d.sh maintenance-enter "$VALUES" "$ARTIFACT" "$snapshot"
   [ "$status" -eq 0 ]
@@ -388,7 +388,7 @@ assert_backup_preopen_drift_blocks() {
   jq '(.items[] | select(.metadata.name == "browse").spec.template.spec.containers) |=
         ([{name:"sidecar",image:"sidecar",env:[{name:"MODE",value:"sidecar-mode"}]}] +
           (map(if .name == "browse" then del(.env) else . end)))' \
-        "$MOCK_LOG.deployments" > deployments.next
+    "$MOCK_LOG.deployments" > deployments.next
   mv deployments.next "$MOCK_LOG.deployments"
   run bash .scripts/production-k3d.sh maintenance-enter "$VALUES" "$ARTIFACT" "$snapshot"
   [ "$status" -eq 0 ]
@@ -401,7 +401,7 @@ assert_backup_preopen_drift_blocks() {
   local snapshot="$FIXTURE_ROOT/backups/maintenance"
   jq '(.items[] | select(.metadata.name == "browse").spec.template.spec.containers[] |
         select(.name == "browse").env)=[{name:"MODE",value:"preview"},{name:"MODE",value:"production"}]' \
-        "$MOCK_LOG.deployments" > deployments.next
+    "$MOCK_LOG.deployments" > deployments.next
   mv deployments.next "$MOCK_LOG.deployments"
   run bash .scripts/production-k3d.sh maintenance-enter "$VALUES" "$ARTIFACT" "$snapshot"
   [ "$status" -ne 0 ]
@@ -446,7 +446,7 @@ assert_backup_preopen_drift_blocks() {
   [ "$status" -eq 0 ]
   holder=$(jq -r .backupId "$snapshot/backup-state.json")
   jq '(.priorWorkloads[] | select(.name == "browse")) |= del(.modeSource)' \
-      "$snapshot/backup-state.json" > "$snapshot/backup-state.next"
+    "$snapshot/backup-state.json" > "$snapshot/backup-state.next"
   mv "$snapshot/backup-state.next" "$snapshot/backup-state.json"
   run bash .scripts/production-k3d.sh backup-exit "$VALUES" "$snapshot" "$holder" "EXIT-$holder"
   [ "$status" -eq 0 ]
