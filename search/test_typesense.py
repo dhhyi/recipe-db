@@ -89,15 +89,14 @@ class TypesenseSortTests(unittest.TestCase):
     def test_populated_collection_accepts_optional_tag_schema_migration(self):
         schema = json.loads((Path(__file__).parent / "src/schema.json").read_text())
         schema["name"] = "tag_migration_" + uuid.uuid4().hex
-        schema["fields"] = [field for field in schema["fields"]
-                            if field["name"] not in ("tag_ids", "tag_names")]
+        schema["fields"] = [field for field in schema["fields"] if field["name"] != "tag_names"]
         path = "/collections/" + schema["name"]
         self.call("POST", "/collections", schema)
         self.addCleanup(lambda: self.call("DELETE", path))
         doc = self.call("GET", self.path + "/documents/a")
+        doc["tag_ids"] = ["exact-tag"]
         self.call("POST", path + "/documents", doc)
         self.call("PATCH", path, {"fields": [
-            {"name": "tag_ids", "type": "string[]", "optional": True, "facet": True},
             {"name": "tag_names", "type": "string[]", "optional": True,
              "facet": False, "locale": "de"},
         ]})
@@ -106,8 +105,9 @@ class TypesenseSortTests(unittest.TestCase):
         self.assertEqual((field["type"], field["optional"], field["facet"]),
                          ("string[]", True, True))
         self.assertEqual(migrated["num_documents"], 1)
-        self.assertNotIn("tag_ids", self.call("GET", path + "/documents/a"))
-        doc["tag_ids"] = ["exact-tag"]
+        previous = self.call("GET", path + "/documents/a")
+        self.assertEqual(previous["tag_ids"], ["exact-tag"])
+        self.assertNotIn("tag_names", previous)
         doc["tag_names"] = ["Fenchel"]
         self.call("POST", path + "/documents?action=upsert", doc)
         result = self.call("GET", path + "/documents/search?" + urllib.parse.urlencode({

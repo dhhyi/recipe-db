@@ -727,10 +727,12 @@ test "legacy migration retries across restart and manual rebuild clears a privat
                 const body = try (try request.reader()).readAllAlloc(a, 8192);
                 try std.testing.expectEqualStrings(path, request.head.target);
                 switch (step) {
-                    0 => try request.respond("{\"fields\":[],\"num_documents\":1}", .{ .keep_alive = false }),
+                    0 => try request.respond("{\"fields\":[{\"name\":\"tag_ids\",\"type\":\"string[]\",\"optional\":true,\"facet\":true}],\"num_documents\":1}", .{ .keep_alive = false }),
                     1 => {
                         try std.testing.expectEqual(.PATCH, request.head.method);
-                        try std.testing.expect(try tagSchemaPresent(try parse(a, body)));
+                        const patch = try parse(a, body);
+                        try std.testing.expect(!try tagFieldPresent(patch, "tag_ids", true));
+                        try std.testing.expect(try tagFieldPresent(patch, "tag_names", false));
                         try request.respond("{}", .{ .keep_alive = false });
                     },
                     2, 6, 12, 18 => try request.respond(@embedFile("schema.json"), .{ .keep_alive = false }),
@@ -743,7 +745,7 @@ test "legacy migration retries across restart and manual rebuild clears a privat
                     },
                     5, 9 => {
                         var legacy = try parse(a, previousFixture);
-                        _ = legacy.object.swapRemove("tag_ids");
+                        _ = legacy.object.swapRemove("tag_names");
                         try request.respond(try encode(a, legacy), .{ .keep_alive = false });
                     },
                     15, 21, 24 => try request.respond("{\"tag_ids\":[\"migrated-tag\"],\"tag_names\":[\"Migrated tag\"]}", .{ .keep_alive = false }),

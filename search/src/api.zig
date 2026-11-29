@@ -18,9 +18,10 @@ const array = json.array;
 
 fn search(index: *Index, a: Allocator, options: Value) !Response {
     if (options != .object) return error.InvalidSearchOptions;
+    const default_fields = !options.object.contains("query_by");
     var query = std.ArrayList(u8).init(a);
     try query.appendSlice(collection ++ "/documents/search?");
-    if (!options.object.contains("query_by")) try query.appendSlice("query_by=name,tag_names,method,ingredients&");
+    if (default_fields) try query.appendSlice("query_by=name,tag_names,method,ingredients&");
     if (!options.object.contains("num_typos")) try query.appendSlice("num_typos=2&");
     var entries = options.object.iterator();
     while (entries.next()) |entry| {
@@ -32,12 +33,49 @@ fn search(index: *Index, a: Allocator, options: Value) !Response {
             .integer, .float, .bool => try encode(a, entry.value_ptr.*),
             else => return error.InvalidSearchOptions,
         };
-        try query.writer().print("{s}={s}&", .{ try escape(a, key), try escape(a, value) });
+        const forwarded = if (default_fields) try expandDefaultFieldOption(a, key, value) else value;
+        try query.writer().print("{s}={s}&", .{ try escape(a, key), try escape(a, forwarded) });
     }
     try query.appendSlice("highlight_fields=none&highlight_full_fields=none&include_fields=id");
     const response = try index.typesense(a, "GET", query.items, null);
     if (response.status != 200) return response;
     return .{ .status = 200, .body = try searchResponse(a, try parse(a, response.body)) };
+}
+
+fn expandDefaultFieldOption(a: Allocator, key: []const u8, value: []const u8) ![]const u8 {
+    const tag_value: ?[]const u8 = if (std.mem.eql(u8, key, "num_typos"))
+        "2"
+    else if (std.mem.eql(u8, key, "prefix"))
+        "true"
+    else if (std.mem.eql(u8, key, "infix"))
+        "off"
+    else if (std.mem.eql(u8, key, "query_by_weights"))
+        null
+    else
+        return value;
+    var parts = std.mem.splitScalar(u8, value, ',');
+    const name = parts.next() orelse return value;
+    const method = parts.next() orelse return value;
+    const ingredients = parts.next() orelse return value;
+    if (parts.next() != null) return value;
+    return std.fmt.allocPrint(a, "{s},{s},{s},{s}", .{ name, tag_value orelse method, method, ingredients });
+}
+
+test "legacy per-field options keep their existing field positions with default query fields" {
+    const a = std.testing.allocator;
+    for ([_][3][]const u8{
+        .{ "num_typos", "0,1,2", "0,2,1,2" },
+        .{ "prefix", "false,true,false", "false,true,true,false" },
+        .{ "infix", "off,fallback,off", "off,off,fallback,off" },
+        .{ "query_by_weights", "9,5,1", "9,5,5,1" },
+    }) |example| {
+        const actual = try expandDefaultFieldOption(a, example[0], example[1]);
+        defer a.free(actual);
+        try std.testing.expectEqualStrings(example[2], actual);
+    }
+    try std.testing.expectEqualStrings("1", try expandDefaultFieldOption(a, "num_typos", "1"));
+    try std.testing.expectEqualStrings("1,2,3,4", try expandDefaultFieldOption(a, "num_typos", "1,2,3,4"));
+    try std.testing.expectEqualStrings("x,y,z", try expandDefaultFieldOption(a, "other", "x,y,z"));
 }
 
 fn searchResponse(a: Allocator, root: Value) ![]const u8 {

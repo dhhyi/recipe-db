@@ -32,7 +32,7 @@ The devcontainer installs Python and `graphql-core` and generates constants on i
 
 ## API and recovery
 
-`POST /search` accepts a flat object of Typesense options. Defaults are `query_by=name,tag_names,method,ingredients` and `num_typos=2`. Only recipe IDs are returned; field selection and highlighting options cannot override this.
+`POST /search` accepts a flat object of Typesense options. Defaults are `query_by=name,tag_names,method,ingredients` and `num_typos=2`. With the default fields, three-value `num_typos`, `prefix`, `infix`, and `query_by_weights` lists keep their original name/method/ingredients positions; the inserted tag setting uses the Typesense default, or the method weight for `query_by_weights`. Explicit `query_by` and four-value lists are forwarded unchanged. Only recipe IDs are returned; field selection and highlighting options cannot override this.
 
 ### Backup mode
 
