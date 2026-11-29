@@ -1683,6 +1683,13 @@ if jq -e 'has("config")' "$2" > /dev/null; then
         .spec.template.spec.containers[0].volumeMounts=[{name:"data",mountPath:"/data"}]
         | .spec.template.spec.volumes=[{name:"data",persistentVolumeClaim:{claimName:$name}}]
       else . end |
+      if env.MOCK_STARTUP_GROUPS == "true" then
+        .metadata.labels["recipe-db.io/startup-group"] =
+          (if (["nats","typesense","redis"] | index($name)) then "foundation"
+           elif $name == "search" then "projection"
+           elif (["graphql","browse","browse-maintenance","oauth2-proxy"] | index($name)) then "gateway"
+           else "backend" end)
+      else . end |
       if env.MOCK_RESTORE_STORAGE_HELPERS == "true" and (["recipes","images","tags"] | index($name)) then
         .spec.template.spec.initContainers=[
           {name:"storage-version-gate",image:"infrastructure",env:[{name:"MODE",value:"production"}]},
