@@ -1791,13 +1791,16 @@ if jq -e 'has("config")' "$2" > /dev/null; then
         (if env.MOCK_MIGRATION_INFRASTRUCTURE == "true" then
           ["nats","typesense","browse-maintenance"] +
           (if .config.runtime.googleOAuthClientId then ["redis","oauth2-proxy"] else [] end)
-         elif env.MOCK_STARTUP_GROUPS == "true" then ["nats"] else [] end))[] as $name |
+         elif env.MOCK_STARTUP_GROUPS == "true" then
+          ["nats","typesense","browse-maintenance"] else [] end))[] as $name |
       {apiVersion:"apps/v1",kind:"Deployment",metadata:{name:$name},
         spec:{replicas:1,template:{metadata:{annotations:{"recipe-db/release":$input.artifact}}}}} |
       if env.MOCK_STARTUP_GROUPS == "true" then
         .metadata.labels["recipe-db.io/startup-group"] =
-          (if $name == "nats" then "foundation" elif $name == "search" then "projection"
-           elif ($name == "graphql" or $name == "browse") then "gateway" else "backend" end)
+          (if (["nats","typesense","redis"] | index($name)) then "foundation"
+           elif $name == "search" then "projection"
+           elif (["graphql","browse","browse-maintenance","oauth2-proxy"] | index($name)) then "gateway"
+           else "backend" end)
       else . end' "$2" | while IFS= read -r doc; do printf '%s\n---\n' "$doc"; done
     printf 'apiVersion: batch/v1\nkind: Job\nmetadata:\n  name: backup-cleanup\n  namespace: recipe-db\n  labels:\n    app.kubernetes.io/part-of: recipe-db\nspec:\n  suspend: true\n'
   else
