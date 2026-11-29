@@ -203,6 +203,9 @@
 #@   mounts = [config_mount("design-config", "/etc/nginx/conf.d")] if name == "design" else []
 #@   volumes = [config_volume("design-config")] if name == "design" else []
 #@   result = deployment(name, inventory["images"][name], port, env, durable, secrets=secrets, init=init, mounts=mounts, volumes=volumes)
+#@   if "startupGroup" in p:
+#@     result["metadata"]["labels"]["recipe-db.io/startup-group"] = p["startupGroup"]
+#@   end
 #@   if p["category"] in ["backend", "api"]:
 #@     result["spec"]["template"]["spec"]["terminationGracePeriodSeconds"] = 120
 #@   end
@@ -221,13 +224,18 @@
 #@   typesense = deployment("typesense", images["typesense"], 8108, durable=True, command=["/bin/sh", "-ec"], args=['export TYPESENSE_API_KEY="$(cat /run/secrets/typesense-api-key)"; exec /opt/typesense-server --data-dir=/data'], secrets=["typesense-api-key"])
 #@   maintenance = deployment("browse-maintenance", images["maintenance"], 80, mounts=[config_mount("maintenance-config", "/etc/nginx/conf.d"), config_mount("maintenance-html", "/usr/share/nginx/html")], volumes=[config_volume("maintenance-config"), config_volume("maintenance-html")], readiness={"tcpSocket": {"port": 80}, "periodSeconds": 5}, liveness={"tcpSocket": {"port": 80}, "periodSeconds": 10})
 #@   workloads = [nats, typesense, maintenance]
+#@   nats["metadata"]["labels"]["recipe-db.io/startup-group"] = "foundation"
+#@   typesense["metadata"]["labels"]["recipe-db.io/startup-group"] = "foundation"
+#@   maintenance["metadata"]["labels"]["recipe-db.io/startup-group"] = "gateway"
 #@   if google_enabled:
 #@     redis_probe = {"exec": {"command": ["redis-cli", "ping"]}, "periodSeconds": 5, "timeoutSeconds": 2, "failureThreshold": 6}
 #@     redis = deployment("redis", images["redis"], 6379, durable=True, command=["redis-server"], args=["--appendonly", "yes", "--appendfsync", "always"], readiness=redis_probe, liveness=redis_probe)
+#@     redis["metadata"]["labels"]["recipe-db.io/startup-group"] = "foundation"
 #@     workloads.append(redis)
 #@   end
 #@   if google_enabled:
 #@     oauth = deployment("oauth2-proxy", images["oauth2Proxy"], 4180, {"OAUTH2_PROXY_REDIRECT_URL": cfg["origin"] + "/oauth2/callback", "OAUTH2_PROXY_WHITELIST_DOMAINS": cfg["origin"].split("://")[1], "OAUTH2_PROXY_COOKIE_SECURE": "false" if cfg["target"] == "local" else "true", "OAUTH2_PROXY_COOKIE_EXPIRE": "168h", "OAUTH2_PROXY_COOKIE_REFRESH": "50m", "OAUTH2_PROXY_COOKIE_HTTPONLY": "true", "OAUTH2_PROXY_COOKIE_SAMESITE": "lax"}, args=["--config=/etc/oauth2-proxy/oauth2-proxy.cfg", "--alpha-config=/etc/oauth2-proxy/alpha.yaml"], secrets=["google-oauth-client-secret", "oauth2-cookie-secret"], mounts=[config_mount("oauth-config", "/etc/oauth2-proxy")], volumes=[config_volume("oauth-config")], readiness=probe(4180, "/ready"), liveness=probe(4180, "/ping"))
+#@     oauth["metadata"]["labels"]["recipe-db.io/startup-group"] = "gateway"
 #@     workloads.append(oauth)
 #@   end
 #@   return workloads

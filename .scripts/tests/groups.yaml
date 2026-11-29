@@ -544,6 +544,7 @@ tooling:
       - ":(glob)*/.project.yaml"
     .scripts/tests/project-schema.bats:
       - .scripts/project-schema.json
+      - ":(glob)*/.project.yaml"
     .scripts/tests/integration-dependencies.bats:
       - .scripts/integration-dependencies.py
       - .scripts/integration-identities.py

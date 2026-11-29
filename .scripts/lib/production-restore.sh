@@ -1625,12 +1625,112 @@ restore_import() {
   done < <(jq -r '.volumes | keys[]' "$work/config.json")
 }
 
+restore_prepare_workloads() {
+  local saved=${1:-}
+  yq -o=json -I=0 'select(.kind == "Deployment")' "$work/rendered.yml" | jq -s \
+    '[.[] | {name:.metadata.name,replicas:(.spec.replicas // 1),
+      release:.spec.template.metadata.annotations["recipe-db/release"]}]' \
+    > "$work/restore-rendered-workloads.json" || return 1
+  if [[ -n $saved ]]; then
+    jq -e --slurpfile expected "$work/restore-rendered-workloads.json" --arg artifact "$artifact" '
+      .priorWorkloads as $saved |
+      ($saved | type == "array") and
+      ([$saved[].name] | sort) == ([$expected[0][].name] | sort) and
+      ([$saved[].name] | unique | length) == ($saved | length) and
+      all($saved[]; .release == $artifact and
+        (.replicas | type == "number" and . >= 0 and floor == .)) |
+      if . then $saved else error("invalid saved workload inventory") end
+    ' "$saved" > "$work/prior-workloads.json" || return 1
+  else
+    cp "$work/restore-rendered-workloads.json" "$work/prior-workloads.json" || return 1
+  fi
+}
+
+restore_validate_startup_inventory() {
+  kube get deployments -o json > "$work/restore-startup-live.json" || return 1
+  yq -o=json -I=0 'select(.kind == "Deployment")' "$work/rendered.yml" \
+    | jq -s '.' > "$work/restore-startup-rendered.json" || return 1
+  backup_validate_workload_images "$work/restore-startup-live.json" || return 1
+  jq -en --arg artifact "$artifact" \
+    --slurpfile expected "$work/restore-startup-rendered.json" \
+    --slurpfile live "$work/restore-startup-live.json" \
+    --slurpfile prior "$work/prior-workloads.json" \
+    --slurpfile projects "$work/projects.jsonl" '
+    def group: .metadata.labels["recipe-db.io/startup-group"];
+    def names: map(.metadata.name) | sort;
+    $expected[0] as $expected | $live[0].items as $live | $prior[0] as $prior |
+    [$projects[] | select(.category == "frontend" or .category == "api" or .category == "backend")] as $apps |
+    ($expected | length > 0) and
+    ($expected | names) == ($live | names) and
+    ($expected | names) == ([$prior[].name] | sort) and
+    ([$expected[].metadata.name] | unique | length) == ($expected | length) and
+    ([$prior[].name] | unique | length) == ($prior | length) and
+    all($expected[]; . as $e |
+      [$live[] | select(.metadata.name == $e.metadata.name)] as $matches |
+      ($matches | length) == 1 and
+      $e.spec.template.metadata.annotations["recipe-db/release"] == $artifact and
+      $matches[0].spec.template.metadata.annotations["recipe-db/release"] == $artifact and
+      ($matches[0].spec.replicas // 1) == 0 and
+      ($matches[0].status.replicas // 0) == 0 and
+      ($matches[0] | group) == ($e | group) and
+      any($prior[]; .name == $e.metadata.name and .release == $artifact and
+        (.replicas | type == "number" and . >= 0 and floor == .))) and
+    all($apps[]; . as $p | any($expected[]; .metadata.name == $p.name)) and
+    (if all($apps[]; .startupGroup == null) and all($expected[]; group == null)
+     then "legacy"
+     elif all($apps[]; .startupGroup as $g | ["foundation","backend","gateway","projection"] | index($g) != null)
+       and all($expected[]; group as $g | ["foundation","backend","gateway","projection"] | index($g) != null)
+       and all($apps[]; . as $p | any($expected[]; .metadata.name == $p.name and group == $p.startupGroup))
+       and any($expected[]; .metadata.name == "nats" and group == "foundation")
+       and any($expected[]; .metadata.name == "graphql" and group == "gateway")
+       and any($expected[]; .metadata.name == "search" and group == "projection")
+       and any($expected[]; .metadata.name == "browse" and group == "gateway")
+     then "grouped" else false end) as $mode |
+    if . and $mode != false
+      and any($prior[]; .name == "nats" and .replicas > 0)
+      and any($prior[]; .name == "graphql" and .replicas > 0)
+    then $mode else error("restore startup inventory mismatch") end
+  ' -r > "$work/restore-startup-mode" || {
+    printf 'production: restore startup inventory does not match the immutable release and saved workloads\n' >&2
+    return 1
+  }
+}
+
+restore_scale_group() {
+  local group=$1 name replicas entry
+  while IFS= read -r entry; do
+    name=$(jq -r .name <<< "$entry")
+    replicas=$(jq -r .replicas <<< "$entry")
+    kube scale "deployment/$name" "--replicas=$replicas" > /dev/null || return 1
+  done < <(jq -c --arg group "$group" --slurpfile expected "$work/restore-startup-rendered.json" '
+    .[] | . as $p | select(any($expected[0][];
+      .metadata.name == $p.name and .metadata.labels["recipe-db.io/startup-group"] == $group))
+    | select(.name != "browse")' "$work/prior-workloads.json")
+}
+
+restore_wait_group() {
+  local group=$1 name
+  while IFS= read -r name; do
+    kube rollout status "deployment/$name" --timeout="${timeout}s" || return 1
+  done < <(jq -r --arg group "$group" --slurpfile expected "$work/restore-startup-rendered.json" '
+    .[] | . as $p | select(.replicas > 0 and .name != "browse" and
+      any($expected[0][]; .metadata.name == $p.name and
+        .metadata.labels["recipe-db.io/startup-group"] == $group)) | .name' "$work/prior-workloads.json")
+}
+
 restore_start() {
-  local name
+  local name replicas startup_mode
   local infrastructure=(typesense)
   if [[ $google_enabled == true ]]; then infrastructure+=(redis); fi
   infrastructure+=(browse-maintenance)
-  kube scale deployment/nats --replicas=1 > /dev/null || return 1
+  restore_validate_startup_inventory || return 1
+  startup_mode=$(cat "$work/restore-startup-mode")
+  replicas=$(jq -er '.[] | select(.name == "nats") | .replicas' "$work/prior-workloads.json") || return 1
+  if [[ $startup_mode == grouped ]]; then
+    restore_scale_group foundation || return 1
+  else
+    kube scale deployment/nats "--replicas=$replicas" > /dev/null || return 1
+  fi
   kube rollout status deployment/nats --timeout="${timeout}s" || return 1
   if [[ ${restore_mode:-standalone} == migration-recovery || ${restore_mode:-standalone} == existing-reset ]]; then
     kube get job nats-init --ignore-not-found -o json > "$work/restore-existing-nats-init.json" || return 1
@@ -1646,16 +1746,29 @@ restore_start() {
   fi
   kube apply -f "$work/restore-nats-init.yml" > /dev/null || return 1
   kube wait --for=condition=complete job/nats-init --timeout="${timeout}s" || return 1
+  if [[ $startup_mode == grouped ]]; then
+    restore_wait_group foundation || return 1
+    restore_scale_group backend || return 1
+    restore_wait_group backend || return 1
+    restore_scale_group gateway || return 1
+    restore_wait_group gateway || return 1
+    backup_projection_route 4001 || return 1
+    backup_refresh_projections || return 1
+    return 0
+  fi
   for name in "${infrastructure[@]}"; do
-    kube scale "deployment/$name" --replicas=1 > /dev/null || return 1
-    kube rollout status "deployment/$name" --timeout="${timeout}s" || return 1
+    replicas=$(jq -er --arg name "$name" '.[] | select(.name == $name) | .replicas' "$work/prior-workloads.json") || return 1
+    kube scale "deployment/$name" "--replicas=$replicas" > /dev/null || return 1
+    if ((replicas > 0)); then kube rollout status "deployment/$name" --timeout="${timeout}s" || return 1; fi
   done
-  kube scale deployment/graphql --replicas=1 > /dev/null || return 1
+  replicas=$(jq -er '.[] | select(.name == "graphql") | .replicas' "$work/prior-workloads.json") || return 1
+  kube scale deployment/graphql "--replicas=$replicas" > /dev/null || return 1
   kube rollout status deployment/graphql --timeout="${timeout}s" || return 1
   backup_projection_route 4001 || return 1
   while IFS= read -r name; do
-    kube scale "deployment/$name" --replicas=1 > /dev/null || return 1
-    kube rollout status "deployment/$name" --timeout="${timeout}s" || return 1
+    replicas=$(jq -er --arg name "$name" '.[] | select(.name == $name) | .replicas' "$work/prior-workloads.json") || return 1
+    kube scale "deployment/$name" "--replicas=$replicas" > /dev/null || return 1
+    if ((replicas > 0)); then kube rollout status "deployment/$name" --timeout="${timeout}s" || return 1; fi
   done < <(jq -r '.[] | select(.name != "graphql" and .name != "search" and .name != "browse"
     and .name != "nats" and .name != "typesense" and .name != "redis" and .name != "browse-maintenance") | .name' \
     "$work/prior-workloads.json")
@@ -1667,6 +1780,12 @@ restore_start_production_backends() {
   kube get deployments -o json > "$work/restore-mode-deployments.json" || return 1
   while IFS= read -r name; do
     backup_set_backend_mode "$name" production "$work/restore-mode-deployments.json" || return 1
+  done < <(jq -r '.items[] | .metadata.name as $name |
+    select($name != "graphql" and any(.spec.template.spec.containers[];
+      .name == $name and any(.env[]?; .name == "MODE" and .value == "backup"))) | $name' \
+    "$work/restore-mode-deployments.json")
+  while IFS= read -r name; do
+    jq -e --arg name "$name" 'any(.[]; .name == $name and .replicas > 0)' "$work/prior-workloads.json" > /dev/null || continue
     kube rollout status "deployment/$name" --timeout="${timeout}s" || return 1
   done < <(jq -r '.items[] | .metadata.name as $name |
     select($name != "graphql" and any(.spec.template.spec.containers[];

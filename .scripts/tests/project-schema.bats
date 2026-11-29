@@ -2,6 +2,75 @@
 
 load test_helper
 
+@test "project schema requires startup groups only for application categories" {
+  run python3 - << 'PY'
+import json
+import subprocess
+from pathlib import Path
+
+schema = json.loads(Path(".scripts/project-schema.json").read_text())
+rule = next(
+    item for item in schema["allOf"]
+    if "startupGroup" in item.get("then", {}).get("required", [])
+)
+focused_schema = {
+    "type": "object",
+    "required": schema["required"],
+    "properties": {
+        key: schema["properties"][key] for key in ("category", "startupGroup")
+    },
+    "allOf": [rule],
+}
+
+def matches(value, spec):
+    types = {"object": dict, "string": str}
+    if "type" in spec and not isinstance(value, types[spec["type"]]):
+        return False
+    if "enum" in spec and value not in spec["enum"]:
+        return False
+    if "required" in spec and not all(key in value for key in spec["required"]):
+        return False
+    if "properties" in spec and not all(
+        key not in value or matches(value[key], child)
+        for key, child in spec["properties"].items()
+    ):
+        return False
+    if "allOf" in spec and not all(matches(value, child) for child in spec["allOf"]):
+        return False
+    if "not" in spec and matches(value, spec["not"]):
+        return False
+    if "if" in spec:
+        branch = "then" if matches(value, spec["if"]) else "else"
+        if branch in spec and not matches(value, spec[branch]):
+            return False
+    return True
+
+categories = ["frontend", "api", "backend", "test", "job", "static", "tooling"]
+application_categories = {"frontend", "api", "backend"}
+groups = ["foundation", "backend", "gateway", "projection"]
+
+for category in categories:
+    project = {"category": category}
+    assert matches(project, focused_schema) == (category not in application_categories)
+    for value in groups:
+        assert matches(project | {"startupGroup": value}, focused_schema) == (
+            category in application_categories
+        )
+    for value in ("unknown", "", None, 1, True):
+        assert not matches(project | {"startupGroup": value}, focused_schema)
+
+projects = sorted(Path(".").glob("*/.project.yaml"))
+assert projects
+for path in projects:
+    project = json.loads(subprocess.check_output(
+        ["yq", "eval-all", "-o=json", "select(documentIndex == 1)", str(path)],
+        text=True,
+    ))
+    assert matches(project, focused_schema), f"{path}: invalid category or startupGroup"
+PY
+  [ "$status" -eq 0 ]
+}
+
 @test "project schema requires authoritative storage versions and rejects invalid versions" {
   run python3 - << 'PY'
 import json

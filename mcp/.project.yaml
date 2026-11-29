@@ -51,6 +51,7 @@ traefik:
 ---
 # yaml-language-server: $schema=../.scripts/project-schema.json
 category: frontend
+startupGroup: gateway
 graphqlSchema: "."
 format:
   - check: dotnet format --verify-no-changes --include $argv

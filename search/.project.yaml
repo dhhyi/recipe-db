@@ -55,6 +55,7 @@ traefik:
 ---
 # yaml-language-server: $schema=../.scripts/project-schema.json
 category: api
+startupGroup: projection
 backupRole: derived-stateless
 graphqlSchema: "."
 generate:
