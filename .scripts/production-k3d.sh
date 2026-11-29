@@ -31,11 +31,11 @@ command=$1
 values=$2
 shift 2
 if [[ $release_sources_from_git == true ]]; then
-  [[ $command == release-* || $command == render || $command == maintenance-enter || $command == backup-enter ||
+  [[ $command == release-* || $command == render || $command == deploy || $command == maintenance-enter || $command == backup-enter ||
     $command == backup-capture || $command == maintenance-restore || $command == backup-run || $command == backup-exit ||
     $command == restore || $command == cutover-restore || $command == restore-status || $command == restore-recheck ||
     $command == restore-reopen || $command == restore-backup-* || $command == recovery-* ]] \
-    || production_fail "Git release sources are limited to render, backup operations, restore and guarded release operations"
+    || production_fail "Git release sources are limited to render, local deploy, backup operations, restore and guarded release operations"
   tooling_revision=$(git -C "$root" rev-parse HEAD)
   [[ -z $(git -C "$root" status --porcelain --untracked-files=all) ]] \
     || production_fail "Git release sources require a clean tooling checkout"
@@ -191,6 +191,9 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 production_config "$values" "$command"
+if [[ $release_sources_from_git == true && $command == deploy && $target != local ]]; then
+  production_fail "Git release source deployment is restricted to local rehearsals"
+fi
 release_private_file() {
   [[ -n ${RECIPE_DB_RELEASE_SOCKET:-} ]] || return 0
   python3 "$root/.scripts/production-release.py" --file-request "$1"

@@ -509,7 +509,7 @@ and set -g OWNER_TOKEN "$RUN_DIRECTORY/owner-token"
 and jq -er '.owner' "$PWD/e2e-test/.secrets/auth-tokens.json" > "$OWNER_TOKEN"
 and chmod 600 "$OWNER_TOKEN"
 and set -g SMOKE_RESULT "$RUN_DIRECTORY/reopen-smoke.json"
-and mise run --raw production-smoke "$LOCAL_VALUES" "$LOCAL_RELEASE" \
+and mise run --raw production-smoke --release-sources-from-git "$LOCAL_VALUES" "$LOCAL_RELEASE" \
   "$OWNER_TOKEN" "$SMOKE_RESULT"
 and jq -e --arg artifact "$LOCAL_RELEASE" '
   .success and .artifact == $artifact and .cleanupSucceeded

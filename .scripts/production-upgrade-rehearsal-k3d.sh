@@ -525,7 +525,7 @@ verify_reopened_restore() {
   ' "$status_log" > /dev/null \
     || die "$label reopen did not durably release its Lease and restore production reads"
   run_logged "$work/logs/$label-reopened-smoke.log" \
-    bash -c 'cd "$1" && mise run --raw production-smoke "$2" "$3" "$4" "$5"' \
+    bash -c 'cd "$1" && mise run --raw production-smoke --release-sources-from-git "$2" "$3" "$4" "$5"' \
     _ "$root" "$values" "$artifact" "$owner_token" "$smoke_result"
   jq -e --arg artifact "$artifact" '
     .success and .artifact == $artifact and .cleanupSucceeded

@@ -1444,6 +1444,7 @@ YAML
       mv "$state/restore-state.next" "$state/restore-state.json"
     elif [[ $* == *production-smoke* ]]; then
       local artifact=$7 result
+      [[ $3 == *'production-smoke --release-sources-from-git "$2" "$3" "$4" "$5"'* ]] || return 96
       for result in "$@"; do
         [[ $result != *.json ]] || break
       done
