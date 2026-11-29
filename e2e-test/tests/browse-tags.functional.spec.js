@@ -532,6 +532,7 @@ test("single-result click and Enter clear search; multi-result click preserves i
   await expect(search).toHaveValue("E2E Paar");
   await expect(options).toHaveCount(1);
   await expect(options).toHaveText("E2E Paar Zwei");
+  await expect(search).toBeEnabled();
   await search.press("Enter");
   await expect(
     dialog.getByRole("button", { name: "E2E Paar Zwei entfernen" }),
