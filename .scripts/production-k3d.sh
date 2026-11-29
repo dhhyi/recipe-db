@@ -1317,26 +1317,20 @@ backup_verify_recovered_workloads() {
     ($names | length) == ($names | unique | length) and
     all($names[]; . as $name | any($prior[0][]; .name == $name))
   ' > /dev/null || return 1
-  if [[ $startup_mode == grouped ]]; then
-    jq -en --slurpfile projects "$work/projects.jsonl" '
-      ($projects | length) > 0 and
-      all($projects[]; (.name | type == "string" and length > 0) and
-        (.category == "frontend" or .category == "api" or .category == "backend")) and
-      ([$projects[].name] | unique | length) == ($projects | length)
-    ' > /dev/null || return 1
-    jq -nr --slurpfile projects "$work/projects.jsonl" --argjson names "$names" '
-      ([$projects[] | select(.category == "frontend" or .category == "api" or .category == "backend") | .name]
-        + ["graphql"] | unique)[] | select(. as $name | $names | index($name))
-    ' > "$work/verify-mode-workloads" || return 1
-  else
-    jq -r --argjson names "$names" '
-      if type != "array" or any(.[]; type != "string") then
-        error("invalid maintenance workload inventory")
-      else
-        (. + ["graphql"])[] | select(. as $name | $names | index($name))
-      end
-    ' "$work/maintenance-workloads.json" > "$work/verify-mode-workloads" || return 1
+  if [[ $startup_mode == legacy ]]; then
+    jq -e 'type == "array" and all(.[]; type == "string")' \
+      "$work/maintenance-workloads.json" > /dev/null || return 1
   fi
+  jq -en --slurpfile projects "$work/projects.jsonl" '
+    ($projects | length) > 0 and
+    all($projects[]; (.name | type == "string" and length > 0) and
+      (.category == "frontend" or .category == "api" or .category == "backend")) and
+    ([$projects[].name] | unique | length) == ($projects | length)
+  ' > /dev/null || return 1
+  jq -nr --slurpfile projects "$work/projects.jsonl" --argjson names "$names" '
+    ([$projects[] | select(.category == "frontend" or .category == "api" or .category == "backend") | .name]
+      + ["graphql"] | unique)[] | select(. as $name | $names | index($name))
+  ' > "$work/verify-mode-workloads" || return 1
   kube get deployments -o json > "$work/recovered-deployments.json" || return 1
   backup_validate_workload_images "$work/recovered-deployments.json" "$names" || return 1
   jq -e --slurpfile prior "$work/prior-workloads.json" --argjson names "$names" '
@@ -1436,11 +1430,23 @@ backup_resume_workloads() {
   done
 }
 
+backup_revalidate_recovery_inventory() {
+  local release
+  release=$(jq -er .source.artifact "$snapshot/backup-state.json") || return 1
+  kube get deployments -o json > "$work/preopen-deployments.json" || return 1
+  backup_validate_workload_images "$work/preopen-deployments.json" || return 1
+  backup_validate_startup_inventory "$work/preopen-deployments.json" "$release"
+}
+
 backup_restore_production() {
   local name replicas failed=false
   cluster_operation_lock_update recovering || return 1
   if ! $barrier_established; then
     if $barrier_touched; then
+      if ! backup_revalidate_recovery_inventory; then
+        backup_reblock_graphql || true
+        return 1
+      fi
       replicas=$(jq -er '.[] | select(.name == "graphql") | .replicas' \
         "$work/prior-workloads.json") || failed=true
       if ! $failed; then
@@ -1497,6 +1503,10 @@ backup_restore_production() {
     printf 'production: recovered backend state could not be verified; GraphQL remains blocked\n' >&2
     return 1
   fi
+  if ! backup_revalidate_recovery_inventory; then
+    printf 'production: recovered workload inventory changed; GraphQL remains blocked\n' >&2
+    return 1
+  fi
   # GraphQL is restored last so clients remain blocked until every data backend is safe.
   if ! kube set env deployment/graphql MODE=production --containers=graphql > /dev/null; then
     backup_reblock_graphql || printf 'production: recovery could not reblock GraphQL\n' >&2
@@ -1544,6 +1554,10 @@ backup_restore_maintenance() {
   fi
   if ! backup_refresh_projections || ! backup_projection_route 4000; then
     printf 'production: projection recovery failed; GraphQL remains blocked in backup mode\n' >&2
+    return 1
+  fi
+  if ! backup_revalidate_recovery_inventory; then
+    printf 'production: recovered workload inventory changed; GraphQL remains blocked\n' >&2
     return 1
   fi
   kube get deployments -o json > "$work/maintenance-deployments.json" || return 1
@@ -3121,7 +3135,8 @@ release_migration_recover() {
 }
 
 release_recovery_remove_candidate_only_deployments() {
-  local entry name
+  local entry name action=${1:-delete}
+  [[ $action == delete || $action == validate-only ]] || return 1
   kube get deployments -o json > "$work/recovery-cleanup-deployments.json" \
     || production_fail "cannot inspect candidate-only recovery workloads"
   jq -e --slurpfile state "$snapshot/backup-state.json" '
@@ -3147,6 +3162,7 @@ release_recovery_remove_candidate_only_deployments() {
     name=$(jq -er .metadata.name <<< "$entry")
     backup_wait_pods_gone "$name" \
       || production_fail "candidate-only recovery workers remain; keep access blocked"
+    [[ $action != validate-only ]] || continue
     jq '{apiVersion:"v1",kind:"DeleteOptions",
       preconditions:{uid:.metadata.uid,resourceVersion:.metadata.resourceVersion}}' \
       <<< "$entry" > "$work/recovery-cleanup-delete.json"

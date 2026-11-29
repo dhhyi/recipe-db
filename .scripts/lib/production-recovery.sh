@@ -800,6 +800,53 @@ recovery_validate_pending_restore_handoff() {
   restore_operation_lease_uid=$selected_lease_uid
 }
 
+recovery_preflight_restore_workloads() {
+  local state=$1
+  jq -e --arg artifact "$artifact" --arg revision "$revision" '
+    .artifact == $artifact and .revision == $revision
+    and (.probeRecipeId // null) == null
+    and (.migrationRecovery.probeRecipeId // null) == null' \
+    "$state/restore-state.json" > /dev/null \
+    || production_fail "reset state does not match the selected release or retains a write-probe identity; preserve storage and investigate"
+  restore_validate_backup_roles \
+    || production_fail "restore release has invalid backend backup classification; storage has not been cleared"
+  if jq -e 'has("priorWorkloads")' "$state/restore-state.json" > /dev/null; then
+    restore_prepare_workloads "$state/restore-state.json" \
+      || production_fail "saved restore workloads differ from the selected immutable release; storage has not been cleared"
+  else
+    restore_prepare_workloads \
+      || production_fail "cannot construct restore workload inventory; storage has not been cleared"
+  fi
+  restore_validate_replica_support \
+    || production_fail "restore cannot safely start the saved workload configuration; storage has not been cleared"
+  jq -e --argjson googleEnabled "$google_enabled" '
+    any(.[]; .name == "graphql") and any(.[]; .name == "search")
+    and any(.[]; .name == "browse") and any(.[]; .name == "nats")
+    and any(.[]; .name == "typesense")
+    and (if $googleEnabled then
+      any(.[]; .name == "redis") and any(.[]; .name == "oauth2-proxy")
+      else true end)' "$work/prior-workloads.json" > /dev/null \
+    || production_fail "release lacks required restore workloads; storage has not been cleared"
+  yq -o=json -I=0 'select(.kind == "Deployment")' "$work/rendered.yml" \
+    | jq -s '.' > "$work/reset-startup-rendered.json" \
+    || production_fail "cannot inspect selected release startup inventory; storage has not been cleared"
+  jq '{items:.}' "$work/reset-startup-rendered.json" > "$work/reset-startup-prospective.json"
+  lifecycle_inventory "$work/reset-startup-prospective.json" "$work/reset-startup-rendered.json" \
+    "$work/prior-workloads.json" "$artifact" \
+    || production_fail "selected release startup inventory cannot be validated; storage has not been cleared"
+  jq -e --arg mode "$(cat "$work/startup-mode")" '
+    any(.[]; .name == "nats" and .replicas > 0) and
+    any(.[]; .name == "graphql" and .replicas > 0) and
+    (if $mode == "legacy" then true
+     elif $mode == "grouped" then
+       any(.[]; .name == "nats" and .group == "foundation") and
+       any(.[]; .name == "graphql" and .group == "gateway") and
+       any(.[]; .name == "search" and .group == "projection") and
+       any(.[]; .name == "browse" and .group == "gateway")
+     else false end)' "$work/startup-inventory.json" > /dev/null \
+    || production_fail "selected release startup dependencies cannot be validated; storage has not been cleared"
+}
+
 recovery_reset() {
   local manifest=$1 archive=$2 expected=$3 state=$4 confirmation=$5 current lease_uid
   local current_phase lease_replaced=false
@@ -823,9 +870,18 @@ recovery_reset() {
     "$state/restore-state.json" > /dev/null \
     || production_fail "reset retry requires the original validated backup and failed/reset-ready state"
   recovery_assert_identity
+  recovery_command_acquire
+  jq -e --arg id "$expected" --arg manifest "$(sha256sum "$manifest" | cut -d ' ' -f 1)" \
+    --arg archive "$(sha256sum "$archive" | cut -d ' ' -f 1)" '
+      .version == 1 and (.status == "recovery-required" or .status == "in-progress" or .status == "reset-ready" or .status == "reset-planned")
+      and (.reset.previewedAt | type == "string" and length > 0)
+      and .backupId == $id and .reset.manifestSha256 == $manifest and .reset.archiveSha256 == $archive' \
+    "$state/restore-state.json" > /dev/null \
+    || production_fail "reset state or selected backup changed while acquiring the recovery command claim"
+  recovery_assert_identity
+  recovery_preflight_restore_workloads "$state"
   yq -o=json -I=0 'select(.kind == "Deployment")' "$work/rendered.yml" \
     | jq -s '[.[] | {name:.metadata.name}]' > "$work/prior-workloads.json"
-  recovery_command_acquire
   if [[ $(jq -r .status "$state/restore-state.json") != reset-planned ]]; then
     recovery_assert_identity
     recovery_assert_lease

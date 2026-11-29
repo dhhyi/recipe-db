@@ -1128,6 +1128,12 @@ printf 'kubectl %s\n' "$*" >> "$MOCK_LOG"
         handled=true ;;
       *" patch service graphql-projection --type=merge "*)
         jq -er '.spec.ports[0].targetPort' <<< "${*: -1}" > "$MOCK_LOG.projection-port"
+        if [[ ${MOCK_FINAL_INVENTORY_DRIFT:-false} == true &&
+          $(cat "$MOCK_LOG.projection-port") == 4000 ]]; then
+          jq '(.items[] | select(.metadata.name == "recipes").metadata.labels["recipe-db.io/startup-group"])="gateway"' \
+            "$MOCK_LOG.deployments" > "$MOCK_LOG.deployments.next"
+          mv "$MOCK_LOG.deployments.next" "$MOCK_LOG.deployments"
+        fi
         handled=true ;;
       *" get namespace kube-system -o json"*)
         echo '{"metadata":{"uid":"system-namespace"}}'

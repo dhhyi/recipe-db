@@ -211,6 +211,12 @@ recovery_validate_package() {
   artifact=$(jq -er .source.artifact "$MANIFEST")
   revision=$(jq -er .source.revision "$MANIFEST")
 }
+eval "$(declare -f recovery_preflight_restore_workloads | sed '1s/recovery_preflight_restore_workloads/real_recovery_preflight_restore_workloads/')"
+recovery_preflight_restore_workloads() {
+  if [[ ${REAL_RESTORE_PREFLIGHT:-false} == true ]]; then
+    real_recovery_preflight_restore_workloads "$@"
+  fi
+}
 recovery_identity() {
   jq -n --arg context "$context" --arg cluster "$cluster" --arg target "$target" --arg ns "$namespace" \
     --arg sha "$(sha256sum "$work/config.json" | cut -d ' ' -f 1)" \
@@ -291,6 +297,101 @@ jq '.metadata.annotations["recipe-db/operation"]="backup" |
 mv lease.next lease.json
 fi
 EOF
+}
+
+@test "reset preflights selected release and retained workload state before any wipe" {
+  state_machine_fixture
+  sed -n '/^lifecycle_inventory() {/,/^}/p' "$BATS_TEST_DIRNAME/../production-k3d.sh" >> harness.sh
+  cat >> harness.sh << 'EOF'
+google_enabled=false
+recovery_validate_package() {
+  cp "$MANIFEST" "$work/restore-manifest.json"
+  artifact=$(jq -er .source.artifact "$MANIFEST")
+  revision=$(jq -er .source.revision "$MANIFEST")
+  printf '%s\n' '{"name":"recipes","category":"api","backupRole":"authoritative-read-only"}' \
+    '{"name":"images","category":"backend","backupRole":"cleanup-participant"}' \
+    '{"name":"browse","category":"frontend"}' > "$work/projects.jsonl"
+  if [[ ${BAD_ROLES:-false} == true ]]; then
+    sed -i 's/cleanup-participant/invalid/' "$work/projects.jsonl"
+  fi
+  if [[ ${BAD_GROUPS:-false} == true ]]; then
+    jq -c 'if .name == "recipes" then .startupGroup="backend" else . end' \
+      "$work/projects.jsonl" > "$work/projects.next"
+    mv "$work/projects.next" "$work/projects.jsonl"
+  fi
+}
+render() {
+  jq -n --arg artifact "$artifact" --argjson missing "${MISSING_REQUIRED:-false}" '
+    ["nats","typesense","recipes","images","graphql","search","browse"] |
+    map(select(. != "search" or ($missing | not))) |
+    map({kind:"Deployment",metadata:{name:.},
+      spec:{replicas:1,template:{metadata:{annotations:{"recipe-db/release":$artifact}},
+        spec:{containers:[]}}}})' > "$work/rendered.json"
+  jq -r '.[] | "---\n" + @json' "$work/rendered.json" > "$work/rendered.yml"
+}
+recovery_plan "$MANIFEST" "$ARCHIVE" "$BACKUP_ID" "$RECOVERY_STATE"
+case ${BAD_STATE:-none} in
+  stale-release)
+    jq -n --arg artifact "$artifact" '[ "nats","typesense","recipes","images","graphql","search","browse" |
+      {name:.,replicas:1,release:$artifact,mode:"production"} ] |
+      map(.release="different-release") | {priorWorkloads:.}' > "$work/bad-workloads.json" ;;
+  missing)
+    jq -n --arg artifact "$artifact" '[{name:"graphql",replicas:1,release:$artifact}] |
+      {priorWorkloads:.}' > "$work/bad-workloads.json" ;;
+  invalid-replicas)
+    jq -n --arg artifact "$artifact" '[ "nats","typesense","recipes","images","graphql","search","browse" |
+      {name:.,replicas:(if . == "nats" then -1 else 1 end),release:$artifact}] |
+      {priorWorkloads:.}' > "$work/bad-workloads.json" ;;
+  valid-saved)
+    jq -n --arg artifact "$artifact" '[ "nats","typesense","recipes","images","graphql","search","browse" |
+      {name:.,replicas:(if . == "browse" then 0 else 1 end),release:$artifact}] |
+      {priorWorkloads:.}' > "$work/bad-workloads.json" ;;
+  probe)
+    printf '{"probeRecipeId":"retained"}\n' > "$work/bad-workloads.json" ;;
+  *) printf '{}\n' > "$work/bad-workloads.json" ;;
+esac
+jq --slurpfile bad "$work/bad-workloads.json" '. + $bad[0]' \
+  "$RECOVERY_STATE/restore-state.json" > "$work/state.next"
+mv "$work/state.next" "$RECOVERY_STATE/restore-state.json"
+recovery_reset "$MANIFEST" "$ARCHIVE" "$BACKUP_ID" "$RECOVERY_STATE" "RESET-$BACKUP_ID"
+EOF
+  for bad in stale-release missing invalid-replicas probe; do
+    rm -rf "$RECOVERY_STATE"
+    : > "$MOCK_LOG"
+    run env REAL_RESTORE_PREFLIGHT=true BAD_STATE="$bad" bash harness.sh
+    [ "$status" -ne 0 ]
+    [[ $output == *"preserve storage"* || $output == *"storage has not been cleared"* ]]
+    ! grep -q '^wipe$' "$MOCK_LOG"
+    ! grep -q '^workers-stopped$' "$MOCK_LOG"
+    [ ! -e lease.json ]
+  done
+  rm -rf "$RECOVERY_STATE"
+  : > "$MOCK_LOG"
+  run env REAL_RESTORE_PREFLIGHT=true BAD_ROLES=true bash harness.sh
+  [ "$status" -ne 0 ]
+  [[ $output == *"invalid backend backup classification"* ]]
+  ! grep -q '^wipe$' "$MOCK_LOG"
+  [ ! -e lease.json ]
+
+  for option in BAD_GROUPS MISSING_REQUIRED; do
+    rm -rf "$RECOVERY_STATE"
+    : > "$MOCK_LOG"
+    run env REAL_RESTORE_PREFLIGHT=true "$option=true" bash harness.sh
+    [ "$status" -ne 0 ]
+    [[ $output == *"storage has not been cleared"* ]]
+    ! grep -q '^wipe$' "$MOCK_LOG"
+    [ ! -e lease.json ]
+  done
+
+  for valid in none valid-saved; do
+    rm -rf "$RECOVERY_STATE"
+    rm -f lease.json
+    : > "$MOCK_LOG"
+    run env REAL_RESTORE_PREFLIGHT=true BAD_STATE="$valid" bash harness.sh
+    [ "$status" -eq 0 ]
+    grep -q '^wipe$' "$MOCK_LOG"
+    jq -e '.status == "reset-ready"' "$RECOVERY_STATE/restore-state.json"
+  done
 }
 
 @test "reset rejects missing preview or wrong backup-bound confirmation before cluster access" {

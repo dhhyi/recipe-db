@@ -107,21 +107,27 @@ EOF
 
 @test "unlabeled historical restore uses the real shared selector and retains barriers on failure" {
   sed -n '/^lifecycle_inventory() {/,/^}/p' "$BATS_TEST_DIRNAME/../production-k3d.sh" > selector.sh
-  jq -n '["nats","typesense","recipes","graphql","browse-maintenance","search","browse"] |
+  sed -n '/^backup_verify_recovered_workloads() {/,/^}/p' "$BATS_TEST_DIRNAME/../production-k3d.sh" > verifier.sh
+  jq -n '["nats","typesense","recipes","images","graphql","browse-maintenance","search","browse","mcp"] |
     map({kind:"Deployment",metadata:{name:.},spec:{replicas:1,
       template:{metadata:{annotations:{"recipe-db/release":"release"}},
         spec:{containers:[{name:.,env:[{name:"MODE",value:"production"}]}]}}}})' > work/expected.json
   jq -r '.[] | "---\n" + @json' work/expected.json > work/rendered.yml
-  cp work/rendered.yml work/restore-stopped.yml
   jq '{items:map(.spec.replicas=0 | .status={replicas:0} |
-    if .metadata.name == "graphql"
+    if .metadata.name == "graphql" or .metadata.name == "recipes" or .metadata.name == "images"
     then .spec.template.spec.containers[0].env[0].value="backup" else . end)}' \
     work/expected.json > work/live.json
-  jq '[.[] | {name:.metadata.name,replicas:1,release:"release"}]' work/expected.json \
+  jq -r '.items[] | "---\n" + @json' work/live.json > work/restore-stopped.yml
+  jq '[.[] | {name:.metadata.name,replicas:1,release:"release"} +
+    (if .metadata.name == "mcp" then {mode:"maintenance"} else {} end)]' work/expected.json \
     > work/prior-workloads.json
-  jq -c '.[] | select(.metadata.name == "recipes" or .metadata.name == "graphql" or
-    .metadata.name == "search" or .metadata.name == "browse") |
-    {name:.metadata.name,category:(if .metadata.name == "browse" then "frontend" else "api" end)}' \
+  jq -c '.[] | select(.metadata.name == "recipes" or .metadata.name == "images" or .metadata.name == "graphql" or
+    .metadata.name == "search" or .metadata.name == "browse" or .metadata.name == "mcp") |
+    {name:.metadata.name,category:(if .metadata.name == "browse" or .metadata.name == "mcp" then "frontend" else "api" end)} +
+    (if .metadata.name == "browse" or .metadata.name == "mcp" then {}
+     elif .metadata.name == "recipes" then {backupRole:"authoritative-read-only"}
+     elif .metadata.name == "images" then {backupRole:"cleanup-participant",devcontainer:{ports:[8082]}}
+     else {backupRole:"derived-stateless"} end)' \
     work/expected.json > work/projects.jsonl
   cat > historical-start.sh << 'EOF'
 #!/usr/bin/env bash
@@ -163,9 +169,78 @@ EOF
   [ "$(sha256sum work/projects.jsonl work/expected.json)" = "$before" ]
   [ "$(cat work/startup-mode)" = legacy ]
   grep -Fxq 'scale deployment/recipes --replicas=1' "$MOCK_LOG"
+  grep -Fxq 'set env deployment/mcp MODE=maintenance --containers=mcp' "$MOCK_LOG"
   grep -Fxq 'wait --for=condition=complete job/nats-init --timeout=3s' "$MOCK_LOG"
   [ "$(grep -n '^rollout status deployment/graphql ' "$MOCK_LOG" | cut -d: -f1)" -lt \
     "$(grep -n '^refresh$' "$MOCK_LOG" | cut -d: -f1)" ]
+
+  jq '{items:map(.status={readyReplicas:1} |
+    if .metadata.name == "graphql" or .metadata.name == "mcp"
+    then .spec.template.spec.containers[0].env[0].value="maintenance" else . end)}' \
+    work/expected.json > work/ready.json
+  printf '[]\n' > work/maintenance-workloads.json
+  cat > historical-verify.sh << 'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+source "$FIXTURE_ROOT/verifier.sh"
+work="$FIXTURE_ROOT/work"
+kube() { cat "$work/ready.json"; }
+backup_validate_workload_images() { :; }
+backup_verify_recovered_workloads "$(jq -c '[.[].name]' "$work/prior-workloads.json")" maintenance
+EOF
+  run bash historical-verify.sh
+  [ "$status" -eq 0 ]
+  jq '(.items[] | select(.metadata.name == "mcp") |
+    .spec.template.spec.containers[0].env[0].value)="production"' work/ready.json > work/drift.json
+  mv work/drift.json work/ready.json
+  run bash historical-verify.sh
+  [ "$status" -ne 0 ]
+
+  jq -n --slurpfile saved work/prior-workloads.json '{revision:"revision",priorWorkloads:$saved[0]}' \
+    > work/restore-state.json
+  cat > historical-saved.sh << 'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+source "$FIXTURE_ROOT/.scripts/production-restore.sh"
+source "$FIXTURE_ROOT/selector.sh"
+work="$FIXTURE_ROOT/work"
+restore_state="$work"
+release_root="$work"
+namespace=fixture
+artifact=release
+pull_release() { revision=revision; }
+production_secrets() { :; }
+production_fail() { printf '%s\n' "$*" >&2; exit 1; }
+render() { :; }
+application_project_metadata_to_jsonl() { :; }
+backup_validate_workload_images() { :; }
+routes() { echo '{}' > "$work/routes.yml"; }
+restore_build_public_barrier_routes() { :; }
+restore_validate_public_barrier() { :; }
+annotate_credentials() { :; }
+kube() {
+  case "$*" in
+    'get secret recipe-db-runtime -o json')
+      jq -n '{metadata:{namespace:"fixture",labels:{"app.kubernetes.io/part-of":"recipe-db"}},
+        data:{"graphql-ingress-secret":("a"*43 | @base64),"typesense-api-key":("a"*64 | @base64)}}' ;;
+    'get deployments -o json') cat "$work/ready.json" ;;
+    *) return 1 ;;
+  esac
+}
+restore_prepare_saved_release
+EOF
+  jq '(.items[] | select(.metadata.name == "mcp") |
+    .spec.template.spec.containers[0].env[0].value)="maintenance"' work/ready.json > work/fixed.json
+  mv work/fixed.json work/ready.json
+  run bash historical-saved.sh
+  [ "$status" -eq 0 ]
+  [ "$(cat work/startup-mode)" = legacy ]
+  jq -e 'any(.[]; .name == "mcp" and .mode == "maintenance")' work/prior-workloads.json
+  jq '.items |= map(select(.metadata.name != "mcp"))' work/ready.json > work/missing.json
+  mv work/missing.json work/ready.json
+  run bash historical-saved.sh
+  [ "$status" -ne 0 ]
+  [[ $output == *"saved restore workload inventory differs"* ]]
 
   jq '(.items[] | select(.metadata.name == "graphql") |
     .spec.template.spec.containers[0].env[0].value)="production"' work/live.json > work/drift.json
@@ -252,18 +327,29 @@ kube() {
         "$work/recovery-cleanup-delete.json" > /dev/null ;;
   esac
 }
-release_recovery_remove_candidate_only_deployments
+release_recovery_remove_candidate_only_deployments "${1:-delete}"
 EOF
+  run bash candidate-harness.sh validate-only
+  [ "$status" -eq 0 ]
+  grep -Fxq 'pods-gone candidate-only' "$MOCK_LOG"
+  run ! grep -q '^delete ' "$MOCK_LOG"
+  : > "$MOCK_LOG"
   run bash candidate-harness.sh
   [ "$status" -eq 0 ]
   grep -Fxq 'pods-gone candidate-only' "$MOCK_LOG"
   grep -q '^delete --raw /apis/apps/v1/namespaces/fixture/deployments/candidate-only ' "$MOCK_LOG"
-  jq '.items[1].spec.replicas=1' work/candidate-live.json > work/invalid.json
-  mv work/invalid.json work/candidate-live.json
-  : > "$MOCK_LOG"
-  run bash candidate-harness.sh
-  [ "$status" -ne 0 ]
-  run ! grep -q '^delete ' "$MOCK_LOG"
+  cp work/candidate-live.json work/candidate-original.json
+  for change in running owner release; do
+    jq --arg change "$change" '
+      if $change == "running" then .items[1].spec.replicas=1
+      elif $change == "owner" then .items[1].metadata.labels["app.kubernetes.io/part-of"]="foreign"
+      else .items[1].spec.template.metadata.annotations["recipe-db/release"]="other" end' \
+      work/candidate-original.json > work/candidate-live.json
+    : > "$MOCK_LOG"
+    run bash candidate-harness.sh validate-only
+    [ "$status" -ne 0 ]
+    run ! grep -q '^delete ' "$MOCK_LOG"
+  done
 }
 
 @test "grouped restore scales independent workloads before waiting and preserves dependency barriers" {
@@ -280,7 +366,8 @@ EOF
   ] | map(. + {release:"release"})' > work/test-inventory.json
   jq '[.[] | {name,replicas,release,mode}]' work/test-inventory.json > work/prior-workloads.json
   printf '%s\n' '{"name":"mcp","category":"frontend"}' \
-    '{"name":"recipes","category":"api","backupRole":"authoritative-read-only"}' > work/projects.jsonl
+    '{"name":"recipes","category":"api","backupRole":"authoritative-read-only"}' \
+    '{"name":"images","category":"api","backupRole":"cleanup-participant"}' > work/projects.jsonl
   printf 'kind: Deployment\nmetadata: {name: fixture}\n' > work/rendered.yml
   cat > work/restore-stopped.yml << 'EOF'
 kind: Deployment
@@ -293,6 +380,15 @@ spec:
           env: [{name: MODE, value: backup}]
       containers:
         - name: recipes
+          env: [{name: MODE, value: backup}]
+---
+kind: Deployment
+metadata: {name: images}
+spec:
+  template:
+    spec:
+      containers:
+        - name: images
           env: [{name: MODE, value: backup}]
 EOF
   cat > grouped-start.sh << 'EOF'
@@ -324,6 +420,10 @@ kube() {
         metadata:{name:"recipes"},
         spec:{replicas:0,template:{spec:{containers:[{name:"recipes",env:[{name:"MODE",value:$backend}]}],
           initContainers:[{name:"storage-version-gate",env:[{name:"MODE",value:$helper}]}]}}},
+        status:{replicas:0}
+      },{
+        metadata:{name:"images"},
+        spec:{replicas:0,template:{spec:{containers:[{name:"images",env:[{name:"MODE",value:"backup"}]}]}}},
         status:{replicas:0}
       }]}' ;;
     *"${FAIL_COMMAND:-no-such-command}"*) return 1 ;;
@@ -418,7 +518,7 @@ EOF
   done > shared-lifecycle.sh
   jq -n '[
     {name:"nats",group:"foundation"},{name:"typesense",group:"foundation"},
-    {name:"recipes",group:"backend"},{name:"graphql",group:"gateway"},
+    {name:"recipes",group:"backend"},{name:"images",group:"backend"},{name:"graphql",group:"gateway"},
     {name:"browse-maintenance",group:"gateway"},{name:"browse",group:"gateway"},
     {name:"search",group:"projection"},{name:"extra-projection",group:"projection"}
   ] | map({kind:"Deployment",metadata:{name:.name,labels:{"recipe-db.io/startup-group":.group}},
@@ -426,17 +526,20 @@ EOF
       spec:{containers:[{name:.name,env:[{name:"MODE",value:"production"}]}]}}}})' > work/expected.json
   jq -r '.[] | "---\n" + @json' work/expected.json > work/rendered.yml
   jq '{items:map(.spec.replicas=0 | .status={replicas:0} |
-    if .metadata.name == "graphql" or .metadata.name == "recipes"
+    if .metadata.name == "graphql" or .metadata.name == "recipes" or .metadata.name == "images"
     then .spec.template.spec.containers[0].env[0].value="backup" else . end)}' \
     work/expected.json > work/live.json
   jq -r '.items[] | "---\n" + @json' work/live.json > work/restore-stopped.yml
   jq '[.[] | {name:.metadata.name,replicas:1,release:"release",mode:"production"}]' work/expected.json \
     > work/prior-workloads.json
-  jq -c '.[] | select(.metadata.name == "recipes" or .metadata.name == "graphql" or
+  jq -c '.[] | select(.metadata.name == "recipes" or .metadata.name == "images" or .metadata.name == "graphql" or
     .metadata.name == "search" or .metadata.name == "extra-projection" or .metadata.name == "browse") |
     {name:.metadata.name,category:(if .metadata.name == "browse" then "frontend" else "api" end),
      startupGroup:.metadata.labels["recipe-db.io/startup-group"]} +
-     (if .metadata.name == "recipes" then {backupRole:"authoritative-read-only"} else {} end)' \
+     (if .metadata.name == "browse" then {}
+      elif .metadata.name == "recipes" then {backupRole:"authoritative-read-only"}
+      elif .metadata.name == "images" then {backupRole:"cleanup-participant"}
+      else {backupRole:"derived-stateless"} end)' \
     work/expected.json > work/projects.jsonl
   cat > grouped-shared.sh << 'EOF'
 #!/usr/bin/env bash
@@ -524,9 +627,37 @@ EOF
   [ "$status" -ne 0 ]
 }
 
+@test "restore replica preflight preserves zero frontends but rejects unknown zero backend dependencies" {
+  printf '%s\n' '{"name":"mcp","category":"frontend"}' \
+    '{"name":"recipes","category":"api"}' > work/projects.jsonl
+  printf '[{"name":"nats","replicas":1},{"name":"graphql","replicas":1},{"name":"recipes","replicas":1},{"name":"mcp","replicas":0},{"name":"search","replicas":0},{"name":"browse","replicas":0}]\n' \
+    > work/prior-workloads.json
+  cat > replica-support.sh << 'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+source "$FIXTURE_ROOT/.scripts/production-restore.sh"
+work="$FIXTURE_ROOT/work"
+restore_validate_replica_support
+EOF
+  run bash replica-support.sh
+  [ "$status" -eq 0 ]
+  jq 'map(if .name == "recipes" then .replicas=0 else . end)' \
+    work/prior-workloads.json > work/unsupported.json
+  mv work/unsupported.json work/prior-workloads.json
+  run bash replica-support.sh
+  [ "$status" -ne 0 ]
+  [[ $output == *"preserve storage and investigate"* ]]
+  jq 'map(if .name == "recipes" then .replicas="invalid" else . end)' \
+    work/prior-workloads.json > work/unsupported.json
+  mv work/unsupported.json work/prior-workloads.json
+  run bash replica-support.sh
+  [ "$status" -ne 0 ]
+}
+
 @test "restore stopped manifest derives backup-mode participants from release metadata" {
   printf '%s\n' '{"name":"future","category":"backend","backupRole":"cleanup-participant"}' \
-    '{"name":"independent","category":"api","backupRole":"derived-stateless"}' > work/projects.jsonl
+    '{"name":"independent","category":"api","backupRole":"derived-stateless"}' \
+    '{"name":"primary","category":"api","backupRole":"authoritative-read-only"}' > work/projects.jsonl
   cat > work/rendered.yml << 'EOF'
 kind: Deployment
 metadata: {name: future}
@@ -552,6 +683,16 @@ spec:
       containers:
         - name: independent
           env: [{name: MODE, value: production}]
+---
+kind: Deployment
+metadata: {name: primary}
+spec:
+  replicas: 1
+  template:
+    spec:
+      containers:
+        - name: primary
+          env: [{name: MODE, value: production}]
 EOF
   cat > stopped-manifest.sh << 'EOF'
 #!/usr/bin/env bash
@@ -570,10 +711,40 @@ EOF
     ([.[] | select(.metadata.name == "independent") |
       .spec.template.spec.containers[].env[] | select(.name == "MODE") | .value] == ["production"])
   '
+  local before
+  before=$(sha256sum work/restore-stopped.yml)
+  for role in missing invalid; do
+    jq -c --arg role "$role" 'if .name == "future" then
+      if $role == "missing" then del(.backupRole) else .backupRole="unexpected" end
+      else . end' work/projects.jsonl > work/bad-projects.jsonl
+    cp work/projects.jsonl work/good-projects.jsonl
+    cp work/bad-projects.jsonl work/projects.jsonl
+    run bash stopped-manifest.sh
+    [ "$status" -ne 0 ]
+    [[ $output == *"missing or invalid backend backup roles"* ]]
+    [ "$(sha256sum work/restore-stopped.yml)" = "$before" ]
+    cp work/good-projects.jsonl work/projects.jsonl
+  done
+  for role in missing-primary missing-cleanup duplicate-primary; do
+    jq -c --arg role "$role" '
+      if .name == "primary" and $role == "missing-primary" then .backupRole="derived-stateless"
+      elif .name == "future" and $role == "missing-cleanup" then .backupRole="derived-stateless"
+      elif .name == "future" and $role == "duplicate-primary" then .backupRole="authoritative-read-only"
+      else . end' work/projects.jsonl > work/bad-projects.jsonl
+    cp work/projects.jsonl work/good-projects.jsonl
+    cp work/bad-projects.jsonl work/projects.jsonl
+    run bash stopped-manifest.sh
+    [ "$status" -ne 0 ]
+    [ "$(sha256sum work/restore-stopped.yml)" = "$before" ]
+    cp work/good-projects.jsonl work/projects.jsonl
+  done
 }
 
 @test "saved restore initializes startup inventory without requiring stopped backup-mode workloads" {
   printf 'kind: Deployment\nmetadata: {name: fixture}\n' > work/rendered.yml
+  printf '%s\n' '{"name":"graphql","category":"api","backupRole":"derived-stateless"}' \
+    '{"name":"recipes","category":"api","backupRole":"authoritative-read-only"}' \
+    '{"name":"images","category":"api","backupRole":"cleanup-participant"}' > work/projects.jsonl
   cat > saved-selector.sh << 'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -691,17 +862,21 @@ timeout=3
 kube() {
   printf '%s\n' "$*" >> "$MOCK_LOG"
   if [[ $* == 'get deployments -o json' ]]; then
-    echo '{"items":[{"metadata":{"name":"recipes"},"spec":{"template":{"spec":{"containers":[{"name":"recipes","env":[{"name":"MODE","value":"backup"}]}]}}}},{"metadata":{"name":"images"},"spec":{"template":{"spec":{"containers":[{"name":"images","env":[{"name":"MODE","value":"backup"}]}]}}}}]}'
+    echo '{"items":[{"metadata":{"name":"recipes"},"spec":{"template":{"spec":{"containers":[{"name":"recipes","env":[{"name":"MODE","value":"backup"}]}]}}}},{"metadata":{"name":"images"},"spec":{"template":{"spec":{"containers":[{"name":"images","env":[{"name":"MODE","value":"backup"}]}]}}}},{"metadata":{"name":"mcp"},"spec":{"template":{"spec":{"containers":[{"name":"mcp","env":[{"name":"MODE","value":"backup"}]}]}}}}]}'
   fi
 }
 backup_set_backend_mode() { printf 'mode %s %s\n' "$1" "$2" >> "$MOCK_LOG"; }
 restore_start_production_backends
 EOF
-  printf '[{"name":"recipes","replicas":2},{"name":"images","replicas":1}]\n' > work/prior-workloads.json
+  printf '[{"name":"recipes","replicas":2},{"name":"images","replicas":1},{"name":"mcp","replicas":1}]\n' > work/prior-workloads.json
+  printf '%s\n' '{"name":"recipes","category":"api"}' '{"name":"images","category":"backend"}' \
+    '{"name":"mcp","category":"frontend"}' > work/projects.jsonl
   run bash modes.sh
   [ "$status" -eq 0 ]
   [ "$(grep -n '^mode images ' "$MOCK_LOG" | cut -d: -f1)" -lt \
     "$(grep -n '^rollout status deployment/recipes ' "$MOCK_LOG" | cut -d: -f1)" ]
+  run ! grep -q '^mode mcp ' "$MOCK_LOG"
+  run ! grep -q '^rollout status deployment/mcp ' "$MOCK_LOG"
 }
 
 @test "recovery uses source-bound retained credentials and refuses changed operator secrets" {

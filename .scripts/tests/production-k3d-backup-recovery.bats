@@ -69,6 +69,42 @@ load production-k3d-backup-helpers
   [ "$status" -ne 0 ]
 }
 
+@test "candidate-only recovery validation checks stopped ownership without deleting" {
+  local test_work="$FIXTURE_ROOT/candidate-validation"
+  mkdir -p "$test_work"
+  jq -n '{priorWorkloads:[{name:"recipes"}],candidate:{artifact:"candidate",
+    workloads:[{name:"new-service"}]}}' > "$test_work/backup-state.json"
+  jq -n '{items:[{metadata:{name:"recipes"}},
+    {metadata:{name:"new-service",uid:"uid",resourceVersion:"rv",
+      labels:{"app.kubernetes.io/part-of":"recipe-db"}},
+      spec:{replicas:0,template:{metadata:{annotations:{"recipe-db/release":"candidate"}}}},
+      status:{replicas:0,readyReplicas:0}}]}' > "$test_work/deployments.json"
+  cat > "$test_work/harness.sh" << 'EOF'
+work="$FIXTURE_ROOT/candidate-validation"
+snapshot=$work
+timeout=60
+production_fail() { printf '%s\n' "$*" >&2; exit 1; }
+backup_wait_pods_gone() { printf 'wait %s\n' "$*" >> "$work/commands.log"; }
+kube() {
+  printf '%s\n' "$*" >> "$work/commands.log"
+  if [[ $* == "get deployments -o json" ]]; then cat "$work/deployments.json"; fi
+}
+EOF
+  sed -n '/^release_recovery_remove_candidate_only_deployments() {/,/^}/p' \
+    "$BATS_TEST_DIRNAME/../production-k3d.sh" >> "$test_work/harness.sh"
+  printf '%s\n' 'release_recovery_remove_candidate_only_deployments validate-only' >> "$test_work/harness.sh"
+  run bash "$test_work/harness.sh"
+  [ "$status" -eq 0 ]
+  grep -Fqx 'wait new-service' "$test_work/commands.log"
+  run ! grep -q '^delete ' "$test_work/commands.log"
+  jq 'del(.items[1].metadata.labels["app.kubernetes.io/part-of"])' \
+    "$test_work/deployments.json" > "$test_work/changed.json"
+  mv "$test_work/changed.json" "$test_work/deployments.json"
+  run bash "$test_work/harness.sh"
+  [ "$status" -ne 0 ]
+  run ! grep -q '^delete ' "$test_work/commands.log"
+}
+
 @test "grouped backup batches transitions and rebuilds projections before reopening" {
   prepare_grouped_backup
   local snapshot="$FIXTURE_ROOT/backups/grouped"
@@ -104,6 +140,18 @@ load production-k3d-backup-helpers
   jq -e 'any(.items[]; .metadata.name == "graphql" and
     any(.spec.template.spec.containers[]; .name == "graphql" and
       any(.env[]?; .name == "MODE" and .value == "backup")))' "$MOCK_LOG.deployments"
+}
+
+@test "group label drift during recovery is detected before reopening" {
+  prepare_grouped_backup
+  export MOCK_FINAL_INVENTORY_DRIFT=true
+  local snapshot="$FIXTURE_ROOT/backups/grouped-late-drift"
+  run bash .scripts/production-k3d.sh backup-run "$VALUES" "$ARTIFACT" "$snapshot"
+  [ "$status" -ne 0 ]
+  [[ $output == *"recovered workload inventory changed"* ]]
+  [ -e "$MOCK_LOG.lease" ]
+  jq -e '.status == "recovery-required"' "$snapshot/backup-state.json"
+  run ! grep -q 'set env deployment/graphql MODE=production' "$MOCK_LOG"
 }
 
 @test "backup mode selects the storage sidecar for an unlisted PVC owner" {
