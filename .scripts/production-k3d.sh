@@ -1030,6 +1030,21 @@ backup_set_backend_mode() {
   done <<< "$containers"
 }
 
+backup_require_active_participants() {
+  local workloads=$1 participants=$2 invalid
+  invalid=$(jq -nr --slurpfile workloads "$workloads" --slurpfile participants "$participants" '
+    [$participants[].name as $name |
+      [$workloads[0][] | select(.name == $name)] as $found |
+      select(($found | length) != 1 or
+        ($found[0].replicas | type != "number" or floor != . or . <= 0)) |
+      $name] | unique | join(", ")
+  ') || return 1
+  if [[ -n $invalid ]]; then
+    printf 'production: backup participants must have positive saved replicas; refusing to start: %s\n' "$invalid" >&2
+    return 1
+  fi
+}
+
 backup_start_modes() {
   local name replicas startup_mode
   startup_mode=$(cat "$work/startup-mode") || return 1
@@ -1037,6 +1052,7 @@ backup_start_modes() {
   jq -rse 'map(.name) | select(length > 0 and length == (unique | length) and
     all(.[]; type == "string" and test("^[a-z][a-z0-9-]*$"))) | .[]' \
     "$work/backup-pvcs.jsonl" > "$work/backup-mode-workloads" || return 1
+  backup_require_active_participants "$work/prior-workloads.json" "$work/backup-pvcs.jsonl" || return 1
   if [[ $startup_mode == grouped ]]; then
     jq -e --rawfile names "$work/backup-mode-workloads" '
       . as $inventory |
@@ -1051,7 +1067,6 @@ backup_start_modes() {
     backup_set_backend_mode "$name" backup "$work/mode-deployments.json" || return 1
     replicas=$(jq -er --arg name "$name" '.[] | select(.name == $name) | .replicas' \
       "$work/prior-workloads.json") || return 1
-    ((replicas > 0)) || replicas=1
     kube scale "deployment/$name" "--replicas=$replicas" > /dev/null || return 1
     if [[ $startup_mode == legacy ]]; then
       kube rollout status "deployment/$name" --timeout="${timeout}s" || return 1
@@ -1607,6 +1622,14 @@ backup_run() {
   pull_release "$artifact"
   render
   connect
+  application_project_metadata_to_jsonl "$release_root" "$work/projects.jsonl"
+  jq -c 'select(.backupRole == "authoritative-read-only" or .backupRole == "cleanup-participant")' \
+    "$work/projects.jsonl" > "$work/preflight-backup-participants.jsonl" || return 1
+  kube get deployments -o json > "$work/preflight-backup-deployments.json" || return 1
+  jq '[.items[] | {name:.metadata.name,replicas:(.spec.replicas // 1)}]' \
+    "$work/preflight-backup-deployments.json" > "$work/preflight-backup-workloads.json" || return 1
+  backup_require_active_participants "$work/preflight-backup-workloads.json" \
+    "$work/preflight-backup-participants.jsonl" || return 1
   backup_id="backup-$(date -u +%Y%m%d%H%M%S)-$$"
   lock_holder="$backup_id"
   cluster_operation_lock_acquire "$lock_holder" backup "$artifact"
@@ -1617,10 +1640,10 @@ backup_run() {
     esac
     production_storage_preflight
   fi
-  application_project_metadata_to_jsonl "$release_root" "$work/projects.jsonl"
   storage_class=$(jq -r .storageClass "$work/config.json")
   backup_role_inventory
   backup_capture_workloads "$artifact"
+  backup_require_active_participants "$work/prior-workloads.json" "$work/backup-pvcs.jsonl" || return 1
   copy_image=$(jq -r '.infrastructure.maintenance' "$work/config.json")
   backup_check_capacity "$parent"
   mkdir -m 700 -- "$snapshot" || production_fail "could not create private snapshot directory"
@@ -1836,6 +1859,7 @@ backup_capture_maintenance() {
       or (.status == "maintenance-mode" and .phase == "maintenance-entered"))' \
     "$snapshot/backup-state.json" > /dev/null \
     || production_fail "maintenance state is not ready for its first capture"
+  backup_require_active_participants "$work/prior-workloads.json" "$work/backup-pvcs.jsonl" || return 1
   [[ $(jq -r '.status' "$snapshot/backup-state.json") != maintenance-mode ]] \
     || readonly_maintenance=true
   if $legacy_state; then
@@ -2019,6 +2043,8 @@ restore_backup_prepare_snapshot() {
   application_project_metadata_to_jsonl "$release_root" "$work/projects.jsonl"
   backup_role_inventory
   backup_capture_workloads "$artifact" true
+  backup_require_active_participants "$work/prior-workloads.json" "$work/backup-pvcs.jsonl" \
+    || production_fail "restore-owned backup cannot start its saved participants"
   backup_check_capacity "$restore_backup_state_directory"
   [[ ! -e $restore_backup_snapshot && ! -L $restore_backup_snapshot ]] \
     || production_fail "restore-owned capture refuses to recapture an existing or uncertain snapshot"
@@ -4767,11 +4793,13 @@ release_backup_capture() {
   post_snapshot="$release_snapshot/post-release-backup"
   [[ ! -e $post_snapshot && ! -L $post_snapshot ]] \
     || production_fail "post-release backup destination already exists; inspect retained state"
-  mkdir -m 700 -- "$post_snapshot" || production_fail "could not create post-release backup directory"
   application_project_metadata_to_jsonl "$release_root" "$work/projects.jsonl"
   storage_class=$(jq -r .storageClass "$work/config.json")
   backup_role_inventory
   backup_capture_workloads "$candidate"
+  backup_require_active_participants "$work/prior-workloads.json" "$work/backup-pvcs.jsonl" \
+    || production_fail "post-release backup cannot start its saved participants"
+  mkdir -m 700 -- "$post_snapshot" || production_fail "could not create post-release backup directory"
   copy_image=$(jq -r '.infrastructure.maintenance' "$work/config.json")
   backup_check_capacity "$post_snapshot"
   post_backup_id="backup-$(date -u +%Y%m%d%H%M%S)-$$"
@@ -5166,6 +5194,7 @@ backup_establish_barrier() {
 }
 
 backup_run_locked() {
+  backup_require_active_participants "$work/prior-workloads.json" "$work/backup-pvcs.jsonl" || return 1
   backup_establish_barrier || return 1
   cluster_operation_lock_update backend-transition || return 1
   backup_start_modes || return 1
@@ -5255,6 +5284,8 @@ cutover_capture_snapshot() {
   copy_image=$(jq -r '.infrastructure.maintenance' "$work/config.json")
   backup_role_inventory
   backup_capture_workloads "$target_artifact" true
+  backup_require_active_participants "$work/prior-workloads.json" "$work/backup-pvcs.jsonl" \
+    || production_fail "cutover backup cannot start its saved participants"
   backup_check_capacity "$parent"
   mkdir -m 700 -- "$snapshot" || production_fail "could not create private cutover snapshot directory"
   jq -n --arg id "$capture_id" --arg target "$target" --arg cluster "$cluster" \

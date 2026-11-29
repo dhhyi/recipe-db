@@ -487,6 +487,38 @@ EOF
   [[ $output == *"rendered default replica counts and modes"* ]]
 }
 
+@test "cross-release reset handoff retains the complete prior restore evidence" {
+  state_machine_fixture
+  cat >> harness.sh << 'EOF'
+recovery_validate_pending_restore_handoff() {
+  cp "$FIXTURE_ROOT/pending.json" "$work/pending-restore-state.json"
+  jq -n --slurpfile pending "$work/pending-restore-state.json" \
+    '{data:{"restore-state.json":($pending[0] | tojson)}}' > "$work/pending-restore-configmap.json"
+  recovery_pending_guard_backup_id=
+}
+recovery_summary() { :; }
+recovery_identity
+jq '. + {version:1,status:"awaiting-signoff",phase:"pending-signoff",
+  backupId:"old-backup",artifact:"old-release",revision:"old-revision",
+  holder:"old-holder",leaseUid:"lease-1",
+  priorWorkloads:[{name:"old-only",replicas:2,release:"old-release",mode:"maintenance"}],
+  evidence:{operatorNote:"retain this"}}' "$work/reset-identity.json" > "$FIXTURE_ROOT/pending.json"
+mkdir -m 700 "$RECOVERY_STATE"
+cp "$FIXTURE_ROOT/pending.json" "$RECOVERY_STATE/restore-state.json"
+cluster_operation_lock_acquire old-holder restore old-release
+jq '.metadata.annotations["recipe-db/phase"]="awaiting-signoff"' lease.json > lease.next
+mv lease.next lease.json
+recovery_plan "$MANIFEST" "$ARCHIVE" "$BACKUP_ID" "$RECOVERY_STATE"
+recovery_reset "$MANIFEST" "$ARCHIVE" "$BACKUP_ID" "$RECOVERY_STATE" "RESET-$BACKUP_ID"
+jq -e --slurpfile pending "$FIXTURE_ROOT/pending.json" \
+  '.status == "reset-ready" and .reset.previousRestore == $pending[0]
+    and (has("priorWorkloads") | not)' "$RECOVERY_STATE/restore-state.json"
+EOF
+  run bash harness.sh
+  [ "$status" -eq 0 ]
+  grep -q '^wipe$' "$MOCK_LOG"
+}
+
 @test "identity comparison refuses changed PVC UID PV binding namespace and context" {
   cat >> harness.sh << 'EOF'
 restore_state=$FIXTURE_ROOT/state

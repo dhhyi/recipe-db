@@ -662,6 +662,50 @@ EOF
   [[ $output == *"invalid replica counts"* ]]
 }
 
+@test "fresh restore stops before ownership or import for zero backend and infrastructure replicas" {
+  local artifact=ghcr.io/dhhyi/recipe-db-releases@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  jq -n --arg artifact "$artifact" '{source:{artifact:$artifact,revision:"revision"}}' > package.json
+  printf 'unchanged archive\n' > package.tar
+  cat > fresh-zero.sh << 'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+source "$FIXTURE_ROOT/.scripts/production-restore.sh"
+root=$FIXTURE_ROOT
+work=$root/work
+target=local
+production_fail() { printf '%s\n' "$*" >&2; exit 1; }
+pull_release() { revision=revision; release_root=$root; }
+application_project_metadata_to_jsonl() {
+  printf '%s\n' '{"name":"recipes","category":"backend","backupRole":"authoritative-read-only"}' \
+    '{"name":"images","category":"api","backupRole":"cleanup-participant"}' > "$2"
+}
+python3() { cat "$root/package.json"; }
+production_secrets() { :; }
+render() {
+  jq -n --arg artifact "$artifact" '
+    ["recipes","images","nats"][] |
+    {kind:"Deployment",metadata:{name:.},spec:{
+      replicas:(if . == "images" then 1 else 0 end),
+      template:{metadata:{annotations:{"recipe-db/release":$artifact}}}}}' \
+    | jq -r '"---\n" + @json' > "$work/rendered.yml"
+}
+connect() { echo unexpected-connect >> "$MOCK_LOG"; return 1; }
+cluster_operation_lock_acquire() { echo unexpected-lease >> "$MOCK_LOG"; return 1; }
+restore_import() { echo unexpected-import >> "$MOCK_LOG"; return 1; }
+restore_run "$root/package.json" "$root/package.tar" backup-20260101000000-1 \
+  "$root/new-state" RESTORE-backup-20260101000000-1
+EOF
+  run bash fresh-zero.sh
+  [ "$status" -ne 0 ]
+  [[ $output == *"zero-replica backend or infrastructure dependencies cannot be inferred safely"* ]]
+  [[ $output == *"deployment/recipes"* ]]
+  [[ $output == *"deployment/nats"* ]]
+  [[ $output != *"deployment/images"* ]]
+  [ ! -e new-state ]
+  [ ! -s "$MOCK_LOG" ]
+  [ "$(cat package.tar)" = "unchanged archive" ]
+}
+
 @test "restore stopped manifest derives backup-mode participants from release metadata" {
   printf '%s\n' '{"name":"future","category":"backend","backupRole":"cleanup-participant"}' \
     '{"name":"independent","category":"api","backupRole":"derived-stateless"}' \

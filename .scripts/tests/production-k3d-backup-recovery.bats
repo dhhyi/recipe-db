@@ -217,7 +217,7 @@ assert_backup_preopen_drift_blocks() {
 
 @test "maintenance restoration detects late backend drift before changing GraphQL mode" {
   export MOCK_BACKUP=true
-  local snapshot="$FIXTURE_ROOT/backups/maintenance" holder
+  local snapshot="$FIXTURE_ROOT/backups/maintenance" holder before
   run bash .scripts/production-k3d.sh maintenance-enter "$VALUES" "$ARTIFACT" "$snapshot"
   [ "$status" -eq 0 ]
   holder=$(jq -r .backupId "$snapshot/backup-state.json")
@@ -226,15 +226,62 @@ assert_backup_preopen_drift_blocks() {
   jq -n --arg id "$holder" '{backupId:$id,status:"verified-upload"}' > "$FIXTURE_ROOT/backups/status.json"
   inject_preopen_backup_drift \
     '(.items[] | select(.metadata.name == "recipes").spec.replicas)=0' 1
+  before=$(wc -l < "$MOCK_LOG")
   run bash .scripts/production-k3d.sh maintenance-restore "$VALUES" "$snapshot"
   [ "$status" -ne 0 ]
   [[ $output == *"preopen workload state or GraphQL barrier changed"* ]]
   [ -e "$MOCK_LOG.late-drift-applied" ]
   [ -e "$MOCK_LOG.lease" ]
-  run ! grep -q 'set env deployment/graphql MODE=maintenance' "$MOCK_LOG"
+  run ! awk -v before="$before" 'NR > before && /set env deployment\/graphql MODE=maintenance/ {found=1}
+    END {exit !found}' "$MOCK_LOG"
   jq -e 'any(.items[]; .metadata.name == "graphql" and
     any(.spec.template.spec.containers[]; .name == "graphql" and
       any(.env[]?; .name == "MODE" and .value == "backup")))' "$MOCK_LOG.deployments"
+}
+
+@test "new backup refuses zero-replica participants before acquiring a Lease or barrier" {
+  export MOCK_BACKUP=true
+  jq '(.items[] | select(.metadata.name == "recipes" or .metadata.name == "tags") |
+      .spec.replicas, .status.readyReplicas) = 0' "$MOCK_LOG.deployments" > deployments.next
+  mv deployments.next "$MOCK_LOG.deployments"
+  local command snapshot
+  for command in backup-run backup-enter; do
+      snapshot="$FIXTURE_ROOT/backups/zero-$command"
+      : > "$MOCK_LOG"
+      run bash .scripts/production-k3d.sh "$command" "$VALUES" "$ARTIFACT" "$snapshot"
+      [ "$status" -ne 0 ]
+      [[ $output == *"positive saved replicas"* && $output == *"recipes"* && $output == *"tags"* ]]
+      [ ! -e "$MOCK_LOG.lease" ]
+      [ ! -e "$snapshot" ]
+      run ! grep -Eq 'create -f .*recipe-db-deploy|replace -f .*recipe-db-deploy|scale deployment/|set env deployment/' "$MOCK_LOG"
+  done
+}
+
+@test "maintenance capture preserves its barrier state and Lease for zero-replica participants" {
+  export MOCK_BACKUP=true
+  local snapshot="$FIXTURE_ROOT/backups/maintenance" before state_hash lease_hash
+  run bash .scripts/production-k3d.sh maintenance-enter "$VALUES" "$ARTIFACT" "$snapshot"
+  [ "$status" -eq 0 ]
+  jq '(.priorWorkloads[] | select(.name == "tags").replicas)=0' \
+      "$snapshot/backup-state.json" > "$snapshot/backup-state.next"
+  mv "$snapshot/backup-state.next" "$snapshot/backup-state.json"
+  jq '(.items[] | select(.metadata.name == "tags") | .spec.replicas, .status.readyReplicas)=0' \
+      "$MOCK_LOG.deployments" > deployments.next
+  mv deployments.next "$MOCK_LOG.deployments"
+  state_hash=$(sha256sum "$snapshot/backup-state.json")
+  lease_hash=$(sha256sum "$MOCK_LOG.lease")
+  before=$(wc -l < "$MOCK_LOG")
+  run bash .scripts/production-k3d.sh backup-capture "$VALUES" "$snapshot"
+  [ "$status" -ne 0 ]
+  [[ $output == *"positive saved replicas"* && $output == *"tags"* ]]
+  [ "$(sha256sum "$snapshot/backup-state.json")" = "$state_hash" ]
+  [ "$(sha256sum "$MOCK_LOG.lease")" = "$lease_hash" ]
+  [ ! -e "$snapshot/manifest.json" ]
+  run ! awk -v before="$before" 'NR > before && /scale deployment\/|set env deployment\/|replace -f .*recipe-db-deploy/ {found=1}
+      END {exit !found}' "$MOCK_LOG"
+  jq -e 'any(.items[]; .metadata.name == "graphql" and
+      any(.spec.template.spec.containers[]; .name == "graphql" and
+        any(.env[]?; .name == "MODE" and .value == "maintenance")))' "$MOCK_LOG.deployments"
 }
 
 @test "backup mode selects the storage sidecar for an unlisted PVC owner" {
@@ -249,7 +296,7 @@ assert_backup_preopen_drift_blocks() {
       {name:"unrelated",env:[{name:"MODE",value:"custom"}]}]}}}}]}' \
     > "$test_work/deployments.json"
   cat > "$test_work/harness.sh" << 'EOF'
-backup_scale_zero() { :; }
+backup_scale_zero() { printf 'stop backends\n' >> "$FIXTURE_ROOT/start-modes/commands.log"; }
 kube() {
   printf '%s\n' "$*" >> "$FIXTURE_ROOT/start-modes/commands.log"
   if [[ $* == "get deployments -o json" ]]; then cat "$FIXTURE_ROOT/start-modes/deployments.json"; fi
@@ -258,6 +305,7 @@ EOF
   {
     sed -n '/^backup_mode_containers() {/,/^}/p' "$BATS_TEST_DIRNAME/../production-k3d.sh"
     sed -n '/^backup_set_backend_mode() {/,/^}/p' "$BATS_TEST_DIRNAME/../production-k3d.sh"
+    sed -n '/^backup_require_active_participants() {/,/^}/p' "$BATS_TEST_DIRNAME/../production-k3d.sh"
     sed -n '/^backup_start_modes() {/,/^}/p' "$BATS_TEST_DIRNAME/../production-k3d.sh"
     cat << 'EOF'
 work="$FIXTURE_ROOT/start-modes"
@@ -283,6 +331,12 @@ EOF
   grep -Fqx 'set env deployment/future-storage MODE=backup --containers=future-storage' "$test_work/commands.log"
   grep -Fqx 'set env deployment/future-storage MODE=backup --containers=storage-version' "$test_work/commands.log"
   run ! grep -q 'storage-version-gate\|unrelated' "$test_work/commands.log"
+  printf '[{"name":"future-storage","replicas":0}]\n' > "$test_work/prior-workloads.json"
+  : > "$test_work/commands.log"
+  run bash "$test_work/harness.sh"
+  [ "$status" -ne 0 ]
+  [[ $output == *"future-storage"* ]]
+  [ ! -s "$test_work/commands.log" ]
   rm "$test_work/startup-mode"
   : > "$test_work/commands.log"
   run bash "$test_work/harness.sh"
