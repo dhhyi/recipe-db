@@ -154,6 +154,89 @@ EOF
   run ! grep -q 'set env deployment/graphql MODE=production' "$MOCK_LOG"
 }
 
+inject_preopen_backup_drift() {
+  export MOCK_LATE_DRIFT=$1 MOCK_LATE_DRIFT_READ=${2:-2}
+  mv bin/kubectl bin/kubectl-real
+  cat > bin/kubectl << 'EOF'
+#!/usr/bin/env bash
+if [[ $* == *" get deployments -o json" && -f $MOCK_LOG.projection-port &&
+  $(cat "$MOCK_LOG.projection-port") == 4000 && ! -f $MOCK_LOG.late-drift-applied ]]; then
+  count=0
+  [[ ! -f $MOCK_LOG.preopen-reads ]] || count=$(cat "$MOCK_LOG.preopen-reads")
+  count=$((count + 1))
+  printf '%s\n' "$count" > "$MOCK_LOG.preopen-reads"
+  if [[ $count -eq $MOCK_LATE_DRIFT_READ ]]; then
+    jq "$MOCK_LATE_DRIFT" "$MOCK_LOG.deployments" > "$MOCK_LOG.deployments.next"
+    mv "$MOCK_LOG.deployments.next" "$MOCK_LOG.deployments"
+    touch "$MOCK_LOG.late-drift-applied"
+  fi
+fi
+exec "$(dirname "$0")/kubectl-real" "$@"
+EOF
+  chmod +x bin/kubectl
+}
+
+assert_backup_preopen_drift_blocks() {
+  export MOCK_BACKUP=true
+  inject_preopen_backup_drift "$1"
+  local snapshot="$FIXTURE_ROOT/backups/preopen-drift"
+  run bash .scripts/production-k3d.sh backup-run "$VALUES" "$ARTIFACT" "$snapshot"
+  [ "$status" -ne 0 ]
+  [[ $output == *"preopen workload state or GraphQL barrier changed"* ]]
+  [ -e "$MOCK_LOG.late-drift-applied" ]
+  [ -e "$MOCK_LOG.lease" ]
+  jq -e '.status == "recovery-required"' "$snapshot/backup-state.json"
+  run ! grep -q 'set env deployment/graphql MODE=production' "$MOCK_LOG"
+  jq -e 'any(.items[]; .metadata.name == "graphql" and
+    ((.spec.replicas // 1) == 0 or any(.spec.template.spec.containers[];
+      .name == "graphql" and any(.env[]?; .name == "MODE" and .value == "backup"))))' \
+    "$MOCK_LOG.deployments"
+}
+
+@test "late backend mode drift blocks backup recovery reopen" {
+  assert_backup_preopen_drift_blocks \
+    '(.items[] | select(.metadata.name == "recipes").spec.template.spec.containers[] |
+      select(.name == "recipes").env[] | select(.name == "MODE").value)="backup"'
+}
+
+@test "late backend replica drift blocks backup recovery reopen" {
+  assert_backup_preopen_drift_blocks \
+    '(.items[] | select(.metadata.name == "recipes").spec.replicas)=0'
+}
+
+@test "late GraphQL mode drift reestablishes the backup barrier" {
+  assert_backup_preopen_drift_blocks \
+    '(.items[] | select(.metadata.name == "graphql").spec.template.spec.containers[] |
+      select(.name == "graphql").env[] | select(.name == "MODE").value)="production"'
+}
+
+@test "late GraphQL replica drift blocks backup recovery reopen" {
+  assert_backup_preopen_drift_blocks \
+    '(.items[] | select(.metadata.name == "graphql").spec.replicas)=0'
+}
+
+@test "maintenance restoration detects late backend drift before changing GraphQL mode" {
+  export MOCK_BACKUP=true
+  local snapshot="$FIXTURE_ROOT/backups/maintenance" holder
+  run bash .scripts/production-k3d.sh maintenance-enter "$VALUES" "$ARTIFACT" "$snapshot"
+  [ "$status" -eq 0 ]
+  holder=$(jq -r .backupId "$snapshot/backup-state.json")
+  run bash .scripts/production-k3d.sh backup-capture "$VALUES" "$snapshot"
+  [ "$status" -eq 0 ]
+  jq -n --arg id "$holder" '{backupId:$id,status:"verified-upload"}' > "$FIXTURE_ROOT/backups/status.json"
+  inject_preopen_backup_drift \
+    '(.items[] | select(.metadata.name == "recipes").spec.replicas)=0' 1
+  run bash .scripts/production-k3d.sh maintenance-restore "$VALUES" "$snapshot"
+  [ "$status" -ne 0 ]
+  [[ $output == *"preopen workload state or GraphQL barrier changed"* ]]
+  [ -e "$MOCK_LOG.late-drift-applied" ]
+  [ -e "$MOCK_LOG.lease" ]
+  run ! grep -q 'set env deployment/graphql MODE=maintenance' "$MOCK_LOG"
+  jq -e 'any(.items[]; .metadata.name == "graphql" and
+    any(.spec.template.spec.containers[]; .name == "graphql" and
+      any(.env[]?; .name == "MODE" and .value == "backup")))' "$MOCK_LOG.deployments"
+}
+
 @test "backup mode selects the storage sidecar for an unlisted PVC owner" {
   local test_work="$FIXTURE_ROOT/start-modes"
   mkdir -p "$test_work"

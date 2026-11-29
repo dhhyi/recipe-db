@@ -1309,7 +1309,7 @@ backup_refresh_projections() {
 }
 
 backup_verify_recovered_workloads() {
-  local names=$1 graphql_mode=${2:-production} name expected_mode startup_mode category allow_unset
+  local names=$1 graphql_mode=${2:-production} deployments=${3:-} name expected_mode startup_mode category allow_unset
   startup_mode=$(cat "$work/startup-mode") || return 1
   [[ $startup_mode == legacy || $startup_mode == grouped ]] || return 1
   jq -en --slurpfile prior "$work/prior-workloads.json" --argjson names "$names" '
@@ -1331,8 +1331,11 @@ backup_verify_recovered_workloads() {
     ([$projects[] | select(.category == "frontend" or .category == "api" or .category == "backend") | .name]
       + ["graphql"] | unique)[] | select(. as $name | $names | index($name))
   ' > "$work/verify-mode-workloads" || return 1
-  kube get deployments -o json > "$work/recovered-deployments.json" || return 1
-  backup_validate_workload_images "$work/recovered-deployments.json" "$names" || return 1
+  if [[ -z $deployments ]]; then
+    deployments="$work/recovered-deployments.json"
+    kube get deployments -o json > "$deployments" || return 1
+  fi
+  backup_validate_workload_images "$deployments" "$names" || return 1
   jq -e --slurpfile prior "$work/prior-workloads.json" --argjson names "$names" '
     . as $actual | all($prior[0][] | select(.name as $name | $names | index($name)); . as $wanted |
       [$actual.items[] | select(.metadata.name == $wanted.name)] as $found |
@@ -1340,7 +1343,7 @@ backup_verify_recovered_workloads() {
       and ($found[0].spec.replicas // 1) == $wanted.replicas
       and ($found[0].status.readyReplicas // 0) == $wanted.replicas
       and $found[0].spec.template.metadata.annotations["recipe-db/release"] == $wanted.release)
-  ' "$work/recovered-deployments.json" > /dev/null || return 1
+  ' "$deployments" > /dev/null || return 1
   while IFS= read -r name; do
     expected_mode=production
     allow_unset=false
@@ -1366,7 +1369,7 @@ backup_verify_recovered_workloads() {
           [.env[]? | select(.name == "MODE") | .value] == ["production"]) and
         all(.spec.template.spec.containers[] | select(.name == "storage-version");
           [.env[]? | select(.name == "MODE") | .value] == ["production"]))
-      ' "$work/recovered-deployments.json" > /dev/null || return 1
+      ' "$deployments" > /dev/null || return 1
   done < "$work/verify-mode-workloads"
 }
 
@@ -1433,6 +1436,7 @@ backup_resume_workloads() {
 backup_revalidate_recovery_inventory() {
   local release
   release=$(jq -er .source.artifact "$snapshot/backup-state.json") || return 1
+  kube rollout status deployment/graphql --timeout="${timeout}s" || return 1
   kube get deployments -o json > "$work/preopen-deployments.json" || return 1
   backup_validate_workload_images "$work/preopen-deployments.json" || return 1
   backup_validate_startup_inventory "$work/preopen-deployments.json" "$release"
@@ -1443,12 +1447,16 @@ backup_restore_production() {
   cluster_operation_lock_update recovering || return 1
   if ! $barrier_established; then
     if $barrier_touched; then
-      if ! backup_revalidate_recovery_inventory; then
+      replicas=$(jq -er '.[] | select(.name == "graphql") | .replicas' \
+        "$work/prior-workloads.json") || return 1
+      if ! backup_reblock_graphql ||
+        ! kube scale deployment/graphql "--replicas=$replicas" > /dev/null ||
+        ! backup_revalidate_recovery_inventory ||
+        ! backup_verify_recovered_workloads "$(jq -c '[.[] | .name]' "$work/prior-workloads.json")" \
+          backup "$work/preopen-deployments.json"; then
         backup_reblock_graphql || true
         return 1
       fi
-      replicas=$(jq -er '.[] | select(.name == "graphql") | .replicas' \
-        "$work/prior-workloads.json") || failed=true
       if ! $failed; then
         kube set env deployment/graphql MODE=production --containers=graphql > /dev/null || failed=true
         kube scale deployment/graphql "--replicas=$replicas" > /dev/null || failed=true
@@ -1501,10 +1509,18 @@ backup_restore_production() {
   fi
   if ! backup_verify_recovered_workloads "$(jq -c '[.[] | .name | select(. != "graphql")]' "$work/prior-workloads.json")"; then
     printf 'production: recovered backend state could not be verified; GraphQL remains blocked\n' >&2
+    backup_reblock_graphql || true
     return 1
   fi
   if ! backup_revalidate_recovery_inventory; then
     printf 'production: recovered workload inventory changed; GraphQL remains blocked\n' >&2
+    backup_reblock_graphql || true
+    return 1
+  fi
+  if ! backup_verify_recovered_workloads "$(jq -c '[.[] | .name]' "$work/prior-workloads.json")" \
+    backup "$work/preopen-deployments.json"; then
+    printf 'production: preopen workload state or GraphQL barrier changed; retaining recovery state\n' >&2
+    backup_reblock_graphql || true
     return 1
   fi
   # GraphQL is restored last so clients remain blocked until every data backend is safe.
@@ -1558,9 +1574,15 @@ backup_restore_maintenance() {
   fi
   if ! backup_revalidate_recovery_inventory; then
     printf 'production: recovered workload inventory changed; GraphQL remains blocked\n' >&2
+    backup_reblock_graphql || true
     return 1
   fi
-  kube get deployments -o json > "$work/maintenance-deployments.json" || return 1
+  if ! backup_verify_recovered_workloads "$(jq -c '[.[] | .name]' "$work/prior-workloads.json")" \
+    backup "$work/preopen-deployments.json"; then
+    printf 'production: preopen workload state or GraphQL barrier changed; retaining recovery state\n' >&2
+    backup_reblock_graphql || true
+    return 1
+  fi
   replicas=$(jq -er '.[] | select(.name == "graphql") | .replicas' \
     "$work/prior-workloads.json") || return 1
   kube set env deployment/graphql MODE=maintenance --containers=graphql > /dev/null || return 1

@@ -641,17 +641,25 @@ restore_validate_replica_support
 EOF
   run bash replica-support.sh
   [ "$status" -eq 0 ]
-  jq 'map(if .name == "recipes" then .replicas=0 else . end)' \
+  jq 'map(if .name == "recipes" or .name == "nats" then .replicas=0 else . end)' \
     work/prior-workloads.json > work/unsupported.json
   mv work/unsupported.json work/prior-workloads.json
   run bash replica-support.sh
   [ "$status" -ne 0 ]
-  [[ $output == *"preserve storage and investigate"* ]]
+  [[ $output == *"zero-replica backend or infrastructure dependencies cannot be inferred safely"* ]]
+  [[ $output == *"deployment/nats"* ]]
+  [[ $output == *"deployment/recipes"* ]]
+  [[ $output != *"deployment/mcp"* ]]
+  [[ $output != *"deployment/search"* ]]
+  [[ $output != *"deployment/browse"* ]]
+  [[ $output == *"preserve storage and any existing barrier, Lease and recovery state"* ]]
+  [[ $output == *"do not auto-start workloads or retry import"* ]]
   jq 'map(if .name == "recipes" then .replicas="invalid" else . end)' \
     work/prior-workloads.json > work/unsupported.json
   mv work/unsupported.json work/prior-workloads.json
   run bash replica-support.sh
   [ "$status" -ne 0 ]
+  [[ $output == *"invalid replica counts"* ]]
 }
 
 @test "restore stopped manifest derives backup-mode participants from release metadata" {

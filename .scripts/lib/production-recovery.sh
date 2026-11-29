@@ -526,12 +526,19 @@ recovery_plan() {
           "$work/pending-restore-configmap.json" > /dev/null \
           || production_fail "local and cluster pending restore states differ; inspect status and Lease"
       fi
+      if ! jq -e --arg artifact "$artifact" '.artifact == $artifact' \
+        "$work/pending-restore-state.json" > /dev/null; then
+        printf 'production: selected release differs from the pending restore; its rendered default replica counts and modes will be used, while the pending restore state is retained as evidence\n'
+      fi
       jq --arg id "$expected" --arg artifact "$artifact" --arg revision "$revision" \
         --arg manifest "$(sha256sum "$manifest" | cut -d ' ' -f 1)" \
         --arg archive "$(sha256sum "$archive" | cut -d ' ' -f 1)" \
         --slurpfile identity "$work/reset-identity.json" \
         --slurpfile pending "$work/pending-restore-state.json" '
-        .backupId=$id | .artifact=$artifact | .revision=$revision
+        (if $pending[0].artifact == $artifact and ($pending[0] | has("priorWorkloads"))
+          then .priorWorkloads=$pending[0].priorWorkloads
+          else del(.priorWorkloads) end)
+        | .backupId=$id | .artifact=$artifact | .revision=$revision
         | .status="reset-planned" | .phase="discard-preview"
         | .reset=((.reset // {}) + {
             identity:$identity[0],manifestSha256:$manifest,archiveSha256:$archive,
@@ -819,6 +826,8 @@ recovery_preflight_restore_workloads() {
   fi
   restore_validate_replica_support \
     || production_fail "restore cannot safely start the saved workload configuration; storage has not been cleared"
+  restore_build_stopped_manifest && restore_validate_stopped_manifest \
+    || production_fail "selected release stopped manifest cannot be validated; storage has not been cleared"
   jq -e --argjson googleEnabled "$google_enabled" '
     any(.[]; .name == "graphql") and any(.[]; .name == "search")
     and any(.[]; .name == "browse") and any(.[]; .name == "nats")
@@ -845,6 +854,20 @@ recovery_preflight_restore_workloads() {
        any(.[]; .name == "browse" and .group == "gateway")
      else false end)' "$work/startup-inventory.json" > /dev/null \
     || production_fail "selected release startup dependencies cannot be validated; storage has not been cleared"
+}
+
+recovery_validate_live_deployments() {
+  kube get deployments -o json > "$work/reset-live-deployments.json" || return 1
+  jq -e --slurpfile expected "$work/reset-startup-rendered.json" '
+    (.items | type == "array") and
+    all(.items[]; . as $live |
+      $live.metadata.labels["app.kubernetes.io/part-of"] == "recipe-db"
+      and $live.metadata.deletionTimestamp == null
+      and any($expected[0][]; .metadata.name == $live.metadata.name))' \
+    "$work/reset-live-deployments.json" > /dev/null || {
+    printf 'production: live deployments are unowned, deleting, or absent from the selected release; storage has not been cleared\n' >&2
+    return 1
+  }
 }
 
 recovery_reset() {
@@ -880,6 +903,8 @@ recovery_reset() {
     || production_fail "reset state or selected backup changed while acquiring the recovery command claim"
   recovery_assert_identity
   recovery_preflight_restore_workloads "$state"
+  recovery_validate_live_deployments \
+    || production_fail "cannot validate live deployments against the selected release; storage has not been cleared"
   yq -o=json -I=0 'select(.kind == "Deployment")' "$work/rendered.yml" \
     | jq -s '[.[] | {name:.metadata.name}]' > "$work/prior-workloads.json"
   if [[ $(jq -r .status "$state/restore-state.json") != reset-planned ]]; then
@@ -932,9 +957,7 @@ recovery_reset() {
         jq --arg holder "$lock_holder" --arg uid "$(jq -er .metadata.uid <<< "$current")" \
           --slurpfile previous "$work/pending-restore-state.json" '
           .holder=$holder | .reset.acquisitionPending=true | .reset.leaseUid=$uid
-          | .reset.previousRestore=($previous[0] | {
-              backupId,artifact,revision,status,phase,import,readChecks,
-              writesMayHaveOpened,publicRoutesMayBeOpen,restoreIdentity})
+          | .reset.previousRestore=$previous[0]
           | del(.reset.pendingRestore,.reset.pendingRestoreState)
         ' "$state/restore-state.json" > "$state/restore-state.next"
         mv "$state/restore-state.next" "$state/restore-state.json"
@@ -1023,6 +1046,8 @@ recovery_reset() {
   recovery_stop_workers || production_fail "every application storage user must stop before reset"
   if [[ $target == pi ]]; then production_storage_preflight; fi
   recovery_assert_identity
+  recovery_validate_live_deployments \
+    || production_fail "live deployments changed before clearing storage"
   restore_current_phase=reset-clearing-application-data
   restore_state_write in-progress "$restore_current_phase"
   restore_clear_migration_target

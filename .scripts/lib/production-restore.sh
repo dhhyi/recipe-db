@@ -1657,15 +1657,23 @@ restore_prepare_workloads() {
 }
 
 restore_validate_replica_support() {
-  jq -e --slurpfile projects "$work/projects.jsonl" '
-    all(.[]; . as $saved |
-      (.replicas | type == "number" and . >= 0 and floor == .) and
-      (.replicas > 0 or .name == "search" or .name == "browse" or
-        any($projects[]; .name == $saved.name and .category == "frontend")))' \
+  local unsupported
+  jq -e 'all(.[]; .replicas | type == "number" and . >= 0 and floor == .)' \
     "$work/prior-workloads.json" > /dev/null || {
-    printf 'production: restore cannot safely infer backend or infrastructure dependencies for zero-replica workloads; preserve storage and investigate\n' >&2
+    printf 'production: restore workload inventory has invalid replica counts; preserve storage and investigate\n' >&2
     return 1
   }
+  unsupported=$(jq -r --slurpfile projects "$work/projects.jsonl" '
+    .[] | . as $saved |
+    select(.replicas == 0 and .name != "search" and .name != "browse" and
+      (any($projects[]; .name == $saved.name and .category == "frontend") | not)) |
+    "deployment/\(.name)"' "$work/prior-workloads.json") || return 1
+  if [[ -n $unsupported ]]; then
+    printf 'production: restore stopped: zero-replica backend or infrastructure dependencies cannot be inferred safely; affected workloads:\n%s\n' \
+      "$unsupported" >&2
+    printf 'production: do not auto-start workloads or retry import; preserve storage and any existing barrier, Lease and recovery state, and investigate with an operator\n' >&2
+    return 1
+  fi
 }
 
 restore_validate_backup_roles() {
@@ -1708,6 +1716,32 @@ restore_build_stopped_manifest() {
     (select(.kind == "Deployment" and (.metadata.name == "browse" or .metadata.name == "mcp")).spec.template.spec.containers[].env[] |
       select(.name == "GRAPHQL_URL").value) = "http://traefik:3000/graphql"' \
     "$work/rendered.yml" > "$work/restore-stopped.yml"
+}
+
+restore_validate_stopped_manifest() {
+  yq -o=json -I=0 'select(.kind == "Deployment")' "$work/restore-stopped.yml" \
+    | jq -s '.' > "$work/restore-preflight-stopped.json" || return 1
+  jq -en --slurpfile projects "$work/projects.jsonl" \
+    --slurpfile deployments "$work/restore-preflight-stopped.json" '
+    def mode: [.env[]? | select(.name == "MODE") | .value];
+    def backupcontainer($name):
+      [.spec.template.spec.containers[]? | select(.name == $name) | mode] == [["backup"]];
+    ($deployments[0] | type == "array" and length > 0) and
+    all($deployments[0][]; (.spec.replicas // 1) == 0) and
+    ([$deployments[0][] | select(.metadata.name == "graphql")] | length) == 1 and
+    all($deployments[0][] | select(.metadata.name == "graphql"); backupcontainer("graphql")) and
+    all($projects[] | select(.backupRole == "authoritative-read-only" or .backupRole == "cleanup-participant");
+      .name as $name |
+      [$deployments[0][] | select(.metadata.name == $name)] as $matches |
+      ($matches | length) == 1 and ($matches[0] | backupcontainer($name)) and
+      all(($matches[0].spec.template.spec.initContainers[]?,
+        $matches[0].spec.template.spec.containers[]?) |
+        select(.name == "storage-version" or .name == "storage-version-gate");
+        mode == ["backup"]))
+  ' > /dev/null || {
+    printf 'production: stopped restore manifest lacks required backup modes; storage has not been cleared\n' >&2
+    return 1
+  }
 }
 
 restore_load_startup_inventory() {
@@ -2939,6 +2973,8 @@ restore_run() {
   if [[ $mode == migration-recovery ]]; then
     restore_current_phase=preflighting-previous-release-images
     restore_phase "$restore_current_phase"
+    restore_build_stopped_manifest && restore_validate_stopped_manifest \
+      || production_fail "previous release stopped manifest cannot be validated before storage clearing"
     restore_preflight_workload_images \
       || production_fail "a previous-release workload image could not be pulled before storage clearing"
     restore_guard_start \
