@@ -112,6 +112,13 @@ application_project_metadata_to_jsonl() {
       '{"name":"search","category":"backend","backupRole":"derived-stateless","devcontainer":{"ports":[3000],"environment":{}}}' \
       '{"name":"browse","category":"frontend","devcontainer":{"ports":[3000],"environment":{}}}' \
       > "$2"
+    if [[ ${MOCK_STARTUP_GROUPS:-false} == true ]]; then
+      jq -c 'if .name == "search" then .category = "api" else . end |
+        .startupGroup = (if .name == "search" then "projection"
+        elif .name == "browse" then "gateway" else "backend" end)' "$2" > "$2.next"
+      printf '%s\n' '{"name":"graphql","category":"api","startupGroup":"gateway","backupRole":"derived-stateless","devcontainer":{"ports":[4000],"environment":{}}}' >> "$2.next"
+      mv "$2.next" "$2"
+    fi
     return
   fi
   printf '%s\n' \
@@ -1760,6 +1767,16 @@ if jq -e 'has("config")' "$2" > /dev/null; then
         | while IFS= read -r doc; do printf '%s\n---\n' "$doc"; done
     fi
   elif [[ $MOCK_BACKUP = true ]]; then
+    jq -c '. as $input |
+      (["graphql","recipes","images","tags","search","browse"] +
+        (if env.MOCK_STARTUP_GROUPS == "true" then ["nats"] else [] end))[] as $name |
+      {apiVersion:"apps/v1",kind:"Deployment",metadata:{name:$name},
+        spec:{replicas:1,template:{metadata:{annotations:{"recipe-db/release":$input.artifact}}}}} |
+      if env.MOCK_STARTUP_GROUPS == "true" then
+        .metadata.labels["recipe-db.io/startup-group"] =
+          (if $name == "nats" then "foundation" elif $name == "search" then "projection"
+           elif ($name == "graphql" or $name == "browse") then "gateway" else "backend" end)
+      else . end' "$2" | while IFS= read -r doc; do printf '%s\n---\n' "$doc"; done
     printf 'apiVersion: batch/v1\nkind: Job\nmetadata:\n  name: backup-cleanup\n  namespace: recipe-db\n  labels:\n    app.kubernetes.io/part-of: recipe-db\nspec:\n  suspend: true\n'
   else
     jq -n --arg config "${MOCK_RENDERED_CONFIG:-original}" \

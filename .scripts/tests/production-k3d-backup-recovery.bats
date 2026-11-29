@@ -6,9 +6,123 @@ load production-k3d-setup
 
 load production-k3d-backup-helpers
 
+@test "startup inventory rejects incomplete groups and changed workload membership" {
+  local test_work="$FIXTURE_ROOT/startup-inventory"
+  mkdir -p "$test_work"
+  printf 'legacy\n' > "$test_work/startup-mode"
+  jq -n '[{name:"recipes",category:"backend",startupGroup:"backend"},
+    {name:"search",category:"api",startupGroup:"projection"}][]' > "$test_work/projects.jsonl"
+  jq -n '[{name:"recipes",group:"backend"},{name:"search",group:"projection"},
+    {name:"nats",group:"foundation"}] | map({
+      metadata:{name:.name,labels:{"recipe-db.io/startup-group":.group}},
+      spec:{template:{metadata:{annotations:{"recipe-db/release":"release"}}}}})' > "$test_work/expected.json"
+  jq '{items:.}' "$test_work/expected.json" > "$test_work/live.json"
+  jq '[.[] | {name:.metadata.name,replicas:1,release:"release"}]' \
+    "$test_work/expected.json" > "$test_work/saved.json"
+  {
+    sed -n '/^lifecycle_inventory() {/,/^}/p' "$BATS_TEST_DIRNAME/../production-k3d.sh"
+    printf '%s\n' 'work="$FIXTURE_ROOT/startup-inventory"'
+    printf '%s\n' 'lifecycle_inventory "$work/live.json" "$work/expected.json" "$work/saved.json" release'
+  } > "$test_work/harness.sh"
+  run bash "$test_work/harness.sh"
+  [ "$status" -eq 0 ]
+  [ "$(cat "$test_work/startup-mode")" = grouped ]
+  jq -e 'any(.[]; .name == "search" and .group == "projection")' "$test_work/startup-inventory.json"
+  local mutation
+  for mutation in \
+    'del(.items[0].metadata.labels["recipe-db.io/startup-group"])' \
+    '.items[0].metadata.labels["recipe-db.io/startup-group"]="gateway"' \
+    '.items |= .[1:]' \
+    '.items += [.items[0]]' \
+    '.items[0].spec.template.metadata.annotations["recipe-db/release"]="other"' \
+    '.items[2].metadata.labels["recipe-db.io/startup-group"]="backend"'; do
+    jq "$mutation" "$test_work/live.json" > "$test_work/changed.json"
+    mv "$test_work/live.json" "$test_work/original.json"
+    mv "$test_work/changed.json" "$test_work/live.json"
+    run bash "$test_work/harness.sh"
+    [ "$status" -ne 0 ]
+    mv "$test_work/original.json" "$test_work/live.json"
+  done
+  jq '.[0].replicas=-1' "$test_work/saved.json" > "$test_work/changed.json"
+  mv "$test_work/saved.json" "$test_work/original.json"
+  mv "$test_work/changed.json" "$test_work/saved.json"
+  run bash "$test_work/harness.sh"
+  [ "$status" -ne 0 ]
+  mv "$test_work/original.json" "$test_work/saved.json"
+  jq -s '.[0] |= del(.startupGroup) | .[]' "$test_work/projects.jsonl" > "$test_work/changed.json"
+  mv "$test_work/projects.jsonl" "$test_work/original.json"
+  mv "$test_work/changed.json" "$test_work/projects.jsonl"
+  run bash "$test_work/harness.sh"
+  [ "$status" -ne 0 ]
+  mv "$test_work/original.json" "$test_work/projects.jsonl"
+  jq 'del(.startupGroup)' "$test_work/projects.jsonl" > "$test_work/legacy-projects"
+  mv "$test_work/legacy-projects" "$test_work/projects.jsonl"
+  jq 'map(del(.metadata.labels["recipe-db.io/startup-group"]))' "$test_work/expected.json" > "$test_work/legacy-expected"
+  mv "$test_work/legacy-expected" "$test_work/expected.json"
+  jq '{items:.}' "$test_work/expected.json" > "$test_work/live.json"
+  run bash "$test_work/harness.sh"
+  [ "$status" -eq 0 ]
+  [ "$(cat "$test_work/startup-mode")" = legacy ]
+  jq '.items[0].metadata.labels["recipe-db.io/startup-group"]="backend"' "$test_work/live.json" > "$test_work/changed.json"
+  mv "$test_work/changed.json" "$test_work/live.json"
+  run bash "$test_work/harness.sh"
+  [ "$status" -ne 0 ]
+}
+
+prepare_grouped_backup() {
+  export MOCK_BACKUP=true MOCK_STARTUP_GROUPS=true
+  jq '.items |= map(.metadata.labels["recipe-db.io/startup-group"] =
+    (if .metadata.name == "search" then "projection"
+     elif (.metadata.name == "graphql" or .metadata.name == "browse") then "gateway" else "backend" end))
+    | (.items[] | select(.metadata.name == "browse") | .spec.replicas, .status.readyReplicas) = 0
+    | .items += [{metadata:{name:"nats",labels:{"recipe-db.io/startup-group":"foundation"}},
+        spec:{replicas:1,template:{metadata:{annotations:{"recipe-db/release":env.ARTIFACT}},
+          spec:{containers:[{name:"nats",image:"nats"}]}}},status:{readyReplicas:1}}]' \
+    "$MOCK_LOG.deployments" > deployments.next
+  mv deployments.next "$MOCK_LOG.deployments"
+}
+
+@test "grouped backup batches transitions and rebuilds projections before reopening" {
+  prepare_grouped_backup
+  local snapshot="$FIXTURE_ROOT/backups/grouped"
+  run bash .scripts/production-k3d.sh backup-run "$VALUES" "$ARTIFACT" "$snapshot"
+  [ "$status" -eq 0 ]
+  local last_scale first_wait projection_scale projection_wait reopen
+  last_scale=$(awk '/scale deployment\/tags --replicas=1/ {print NR; exit}' "$MOCK_LOG")
+  first_wait=$(awk '/rollout status deployment\/recipes / {print NR; exit}' "$MOCK_LOG")
+  [ "$last_scale" -lt "$first_wait" ]
+  projection_scale=$(awk '/scale deployment\/browse --replicas=1/ {line=NR} END {print line}' "$MOCK_LOG")
+  projection_wait=$(awk '/rollout status deployment\/search / {line=NR} END {print line}' "$MOCK_LOG")
+  reopen=$(awk '/set env deployment\/graphql MODE=production/ {print NR; exit}' "$MOCK_LOG")
+  [ "$projection_scale" -lt "$projection_wait" ]
+  [ "$projection_wait" -lt "$reopen" ]
+  jq -e 'any(.items[]; .metadata.name == "browse" and .spec.replicas == 0)' "$MOCK_LOG.deployments"
+}
+
+@test "group label drift during backup recovery retains the barrier and Lease" {
+  prepare_grouped_backup
+  local snapshot="$FIXTURE_ROOT/backups/grouped-drift" holder before
+  run bash .scripts/production-k3d.sh backup-enter "$VALUES" "$ARTIFACT" "$snapshot"
+  [ "$status" -eq 0 ]
+  holder=$(jq -r .backupId "$snapshot/backup-state.json")
+  jq 'del(.items[] | select(.metadata.name == "recipes").metadata.labels["recipe-db.io/startup-group"])' \
+    "$MOCK_LOG.deployments" > deployments.next
+  mv deployments.next "$MOCK_LOG.deployments"
+  before=$(grep -Ec 'scale deployment/|set env deployment/' "$MOCK_LOG")
+  run bash .scripts/production-k3d.sh backup-exit "$VALUES" "$snapshot" "$holder" "EXIT-$holder"
+  [ "$status" -ne 0 ]
+  [[ $output == *"startup groups"* ]]
+  [ -e "$MOCK_LOG.lease" ]
+  [ "$(grep -Ec 'scale deployment/|set env deployment/' "$MOCK_LOG")" -eq "$before" ]
+  jq -e 'any(.items[]; .metadata.name == "graphql" and
+    any(.spec.template.spec.containers[]; .name == "graphql" and
+      any(.env[]?; .name == "MODE" and .value == "backup")))' "$MOCK_LOG.deployments"
+}
+
 @test "backup mode selects the storage sidecar for an unlisted PVC owner" {
   local test_work="$FIXTURE_ROOT/start-modes"
   mkdir -p "$test_work"
+  printf 'legacy\n' > "$test_work/startup-mode"
   jq -n '[{name:"future-storage",replicas:2}]' > "$test_work/prior-workloads.json"
   printf '{"name":"future-storage"}\n' > "$test_work/backup-pvcs.jsonl"
   jq -n '{items:[{metadata:{name:"future-storage"},spec:{template:{spec:{
@@ -51,6 +165,20 @@ EOF
   grep -Fqx 'set env deployment/future-storage MODE=backup --containers=future-storage' "$test_work/commands.log"
   grep -Fqx 'set env deployment/future-storage MODE=backup --containers=storage-version' "$test_work/commands.log"
   run ! grep -q 'storage-version-gate\|unrelated' "$test_work/commands.log"
+  rm "$test_work/startup-mode"
+  : > "$test_work/commands.log"
+  run bash "$test_work/harness.sh"
+  [ "$status" -ne 0 ]
+  [ ! -s "$test_work/commands.log" ]
+  printf 'legacy\n' > "$test_work/startup-mode"
+  printf '{invalid\n' > "$test_work/backup-pvcs.jsonl"
+  run bash "$test_work/harness.sh"
+  [ "$status" -ne 0 ]
+  [ ! -s "$test_work/commands.log" ]
+  rm "$test_work/backup-pvcs.jsonl"
+  run bash "$test_work/harness.sh"
+  [ "$status" -ne 0 ]
+  [ ! -s "$test_work/commands.log" ]
 }
 
 @test "backup recovered workload verification rejects a helper left in backup mode" {
@@ -85,6 +213,52 @@ EOF
     [ "$status" -ne 0 ]
     cp "$test_work/healthy.json" "$test_work/deployments.json"
   done
+}
+
+@test "projection group starts other members without treating them as rebuilds" {
+  local test_work="$FIXTURE_ROOT/projection-group"
+  mkdir -p "$test_work"
+  printf 'grouped\n' > "$test_work/startup-mode"
+  jq -n '[{name:"search",group:"projection",replicas:1},
+    {name:"browse",group:"gateway",replicas:0},
+    {name:"future",group:"projection",replicas:2},
+    {name:"web",group:"projection",replicas:0}]' > "$test_work/startup-inventory.json"
+  cp "$test_work/startup-inventory.json" "$test_work/prior-workloads.json"
+  jq -n '{name:"search",category:"api"},{name:"browse",category:"frontend"},
+    {name:"future",category:"backend"},{name:"web",category:"frontend"}' > "$test_work/projects.jsonl"
+  jq -n '{items:[{metadata:{name:"search"},spec:{template:{spec:{containers:[{name:"search"}]}}}},
+    {metadata:{name:"future"},spec:{template:{spec:{
+      containers:[{name:"future"},{name:"storage-version"}],
+      initContainers:[{name:"storage-version-gate"}]}}}}]}' > "$test_work/deployments.json"
+  cat > "$test_work/harness.sh" << 'EOF'
+work="$FIXTURE_ROOT/projection-group"
+timeout=60
+command=restore
+cluster_operation_lock_update() { :; }
+backup_projection_route() { :; }
+backup_stop() { printf 'stop %s\n' "$*" >> "$work/commands.log"; }
+backup_wait_pods_gone() { printf 'gone %s\n' "$*" >> "$work/commands.log"; }
+backup_state_write() { :; }
+kube() {
+  printf '%s\n' "$*" >> "$work/commands.log"
+  if [[ $* == "get deployments -o json" ]]; then cat "$work/deployments.json"; fi
+}
+EOF
+  for function in backup_mode_containers backup_set_backend_mode backup_refresh_projections; do
+    sed -n "/^$function() {/,/^}/p" "$BATS_TEST_DIRNAME/../production-k3d.sh" >> "$test_work/harness.sh"
+  done
+  printf '%s\n' 'backup_refresh_projections' >> "$test_work/harness.sh"
+  run bash "$test_work/harness.sh"
+  [ "$status" -eq 0 ]
+  for container in future storage-version storage-version-gate; do
+    grep -Fqx "set env deployment/future MODE=production --containers=$container" "$test_work/commands.log"
+  done
+  grep -Fqx 'scale deployment/future --replicas=2' "$test_work/commands.log"
+  grep -Fqx 'scale deployment/web --replicas=0' "$test_work/commands.log"
+  grep -Fqx 'gone web' "$test_work/commands.log"
+  run ! grep -Eq 'rollout restart deployment/(future|web)|set env deployment/web' "$test_work/commands.log"
+  [ "$(awk '/scale deployment\/web / {print NR}' "$test_work/commands.log")" -lt \
+    "$(awk '/rollout status deployment\/search / {print NR}' "$test_work/commands.log")" ]
 }
 
 @test "projection failure retains the barrier Lease and recovery state" {

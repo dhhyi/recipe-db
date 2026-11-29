@@ -1651,46 +1651,24 @@ restore_validate_startup_inventory() {
   yq -o=json -I=0 'select(.kind == "Deployment")' "$work/rendered.yml" \
     | jq -s '.' > "$work/restore-startup-rendered.json" || return 1
   backup_validate_workload_images "$work/restore-startup-live.json" || return 1
-  jq -en --arg artifact "$artifact" \
-    --slurpfile expected "$work/restore-startup-rendered.json" \
-    --slurpfile live "$work/restore-startup-live.json" \
-    --slurpfile prior "$work/prior-workloads.json" \
-    --slurpfile projects "$work/projects.jsonl" '
-    def group: .metadata.labels["recipe-db.io/startup-group"];
-    def names: map(.metadata.name) | sort;
-    $expected[0] as $expected | $live[0].items as $live | $prior[0] as $prior |
-    [$projects[] | select(.category == "frontend" or .category == "api" or .category == "backend")] as $apps |
-    ($expected | length > 0) and
-    ($expected | names) == ($live | names) and
-    ($expected | names) == ([$prior[].name] | sort) and
-    ([$expected[].metadata.name] | unique | length) == ($expected | length) and
-    ([$prior[].name] | unique | length) == ($prior | length) and
-    all($expected[]; . as $e |
-      [$live[] | select(.metadata.name == $e.metadata.name)] as $matches |
-      ($matches | length) == 1 and
-      $e.spec.template.metadata.annotations["recipe-db/release"] == $artifact and
-      $matches[0].spec.template.metadata.annotations["recipe-db/release"] == $artifact and
-      ($matches[0].spec.replicas // 1) == 0 and
-      ($matches[0].status.replicas // 0) == 0 and
-      ($matches[0] | group) == ($e | group) and
-      any($prior[]; .name == $e.metadata.name and .release == $artifact and
-        (.replicas | type == "number" and . >= 0 and floor == .))) and
-    all($apps[]; . as $p | any($expected[]; .metadata.name == $p.name)) and
-    (if all($apps[]; .startupGroup == null) and all($expected[]; group == null)
-     then "legacy"
-     elif all($apps[]; .startupGroup as $g | ["foundation","backend","gateway","projection"] | index($g) != null)
-       and all($expected[]; group as $g | ["foundation","backend","gateway","projection"] | index($g) != null)
-       and all($apps[]; . as $p | any($expected[]; .metadata.name == $p.name and group == $p.startupGroup))
-       and any($expected[]; .metadata.name == "nats" and group == "foundation")
-       and any($expected[]; .metadata.name == "graphql" and group == "gateway")
-       and any($expected[]; .metadata.name == "search" and group == "projection")
-       and any($expected[]; .metadata.name == "browse" and group == "gateway")
-     then "grouped" else false end) as $mode |
-    if . and $mode != false
-      and any($prior[]; .name == "nats" and .replicas > 0)
-      and any($prior[]; .name == "graphql" and .replicas > 0)
-    then $mode else error("restore startup inventory mismatch") end
-  ' -r > "$work/restore-startup-mode" || {
+  lifecycle_inventory "$work/restore-startup-live.json" "$work/restore-startup-rendered.json" \
+    "$work/prior-workloads.json" "$artifact" || return 1
+  jq -e 'all(.items[]; (.spec.replicas // 1) == 0 and (.status.replicas // 0) == 0)
+    and any(.items[]; .metadata.name == "graphql" and
+      ([.spec.template.spec.containers[] | select(.name == "graphql") |
+        .env[]? | select(.name == "MODE") | .value] == ["backup"]))' \
+    "$work/restore-startup-live.json" > /dev/null \
+    && jq -e --arg mode "$(cat "$work/startup-mode")" '
+      any(.[]; .name == "nats" and .replicas > 0) and
+      any(.[]; .name == "graphql" and .replicas > 0) and
+      (if $mode == "legacy" then true
+       elif $mode == "grouped" then
+         any(.[]; .name == "nats" and .group == "foundation") and
+         any(.[]; .name == "graphql" and .group == "gateway") and
+         any(.[]; .name == "search" and .group == "projection") and
+         any(.[]; .name == "browse" and .group == "gateway")
+       else false end)
+    ' "$work/startup-inventory.json" > /dev/null || {
     printf 'production: restore startup inventory does not match the immutable release and saved workloads\n' >&2
     return 1
   }
@@ -1698,24 +1676,24 @@ restore_validate_startup_inventory() {
 
 restore_scale_group() {
   local group=$1 name replicas entry
+  jq -c --arg group "$group" '
+    .[] | select(.group == $group and .name != "browse")' \
+    "$work/startup-inventory.json" > "$work/restore-scale-group.jsonl" || return 1
   while IFS= read -r entry; do
     name=$(jq -r .name <<< "$entry")
     replicas=$(jq -r .replicas <<< "$entry")
     kube scale "deployment/$name" "--replicas=$replicas" > /dev/null || return 1
-  done < <(jq -c --arg group "$group" --slurpfile expected "$work/restore-startup-rendered.json" '
-    .[] | . as $p | select(any($expected[0][];
-      .metadata.name == $p.name and .metadata.labels["recipe-db.io/startup-group"] == $group))
-    | select(.name != "browse")' "$work/prior-workloads.json")
+  done < "$work/restore-scale-group.jsonl"
 }
 
 restore_wait_group() {
   local group=$1 name
+  jq -r --arg group "$group" '
+    .[] | select(.group == $group and .replicas > 0 and .name != "browse") | .name' \
+    "$work/startup-inventory.json" > "$work/restore-wait-group.txt" || return 1
   while IFS= read -r name; do
     kube rollout status "deployment/$name" --timeout="${timeout}s" || return 1
-  done < <(jq -r --arg group "$group" --slurpfile expected "$work/restore-startup-rendered.json" '
-    .[] | . as $p | select(.replicas > 0 and .name != "browse" and
-      any($expected[0][]; .metadata.name == $p.name and
-        .metadata.labels["recipe-db.io/startup-group"] == $group)) | .name' "$work/prior-workloads.json")
+  done < "$work/restore-wait-group.txt"
 }
 
 restore_start() {
@@ -1724,7 +1702,7 @@ restore_start() {
   if [[ $google_enabled == true ]]; then infrastructure+=(redis); fi
   infrastructure+=(browse-maintenance)
   restore_validate_startup_inventory || return 1
-  startup_mode=$(cat "$work/restore-startup-mode")
+  startup_mode=$(cat "$work/startup-mode")
   replicas=$(jq -er '.[] | select(.name == "nats") | .replicas' "$work/prior-workloads.json") || return 1
   if [[ $startup_mode == grouped ]]; then
     restore_scale_group foundation || return 1
@@ -1765,32 +1743,33 @@ restore_start() {
   kube scale deployment/graphql "--replicas=$replicas" > /dev/null || return 1
   kube rollout status deployment/graphql --timeout="${timeout}s" || return 1
   backup_projection_route 4001 || return 1
+  jq -r '.[] | select(.name != "graphql" and .name != "search" and .name != "browse"
+    and .name != "nats" and .name != "typesense" and .name != "redis" and .name != "browse-maintenance") | .name' \
+    "$work/prior-workloads.json" > "$work/restore-legacy-workloads" || return 1
   while IFS= read -r name; do
     replicas=$(jq -er --arg name "$name" '.[] | select(.name == $name) | .replicas' "$work/prior-workloads.json") || return 1
     kube scale "deployment/$name" "--replicas=$replicas" > /dev/null || return 1
     if ((replicas > 0)); then kube rollout status "deployment/$name" --timeout="${timeout}s" || return 1; fi
-  done < <(jq -r '.[] | select(.name != "graphql" and .name != "search" and .name != "browse"
-    and .name != "nats" and .name != "typesense" and .name != "redis" and .name != "browse-maintenance") | .name' \
-    "$work/prior-workloads.json")
+  done < "$work/restore-legacy-workloads"
   backup_refresh_projections || return 1
 }
 
 restore_start_production_backends() {
-  local name
+  local name replicas
   kube get deployments -o json > "$work/restore-mode-deployments.json" || return 1
+  jq -r '.items[] | .metadata.name as $name |
+    select($name != "graphql" and any(.spec.template.spec.containers[];
+      .name == $name and any(.env[]?; .name == "MODE" and .value == "backup"))) | $name' \
+    "$work/restore-mode-deployments.json" > "$work/restore-mode-workloads" || return 1
   while IFS= read -r name; do
     backup_set_backend_mode "$name" production "$work/restore-mode-deployments.json" || return 1
-  done < <(jq -r '.items[] | .metadata.name as $name |
-    select($name != "graphql" and any(.spec.template.spec.containers[];
-      .name == $name and any(.env[]?; .name == "MODE" and .value == "backup"))) | $name' \
-    "$work/restore-mode-deployments.json")
+  done < "$work/restore-mode-workloads"
   while IFS= read -r name; do
-    jq -e --arg name "$name" 'any(.[]; .name == $name and .replicas > 0)' "$work/prior-workloads.json" > /dev/null || continue
+    replicas=$(jq -er --arg name "$name" '.[] | select(.name == $name) | .replicas' \
+      "$work/prior-workloads.json") || return 1
+    ((replicas > 0)) || continue
     kube rollout status "deployment/$name" --timeout="${timeout}s" || return 1
-  done < <(jq -r '.items[] | .metadata.name as $name |
-    select($name != "graphql" and any(.spec.template.spec.containers[];
-      .name == $name and any(.env[]?; .name == "MODE" and .value == "backup"))) | $name' \
-    "$work/restore-mode-deployments.json")
+  done < "$work/restore-mode-workloads"
 }
 
 restore_set_graphql_mode() {
@@ -2144,9 +2123,12 @@ restore_prepare_saved_release() {
     || production_fail "retained Typesense credential is invalid; preserve the barrier and investigate"
   render
   application_project_metadata_to_jsonl "$release_root" "$work/projects.jsonl"
-  yq -o=json -I=0 'select(.kind == "Deployment")' "$work/rendered.yml" | jq -s \
-    '[.[] | {name:.metadata.name,replicas:1,release:.spec.template.metadata.annotations["recipe-db/release"]}]' \
-    > "$work/prior-workloads.json"
+  if jq -e 'has("priorWorkloads")' "$restore_state/restore-state.json" > /dev/null; then
+    restore_prepare_workloads "$restore_state/restore-state.json" \
+      || production_fail "saved restore workloads differ from the immutable release"
+  else
+    restore_prepare_workloads || production_fail "cannot reconstruct legacy restore workloads"
+  fi
   jq -sc '[.[] | select(.category == "api" or .category == "backend" or .name == "browse") |
     .name | select(. != "graphql")]' "$work/projects.jsonl" \
     > "$work/maintenance-workloads.json"
@@ -2613,9 +2595,15 @@ restore_run() {
     $recovery_state_phase != migration-failed && $recovery_state_phase != migration-uncertain ]]; then
     restore_expected_graphql
   fi
-  yq -o=json -I=0 'select(.kind == "Deployment")' "$work/rendered.yml" | jq -s \
-    '[.[] | {name:.metadata.name,replicas:1,release:.spec.template.metadata.annotations["recipe-db/release"]}]' \
-    > "$work/prior-workloads.json"
+  if [[ $mode == migration-recovery ]]; then
+    restore_prepare_workloads "$state/backup-state.json" \
+      || production_fail "saved previous-release workloads differ from the immutable release"
+  elif [[ $mode == existing-reset ]] && jq -e 'has("priorWorkloads")' "$state/restore-state.json" > /dev/null; then
+    restore_prepare_workloads "$state/restore-state.json" \
+      || production_fail "saved restore workloads differ from the immutable release"
+  else
+    restore_prepare_workloads || production_fail "cannot construct restore workload inventory"
+  fi
   jq -e --argjson googleEnabled "$google_enabled" '
     any(.[]; .name == "graphql") and any(.[]; .name == "search")
     and any(.[]; .name == "browse") and any(.[]; .name == "nats")
@@ -2703,9 +2691,11 @@ restore_run() {
       --arg revision "$revision" --arg configSha256 "$(sha256sum "$work/config.json" | cut -d ' ' -f 1)" \
       --arg backupConfigSha256 "$(production_backup_config_sha256 "$work/config.json")" \
       --arg leaseUid "$restore_operation_lease_uid" --arg routesSha256 "$routes_sha256" \
+      --slurpfile workloads "$work/prior-workloads.json" \
       '{version:1,backupId:$backupId,holder:$holder,target:$target,cluster:$cluster,context:$context,
         namespace:$ns,artifact:$artifact,revision:$revision,configSha256:$configSha256,
         backupConfigSha256:$backupConfigSha256,
+        priorWorkloads:$workloads[0],
         restoreMode:"standalone",leaseUid:$leaseUid,routesSha256:$routesSha256,
         writesMayHaveOpened:false,
         publicRoutesMayBeOpen:false,
@@ -2718,9 +2708,11 @@ restore_run() {
   if [[ $mode == existing-reset ]]; then
     restore_state_update --arg routesSha256 "$routes_sha256" \
       --arg backupConfigSha256 "$(production_backup_config_sha256 "$work/config.json")" \
+      --argjson workloads "$(cat "$work/prior-workloads.json")" \
       '. as $previous |
         .restoreMode="existing-reset" | .leaseUid=.reset.leaseUid | .routesSha256=$routesSha256
         | .backupConfigSha256=$backupConfigSha256
+        | .priorWorkloads=$workloads
         | .reset.exposureHistory=((.reset.exposureHistory // []) + [{
             backupId:$previous.backupId,status:$previous.status,phase:$previous.phase,
             writesMayHaveOpened:($previous.writesMayHaveOpened // false),
