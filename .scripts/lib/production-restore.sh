@@ -1783,6 +1783,7 @@ PY
 # black-box only; use application interfaces, not stored data formats or application internals
 restore_verify_reads() {
   local recipe candidate id name encoded url request_url status
+  local image_recipe=false
   restore_graphql 'query { maintenance recipes { id name } }' || return 1
   jq -e '.data.maintenance == true and (.data.recipes | type == "array" and
     all(.[]; (.id | type == "string" and length > 0) and (.name | type == "string")))' \
@@ -1799,9 +1800,14 @@ restore_verify_reads() {
       "$work/restore-response.json" > /dev/null || return 1
     if jq -e '.data.recipe.image != null' "$work/restore-response.json" > /dev/null; then
       recipe=$candidate
+      image_recipe=true
       break
     fi
   done < "$work/restore-recipe-sample.jsonl"
+  if [[ ${restore_require_image_reads:-false} == true && $image_recipe != true ]]; then
+    printf 'production: image-bearing recipe was not found in the restored read sample\n' >&2
+    return 1
+  fi
   if [[ -z $recipe ]]; then
     restore_graphql 'query($options: JSON!) { searchRecipes(options:$options) { recipes { id } found } }' \
       '{"options":{"q":"*","query_by":"name","per_page":1}}' || return 1
@@ -2063,7 +2069,8 @@ restore_status() {
     "$state/restore-state.json" > /dev/null \
     || production_fail "saved restore state is malformed; preserve it and inspect the target"
   connect
-  current=$(cluster_operation_lock_status) || current=
+  current=$(cluster_operation_lock_status) \
+    || production_fail "could not inspect the current restore Lease"
   if [[ -n $current ]]; then lease=$current; fi
   if kube get deployments -o json > "$work/restore-status-deployments.json" 2> /dev/null; then
     observed_deployments=$work/restore-status-deployments.json

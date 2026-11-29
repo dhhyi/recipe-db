@@ -644,6 +644,7 @@ printf 'kubectl %s\n' "$*" >> "$MOCK_LOG"
           || touch "$MOCK_LOG.reopening"
         cp "${*: -1}" "$MOCK_LOG.lease"; exit ;;
       *"get lease recipe-db-deploy"*)
+        [[ ${MOCK_RESTORE_LEASE_QUERY_FAIL:-false} != true ]] || exit 1
         if [[ ${MOCK_RESTORE_LOCK_DRIFT:-false} == true && -e $MOCK_LOG.imported ]]; then
           jq '.spec.holderIdentity="foreign-operation"' "$MOCK_LOG.lease"
           exit

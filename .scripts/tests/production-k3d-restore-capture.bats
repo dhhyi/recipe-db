@@ -70,8 +70,12 @@ load production-k3d-restore-setup
     "$(stat -c '%a:%u:%g' "$FIXTURE_ROOT/imported/recipes")" ]
   [ ! -e "$MOCK_LOG.restore-mutation-attempt" ]
   run ! grep -Eq 'createRecipe|updateRecipe|deleteRecipe|recipe/probe' "$MOCK_LOG"
-  run ! grep -Eq 'apply -f .*backup-cleanup-job\.yml|patch job backup-cleanup|wait --for=condition=complete job/backup-cleanup' \
-    "$MOCK_LOG"
+  local cleanup copy
+  cleanup=$(awk '/wait --for=condition=complete job\/backup-cleanup/ { print NR; exit }' "$MOCK_LOG")
+  copy=$(awk '/create -f .*copy-pod.json/ { print NR; exit }' "$MOCK_LOG")
+  [ -n "$cleanup" ]
+  [ -n "$copy" ]
+  [ "$cleanup" -lt "$copy" ]
   [ "$(jq -r '.metadata.annotations["recipe-db/phase"]' "$MOCK_LOG.lease")" = awaiting-signoff ]
   [ "$(wc -l < "$MOCK_LOG.forward-pids-traefik")" -eq 3 ]
   [ "$(cat "$MOCK_LOG.latest-forward-target-traefik")" = 8000 ]

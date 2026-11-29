@@ -70,6 +70,16 @@ kubectl() {
     printf 'reader observed a truncated kubeconfig during export\n' >&2
     return 42
   }
+  if [[ ${CONCURRENT_READER:-false} == true ]]; then
+    for ((attempt=0; attempt<100; attempt++)); do
+      [[ -e $work/reader-saw-old ]] && break
+      sleep .01
+    done
+    [[ -e $work/reader-saw-old ]] || {
+      printf 'concurrent reader did not inspect the kubeconfig during export\n' >&2
+      return 45
+    }
+  fi
   if [[ ${FAIL_EXPORT:-false} == true ]]; then
     printf 'kubeconfig export interrupted\n' >&2
     return 43
@@ -87,14 +97,49 @@ mv() {
   [[ ${FAIL_REPLACE:-false} != true ]] || return 44
   command mv "$@"
 }
+if [[ ${CONCURRENT_READER:-false} == true ]]; then
+  (
+    while [[ ! -e $work/reader-stop ]]; do
+      jq -e '."current-context" == "recipe-db-pi"
+        and (.generation == "old" or .generation == "new")' "$work/kubeconfig" > /dev/null \
+        || { touch "$work/reader-saw-invalid"; exit 1; }
+      if jq -e '.generation == "old"' "$work/kubeconfig" > /dev/null; then
+        touch "$work/reader-saw-old"
+      else
+        touch "$work/reader-saw-new"
+      fi
+      sleep .01
+    done
+  ) &
+  reader_pid=$!
+  stop_reader() {
+    touch "$work/reader-stop"
+    wait "$reader_pid" 2>/dev/null || true
+  }
+  trap stop_reader EXIT
+fi
 connect
+if [[ -n ${reader_pid:-} ]]; then
+  for ((attempt=0; attempt<100; attempt++)); do
+    [[ -e $work/reader-saw-new ]] && break
+    sleep .01
+  done
+  [[ -e $work/reader-saw-new ]] || exit 46
+  touch "$work/reader-stop"
+  wait "$reader_pid" || exit 47
+  reader_pid=''
+  [[ ! -e $work/reader-saw-invalid ]]
+fi
 EOF
 }
 
-@test "Pi kubeconfig refresh keeps the previous configuration readable during export" {
+@test "Pi kubeconfig refresh keeps concurrent readers on complete configurations" {
   kubeconfig_refresh_fixture
-  run bash harness.sh
+  run env CONCURRENT_READER=true bash harness.sh
   [ "$status" -eq 0 ]
+  [ -e work/reader-saw-old ]
+  [ -e work/reader-saw-new ]
+  [ ! -e work/reader-saw-invalid ]
   jq -e '."current-context" == "recipe-db-pi" and .generation == "new"' work/kubeconfig
 }
 

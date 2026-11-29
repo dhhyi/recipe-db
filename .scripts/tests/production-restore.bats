@@ -876,6 +876,7 @@ work="$FIXTURE_ROOT/work"
 timeout=5
 restore_graphql_port=4000
 restore_browse_port=4100
+restore_require_image_reads=${REQUIRE_IMAGE_READS:-false}
 jq '.origin = "https://recipe.test"' "$work/config.json" > "$work/config.next"
 mv "$work/config.next" "$work/config.json"
 restore_graphql() {
@@ -962,6 +963,8 @@ restore_verify_reads
 EOF
   run env EXPECTED_RECIPE_ID=recipe-with-image bash restore-image-harness.sh
   [ "$status" -eq 0 ]
+  run env REQUIRE_IMAGE_READS=true EXPECTED_RECIPE_ID=recipe-with-image bash restore-image-harness.sh
+  [ "$status" -eq 0 ]
   : > "$MOCK_LOG"
   run env EXPECTED_RECIPE_ID=recipe-with-image \
     IMAGE_URL='https://RECIPE.test:443/public/image.bin?signature=abc' \
@@ -997,6 +1000,10 @@ EOF
   done
   run env RESTORE_IMAGE_FREE=true EXPECTED_RECIPE_ID=first bash restore-image-harness.sh
   [ "$status" -eq 0 ]
+  run env REQUIRE_IMAGE_READS=true RESTORE_IMAGE_FREE=true EXPECTED_RECIPE_ID=first \
+    bash restore-image-harness.sh
+  [ "$status" -ne 0 ]
+  [[ $output == *"image-bearing recipe was not found"* ]]
   : > "$MOCK_LOG"
   run env RESTORE_EMPTY=true bash restore-image-harness.sh
   [ "$status" -eq 0 ]
