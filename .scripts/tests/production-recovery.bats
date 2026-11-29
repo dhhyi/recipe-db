@@ -409,8 +409,10 @@ EOF
     run env REAL_RESTORE_PREFLIGHT=true BAD_STATE="$bad" bash harness.sh
     [ "$status" -ne 0 ]
     [[ $output == *"preserve storage"* || $output == *"storage has not been cleared"* ]]
-    ! grep -q '^wipe$' "$MOCK_LOG"
-    ! grep -q '^workers-stopped$' "$MOCK_LOG"
+    run grep -q '^wipe$' "$MOCK_LOG"
+    [ "$status" -ne 0 ]
+    run grep -q '^workers-stopped$' "$MOCK_LOG"
+    [ "$status" -ne 0 ]
     [ ! -e lease.json ]
   done
   rm -rf "$RECOVERY_STATE"
@@ -418,7 +420,8 @@ EOF
   run env REAL_RESTORE_PREFLIGHT=true BAD_ROLES=true bash harness.sh
   [ "$status" -ne 0 ]
   [[ $output == *"invalid backend backup classification"* ]]
-  ! grep -q '^wipe$' "$MOCK_LOG"
+  run grep -q '^wipe$' "$MOCK_LOG"
+  [ "$status" -ne 0 ]
   [ ! -e lease.json ]
 
   rm -rf "$RECOVERY_STATE" lease.json
@@ -426,7 +429,8 @@ EOF
   run env REAL_RESTORE_PREFLIGHT=true EXTRA_LIVE_AFTER_STOP=true bash harness.sh
   [ "$status" -ne 0 ]
   grep -q '^workers-stopped$' "$MOCK_LOG"
-  ! grep -q '^wipe$' "$MOCK_LOG"
+  run grep -q '^wipe$' "$MOCK_LOG"
+  [ "$status" -ne 0 ]
 
   for option in BAD_GROUPS MISSING_REQUIRED; do
     rm -rf "$RECOVERY_STATE" lease.json
@@ -434,7 +438,8 @@ EOF
     run env REAL_RESTORE_PREFLIGHT=true "$option=true" bash harness.sh
     [ "$status" -ne 0 ]
     [[ $output == *"storage has not been cleared"* ]]
-    ! grep -q '^wipe$' "$MOCK_LOG"
+    run grep -q '^wipe$' "$MOCK_LOG"
+    [ "$status" -ne 0 ]
     [ ! -e lease.json ]
   done
 
@@ -443,7 +448,8 @@ EOF
   run env REAL_RESTORE_PREFLIGHT=true BAD_MODE=search bash harness.sh
   [ "$status" -ne 0 ]
   [[ $output == *"rendered nonparticipant backend modes"* ]]
-  ! grep -q '^wipe$' "$MOCK_LOG"
+  run grep -q '^wipe$' "$MOCK_LOG"
+  [ "$status" -ne 0 ]
   [ ! -e lease.json ]
 
   for bad in recipes graphql helper; do
@@ -452,7 +458,8 @@ EOF
     run env REAL_RESTORE_PREFLIGHT=true BAD_MODE="$bad" bash harness.sh
     [ "$status" -ne 0 ]
     [[ $output == *"stopped manifest"* ]]
-    ! grep -q '^wipe$' "$MOCK_LOG"
+    run grep -q '^wipe$' "$MOCK_LOG"
+    [ "$status" -ne 0 ]
     [ ! -e lease.json ]
   done
   rm -rf "$RECOVERY_STATE" lease.json
@@ -460,18 +467,17 @@ EOF
   run env REAL_RESTORE_PREFLIGHT=true EXTRA_LIVE=true bash harness.sh
   [ "$status" -ne 0 ]
   [[ $output == *"live deployment membership"* ]]
-  ! grep -q '^wipe$' "$MOCK_LOG"
+  run grep -q '^wipe$' "$MOCK_LOG"
+  [ "$status" -ne 0 ]
   [ ! -e lease.json ]
 
-  for valid in none; do
-    rm -rf "$RECOVERY_STATE"
-    rm -f lease.json
-    : > "$MOCK_LOG"
-    run env REAL_RESTORE_PREFLIGHT=true BAD_STATE="$valid" bash harness.sh
-    [ "$status" -eq 0 ]
-    grep -q '^wipe$' "$MOCK_LOG"
-    jq -e '.status == "reset-ready"' "$RECOVERY_STATE/restore-state.json"
-  done
+  rm -rf "$RECOVERY_STATE"
+  rm -f lease.json
+  : > "$MOCK_LOG"
+  run env REAL_RESTORE_PREFLIGHT=true BAD_STATE=none bash harness.sh
+  [ "$status" -eq 0 ]
+  grep -q '^wipe$' "$MOCK_LOG"
+  jq -e '.status == "reset-ready"' "$RECOVERY_STATE/restore-state.json"
 }
 
 @test "reset rejects missing preview or wrong backup-bound confirmation before cluster access" {
