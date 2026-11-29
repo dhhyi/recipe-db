@@ -21,7 +21,9 @@ load production-k3d-backup-helpers
     "$test_work/expected.json" > "$test_work/saved.json"
   {
     sed -n '/^lifecycle_inventory() {/,/^}/p' "$BATS_TEST_DIRNAME/../production-k3d.sh"
+    # shellcheck disable=SC2016
     printf '%s\n' 'work="$FIXTURE_ROOT/startup-inventory"'
+    # shellcheck disable=SC2016
     printf '%s\n' 'lifecycle_inventory "$work/live.json" "$work/expected.json" "$work/saved.json" release'
   } > "$test_work/harness.sh"
   run bash "$test_work/harness.sh"
@@ -460,8 +462,10 @@ assert_backup_preopen_drift_blocks() {
   printf '[{"name":"browse","mode":"production"}]\n' > "$test_work/prior-workloads.json"
   printf '{"name":"browse","category":"frontend"}\n' > "$test_work/projects.jsonl"
   {
+    # shellcheck disable=SC2016
     printf '%s\n' 'set -u' 'work="$FIXTURE_ROOT/empty-mode-cache"' 'command=release-migration-recover'
     sed -n '/^backup_validate_saved_frontend_modes() {/,/^}/p' "$BATS_TEST_DIRNAME/../production-k3d.sh"
+    # shellcheck disable=SC2016
     printf '%s\n' 'if [[ $1 == empty ]]; then snapshot=; else unset snapshot; fi'
     printf '%s\n' 'backup_validate_saved_frontend_modes'
   } > "$test_work/harness.sh"

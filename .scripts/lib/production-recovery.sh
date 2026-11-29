@@ -842,6 +842,7 @@ recovery_preflight_restore_workloads() {
   fi
   restore_validate_replica_support \
     || production_fail "restore cannot safely start the saved workload configuration; storage has not been cleared"
+  # shellcheck disable=SC2015
   restore_build_stopped_manifest && restore_validate_stopped_manifest \
     || production_fail "selected release stopped manifest cannot be validated; storage has not been cleared"
   jq -e --argjson googleEnabled "$google_enabled" '
@@ -1094,6 +1095,7 @@ recovery_delete_old_deployments() {
     restore_guard_check && recovery_assert_lease && recovery_assert_identity \
       && restore_verify_installed_public_barrier || return 1
     recovery_validate_live_deployments stopped || return 1
+    # shellcheck disable=SC2016
     restore_state_update --arg name "$name" '.reset.liveInventory.pending=$name' || return 1
     recovery_validate_live_deployments stopped || return 1
     entry=$(jq -c --arg name "$name" '.items[] | select(.metadata.name == $name)' \
@@ -1113,12 +1115,14 @@ recovery_delete_old_deployments() {
         kube wait --for=delete "deployment/$name" "--timeout=${timeout}s" > /dev/null || return 1
       fi
     fi
+    # shellcheck disable=SC2016
     restore_state_update --arg name "$name" '
       .reset.liveInventory.removed += [$name] | .reset.liveInventory.pending=null' || return 1
   done < "$work/reset-old-only-names"
   recovery_validate_live_deployments stopped
 }
 
+# shellcheck disable=SC2030,SC2031
 recovery_validate_cross_release_replicas() {
   local state=$1 blocked previous_artifact previous_revision selected_work=$work
   if ! jq -e '.reset.pendingRestore == true or (.reset | has("previousRestore"))' \
@@ -1187,6 +1191,7 @@ recovery_validate_cross_release_replicas() {
   fi
 }
 
+# shellcheck disable=SC2031
 recovery_reset() {
   local manifest=$1 archive=$2 expected=$3 state=$4 confirmation=$5 current lease_uid
   local current_phase lease_replaced=false
@@ -1359,6 +1364,7 @@ recovery_reset() {
     || production_fail "live deployments changed while acquiring recovery ownership"
   if [[ ${recovery_new_inventory_generation:-false} == true ]] \
     || ! jq -e '.reset.liveInventory != null' "$state/restore-state.json" > /dev/null; then
+    # shellcheck disable=SC2016
     restore_state_update --arg source "$recovery_inventory_source" \
       --arg artifact "$artifact" --arg revision "$revision" \
       --argjson entries "$(jq -c '[.items[] | {name:.metadata.name,uid:.metadata.uid}]' \
@@ -1388,6 +1394,7 @@ recovery_reset() {
     || production_fail "live deployments changed before clearing storage"
   recovery_delete_old_deployments \
     || production_fail "old-only deployments could not be safely removed; storage has not been cleared"
+  # shellcheck disable=SC2015
   restore_guard_check && recovery_assert_lease && recovery_assert_identity \
     && restore_verify_installed_public_barrier && recovery_validate_live_deployments stopped \
     || production_fail "recovery isolation or workload inventory changed before clearing storage"
@@ -1417,6 +1424,7 @@ recovery_restore() {
   restore_run "$manifest" "$archive" "$expected" "$state" "$confirmation" existing-reset
 }
 
+# shellcheck disable=SC2031
 recovery_closeout_verify_isolation() {
   restore_verify_installed_public_barrier
   kube get deployments,statefulsets,replicasets,replicationcontrollers,daemonsets,jobs,cronjobs,horizontalpodautoscalers,pods \
@@ -1430,6 +1438,7 @@ recovery_closeout_verify_isolation() {
     || production_fail "closeout requires all workloads stopped and no remaining Pods or restartable workers"
 }
 
+# shellcheck disable=SC2031
 recovery_replace_lease() {
   jq -e '.metadata.namespace == "kube-system" and .metadata.name == "recipe-db-deploy"
     and (.metadata.uid | type == "string" and length > 0)
@@ -1444,6 +1453,7 @@ recovery_replace_lease() {
     || production_fail "exact retained Lease changed; refusing recovery transition"
 }
 
+# shellcheck disable=SC2031
 recovery_read_handoff() {
   local config pi_config=""
   recovery_identity || production_fail "cannot verify recovery handoff cluster and storage identities"
@@ -1488,6 +1498,7 @@ recovery_closeout_complete() {
   printf 'production: failed release closed for separate recovery; evidence retained at %s/backup-state.json; barrier and storage preserved, no restore or reset performed\n' "$snapshot"
 }
 
+# shellcheck disable=SC2031
 recovery_release_closeout() {
   local state=$1 expected=$2 confirmation=$3 current phase uid source
   [[ $confirmation == "CLOSEOUT-$expected" ]] || production_fail "release closeout requires CLOSEOUT-<holder>"

@@ -2866,6 +2866,7 @@ restore_run() {
   jq -sc '[.[] | select(.category == "api" or .category == "backend" or .category == "frontend") |
     .name | select(. != "graphql")]' "$work/projects.jsonl" > "$work/maintenance-workloads.json"
   if [[ $mode == standalone || $mode == cutover ]]; then
+    # shellcheck disable=SC2015
     restore_build_stopped_manifest && restore_validate_stopped_manifest \
       || production_fail "restore stopped manifest cannot be validated before ownership or import"
     restore_preflight_startup_inventory \
@@ -3033,6 +3034,7 @@ restore_run() {
   if [[ $mode == migration-recovery ]]; then
     restore_current_phase=preflighting-previous-release-images
     restore_phase "$restore_current_phase"
+    # shellcheck disable=SC2015
     restore_build_stopped_manifest && restore_validate_stopped_manifest \
       || production_fail "previous release stopped manifest cannot be validated before storage clearing"
     restore_preflight_startup_inventory \
