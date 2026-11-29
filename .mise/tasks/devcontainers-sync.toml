@@ -6,6 +6,7 @@ depends = ["sync-devcontainer:*"]
 
 ["sync-devcontainer:browse-test"]
 description = "Synchronize the browse-test devcontainer"
+shell = "bash -o pipefail -c"
 sources = ["browse-test/.project.yaml"]
 run = "curl -fsSL https://raw.githubusercontent.com/dhhyi/devcontainer-creator/dist/bundle.js | node - browse-test/.project.yaml browse-test"
 outputs = [
