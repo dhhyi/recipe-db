@@ -4,12 +4,18 @@
 prepare_grouped_backup() {
   export MOCK_BACKUP=true MOCK_STARTUP_GROUPS=true
   jq '.items |= map(.metadata.labels["recipe-db.io/startup-group"] =
-    (if .metadata.name == "search" then "projection"
-     elif (.metadata.name == "graphql" or .metadata.name == "browse") then "gateway" else "backend" end))
+    (if (["nats","typesense","redis"] | index(.metadata.name)) then "foundation"
+     elif .metadata.name == "search" then "projection"
+     elif (["graphql","browse","browse-maintenance","oauth2-proxy"] | index(.metadata.name)) then "gateway"
+     else "backend" end))
     | (.items[] | select(.metadata.name == "browse") | .spec.replicas, .status.readyReplicas) = 0
-    | .items += [{metadata:{name:"nats",labels:{"recipe-db.io/startup-group":"foundation"}},
+    | .items += ["nats","typesense","browse-maintenance"] |
+      .items[-3:] |= map({
+        metadata:{name:.,labels:{"recipe-db.io/startup-group":
+          (if . == "nats" or . == "typesense" then "foundation" else "gateway" end)}},
         spec:{replicas:1,template:{metadata:{annotations:{"recipe-db/release":env.ARTIFACT}},
-          spec:{containers:[{name:"nats",image:"nats"}]}}},status:{readyReplicas:1}}]' \
+          spec:{containers:[{name:.,image:.}]}}},status:{readyReplicas:1}})
+    ' \
     "$MOCK_LOG.deployments" > deployments.next
   mv deployments.next "$MOCK_LOG.deployments"
 }
