@@ -528,7 +528,7 @@ recovery_plan() {
       fi
       if ! jq -e --arg artifact "$artifact" '.artifact == $artifact' \
         "$work/pending-restore-state.json" > /dev/null; then
-        printf 'production: selected release differs from the pending restore; its rendered default replica counts and modes will be used, while the pending restore state is retained as evidence\n'
+        printf 'production: selected release differs from the pending restore; its rendered default replica counts and modes will be used only after safety checks, while the pending restore state is retained as evidence\n'
       fi
       jq --arg id "$expected" --arg artifact "$artifact" --arg revision "$revision" \
         --arg manifest "$(sha256sum "$manifest" | cut -d ' ' -f 1)" \
@@ -854,6 +854,38 @@ recovery_validate_live_deployments() {
   }
 }
 
+recovery_validate_cross_release_replicas() {
+  local state=$1 blocked
+  jq -c '.reset.pendingRestoreState // .reset.previousRestore // null' \
+    "$state/restore-state.json" > "$work/reset-previous-restore.json" || return 1
+  if jq -e --arg artifact "$artifact" '. == null or .artifact == $artifact' \
+    "$work/reset-previous-restore.json" > /dev/null; then
+    return 0
+  fi
+  jq -e '
+    (.priorWorkloads | type == "array" and length > 0) and
+    ([.priorWorkloads[].name] | unique | length) == (.priorWorkloads | length) and
+    all(.priorWorkloads[];
+      (.name | type == "string" and test("^[a-z][a-z0-9-]+$")) and
+      (.replicas | type == "number" and . >= 0 and floor == .))' \
+    "$work/reset-previous-restore.json" > /dev/null || {
+    printf 'production: prior release replica evidence is missing or invalid; preserve the pending restore and storage\n' >&2
+    return 1
+  }
+  yq -o=json -I=0 'select(.kind == "Deployment")' "$work/rendered.yml" \
+    | jq -s '.' > "$work/reset-cross-release-rendered.json" || return 1
+  blocked=$(jq -r --slurpfile previous "$work/reset-previous-restore.json" '
+    . as $rendered |
+    $previous[0].priorWorkloads[] | select(.replicas == 0) | .name as $name |
+    select(any($rendered[]; .metadata.name == $name and (.spec.replicas // 1) > 0)) |
+    "deployment/\($name)"' "$work/reset-cross-release-rendered.json") || return 1
+  if [[ -n $blocked ]]; then
+    printf 'production: selected release would start workloads saved at zero replicas:\n%s\n' "$blocked" >&2
+    printf 'production: preserve the pending restore, Lease, barrier and storage; investigate before selecting a release\n' >&2
+    return 1
+  fi
+}
+
 recovery_reset() {
   local manifest=$1 archive=$2 expected=$3 state=$4 confirmation=$5 current lease_uid
   local current_phase lease_replaced=false
@@ -887,6 +919,8 @@ recovery_reset() {
     || production_fail "reset state or selected backup changed while acquiring the recovery command claim"
   recovery_assert_identity
   recovery_preflight_restore_workloads "$state"
+  recovery_validate_cross_release_replicas "$state" \
+    || production_fail "cross-release replica safety cannot be established; storage has not been cleared"
   recovery_validate_live_deployments \
     || production_fail "cannot validate live deployments against the selected release; storage has not been cleared"
   yq -o=json -I=0 'select(.kind == "Deployment")' "$work/rendered.yml" \

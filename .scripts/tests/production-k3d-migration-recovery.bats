@@ -422,6 +422,47 @@ PY
   for service in recipes images tags; do
     [ "$(cat "$FIXTURE_ROOT/imported/$service/storage-version")" = 1 ]
   done
+  cp "$STATE/backup-state.json" "$MOCK_LOG.preopen-state"
+  cp "$MOCK_LOG.lease" "$MOCK_LOG.preopen-lease"
+  cp "$MOCK_LOG.restore-deployments" "$MOCK_LOG.preopen-deployments"
+  mv bin/kubectl bin/kubectl-preopen-real
+  cat > bin/kubectl << 'EOF'
+#!/usr/bin/env bash
+if [[ $* == *" get deployments -o json" && -f $MOCK_LOG.lease &&
+  ! -e $MOCK_LOG.preopen-mode-drift ]] &&
+  [[ $(jq -r '.metadata.annotations["recipe-db/phase"]' "$MOCK_LOG.lease") == migration-reopening ]]; then
+  jq '(.items[] | select(.metadata.name == "recipes").spec.template.spec.containers[] |
+    select(.name == "recipes").env[] | select(.name == "MODE").value)="backup"' \
+    "$MOCK_LOG.restore-deployments" > "$MOCK_LOG.restore-deployments.next"
+  mv "$MOCK_LOG.restore-deployments.next" "$MOCK_LOG.restore-deployments"
+  touch "$MOCK_LOG.preopen-mode-drift"
+fi
+exec "$(dirname "$0")/kubectl-preopen-real" "$@"
+EOF
+  chmod +x bin/kubectl
+  local before_drift
+  before_drift=$(wc -l < "$MOCK_LOG")
+  run bash .scripts/production-k3d.sh release-recovery-reopen \
+    "$VALUES" "$STATE" "$ARTIFACT" "OPEN-RECOVERY-$HOLDER-$revision"
+  [ "$status" -ne 0 ]
+  [[ $output == *"previous release, recovery barrier or Lease changed before reopening"* ]]
+  [ -e "$MOCK_LOG.preopen-mode-drift" ]
+  [ -e "$MOCK_LOG.lease" ]
+  jq -e --arg holder "$HOLDER" '.spec.holderIdentity == $holder
+    and .metadata.annotations["recipe-db/phase"] == "migration-recovery-failed"' "$MOCK_LOG.lease" > /dev/null
+  jq -e '.status == "recovery-required" and .phase == "migration-reopen-failed"
+    and .migrationRecovery.status == "verified"' "$STATE/backup-state.json" > /dev/null
+  jq -e '.http.routers["restore-public-barrier"] != null' "$MOCK_LOG.restore-routes" > /dev/null
+  jq -e 'any(.items[]; .metadata.name == "graphql" and
+    any(.spec.template.spec.containers[]; .name == "graphql" and
+      any(.env[]?; .name == "MODE" and .value == "backup")))' \
+    "$MOCK_LOG.restore-deployments" > /dev/null
+  run ! awk -v before="$before_drift" 'NR > before && /set env deployment\/graphql MODE=production/ {found=1}
+    END {exit !found}' "$MOCK_LOG"
+  mv bin/kubectl-preopen-real bin/kubectl
+  cp "$MOCK_LOG.preopen-state" "$STATE/backup-state.json"
+  cp "$MOCK_LOG.preopen-lease" "$MOCK_LOG.lease"
+  cp "$MOCK_LOG.preopen-deployments" "$MOCK_LOG.restore-deployments"
   cp "$MOCK_LOG.lease" "$MOCK_LOG.recovered-lease"
   jq --arg phase "$(jq -er .migrationRecovery.leaseTransition.from "$STATE/backup-state.json")" \
     '.metadata.annotations["recipe-db/phase"]=$phase' \

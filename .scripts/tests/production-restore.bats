@@ -630,7 +630,7 @@ EOF
 @test "restore replica preflight preserves zero frontends but rejects unknown zero backend dependencies" {
   printf '%s\n' '{"name":"mcp","category":"frontend"}' \
     '{"name":"recipes","category":"api"}' > work/projects.jsonl
-  printf '[{"name":"nats","replicas":1},{"name":"graphql","replicas":1},{"name":"recipes","replicas":1},{"name":"mcp","replicas":0},{"name":"search","replicas":0},{"name":"browse","replicas":0}]\n' \
+  printf '[{"name":"nats","replicas":1},{"name":"graphql","replicas":1},{"name":"recipes","replicas":1},{"name":"mcp","replicas":0},{"name":"search","replicas":1},{"name":"browse","replicas":0}]\n' \
     > work/prior-workloads.json
   cat > replica-support.sh << 'EOF'
 #!/usr/bin/env bash
@@ -641,7 +641,7 @@ restore_validate_replica_support
 EOF
   run bash replica-support.sh
   [ "$status" -eq 0 ]
-  jq 'map(if .name == "recipes" or .name == "nats" then .replicas=0 else . end)' \
+  jq 'map(if .name == "recipes" or .name == "nats" or .name == "search" then .replicas=0 else . end)' \
     work/prior-workloads.json > work/unsupported.json
   mv work/unsupported.json work/prior-workloads.json
   run bash replica-support.sh
@@ -650,7 +650,7 @@ EOF
   [[ $output == *"deployment/nats"* ]]
   [[ $output == *"deployment/recipes"* ]]
   [[ $output != *"deployment/mcp"* ]]
-  [[ $output != *"deployment/search"* ]]
+  [[ $output == *"deployment/search"* ]]
   [[ $output != *"deployment/browse"* ]]
   [[ $output == *"preserve storage and any existing barrier, Lease and recovery state"* ]]
   [[ $output == *"do not auto-start workloads or retry import"* ]]
@@ -818,8 +818,8 @@ EOF
   [ "$(cat work/startup-mode)" = grouped ]
 }
 
-@test "zero-replica read projections run temporarily and failures retain the restore barrier" {
-  printf '[{"name":"recipes","replicas":1,"release":"release"},{"name":"search","replicas":0,"release":"release"},{"name":"browse","replicas":0,"release":"release","mode":"production"}]\n' \
+@test "zero-replica browse runs temporarily and failures retain the restore barrier" {
+  printf '[{"name":"recipes","replicas":1,"release":"release"},{"name":"search","replicas":1,"release":"release"},{"name":"browse","replicas":0,"release":"release","mode":"production"}]\n' \
     > work/prior-workloads.json
   cat > projection-reads.sh << 'EOF'
 #!/usr/bin/env bash
@@ -839,7 +839,6 @@ kube() {
   printf '%s\n' "$*" >> "$MOCK_LOG"
   case "$*" in
     'get deployments -o json') jq -n '{items:[
-      {metadata:{name:"search"},spec:{replicas:1,template:{metadata:{annotations:{"recipe-db/release":"release"}},spec:{containers:[{name:"search",env:[{name:"MODE",value:"production"}]}]}}},status:{readyReplicas:1}},
       {metadata:{name:"browse"},spec:{replicas:1,template:{metadata:{annotations:{"recipe-db/release":"release"}},spec:{containers:[{name:"browse",env:[{name:"MODE",value:"production"}]}]}}},status:{readyReplicas:1}}
     ]}' ;;
     'rollout status deployment/browse '*) [[ ${FAIL_WAIT:-false} == false ]] ;;
@@ -847,11 +846,11 @@ kube() {
 }
 backup_validate_workload_images() { :; }
 backup_verify_recovered_workloads() {
-  [[ $1 == '["recipes"]' && $2 == maintenance ]]
+  [[ $1 == '["recipes","search"]' && $2 == maintenance ]]
   echo verified-others >> "$MOCK_LOG"
 }
 backup_stop() {
-  [[ $1 == '["search","browse"]' ]]
+  [[ $1 == '["browse"]' ]]
   echo stopped-temporary >> "$MOCK_LOG"
   [[ ${FAIL_STOP:-false} == false ]]
 }
@@ -869,8 +868,8 @@ restore_projection_reads_stop
 EOF
   run bash projection-reads.sh
   [ "$status" -eq 0 ]
-  [ "$(grep -n '^scale deployment/browse ' "$MOCK_LOG" | cut -d: -f1)" -lt \
-    "$(grep -n '^rollout status deployment/search ' "$MOCK_LOG" | cut -d: -f1)" ]
+  grep -Fxq 'scale deployment/browse --replicas=1' "$MOCK_LOG"
+  run ! grep -q '^scale deployment/search ' "$MOCK_LOG"
   [ "$(grep -n '^read-check$' "$MOCK_LOG" | cut -d: -f1)" -lt \
     "$(grep -n '^stopped-temporary$' "$MOCK_LOG" | cut -d: -f1)" ]
   : > "$MOCK_LOG"

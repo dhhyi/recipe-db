@@ -1665,7 +1665,7 @@ restore_validate_replica_support() {
   }
   unsupported=$(jq -r --slurpfile projects "$work/projects.jsonl" '
     .[] | . as $saved |
-    select(.replicas == 0 and .name != "search" and .name != "browse" and
+    select(.replicas == 0 and .name != "browse" and
       (any($projects[]; .name == $saved.name and .category == "frontend") | not)) |
     "deployment/\(.name)"' "$work/prior-workloads.json") || return 1
   if [[ -n $unsupported ]]; then
@@ -1950,7 +1950,7 @@ restore_start_production_backends() {
 
 restore_projection_reads_start() {
   local name
-  jq -c '[.[] | select((.name == "search" or .name == "browse") and .replicas == 0) | .name]' \
+  jq -c '[.[] | select(.name == "browse" and .replicas == 0) | .name]' \
     "$work/prior-workloads.json" > "$work/restore-temporary-projections.json" || return 1
   jq -r '.[]' "$work/restore-temporary-projections.json" > "$work/restore-temporary-projections" || return 1
   [[ -s $work/restore-temporary-projections ]] || return 0
@@ -1984,7 +1984,7 @@ restore_projection_reads_verify() {
       $found[0].spec.template.metadata.annotations["recipe-db/release"] == $saved[0].release and
       ([$found[0].spec.template.spec.containers[] | select(.name == $name) |
         .env[]? | select(.name == "MODE") | .value] as $m |
-        (if $name == "search" then "production" else ($saved[0].mode // "production") end) as $mode |
+        ($saved[0].mode // "production") as $mode |
         $m == [$mode] or ($name == "browse" and $mode == "production" and $m == [])))
   ' "$work/restore-temporary-deployments.json" > /dev/null
 }
@@ -2352,6 +2352,8 @@ restore_prepare_saved_release() {
   else
     restore_prepare_workloads || production_fail "cannot reconstruct legacy restore workloads"
   fi
+  restore_validate_replica_support \
+    || production_fail "saved restore workload configuration requires operator investigation"
   restore_load_startup_inventory \
     || production_fail "saved restore workload inventory differs from the immutable release"
   jq -sc '[.[] | select(.category == "api" or .category == "backend" or .category == "frontend") |
@@ -2600,12 +2602,6 @@ restore_reopen() {
   restore_barrier=true
   restore_verify_graphql_mode maintenance \
     || production_fail "reopening requires GraphQL already observed in maintenance mode"
-  kube get deployments -o json > "$work/restore-reopen-deployments.json" \
-    || production_fail "cannot inspect restored workloads before reopening"
-  backup_validate_workload_images "$work/restore-reopen-deployments.json" \
-    || production_fail "restore workloads changed before reopening"
-  backup_verify_recovered_workloads "$(jq -c '[.[].name]' "$work/prior-workloads.json")" maintenance \
-    || production_fail "restored workloads are not ready in read-only maintenance"
   restore_forward deployment/traefik 3000 "$work/restore-forward.log" > "$work/restore-port"
   restore_graphql_port=$(cat "$work/restore-port")
   restore_assert_saved_public_routes \
@@ -2614,6 +2610,14 @@ restore_reopen() {
     || ! jq -e '.data.maintenance == true' "$work/restore-response.json" > /dev/null; then
     production_fail "GraphQL is not observed in maintenance mode before reopening"
   fi
+  kube get deployments -o json > "$work/restore-reopen-deployments.json" \
+    || production_fail "cannot inspect restored workloads before reopening"
+  lifecycle_inventory "$work/restore-reopen-deployments.json" "$work/restore-startup-rendered.json" \
+    "$work/prior-workloads.json" "$artifact" \
+    || production_fail "restore workload membership or startup groups changed before reopening"
+  backup_verify_recovered_workloads "$(jq -c '[.[].name]' "$work/prior-workloads.json")" maintenance \
+    "$work/restore-reopen-deployments.json" \
+    || production_fail "restored workloads changed or are not ready in read-only maintenance"
   locked=true
   retain_lock=true
   restore_started=true
@@ -2833,6 +2837,8 @@ restore_run() {
   if [[ $mode == migration-recovery ]]; then
     restore_prepare_workloads "$state/backup-state.json" \
       || production_fail "saved previous-release workloads differ from the immutable release"
+    backup_validate_saved_frontend_modes \
+      || production_fail "saved frontend modes cannot be safely established; preserve recovery state and investigate before clearing storage"
   elif [[ $mode == existing-reset ]] && jq -e 'has("priorWorkloads")' "$state/restore-state.json" > /dev/null; then
     restore_prepare_workloads "$state/restore-state.json" \
       || production_fail "saved restore workloads differ from the immutable release"

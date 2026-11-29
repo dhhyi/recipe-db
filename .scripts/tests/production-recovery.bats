@@ -533,6 +533,63 @@ EOF
   grep -q '^wipe$' "$MOCK_LOG"
 }
 
+@test "cross-release reset refuses to start pending zero-replica workloads before handoff or clearing" {
+  state_machine_fixture
+  cat >> harness.sh << 'EOF'
+recovery_validate_pending_restore_handoff() {
+  cp "$FIXTURE_ROOT/pending.json" "$work/pending-restore-state.json"
+  jq -n --slurpfile pending "$work/pending-restore-state.json" \
+    '{data:{"restore-state.json":($pending[0] | tojson)}}' > "$work/pending-restore-configmap.json"
+  recovery_pending_guard_backup_id=
+}
+recovery_summary() { :; }
+render() {
+  printf '%s\n' 'kind: Deployment' 'metadata: {name: recipes}' 'spec: {replicas: 1}' \
+    '---' 'kind: Deployment' 'metadata: {name: browse}' \
+    "spec: {replicas: ${BROWSE_REPLICAS:-1}}" > "$work/rendered.yml"
+}
+recovery_identity
+jq --arg missing "${MISSING_EVIDENCE:-false}" --argjson recipes "${RECIPES_REPLICAS:-0}" '
+  . + {version:1,status:"awaiting-signoff",phase:"pending-signoff",
+    backupId:"old-backup",artifact:"old-release",revision:"old-revision",
+    holder:"old-holder",leaseUid:"lease-1"} |
+  if $missing == "true" then . else .priorWorkloads=[
+    {name:"recipes",replicas:$recipes,release:"old-release"},
+    {name:"browse",replicas:0,release:"old-release"}] end' \
+  "$work/reset-identity.json" > "$FIXTURE_ROOT/pending.json"
+mkdir -m 700 "$RECOVERY_STATE"
+cp "$FIXTURE_ROOT/pending.json" "$RECOVERY_STATE/restore-state.json"
+cluster_operation_lock_acquire old-holder restore old-release
+jq '.metadata.annotations["recipe-db/phase"]="awaiting-signoff"' lease.json > lease.next
+mv lease.next lease.json
+printf 'public barrier retained\n' > barrier.json
+recovery_plan "$MANIFEST" "$ARCHIVE" "$BACKUP_ID" "$RECOVERY_STATE"
+cp "$RECOVERY_STATE/restore-state.json" "$FIXTURE_ROOT/planned.json"
+cp lease.json lease.saved
+recovery_reset "$MANIFEST" "$ARCHIVE" "$BACKUP_ID" "$RECOVERY_STATE" "RESET-$BACKUP_ID"
+EOF
+  for missing in false true; do
+    rm -rf "$RECOVERY_STATE" lease.json lease.saved
+    : > "$MOCK_LOG"
+    run env MISSING_EVIDENCE="$missing" bash harness.sh
+    [ "$status" -ne 0 ]
+    if [[ $missing == false ]]; then
+      [[ $output == *"deployment/recipes"* && $output == *"deployment/browse"* ]]
+    else
+      [[ $output == *"replica evidence is missing or invalid"* ]]
+    fi
+    cmp "$RECOVERY_STATE/restore-state.json" planned.json
+    cmp lease.json lease.saved
+    grep -Fxq 'public barrier retained' barrier.json
+    ! grep -Eq '^(wipe|barrier|workers-stopped|guard-start|lock-api)' "$MOCK_LOG"
+  done
+  rm -rf "$RECOVERY_STATE" lease.json lease.saved
+  : > "$MOCK_LOG"
+  run env RECIPES_REPLICAS=1 BROWSE_REPLICAS=0 bash harness.sh
+  [ "$status" -eq 0 ]
+  grep -q '^wipe$' "$MOCK_LOG"
+}
+
 @test "identity comparison refuses changed PVC UID PV binding namespace and context" {
   cat >> harness.sh << 'EOF'
 restore_state=$FIXTURE_ROOT/state

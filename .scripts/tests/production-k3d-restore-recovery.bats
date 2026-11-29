@@ -114,6 +114,24 @@ load production-k3d-restore-setup
   [ "$(grep -c -- 'exec -i restore-volume-.*tar -xpkf -' "$MOCK_LOG")" -eq "$imports_before" ]
   local holder
   holder=$(jq -er .holder "$RESTORE_STATE/restore-state.json")
+  cp "$MOCK_LOG.restore-deployments" "$FIXTURE_ROOT/before-reopen-deployments.json"
+  cp "$RESTORE_STATE/restore-state.json" "$FIXTURE_ROOT/before-reopen-state.json"
+  cp "$MOCK_LOG.lease" "$FIXTURE_ROOT/before-reopen-lease.json"
+  for mutation in \
+    '.items |= map(if .metadata.name == "search" then .metadata.labels["recipe-db.io/startup-group"]="backend" else . end)' \
+    '.items |= map(select(.metadata.name != "images"))'; do
+    cp "$FIXTURE_ROOT/before-reopen-deployments.json" "$MOCK_LOG.restore-deployments"
+    rm -f "$MOCK_LOG.reopen-drift"
+    run env MOCK_REOPEN_DRIFT="$mutation" bash .scripts/production-k3d.sh restore-reopen "$VALUES" "$RESTORE_STATE" \
+      "OPEN-RESTORE-$alternate_id-$holder"
+    [ "$status" -ne 0 ]
+    [[ $output == *"membership or startup groups changed before reopening"* ]]
+    [ -e "$MOCK_LOG.reopen-drift" ]
+    cmp "$FIXTURE_ROOT/before-reopen-state.json" "$RESTORE_STATE/restore-state.json"
+    cmp "$FIXTURE_ROOT/before-reopen-lease.json" "$MOCK_LOG.lease"
+    [ ! -e "$MOCK_LOG.reopening" ]
+  done
+  cp "$FIXTURE_ROOT/before-reopen-deployments.json" "$MOCK_LOG.restore-deployments"
   run bash .scripts/production-k3d.sh restore-reopen "$VALUES" "$RESTORE_STATE" \
     "OPEN-RESTORE-$alternate_id-$holder"
   [ "$status" -eq 0 ]

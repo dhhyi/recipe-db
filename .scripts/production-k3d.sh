@@ -664,8 +664,82 @@ lifecycle_inventory() {
     jq -r .mode "$work/startup-validation.json" > "$work/startup-mode"
 }
 
+backup_validate_saved_frontend_modes() {
+  local deployments=${1:-} current release
+  if jq -en --slurpfile prior "$work/prior-workloads.json" --slurpfile projects "$work/projects.jsonl" '
+    all($projects[] | select(.category == "frontend"); . as $project |
+      [$prior[0][] | select(.name == $project.name)] as $saved |
+      ($saved | length) == 1 and $saved[0].modeSource == "named-container"
+      and ($saved[0].mode | type == "string" and length > 0))
+  ' > /dev/null; then
+    return 0
+  fi
+  if [[ ${backup_legacy_frontend_modes_verified:-} == "$snapshot" ]]; then return 0; fi
+  case $command in
+    backup-exit | backup-capture | maintenance-restore) ;;
+    *)
+      printf 'production: historical frontend MODE provenance cannot be proved for this recovery phase; retain state and investigate\n' >&2
+      return 1
+      ;;
+  esac
+  release=$(jq -er .source.artifact "$snapshot/backup-state.json") || return 1
+  current=$(cluster_operation_lock_status) || return 1
+  jq -e --arg holder "$backup_id" --arg release "$release" '
+    .spec.holderIdentity == $holder
+    and .metadata.labels["app.kubernetes.io/part-of"] == "recipe-db"
+    and .metadata.annotations["recipe-db/operation"] == "backup"
+    and .metadata.annotations["recipe-db/release"] == $release
+    and (.metadata.annotations["recipe-db/phase"] == "maintenance-entered"
+      or .metadata.annotations["recipe-db/phase"] == "upload-pending"
+      or .metadata.annotations["recipe-db/phase"] == "captured")
+  ' <<< "$current" > /dev/null || {
+    printf 'production: historical frontend MODE provenance is ambiguous after recovery started; retain state and investigate\n' >&2
+    return 1
+  }
+  if [[ -z $deployments ]]; then
+    deployments="$work/legacy-frontend-deployments.json"
+    kube get deployments -o json > "$deployments" || return 1
+  fi
+  jq -e --slurpfile prior "$work/prior-workloads.json" --slurpfile projects "$work/projects.jsonl" '
+    . as $actual | all($projects[] | select(.category == "frontend"); . as $project |
+      [$prior[0][] | select(.name == $project.name)] as $saved |
+      [$actual.items[] | select(.metadata.name == $project.name)] as $deployment |
+      ($saved | length) == 1 and ($deployment | length) == 1
+      and ($saved[0].modeSource == null or $saved[0].modeSource == "named-container")
+      and (($saved[0].mode // "production") | type == "string" and length > 0)
+      and ([$deployment[0].spec.template.spec.containers[] |
+        select(.name == $project.name)] as $named |
+        ($named | length) == 1 and
+        ([$named[0].env[]? | select(.name == "MODE") | .value] as $modes |
+          ($modes == [] and ($saved[0].mode // "production") == "production")
+          or $modes == [($saved[0].mode // "production")]))
+      and all($deployment[0].spec.template.spec.containers[] | select(.name != $project.name);
+        [.env[]? | select(.name == "MODE")] == []))
+  ' "$deployments" > /dev/null || {
+    printf 'production: historical frontend MODE is ambiguous from live container topology; retain state and investigate\n' >&2
+    return 1
+  }
+  backup_legacy_frontend_modes_verified=$snapshot
+}
+
+backup_validate_saved_replica_support() {
+  local workloads=${1:-$work/prior-workloads.json} unsupported
+  unsupported=$(jq -r --slurpfile projects "$work/projects.jsonl" '
+    .[] | . as $saved |
+    select(.replicas == 0 and
+      (any($projects[]; .name == $saved.name and .category == "frontend") | not)) |
+    "deployment/\(.name)"' "$workloads") || return 1
+  if [[ -n $unsupported ]]; then
+    printf 'production: zero-replica backend or infrastructure workloads cannot be safely resumed; retain state and investigate:\n%s\n' \
+      "$unsupported" >&2
+    return 1
+  fi
+}
+
 backup_validate_startup_inventory() {
   local deployments=$1 release=$2
+  backup_validate_saved_frontend_modes "$deployments" || return 1
+  backup_validate_saved_replica_support || return 1
   yq -o=json -I=0 'select(.kind == "Deployment")' "$work/rendered.yml" \
     | jq -s '.' > "$work/startup-expected.json" || return 1
   lifecycle_inventory "$deployments" "$work/startup-expected.json" \
@@ -859,13 +933,25 @@ backup_capture_workloads() {
              else ["production"] end))))
   ' "$work/deployments.json" > /dev/null \
     || production_fail "all workloads must be production mode at the requested immutable release"
-  jq -c '[.items[] | {
-    name:.metadata.name,
+  jq -e --slurpfile projects "$work/projects.jsonl" '
+    . as $actual | all($projects[] | select(.category == "frontend"); . as $project |
+      [$actual.items[] | select(.metadata.name == $project.name) |
+        .spec.template.spec.containers[] | select(.name == $project.name)] as $containers |
+      ($containers | length) == 1 and
+      ([$containers[0].env[]? | select(.name == "MODE") | .value] as $modes |
+        ($modes | length) <= 1 and all($modes[]; type == "string" and length > 0)))
+  ' "$work/deployments.json" > /dev/null \
+    || production_fail "frontend MODE must be absent or a single literal value on its named container"
+  jq -c --slurpfile projects "$work/projects.jsonl" '[.items[] | .metadata.name as $name | {
+    name:$name,
     replicas:(.spec.replicas // 1),
     readyReplicas:(.status.readyReplicas // 0),
     release:.spec.template.metadata.annotations["recipe-db/release"],
-    mode:([.spec.template.spec.containers[] | .env[]? | select(.name == "MODE") | .value][0] // "production")
-  }]' "$work/deployments.json" > "$work/prior-workloads.json"
+    mode:([.spec.template.spec.containers[] | select(.name == $name) |
+      .env[]? | select(.name == "MODE") | .value][0] // "production")
+  } | if any($projects[]; .name == $name and .category == "frontend")
+    then . + {modeSource:"named-container"} else . end]' \
+    "$work/deployments.json" > "$work/prior-workloads.json"
   jq -sc '[.[] | select(.name != "graphql" and
     (has("startupGroup") or .category == "api" or .category == "backend" or .name == "browse" or .name == "mcp")) | .name]' \
     "$work/projects.jsonl" > "$work/maintenance-workloads.json"
@@ -1606,6 +1692,17 @@ backup_restore_maintenance() {
   backup_verify_recovered_workloads "$(jq -c '[.[] | .name]' "$work/prior-workloads.json")" maintenance
 }
 
+backup_preflight_replica_support() {
+  jq -c 'select(.backupRole == "authoritative-read-only" or .backupRole == "cleanup-participant")' \
+    "$work/projects.jsonl" > "$work/preflight-backup-participants.jsonl" || return 1
+  kube get deployments -o json > "$work/preflight-backup-deployments.json" || return 1
+  jq '[.items[] | {name:.metadata.name,replicas:(.spec.replicas // 1)}]' \
+    "$work/preflight-backup-deployments.json" > "$work/preflight-backup-workloads.json" || return 1
+  backup_require_active_participants "$work/preflight-backup-workloads.json" \
+    "$work/preflight-backup-participants.jsonl" || return 1
+  backup_validate_saved_replica_support "$work/preflight-backup-workloads.json"
+}
+
 backup_run() {
   local artifact=$1
   snapshot=$2
@@ -1622,14 +1719,7 @@ backup_run() {
   pull_release "$artifact"
   render
   connect
-  application_project_metadata_to_jsonl "$release_root" "$work/projects.jsonl"
-  jq -c 'select(.backupRole == "authoritative-read-only" or .backupRole == "cleanup-participant")' \
-    "$work/projects.jsonl" > "$work/preflight-backup-participants.jsonl" || return 1
-  kube get deployments -o json > "$work/preflight-backup-deployments.json" || return 1
-  jq '[.items[] | {name:.metadata.name,replicas:(.spec.replicas // 1)}]' \
-    "$work/preflight-backup-deployments.json" > "$work/preflight-backup-workloads.json" || return 1
-  backup_require_active_participants "$work/preflight-backup-workloads.json" \
-    "$work/preflight-backup-participants.jsonl" || return 1
+  backup_preflight_replica_support || return 1
   backup_id="backup-$(date -u +%Y%m%d%H%M%S)-$$"
   lock_holder="$backup_id"
   cluster_operation_lock_acquire "$lock_holder" backup "$artifact"
@@ -1716,6 +1806,7 @@ maintenance_enter() {
   pull_release "$artifact"
   render
   connect
+  backup_preflight_replica_support || return 1
   backup_id="backup-$(date -u +%Y%m%d%H%M%S)-$$"
   lock_holder=$backup_id
   cluster_operation_lock_acquire "$lock_holder" backup "$artifact"
@@ -1860,6 +1951,7 @@ backup_capture_maintenance() {
     "$snapshot/backup-state.json" > /dev/null \
     || production_fail "maintenance state is not ready for its first capture"
   backup_require_active_participants "$work/prior-workloads.json" "$work/backup-pvcs.jsonl" || return 1
+  backup_validate_saved_replica_support || return 1
   [[ $(jq -r '.status' "$snapshot/backup-state.json") != maintenance-mode ]] \
     || readonly_maintenance=true
   if $legacy_state; then
@@ -1870,6 +1962,7 @@ backup_capture_maintenance() {
   [[ ! -e $snapshot/manifest.json && ! -L $snapshot/manifest.json ]] \
     || production_fail "maintenance snapshot was already captured"
   connect
+  backup_validate_saved_frontend_modes || return 1
   current=$(cluster_operation_lock_status) || production_fail "cannot inspect maintenance Lease"
   jq -e --arg holder "$backup_id" --arg release "$release" '
     .spec.holderIdentity == $holder
@@ -1965,7 +2058,9 @@ maintenance_restore() {
   [[ $revision = "$(jq -r .source.revision "$snapshot/backup-state.json")" ]] \
     || production_fail "maintenance release revision changed"
   render
+  backup_validate_saved_replica_support || return 1
   connect
+  backup_validate_saved_frontend_modes || return 1
   current=$(cluster_operation_lock_status) || production_fail "cannot inspect maintenance Lease"
   jq -e --arg holder "$backup_id" --arg release "$release" '
     .spec.holderIdentity == $holder
@@ -2156,7 +2251,9 @@ backup_exit() {
   [[ $revision = "$(jq -r .source.revision "$snapshot/backup-state.json")" ]] \
     || production_fail "recovery release revision changed"
   render
+  backup_validate_saved_replica_support || return 1
   connect
+  backup_validate_saved_frontend_modes || return 1
   current=$(cluster_operation_lock_status) || production_fail "cannot inspect recovery Lease"
   jq -e --arg holder "$expected" --arg release "$release" '
     .spec.holderIdentity == $holder and

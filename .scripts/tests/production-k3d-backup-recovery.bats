@@ -368,6 +368,118 @@ assert_backup_preopen_drift_blocks() {
         any(.env[]?; .name == "MODE" and .value == "maintenance")))' "$MOCK_LOG.deployments"
 }
 
+@test "backup capture records the named frontend mode rather than a preceding sidecar" {
+  export MOCK_BACKUP=true
+  local snapshot="$FIXTURE_ROOT/backups/maintenance"
+  jq '(.items[] | select(.metadata.name == "browse").spec.template.spec.containers) |=
+        ([{name:"sidecar",image:"sidecar",env:[{name:"MODE",value:"sidecar-mode"}]}] +
+          (map(if .name == "browse" then .env=[{name:"MODE",value:"preview"}] else . end)))' \
+        "$MOCK_LOG.deployments" > deployments.next
+  mv deployments.next "$MOCK_LOG.deployments"
+  run bash .scripts/production-k3d.sh maintenance-enter "$VALUES" "$ARTIFACT" "$snapshot"
+  [ "$status" -eq 0 ]
+  jq -e 'any(.priorWorkloads[]; .name == "browse" and .mode == "preview"
+        and .modeSource == "named-container")' "$snapshot/backup-state.json"
+}
+
+@test "backup capture treats an absent frontend mode as production, not a sidecar mode" {
+  export MOCK_BACKUP=true
+  local snapshot="$FIXTURE_ROOT/backups/maintenance"
+  jq '(.items[] | select(.metadata.name == "browse").spec.template.spec.containers) |=
+        ([{name:"sidecar",image:"sidecar",env:[{name:"MODE",value:"sidecar-mode"}]}] +
+          (map(if .name == "browse" then del(.env) else . end)))' \
+        "$MOCK_LOG.deployments" > deployments.next
+  mv deployments.next "$MOCK_LOG.deployments"
+  run bash .scripts/production-k3d.sh maintenance-enter "$VALUES" "$ARTIFACT" "$snapshot"
+  [ "$status" -eq 0 ]
+  jq -e 'any(.priorWorkloads[]; .name == "browse" and .mode == "production"
+        and .modeSource == "named-container")' "$snapshot/backup-state.json"
+}
+
+@test "backup capture rejects duplicate frontend MODE values before the barrier" {
+  export MOCK_BACKUP=true
+  local snapshot="$FIXTURE_ROOT/backups/maintenance"
+  jq '(.items[] | select(.metadata.name == "browse").spec.template.spec.containers[] |
+        select(.name == "browse").env)=[{name:"MODE",value:"preview"},{name:"MODE",value:"production"}]' \
+        "$MOCK_LOG.deployments" > deployments.next
+  mv deployments.next "$MOCK_LOG.deployments"
+  run bash .scripts/production-k3d.sh maintenance-enter "$VALUES" "$ARTIFACT" "$snapshot"
+  [ "$status" -ne 0 ]
+  [[ $output == *"frontend MODE must be absent or a single literal value"* ]]
+  [ ! -e "$snapshot" ]
+  [ ! -e "$MOCK_LOG.lease" ]
+  run ! grep -Eq 'scale deployment/|set env deployment/' "$MOCK_LOG"
+}
+
+@test "backup-exit refuses ambiguous historical frontend mode without changing retained recovery" {
+  export MOCK_BACKUP=true
+  local snapshot="$FIXTURE_ROOT/backups/historical-mode" holder state_hash lease_hash before
+  run bash .scripts/production-k3d.sh backup-enter "$VALUES" "$ARTIFACT" "$snapshot"
+  [ "$status" -eq 0 ]
+  holder=$(jq -r .backupId "$snapshot/backup-state.json")
+  jq '(.priorWorkloads[] | select(.name == "browse")) |= del(.modeSource)' \
+    "$snapshot/backup-state.json" > "$snapshot/backup-state.next"
+  mv "$snapshot/backup-state.next" "$snapshot/backup-state.json"
+  jq '(.items[] | select(.metadata.name == "browse").spec.template.spec.containers) |=
+    ([{name:"sidecar",image:"sidecar",env:[{name:"MODE",value:"other"}]}] + .)' \
+    "$MOCK_LOG.deployments" > deployments.next
+  mv deployments.next "$MOCK_LOG.deployments"
+  state_hash=$(sha256sum "$snapshot/backup-state.json")
+  lease_hash=$(sha256sum "$MOCK_LOG.lease")
+  before=$(wc -l < "$MOCK_LOG")
+  run bash .scripts/production-k3d.sh backup-exit "$VALUES" "$snapshot" "$holder" "EXIT-$holder"
+  [ "$status" -ne 0 ]
+  [[ $output == *"historical frontend MODE is ambiguous"* ]]
+  [ "$(sha256sum "$snapshot/backup-state.json")" = "$state_hash" ]
+  [ "$(sha256sum "$MOCK_LOG.lease")" = "$lease_hash" ]
+  run ! awk -v before="$before" 'NR > before && /scale deployment\/|set env deployment\/|replace -f .*recipe-db-deploy/ {found=1}
+    END {exit !found}' "$MOCK_LOG"
+  jq -e 'any(.items[]; .metadata.name == "graphql" and
+    any(.spec.template.spec.containers[]; .name == "graphql" and
+      any(.env[]?; .name == "MODE" and .value == "backup")))' "$MOCK_LOG.deployments"
+}
+
+@test "backup-exit recovers unambiguous historical frontend mode without a provenance marker" {
+  export MOCK_BACKUP=true
+  local snapshot="$FIXTURE_ROOT/backups/historical-safe" holder
+  run bash .scripts/production-k3d.sh backup-enter "$VALUES" "$ARTIFACT" "$snapshot"
+  [ "$status" -eq 0 ]
+  holder=$(jq -r .backupId "$snapshot/backup-state.json")
+  jq '(.priorWorkloads[] | select(.name == "browse")) |= del(.modeSource)' \
+      "$snapshot/backup-state.json" > "$snapshot/backup-state.next"
+  mv "$snapshot/backup-state.next" "$snapshot/backup-state.json"
+  run bash .scripts/production-k3d.sh backup-exit "$VALUES" "$snapshot" "$holder" "EXIT-$holder"
+  [ "$status" -eq 0 ]
+  jq -e '.status == "recovered"' "$snapshot/backup-state.json"
+  [ ! -e "$MOCK_LOG.lease" ]
+}
+
+@test "backup-exit refuses saved-zero search and infrastructure without starting them" {
+  prepare_grouped_backup
+  local snapshot="$FIXTURE_ROOT/backups/zero-recovery" holder name state_hash lease_hash before
+  run bash .scripts/production-k3d.sh backup-enter "$VALUES" "$ARTIFACT" "$snapshot"
+  [ "$status" -eq 0 ]
+  holder=$(jq -r .backupId "$snapshot/backup-state.json")
+  cp "$snapshot/backup-state.json" "$MOCK_LOG.original-state"
+  for name in search nats; do
+    jq --arg name "$name" '(.priorWorkloads[] | select(.name == $name).replicas)=0' \
+      "$MOCK_LOG.original-state" > "$snapshot/backup-state.json"
+    state_hash=$(sha256sum "$snapshot/backup-state.json")
+    lease_hash=$(sha256sum "$MOCK_LOG.lease")
+    before=$(wc -l < "$MOCK_LOG")
+    run bash .scripts/production-k3d.sh backup-exit "$VALUES" "$snapshot" "$holder" "EXIT-$holder"
+    [ "$status" -ne 0 ]
+    [[ $output == *"zero-replica backend or infrastructure"* && $output == *"deployment/$name"* ]]
+    [ "$(sha256sum "$snapshot/backup-state.json")" = "$state_hash" ]
+    [ "$(sha256sum "$MOCK_LOG.lease")" = "$lease_hash" ]
+    run ! awk -v before="$before" 'NR > before && /scale deployment\/|set env deployment\/|replace -f .*recipe-db-deploy/ {found=1}
+      END {exit !found}' "$MOCK_LOG"
+  done
+  jq -e 'any(.items[]; .metadata.name == "graphql" and
+    any(.spec.template.spec.containers[]; .name == "graphql" and
+      any(.env[]?; .name == "MODE" and .value == "backup")))' "$MOCK_LOG.deployments"
+}
+
 @test "backup mode selects the storage sidecar for an unlisted PVC owner" {
   local test_work="$FIXTURE_ROOT/start-modes"
   mkdir -p "$test_work"
