@@ -374,7 +374,8 @@ EOF
     fi
     printf '%s' "$task" | jq -e --arg project "$project" \
       --argjson outputs "$(printf '%s\n' "${expected_outputs[@]}" | jq -Rsc 'split("\n")[:-1]')" '
-        .sources == [$project + "/.project.yaml"]
+        .shell == "bash -o pipefail -c"
+        and .sources == [$project + "/.project.yaml"]
         and (.outputs | sort) == ($outputs | sort)
         and (.run | endswith(" | node - \($project)/.project.yaml \($project)"))
       '

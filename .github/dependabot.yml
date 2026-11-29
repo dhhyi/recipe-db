@@ -3,6 +3,7 @@ updates:
   - package-ecosystem: npm
     directories:
       - /
+      - /browse-test
       - /design
       - /e2e-test
       - /images-edit

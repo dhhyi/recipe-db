@@ -4,6 +4,18 @@
 description = "Synchronize all devcontainers, skipping projects already in sync"
 depends = ["sync-devcontainer:*"]
 
+["sync-devcontainer:browse-test"]
+description = "Synchronize the browse-test devcontainer"
+shell = "bash -o pipefail -c"
+sources = ["browse-test/.project.yaml"]
+run = "curl -fsSL https://raw.githubusercontent.com/dhhyi/devcontainer-creator/dist/bundle.js | node - browse-test/.project.yaml browse-test"
+outputs = [
+  "browse-test/.devcontainer/devcontainer.json",
+  "browse-test/.devcontainer/Dockerfile",
+  "browse-test/.vscode/tasks.json",
+  "browse-test/.update_devcontainer.sh",
+]
+
 ["sync-devcontainer:browse"]
 description = "Synchronize the browse devcontainer"
 shell = "bash -o pipefail -c"

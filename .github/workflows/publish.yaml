@@ -583,6 +583,7 @@ jobs:
         with:
           name: arm64-e2e-reports
           path: |
+            browse-test/target/
             e2e-test/target/
             images-edit-test/target/
             recipe-edit-test/target/
