@@ -3222,6 +3222,30 @@ release_recovery_remove_candidate_only_deployments() {
   done < "$work/recovery-cleanup-deployments.jsonl"
 }
 
+release_recovery_verify_preopen() {
+  local previous=$1 current
+  current=$(cluster_operation_lock_status) || return 1
+  jq -e --arg holder "$backup_id" --arg release "$previous" '
+    .spec.holderIdentity == $holder
+    and .metadata.labels["app.kubernetes.io/part-of"] == "recipe-db"
+    and .metadata.annotations["recipe-db/operation"] == "backup"
+    and .metadata.annotations["recipe-db/release"] == $release
+    and .metadata.annotations["recipe-db/phase"] == "migration-reopening"
+  ' <<< "$current" > /dev/null || return 1
+  kube get deployments -o json > "$work/recovery-preopen-deployments.json" || return 1
+  backup_validate_startup_inventory "$work/recovery-preopen-deployments.json" "$previous" || return 1
+  backup_verify_recovered_workloads "$(jq -c '[.[] | .name]' "$work/prior-workloads.json")" \
+    backup "$work/recovery-preopen-deployments.json" || return 1
+  kube --namespace kube-system get secret recipe-db-routes -o json \
+    > "$work/recovery-preopen-barrier.json" || return 1
+  jq -e '.metadata.labels["app.kubernetes.io/part-of"] == "recipe-db"
+    and (.data["routes.yml"] | type == "string")' \
+    "$work/recovery-preopen-barrier.json" > /dev/null || return 1
+  jq -er '.data["routes.yml"] | @base64d' "$work/recovery-preopen-barrier.json" \
+    > "$work/recovery-preopen-barrier.yml" || return 1
+  restore_validate_public_barrier "$work/recovery-preopen-barrier.yml"
+}
+
 release_recovery_reopen() {
   local previous=$2 confirmation=$3 revision replicas
   release_load_operation "$1" "$previous" true
@@ -3306,6 +3330,8 @@ release_recovery_reopen() {
   replicas=$(jq -er '.[] | select(.name == "graphql") | .replicas' \
     "$work/prior-workloads.json") \
     || production_fail "retained release state has no GraphQL replica count"
+  release_recovery_verify_preopen "$previous" \
+    || production_fail "previous release, recovery barrier or Lease changed before reopening; retain recovery ownership"
   kube set env deployment/graphql MODE=production --containers=graphql > /dev/null \
     || production_fail "previous-release GraphQL could not leave backup mode; recovery barrier and Lease remain"
   kube scale deployment/graphql "--replicas=$replicas" > /dev/null \

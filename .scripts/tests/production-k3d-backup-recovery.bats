@@ -105,6 +105,90 @@ EOF
   run ! grep -q '^delete ' "$test_work/commands.log"
 }
 
+@test "migration recovery preopen rejects late mode group barrier and Lease drift" {
+  local test_work="$FIXTURE_ROOT/migration-preopen" mutation
+  mkdir -p "$test_work/pulled"
+  jq -c '.[]' << 'JSON' > "$test_work/projects.jsonl"
+[
+  {"name":"recipes","category":"backend","startupGroup":"backend"},
+  {"name":"tags","category":"backend","startupGroup":"backend"},
+  {"name":"search","category":"api","startupGroup":"projection"},
+  {"name":"graphql","category":"api","startupGroup":"gateway"},
+  {"name":"browse","category":"frontend","startupGroup":"gateway"}
+]
+JSON
+  jq -n --slurpfile projects "$test_work/projects.jsonl" '
+    {items:([$projects[] | {name,group:.startupGroup}] +
+      [{name:"nats",group:"foundation"}] | map({
+        metadata:{name:.name,labels:{"recipe-db.io/startup-group":.group}},
+        spec:{replicas:1,template:{metadata:{annotations:{"recipe-db/release":"previous"}},
+          spec:{containers:[{name:.name,image:(.name + "-image"),
+            env:[{name:"MODE",value:(if .name == "graphql" then "backup"
+              elif .name == "browse" then "preview" else "production" end)}]}]}}},
+        status:{readyReplicas:1}}))}
+  ' > "$test_work/deployments.json"
+  jq '.items' "$test_work/deployments.json" > "$test_work/expected.json"
+  jq '[.items[] | {name:.metadata.name,replicas:1,release:"previous",
+    mode:(if .metadata.name == "browse" then "preview" else "production" end)}]' \
+    "$test_work/deployments.json" > "$test_work/prior-workloads.json"
+  jq -n --slurpfile projects "$test_work/projects.jsonl" \
+    '{images:([$projects[] | {key:.name,value:(.name + "-image")}] | from_entries)}' \
+    > "$test_work/pulled/release.json"
+  jq -n '{spec:{holderIdentity:"holder"},metadata:{
+    labels:{"app.kubernetes.io/part-of":"recipe-db"},
+    annotations:{"recipe-db/operation":"backup","recipe-db/release":"previous",
+      "recipe-db/phase":"migration-reopening"}}}' > "$test_work/lease.json"
+  jq -n '{metadata:{labels:{"app.kubernetes.io/part-of":"recipe-db"}},
+    data:{"routes.yml":("{\"blocked\":true}" | @base64)}}' > "$test_work/barrier.json"
+  cat > "$test_work/harness.sh" << 'EOF'
+work="$FIXTURE_ROOT/migration-preopen"
+backup_id=holder
+kube() {
+  printf '%s\n' "$*" >> "$work/commands.log"
+  case "$*" in
+    'get deployments -o json') cat "$work/deployments.json" ;;
+    '--namespace kube-system get secret recipe-db-routes -o json') cat "$work/barrier.json" ;;
+    *) return 1 ;;
+  esac
+}
+cluster_operation_lock_status() { cat "$work/lease.json"; }
+backup_validate_startup_inventory() {
+  lifecycle_inventory "$1" "$work/expected.json" "$work/prior-workloads.json" "$2"
+}
+restore_validate_public_barrier() { jq -e '.blocked == true' "$1" > /dev/null; }
+EOF
+  for function in lifecycle_inventory backup_validate_workload_images backup_verify_recovered_workloads release_recovery_verify_preopen; do
+    sed -n "/^$function() {/,/^}/p" "$BATS_TEST_DIRNAME/../production-k3d.sh" \
+      >> "$test_work/harness.sh"
+  done
+  printf '%s\n' 'release_recovery_verify_preopen previous' >> "$test_work/harness.sh"
+  run bash "$test_work/harness.sh"
+  [ "$status" -eq 0 ]
+  for mutation in \
+    '(.items[] | select(.metadata.name == "recipes").spec.template.spec.containers[0].env[0].value)="backup"' \
+    '(.items[] | select(.metadata.name == "tags").status.readyReplicas)=0' \
+    '(.items[] | select(.metadata.name == "recipes").metadata.labels["recipe-db.io/startup-group"])="gateway"' \
+    '(.items[] | select(.metadata.name == "graphql").spec.template.spec.containers[0].env[0].value)="production"'; do
+    cp "$test_work/deployments.json" "$test_work/original.json"
+    jq "$mutation" "$test_work/original.json" > "$test_work/deployments.json"
+    run bash "$test_work/harness.sh"
+    [ "$status" -ne 0 ]
+    mv "$test_work/original.json" "$test_work/deployments.json"
+  done
+  jq '.data["routes.yml"]=("{\"blocked\":false}" | @base64)' "$test_work/barrier.json" \
+    > "$test_work/changed.json"
+  mv "$test_work/barrier.json" "$test_work/original.json"
+  mv "$test_work/changed.json" "$test_work/barrier.json"
+  run bash "$test_work/harness.sh"
+  [ "$status" -ne 0 ]
+  mv "$test_work/original.json" "$test_work/barrier.json"
+  jq '.spec.holderIdentity="foreign"' "$test_work/lease.json" > "$test_work/changed.json"
+  mv "$test_work/changed.json" "$test_work/lease.json"
+  run bash "$test_work/harness.sh"
+  [ "$status" -ne 0 ]
+  run ! grep -Eq 'set env|scale |apply |delete ' "$test_work/commands.log"
+}
+
 @test "grouped backup batches transitions and rebuilds projections before reopening" {
   prepare_grouped_backup
   local snapshot="$FIXTURE_ROOT/backups/grouped"
