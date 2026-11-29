@@ -20,7 +20,7 @@ fn search(index: *Index, a: Allocator, options: Value) !Response {
     if (options != .object) return error.InvalidSearchOptions;
     var query = std.ArrayList(u8).init(a);
     try query.appendSlice(collection ++ "/documents/search?");
-    if (!options.object.contains("query_by")) try query.appendSlice("query_by=name,method,ingredients&");
+    if (!options.object.contains("query_by")) try query.appendSlice("query_by=name,tag_names,method,ingredients&");
     if (!options.object.contains("num_typos")) try query.appendSlice("num_typos=2&");
     var entries = options.object.iterator();
     while (entries.next()) |entry| {

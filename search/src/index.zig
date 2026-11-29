@@ -18,16 +18,22 @@ const operations = @import("operations.zig");
 
 pub const collection = "/collections/recipes";
 
-fn tagSchemaPresent(schema: Value) !bool {
+fn tagFieldPresent(schema: Value, name: []const u8, facet: bool) !bool {
     for (try array(try get(schema, "fields"))) |field| {
-        if (!std.mem.eql(u8, try text(try get(field, "name")), "tag_ids")) continue;
+        if (!std.mem.eql(u8, try text(try get(field, "name")), name)) continue;
         if (!std.mem.eql(u8, try text(try get(field, "type")), "string[]") or
-            try get(field, "facet") != .bool or !(try get(field, "facet")).bool or
+            try get(field, "facet") != .bool or (try get(field, "facet")).bool != facet or
             try get(field, "optional") != .bool or !(try get(field, "optional")).bool)
             return error.TypesenseSchema;
         return true;
     }
     return false;
+}
+
+fn tagSchemaPresent(schema: Value) !bool {
+    const ids = try tagFieldPresent(schema, "tag_ids", true);
+    const names = try tagFieldPresent(schema, "tag_names", false);
+    return ids and names;
 }
 
 const OptionalSource = enum { rating, image, inspirations, tags };
@@ -108,10 +114,18 @@ pub const Index = struct {
     fn schema(self: *Index, a: Allocator) !void {
         const existing = try self.typesense(a, "GET", collection, null);
         if (existing.status == 200) {
-            if (try tagSchemaPresent(try parse(a, existing.body))) return;
-            const migrated = try self.typesense(a, "PATCH", collection,
-                \\{"fields":[{"name":"tag_ids","type":"string[]","optional":true,"facet":true}]}
-            );
+            const current = try parse(a, existing.body);
+            const ids = try tagFieldPresent(current, "tag_ids", true);
+            const names = try tagFieldPresent(current, "tag_names", false);
+            if (ids and names) return;
+            const migrated = try self.typesense(a, "PATCH", collection, try std.fmt.allocPrint(a,
+                "{{\"fields\":[{s}{s}{s}]}}",
+                .{
+                    if (ids) "" else "{\"name\":\"tag_ids\",\"type\":\"string[]\",\"optional\":true,\"facet\":true}",
+                    if (!ids and !names) "," else "",
+                    if (names) "" else "{\"name\":\"tag_names\",\"type\":\"string[]\",\"optional\":true,\"facet\":false,\"locale\":\"de\"}",
+                },
+            ));
             if (migrated.status != 200) return error.TypesenseSchema;
             // Confirm the deployed schema, not merely acceptance of the update.
             const updated = try self.typesense(a, "GET", collection, null);
@@ -202,7 +216,7 @@ fn recipeDocument(a: Allocator, recipe: Value, failed: std.EnumSet(OptionalSourc
     try optional(a, &doc, old, recipe, failed, .rating, &.{ "rating_average", "rating_count" });
     try optional(a, &doc, old, recipe, failed, .image, &.{"has_image"});
     try optional(a, &doc, old, recipe, failed, .inspirations, &.{"inspiration_urls"});
-    try optional(a, &doc, old, recipe, failed, .tags, &.{"tag_ids"});
+    try optional(a, &doc, old, recipe, failed, .tags, &.{ "tag_ids", "tag_names" });
     return doc;
 }
 
@@ -219,14 +233,18 @@ fn optional(a: Allocator, doc: *Value, old: ?Value, recipe: Value, failed: std.E
     switch (source) {
         .tags => {
             var ids = std.ArrayList(Value).init(a);
+            var tag_names = std.ArrayList(Value).init(a);
             var seen = std.StringHashMap(void).init(a);
             for (try array(value)) |tag| {
                 const id = try text(try get(tag, "id"));
+                const name = try text(try get(tag, "name"));
                 if (id.len == 0) return error.InvalidDependencyResponse;
                 if ((try seen.getOrPut(id)).found_existing) continue;
                 try ids.append(str(id));
+                try tag_names.append(str(name));
             }
             try doc.object.put("tag_ids", .{ .array = ids });
+            try doc.object.put("tag_names", .{ .array = tag_names });
         },
         .image => {
             if (value != .null and value != .object) return error.InvalidDependencyResponse;
@@ -253,6 +271,10 @@ fn preserveSource(doc: *Value, old: ?Value, source: OptionalSource, names: []con
         for (try array(ids)) |id| {
             if ((try text(id)).len == 0) return error.InvalidDependencyResponse;
         }
+        const tag_names = get(previous, "tag_names") catch return error.OptionalSourceUnavailableWithoutPreviousDocument;
+        const values = try array(tag_names);
+        if (values.len != (try array(ids)).len) return error.InvalidDependencyResponse;
+        for (values) |name| _ = try text(name);
     }
     try preserve(doc, old, names);
 }
@@ -308,21 +330,26 @@ test "unrated values become sortable zeros and optional reloads preserve source 
     }
 }
 
-test "tag IDs are unique, empty success clears, and errors or null require recoverable tag data" {
+test "tag IDs and names are unique, empty success clears, and errors or null require recoverable tag data" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     var recipe = try parse(a, recipeFixture);
     const old = try parse(a, previousFixture);
     var failed = std.EnumSet(OptionalSource).initEmpty();
-    try recipe.object.put("tags", try parse(a, "[{\"id\":\"tag-b\"},{\"id\":\"tag-a\"},{\"id\":\"tag-b\"}]"));
+    try recipe.object.put("tags", try parse(a, "[{\"id\":\"tag-b\",\"name\":\"Beta\"},{\"id\":\"tag-a\",\"name\":\"Alpha\"},{\"id\":\"tag-b\",\"name\":\"Beta\"}]"));
     const fresh = try recipeDocument(a, recipe, failed, null, "r1");
     const ids = try array(try get(fresh, "tag_ids"));
     try std.testing.expectEqual(@as(usize, 2), ids.len);
     try std.testing.expectEqualStrings("tag-b", try text(ids[0]));
     try std.testing.expectEqualStrings("tag-a", try text(ids[1]));
+    const tag_names = try array(try get(fresh, "tag_names"));
+    try std.testing.expectEqual(@as(usize, 2), tag_names.len);
+    try std.testing.expectEqualStrings("Beta", try text(tag_names[0]));
+    try std.testing.expectEqualStrings("Alpha", try text(tag_names[1]));
     const cleared = try recipeDocument(a, try parse(a, recipeFixture), failed, old, "r1");
     try std.testing.expectEqual(@as(usize, 0), (try array(try get(cleared, "tag_ids"))).len);
+    try std.testing.expectEqual(@as(usize, 0), (try array(try get(cleared, "tag_names"))).len);
     try recipe.object.put("tags", .null);
     for (0..2) |step| {
         if (step == 1) {
@@ -334,12 +361,17 @@ test "tag IDs are unique, empty success clears, and errors or null require recov
         }
         const preserved = try recipeDocument(a, recipe, failed, old, "r1");
         try std.testing.expectEqualStrings("old-tag", try text((try array(try get(preserved, "tag_ids")))[0]));
+        try std.testing.expectEqualStrings("Old tag", try text((try array(try get(preserved, "tag_names")))[0]));
         try std.testing.expectError(error.OptionalSourceUnavailableWithoutPreviousDocument, recipeDocument(a, recipe, failed, null, "r1"));
         var legacy = try parse(a, previousFixture);
         _ = legacy.object.swapRemove("tag_ids");
         try std.testing.expectError(error.OptionalSourceUnavailableWithoutPreviousDocument, recipeDocument(a, recipe, failed, legacy, "r1"));
+        legacy = try parse(a, previousFixture);
+        _ = legacy.object.swapRemove("tag_names");
+        try std.testing.expectError(error.OptionalSourceUnavailableWithoutPreviousDocument, recipeDocument(a, recipe, failed, legacy, "r1"));
         const known_empty = try recipeDocument(a, recipe, failed, cleared, "r1");
         try std.testing.expectEqual(@as(usize, 0), (try array(try get(known_empty, "tag_ids"))).len);
+        try std.testing.expectEqual(@as(usize, 0), (try array(try get(known_empty, "tag_names"))).len);
     }
 }
 
@@ -380,7 +412,7 @@ const recipeFixture =
 ;
 const previousFixture =
     \\{"id":"r1","name":"Old","method":"Old method","rating_average":3,"rating_count":1,
-    \\"has_image":true,"inspiration_urls":["https://old.example"],"tag_ids":["old-tag"]}
+    \\"has_image":true,"inspiration_urls":["https://old.example"],"tag_ids":["old-tag"],"tag_names":["Old tag"]}
 ;
 
 test "mixed GraphQL success updates healthy sources and preserves only failed sources" {
@@ -706,7 +738,7 @@ test "legacy migration retries across restart and manual rebuild clears a privat
                     19 => try request.respond("{\"data\":{\"recipes\":[{\"id\":\"r1\"},{\"id\":\"r2\"}]}}", .{ .keep_alive = false }),
                     4, 8, 14 => {
                         var recipe = try parse(a, recipeFixture);
-                        try recipe.object.put("tags", if (step == 4) .null else try parse(a, "[{\"id\":\"migrated-tag\"}]"));
+                        try recipe.object.put("tags", if (step == 4) .null else try parse(a, "[{\"id\":\"migrated-tag\",\"name\":\"Migrated tag\"}]"));
                         try request.respond(try encode(a, .{ .data = .{ .recipe = recipe } }), .{ .keep_alive = false });
                     },
                     5, 9 => {
@@ -714,7 +746,7 @@ test "legacy migration retries across restart and manual rebuild clears a privat
                         _ = legacy.object.swapRemove("tag_ids");
                         try request.respond(try encode(a, legacy), .{ .keep_alive = false });
                     },
-                    15, 21, 24 => try request.respond("{\"tag_ids\":[\"migrated-tag\"]}", .{ .keep_alive = false }),
+                    15, 21, 24 => try request.respond("{\"tag_ids\":[\"migrated-tag\"],\"tag_names\":[\"Migrated tag\"]}", .{ .keep_alive = false }),
                     20, 23 => {
                         var recipe = try parse(a, recipeFixture);
                         try recipe.object.put("id", str(if (step == 20) "r1" else "r2"));
@@ -723,6 +755,7 @@ test "legacy migration retries across restart and manual rebuild clears a privat
                     10, 16 => {
                         const doc = try parse(a, body);
                         try std.testing.expectEqualStrings("migrated-tag", try text((try array(try get(doc, "tag_ids")))[0]));
+                        try std.testing.expectEqualStrings("Migrated tag", try text((try array(try get(doc, "tag_names")))[0]));
                         try request.respond("{}", .{ .keep_alive = false });
                     },
                     11, 17 => try request.respond("{\"id\":\"r1\",\"tag_ids\":[\"migrated-tag\"]}\n", .{ .keep_alive = false }),
@@ -730,6 +763,7 @@ test "legacy migration retries across restart and manual rebuild clears a privat
                         const doc = try parse(a, body);
                         try std.testing.expectEqualStrings(if (step == 22) "r1" else "r2", try text(try get(doc, "id")));
                         try std.testing.expectEqual(@as(usize, 0), (try array(try get(doc, "tag_ids"))).len);
+                        try std.testing.expectEqual(@as(usize, 0), (try array(try get(doc, "tag_names"))).len);
                         try request.respond("{}", .{ .keep_alive = false });
                     },
                     26 => try request.respond("{\"id\":\"r1\",\"tag_ids\":[]}\n{\"id\":\"r2\",\"tag_ids\":[]}\n", .{ .keep_alive = false }),

@@ -30,6 +30,7 @@ query IndexRecipe($id: ID!) {
     }
     tags {
       id
+      name
     }
   }
 }
