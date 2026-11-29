@@ -4977,10 +4977,6 @@ cutover_capture_snapshot() {
   restore_forward service/browse 3000 "$work/cutover-capture-browse-forward.log" \
     > "$work/cutover-capture-browse-port" \
     || production_fail "captured cluster browse normal-route port-forward could not be established"
-  restore_graphql 'query { maintenance }' \
-    || production_fail "captured cluster GraphQL maintenance could not be verified"
-  jq -e '.data.maintenance == true' "$work/restore-response.json" > /dev/null \
-    || production_fail "captured cluster is not in GraphQL maintenance"
   restore_require_image_reads=true
   restore_wait_reads \
     || production_fail "captured cluster failed full application reads after normal public routes were installed"

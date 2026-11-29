@@ -6,7 +6,7 @@ load production-k3d-setup
 load production-k3d-restore-setup
 
 @test "cutover restore imports the unchanged backup into candidate volumes and captures that release without opening writes" {
-  export MOCK_RESTORE_IMAGE=true
+  export MOCK_RESTORE_IMAGE=true MOCK_RESTORE_POST_ROUTE_TRANSIENT=true
   restore_fixture
   export MOCK_CUTOVER_CAPTURE=true
   export MOCK_BACKUP=true
@@ -79,6 +79,7 @@ load production-k3d-restore-setup
   [ "$(jq -r '.metadata.annotations["recipe-db/phase"]' "$MOCK_LOG.lease")" = awaiting-signoff ]
   [ "$(wc -l < "$MOCK_LOG.forward-pids-traefik")" -eq 3 ]
   [ "$(cat "$MOCK_LOG.latest-forward-target-traefik")" = 8000 ]
+  [ -e "$MOCK_LOG.post-route-transient" ]
   [ "$(grep -c '/public/' "$MOCK_LOG")" -eq 4 ]
   [ ! -e "$MOCK_LOG.traefik-forward-overlap" ]
   local forward_pid

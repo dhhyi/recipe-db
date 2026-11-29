@@ -98,6 +98,13 @@ fi
 file=
 for argument in "$@"; do case "$argument" in @*) file="${argument#@}" ;; esac; done
 query=$(jq -r .query "$file")
+if [[ ${MOCK_RESTORE_POST_ROUTE_TRANSIENT:-false} == true &&
+  $(cat "$MOCK_LOG.latest-forward-target-traefik" 2>/dev/null || printf 3000) == 8000 &&
+  ! -e $MOCK_LOG.post-route-transient ]]; then
+  touch "$MOCK_LOG.post-route-transient"
+  printf 'Service Unavailable\n'
+  exit
+fi
 if [[ ${MOCK_RESTORE_EMPTY:-false} == true ]]; then
   printf 'graphql %s\n' "$query" >> "$MOCK_LOG"
 fi
