@@ -113,6 +113,11 @@ case "$query" in
     touch "$MOCK_LOG.restore-mutation-attempt"
     echo '{"errors":[{"message":"restore verification must be read-only"}]}' ;;
   *"query { maintenance }"*)
+    if [[ -n ${MOCK_REOPEN_DRIFT:-} && ! -e $MOCK_LOG.reopen-drift ]]; then
+      jq "$MOCK_REOPEN_DRIFT" "$MOCK_LOG.restore-deployments" > "$MOCK_LOG.restore-deployments.next"
+      mv "$MOCK_LOG.restore-deployments.next" "$MOCK_LOG.restore-deployments"
+      touch "$MOCK_LOG.reopen-drift"
+    fi
     mode=$(jq -r '[.items[] | select(.metadata.name == "graphql") |
       .spec.template.spec.containers[] | select(.name == "graphql") |
       .env[]? | select(.name == "MODE") | .value][0] // "backup"' \

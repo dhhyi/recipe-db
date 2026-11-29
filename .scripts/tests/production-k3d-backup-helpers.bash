@@ -1,6 +1,26 @@
 # Bats supplies status and output through run.
 # shellcheck disable=SC2030,SC2031,SC2153,SC2154
 
+prepare_grouped_backup() {
+  export MOCK_BACKUP=true MOCK_STARTUP_GROUPS=true
+  jq '.items |= map(.metadata.labels["recipe-db.io/startup-group"] =
+    (.metadata.name as $name |
+     if (["nats","typesense","redis"] | index($name)) then "foundation"
+     elif .metadata.name == "search" then "projection"
+     elif (["graphql","browse","browse-maintenance","oauth2-proxy"] | index($name)) then "gateway"
+     else "backend" end))
+    | (.items[] | select(.metadata.name == "browse") | .spec.replicas, .status.readyReplicas) = 0
+    | .items += ["nats","typesense","browse-maintenance"] |
+      .items[-3:] |= map({
+        metadata:{name:.,labels:{"recipe-db.io/startup-group":
+          (if . == "nats" or . == "typesense" then "foundation" else "gateway" end)}},
+        spec:{replicas:1,template:{metadata:{annotations:{"recipe-db/release":env.ARTIFACT}},
+          spec:{containers:[{name:.,image:.}]}}},status:{readyReplicas:1}})
+    ' \
+    "$MOCK_LOG.deployments" > deployments.next
+  mv deployments.next "$MOCK_LOG.deployments"
+}
+
 prepare_captured_release() {
   export MOCK_BACKUP=true MOCK_RELEASE_LIFECYCLE=false
   STATE="$FIXTURE_ROOT/backups/maintenance"

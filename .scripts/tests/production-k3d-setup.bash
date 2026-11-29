@@ -112,6 +112,17 @@ application_project_metadata_to_jsonl() {
       '{"name":"search","category":"backend","backupRole":"derived-stateless","devcontainer":{"ports":[3000],"environment":{}}}' \
       '{"name":"browse","category":"frontend","devcontainer":{"ports":[3000],"environment":{}}}' \
       > "$2"
+    if [[ ${MOCK_STARTUP_GROUPS:-false} == true ]]; then
+      jq -c 'if .name == "search" then .category = "api" else . end |
+        .startupGroup = (if .name == "search" then "projection"
+        elif .name == "browse" then "gateway" else "backend" end)' "$2" > "$2.next"
+      printf '%s\n' '{"name":"graphql","category":"api","startupGroup":"gateway","backupRole":"derived-stateless","devcontainer":{"ports":[4000],"environment":{}}}' >> "$2.next"
+      mv "$2.next" "$2"
+    fi
+    if [[ ${MOCK_BAD_RESTORE_GROUPS:-false} == true ]]; then
+      jq -c 'if .name == "recipes" then .startupGroup="backend" else . end' "$2" > "$2.next"
+      mv "$2.next" "$2"
+    fi
     return
   fi
   printf '%s\n' \
@@ -217,7 +228,6 @@ default_migration_job() {
 }
 
 printf 'kubectl %s\n' "$*" >> "$MOCK_LOG"
-  [[ $* != *"--resource-version="* ]] || { echo 'unknown flag: --resource-version' >&2; exit 1; }
   case "$*" in
     *" get job backup-cleanup --ignore-not-found -o json"*)
       if [[ -f $MOCK_LOG.cleanup-job ]]; then
@@ -678,7 +688,20 @@ printf 'kubectl %s\n' "$*" >> "$MOCK_LOG"
         yq -o=json -I=0 'select(.kind == "Deployment")' "${*: -1}" | jq -s '{items:map(. + {status:{readyReplicas:.spec.replicas}})}' \
           > "$MOCK_LOG.restore-deployments"; exit ;;
       *"scale deployment/"*"--replicas="*)
-        name="${*: -2:1}"; name="${name#deployment/}"; replicas="${*: -1}"; replicas="${replicas#--replicas=}"
+        name= replicas= resource_version=
+        for argument in "$@"; do
+          case "$argument" in
+            deployment/*) name="${argument#deployment/}" ;;
+            --replicas=*) replicas="${argument#--replicas=}" ;;
+            --resource-version=*) resource_version="${argument#--resource-version=}" ;;
+          esac
+        done
+        [[ -n $name && -n $replicas ]] || exit 1
+        if [[ -n $resource_version ]]; then
+          jq -e --arg name "$name" --arg version "$resource_version" '
+            any(.items[]; .metadata.name == $name and .metadata.resourceVersion == $version)' \
+            "$MOCK_LOG.restore-deployments" > /dev/null || exit 1
+        fi
         jq -e --arg name "$name" 'any(.items[]; .metadata.name == $name)' \
           "$MOCK_LOG.restore-deployments" > /dev/null || exit 1
         if [[ ${MOCK_CUTOVER_CAPTURE:-false} == true ]]; then
@@ -689,8 +712,13 @@ printf 'kubectl %s\n' "$*" >> "$MOCK_LOG"
               status:{containerStatuses:[{state:{terminated:{exitCode:0,signal:15,reason:"Completed"}}}]}}}
           ' "$MOCK_LOG.restore-deployments" >> "$MOCK_LOG.events"
         fi
-        jq --arg name "$name" --argjson replicas "$replicas" '
-          (.items[] | select(.metadata.name == $name)) |= (.spec.replicas=$replicas | .status.readyReplicas=$replicas)' \
+        jq --arg name "$name" --argjson replicas "$replicas" \
+          --arg resource_version "$resource_version" '
+          (.items[] | select(.metadata.name == $name)) |=
+            (.spec.replicas=$replicas | .status.readyReplicas=$replicas |
+              if $resource_version == "" then . else
+                .metadata.resourceVersion=((.metadata.resourceVersion | tonumber) + 1 | tostring)
+              end)' \
           "$MOCK_LOG.restore-deployments" > "$MOCK_LOG.restore-deployments.next"
         mv "$MOCK_LOG.restore-deployments.next" "$MOCK_LOG.restore-deployments"; exit ;;
       *"set env deployment/"*"MODE="*)
@@ -1121,6 +1149,12 @@ printf 'kubectl %s\n' "$*" >> "$MOCK_LOG"
         handled=true ;;
       *" patch service graphql-projection --type=merge "*)
         jq -er '.spec.ports[0].targetPort' <<< "${*: -1}" > "$MOCK_LOG.projection-port"
+        if [[ ${MOCK_FINAL_INVENTORY_DRIFT:-false} == true &&
+          $(cat "$MOCK_LOG.projection-port") == 4000 ]]; then
+          jq '(.items[] | select(.metadata.name == "recipes").metadata.labels["recipe-db.io/startup-group"])="gateway"' \
+            "$MOCK_LOG.deployments" > "$MOCK_LOG.deployments.next"
+          mv "$MOCK_LOG.deployments.next" "$MOCK_LOG.deployments"
+        fi
         handled=true ;;
       *" get namespace kube-system -o json"*)
         echo '{"metadata":{"uid":"system-namespace"}}'
@@ -1654,7 +1688,7 @@ if jq -e 'has("config")' "$2" > /dev/null; then
       . as $name | select($name != (env.MOCK_RESTORE_MISSING_WORKLOAD // "")) |
       ($input.config.volumes | has($name)) as $durable |
       {apiVersion:"apps/v1",kind:"Deployment",metadata:{name:$name,namespace:"recipe-db",
-        labels:{"app.kubernetes.io/part-of":"recipe-db"}},
+        labels:{"app.kubernetes.io/part-of":"recipe-db","app.kubernetes.io/name":$name}},
         spec:{replicas:1,template:{metadata:{annotations:{"recipe-db/release":$input.artifact}},
           spec:{containers:([{name:$name,image:($input.release.images[$name] // "infrastructure"),
             env:([{name:"MODE",value:"production"}] +
@@ -1665,6 +1699,13 @@ if jq -e 'has("config")' "$2" > /dev/null; then
       if $durable then
         .spec.template.spec.containers[0].volumeMounts=[{name:"data",mountPath:"/data"}]
         | .spec.template.spec.volumes=[{name:"data",persistentVolumeClaim:{claimName:$name}}]
+      else . end |
+      if env.MOCK_STARTUP_GROUPS == "true" then
+        .metadata.labels["recipe-db.io/startup-group"] =
+          (if (["nats","typesense","redis"] | index($name)) then "foundation"
+           elif $name == "search" then "projection"
+           elif (["graphql","browse","browse-maintenance","oauth2-proxy"] | index($name)) then "gateway"
+           else "backend" end)
       else . end |
       if env.MOCK_RESTORE_STORAGE_HELPERS == "true" and (["recipes","images","tags"] | index($name)) then
         .spec.template.spec.initContainers=[
@@ -1685,7 +1726,9 @@ if jq -e 'has("config")' "$2" > /dev/null; then
     printf 'apiVersion: batch/v1\nkind: Job\nmetadata:\n  name: backup-cleanup\n  namespace: recipe-db\n  labels:\n    app.kubernetes.io/part-of: recipe-db\nspec:\n  suspend: true\n---\n'
   elif [[ $MOCK_RELEASE_LIFECYCLE = true ]]; then
     jq -c '. as $input |
-      (["graphql","recipes","images","tags","search","browse","nats","typesense","browse-maintenance"])[] |
+      (["graphql","recipes","images","tags","search","browse","nats","typesense","browse-maintenance"] +
+        (if env.MOCK_MIGRATION_INFRASTRUCTURE == "true" and .config.runtime.googleOAuthClientId
+         then ["redis","oauth2-proxy"] else [] end))[] |
       . as $name | ($input.config.volumes | has($name)) as $durable |
       {apiVersion:"apps/v1",kind:"Deployment",metadata:{name:$name,namespace:"recipe-db"},
         spec:{replicas:1,template:{
@@ -1699,7 +1742,14 @@ if jq -e 'has("config")' "$2" > /dev/null; then
             volumes:(if $durable then [{name:"data",persistentVolumeClaim:{claimName:$name}}] else [] end)
           }
         }}
-      }' "$2" |
+      } |
+      if env.MOCK_STARTUP_GROUPS == "true" then
+        .metadata.labels["recipe-db.io/startup-group"] =
+          (if (["nats","typesense","redis"] | index($name)) then "foundation"
+           elif $name == "search" then "projection"
+           elif (["graphql","browse","browse-maintenance","oauth2-proxy"] | index($name)) then "gateway"
+           else "backend" end)
+      else . end' "$2" |
       while IFS= read -r doc; do printf '%s\n---\n' "$doc"; done
     printf 'apiVersion: batch/v1\nkind: Job\nmetadata:\n  name: nats-init\n  namespace: recipe-db\n  labels:\n    app.kubernetes.io/part-of: recipe-db\nspec:\n  template:\n    spec:\n      containers:\n        - name: provision\n          image: ghcr.io/dhhyi/recipe-db-graphql@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n          args: [provision-events]\n      volumes: []\n---\n'
     printf 'apiVersion: batch/v1\nkind: Job\nmetadata:\n  name: backup-cleanup\n  namespace: recipe-db\n  labels:\n    app.kubernetes.io/part-of: recipe-db\nspec:\n  suspend: true\n---\n'
@@ -1760,6 +1810,22 @@ if jq -e 'has("config")' "$2" > /dev/null; then
         | while IFS= read -r doc; do printf '%s\n---\n' "$doc"; done
     fi
   elif [[ $MOCK_BACKUP = true ]]; then
+    jq -c '. as $input |
+      (["graphql","recipes","images","tags","search","browse"] +
+        (if env.MOCK_MIGRATION_INFRASTRUCTURE == "true" then
+          ["nats","typesense","browse-maintenance"] +
+          (if .config.runtime.googleOAuthClientId then ["redis","oauth2-proxy"] else [] end)
+         elif env.MOCK_STARTUP_GROUPS == "true" then
+          ["nats","typesense","browse-maintenance"] else [] end))[] as $name |
+      {apiVersion:"apps/v1",kind:"Deployment",metadata:{name:$name},
+        spec:{replicas:1,template:{metadata:{annotations:{"recipe-db/release":$input.artifact}}}}} |
+      if env.MOCK_STARTUP_GROUPS == "true" then
+        .metadata.labels["recipe-db.io/startup-group"] =
+          (if (["nats","typesense","redis"] | index($name)) then "foundation"
+           elif $name == "search" then "projection"
+           elif (["graphql","browse","browse-maintenance","oauth2-proxy"] | index($name)) then "gateway"
+           else "backend" end)
+      else . end' "$2" | while IFS= read -r doc; do printf '%s\n---\n' "$doc"; done
     printf 'apiVersion: batch/v1\nkind: Job\nmetadata:\n  name: backup-cleanup\n  namespace: recipe-db\n  labels:\n    app.kubernetes.io/part-of: recipe-db\nspec:\n  suspend: true\n'
   else
     jq -n --arg config "${MOCK_RENDERED_CONFIG:-original}" \

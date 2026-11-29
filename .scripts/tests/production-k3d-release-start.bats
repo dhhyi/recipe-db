@@ -6,6 +6,26 @@ load production-k3d-setup
 
 load production-k3d-backup-helpers
 
+@test "grouped candidate preserves concurrent startup and the GraphQL barrier" {
+  prepare_grouped_backup
+  prepare_candidate_release
+  complete_candidate_release no-migration-required
+  local start_log nats_ready init_done graph_barrier last_scale first_wait
+  start_log=$(wc -l < "$MOCK_LOG")
+  run bash .scripts/production-k3d.sh release-start "$VALUES" "$STATE" "$CANDIDATE"
+  [ "$status" -eq 0 ]
+  nats_ready=$(awk -v start="$start_log" 'NR > start && /rollout status deployment\/nats / {print NR; exit}' "$MOCK_LOG")
+  init_done=$(awk -v start="$start_log" 'NR > start && /wait --for=condition=complete job\/nats-init/ {print NR; exit}' "$MOCK_LOG")
+  graph_barrier=$(awk -v start="$start_log" 'NR > start && /rollout status deployment\/graphql / {print NR; exit}' "$MOCK_LOG")
+  last_scale=$(awk -v start="$start_log" 'NR > start && /scale deployment\/browse-maintenance / {print NR; exit}' "$MOCK_LOG")
+  first_wait=$(awk -v start="$start_log" 'NR > start && /rollout status deployment\/recipes / {print NR; exit}' "$MOCK_LOG")
+  [ "$nats_ready" -lt "$init_done" ]
+  [ "$init_done" -lt "$graph_barrier" ]
+  [ "$graph_barrier" -lt "$last_scale" ]
+  [ "$last_scale" -lt "$first_wait" ]
+  jq -e '.status == "release-ready" and .phase == "ready"' "$STATE/backup-state.json"
+}
+
 @test "candidate staging records an exact handoff and requires a separate guarded reopen" {
   local start_log nats_ready init_done graph_barrier
   prepare_candidate_release

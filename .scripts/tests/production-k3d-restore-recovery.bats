@@ -6,6 +6,7 @@ load production-k3d-setup
 load production-k3d-restore-setup
 
 @test "pending restore can select another backup through preview reset and recovery restore" {
+  export MOCK_STARTUP_GROUPS=true
   restore_real_package_fixture
   set_value '.timeoutSeconds=8'
   run_restore
@@ -35,7 +36,10 @@ load production-k3d-restore-setup
     > "$MOCK_LOG.expired-guard-pod"
   jq -er '.items[] | select(.kind == "Secret").stringData.routes | @base64d' \
     "$MOCK_LOG.restore-guard" > "$MOCK_LOG.restore-routes"
-  jq '.items |= map(.spec.replicas=0 | .status.replicas=0 | .status.readyReplicas=0)' \
+  jq '.items |= map(
+    .metadata.uid=("deployment-" + .metadata.name)
+    | .metadata.resourceVersion="1"
+    | .spec.replicas=0 | .status.replicas=0 | .status.readyReplicas=0)' \
     "$MOCK_LOG.restore-deployments" > "$MOCK_LOG.restore-deployments.next"
   mv "$MOCK_LOG.restore-deployments.next" "$MOCK_LOG.restore-deployments"
   local alternate_id=backup-20261101123456-43
@@ -114,6 +118,24 @@ load production-k3d-restore-setup
   [ "$(grep -c -- 'exec -i restore-volume-.*tar -xpkf -' "$MOCK_LOG")" -eq "$imports_before" ]
   local holder
   holder=$(jq -er .holder "$RESTORE_STATE/restore-state.json")
+  cp "$MOCK_LOG.restore-deployments" "$FIXTURE_ROOT/before-reopen-deployments.json"
+  cp "$RESTORE_STATE/restore-state.json" "$FIXTURE_ROOT/before-reopen-state.json"
+  cp "$MOCK_LOG.lease" "$FIXTURE_ROOT/before-reopen-lease.json"
+  for mutation in \
+    '.items |= map(if .metadata.name == "search" then .metadata.labels["recipe-db.io/startup-group"]="backend" else . end)' \
+    '.items |= map(select(.metadata.name != "images"))'; do
+    cp "$FIXTURE_ROOT/before-reopen-deployments.json" "$MOCK_LOG.restore-deployments"
+    rm -f "$MOCK_LOG.reopen-drift"
+    run env MOCK_REOPEN_DRIFT="$mutation" bash .scripts/production-k3d.sh restore-reopen "$VALUES" "$RESTORE_STATE" \
+      "OPEN-RESTORE-$alternate_id-$holder"
+    [ "$status" -ne 0 ]
+    [[ $output == *"membership or startup groups changed before reopening"* ]]
+    [ -e "$MOCK_LOG.reopen-drift" ]
+    cmp "$FIXTURE_ROOT/before-reopen-state.json" "$RESTORE_STATE/restore-state.json"
+    cmp "$FIXTURE_ROOT/before-reopen-lease.json" "$MOCK_LOG.lease"
+    [ ! -e "$MOCK_LOG.reopening" ]
+  done
+  cp "$FIXTURE_ROOT/before-reopen-deployments.json" "$MOCK_LOG.restore-deployments"
   run bash .scripts/production-k3d.sh restore-reopen "$VALUES" "$RESTORE_STATE" \
     "OPEN-RESTORE-$alternate_id-$holder"
   [ "$status" -eq 0 ]

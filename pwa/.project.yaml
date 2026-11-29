@@ -40,5 +40,6 @@ traefik:
 ---
 # yaml-language-server: $schema=../.scripts/project-schema.json
 category: frontend
+startupGroup: gateway
 check: sudo cp nginx.conf /etc/nginx/conf.d/default.conf && sudo nginx -t
 test: python3 test-icons.py && sudo cp nginx.conf /etc/nginx/conf.d/default.conf && sudo nginx -t

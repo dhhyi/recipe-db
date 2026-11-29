@@ -7,7 +7,7 @@ load production-k3d-setup
 load production-k3d-backup-helpers
 
 @test "complete recovery failure retains diagnostics and requires a fresh retry approval" {
-  export MOCK_MIGRATIONS=true MOCK_MULTI_MIGRATIONS=true
+  export MOCK_MIGRATIONS=true MOCK_MULTI_MIGRATIONS=true MOCK_MIGRATION_INFRASTRUCTURE=true
   set_value '.timeoutSeconds=8'
   printf '{"anonymous":{"role":"anonymous"},"tokens":[{"role":"owner","secret":"recovery-test-token"}],"googleAccounts":{}}\n' \
     > auth-accounts.json
@@ -139,7 +139,8 @@ PY
   [ ! -e "$MOCK_LOG.migration-claim" ]
 
   export MOCK_RESTORE=true MOCK_RESTORE_IMPORT_FAIL=false
-  cp "$MOCK_LOG.deployments" "$MOCK_LOG.restore-deployments"
+  jq '.items[].metadata.labels["app.kubernetes.io/part-of"] = "recipe-db"' \
+    "$MOCK_LOG.deployments" > "$MOCK_LOG.restore-deployments"
   : > "$MOCK_LOG.restore-pods"
   local revision
   revision=$(jq -er .candidate.revision "$STATE/backup-state.json")
@@ -194,6 +195,56 @@ PY
   jq -e '.phase == "migration-failed" and .migrationExecution.status == "failed"' \
     "$STATE/backup-state.json" > /dev/null
   export MOCK_IMAGE_INDEX_FAIL=false
+  cp "$MOCK_LOG.restore-deployments" "$MOCK_LOG.candidate-inventory-saved"
+  jq '(.items[] | select(.metadata.name == "recipes")
+    | .metadata.labels["recipe-db.io/startup-group"]) = "unexpected"' \
+    "$MOCK_LOG.candidate-inventory-saved" > "$MOCK_LOG.restore-deployments"
+  local candidate_drift_calls
+  candidate_drift_calls=$(wc -l < "$MOCK_LOG")
+  run bash .scripts/production-k3d.sh release-migration-recover \
+    "$VALUES" "$STATE" "$CANDIDATE" "$PACKAGE_MANIFEST" "$PACKAGE_ARCHIVE" "$HOLDER" \
+    "CLEAR-AND-RESTORE-$HOLDER-$revision-ATTEMPT-1"
+  [ "$status" -ne 0 ]
+  [[ $output == *"live recovery workload membership, release or startup groups differ"* ]]
+  sed -n "$((candidate_drift_calls + 1)),\$p" "$MOCK_LOG" > "$MOCK_LOG.candidate-inventory-drift-calls"
+  run ! grep -Eq 'create -f .*restore-volume-pod|exec restore-volume-' \
+    "$MOCK_LOG.candidate-inventory-drift-calls"
+  cp "$MOCK_LOG.candidate-inventory-saved" "$MOCK_LOG.restore-deployments"
+  cp "$STATE/backup-state.json" "$FIXTURE_ROOT/preflight-state.saved"
+  cp "$MOCK_LOG.lease" "$FIXTURE_ROOT/preflight-lease.saved"
+  jq '(.priorWorkloads[] | select(.name == "browse")) |= del(.modeSource)' \
+    "$FIXTURE_ROOT/preflight-state.saved" > "$STATE/backup-state.json"
+  local legacy_mode_calls
+  legacy_mode_calls=$(wc -l < "$MOCK_LOG")
+  run bash .scripts/production-k3d.sh release-migration-recover \
+    "$VALUES" "$STATE" "$CANDIDATE" "$PACKAGE_MANIFEST" "$PACKAGE_ARCHIVE" "$HOLDER" \
+    "CLEAR-AND-RESTORE-$HOLDER-$revision-ATTEMPT-1"
+  [ "$status" -ne 0 ]
+  [[ $output == *"historical frontend MODE provenance cannot be proved"* ]]
+  [[ $output == *"preserve recovery state and investigate before clearing storage"* ]]
+  jq -e '.phase == "migration-failed"' "$STATE/backup-state.json" > /dev/null
+  jq -e --arg holder "$HOLDER" '.spec.holderIdentity == $holder' "$MOCK_LOG.lease" > /dev/null
+  sed -n "$((legacy_mode_calls + 1)),\$p" "$MOCK_LOG" > "$MOCK_LOG.legacy-mode-calls"
+  run ! grep -Eq 'create -f .*restore-volume-pod|exec restore-volume-|delete pvc|set env deployment/graphql MODE=production' \
+    "$MOCK_LOG.legacy-mode-calls"
+  cp "$FIXTURE_ROOT/preflight-state.saved" "$STATE/backup-state.json"
+  cp "$FIXTURE_ROOT/preflight-lease.saved" "$MOCK_LOG.lease"
+  local invalid_groups_calls
+  invalid_groups_calls=$(wc -l < "$MOCK_LOG")
+  export MOCK_BAD_RESTORE_GROUPS=true
+  run bash .scripts/production-k3d.sh release-migration-recover \
+    "$VALUES" "$STATE" "$CANDIDATE" "$PACKAGE_MANIFEST" "$PACKAGE_ARCHIVE" "$HOLDER" \
+    "CLEAR-AND-RESTORE-$HOLDER-$revision-ATTEMPT-1"
+  [ "$status" -ne 0 ]
+  [[ $output == *"live recovery workload membership, release or startup groups differ"* ]]
+  jq -e '.status == "recovery-required" and .phase == "migration-failed"' \
+    "$STATE/backup-state.json" > /dev/null
+  [ -s "$MOCK_LOG.lease" ]
+  sed -n "$((invalid_groups_calls + 1)),\$p" "$MOCK_LOG" > "$MOCK_LOG.invalid-groups"
+  run ! grep -Eq 'create -f .*restore-volume-pod|exec restore-volume-' "$MOCK_LOG.invalid-groups"
+  export MOCK_BAD_RESTORE_GROUPS=false
+  cp "$FIXTURE_ROOT/preflight-state.saved" "$STATE/backup-state.json"
+  cp "$FIXTURE_ROOT/preflight-lease.saved" "$MOCK_LOG.lease"
   export MOCK_RESTORE_IMAGE_PULL_FAIL=true
   run bash .scripts/production-k3d.sh release-migration-recover \
     "$VALUES" "$STATE" "$CANDIDATE" "$PACKAGE_MANIFEST" "$PACKAGE_ARCHIVE" "$HOLDER" \
@@ -207,6 +258,20 @@ PY
     "$STATE/backup-state.json" > /dev/null
   [ ! -e "$MOCK_LOG.migration-claim" ]
   [ "$credential_checksum" = "$(sha256sum "$STATE.previous-runtime-secret.json" | cut -d ' ' -f 1)" ]
+  cp "$STATE/backup-state.json" "$MOCK_LOG.first-failed-recovery-state"
+  jq 'del(.migrationRecovery.inventoryRelease)
+    | .migrationRecovery.attempts += [{number:2}]' \
+    "$MOCK_LOG.first-failed-recovery-state" > "$STATE/backup-state.json"
+  local ambiguous_calls
+  ambiguous_calls=$(wc -l < "$MOCK_LOG")
+  run bash .scripts/production-k3d.sh release-migration-recover \
+    "$VALUES" "$STATE" "$CANDIDATE" "$PACKAGE_MANIFEST" "$PACKAGE_ARCHIVE" "$HOLDER" \
+    "CLEAR-AND-RESTORE-$HOLDER-$revision-ATTEMPT-3"
+  [ "$status" -ne 0 ]
+  [[ $output == *"retained recovery phase does not prove which workload inventory is installed"* ]]
+  sed -n "$((ambiguous_calls + 1)),\$p" "$MOCK_LOG" > "$MOCK_LOG.ambiguous-inventory-calls"
+  run ! grep -Eq 'create -f .*restore-volume-pod|exec restore-volume-' "$MOCK_LOG.ambiguous-inventory-calls"
+  cp "$MOCK_LOG.first-failed-recovery-state" "$STATE/backup-state.json"
   export MOCK_RESTORE_IMAGE_PULL_FAIL=false MOCK_RESTORE_IMPORT_FAIL=true MOCK_RESTORE_CLEANUP_UNSAFE=true
   run bash .scripts/production-k3d.sh release-migration-recover \
     "$VALUES" "$STATE" "$CANDIDATE" "$PACKAGE_MANIFEST" "$PACKAGE_ARCHIVE" "$HOLDER" \
@@ -256,6 +321,42 @@ PY
     "$MOCK_LOG.restore-guard" > "$MOCK_LOG.expired-guard-configmap"
   for resource in job pod configmap; do
     cp "$MOCK_LOG.expired-guard-$resource" "$MOCK_LOG.expired-guard-$resource.saved"
+  done
+  cp "$MOCK_LOG.restore-deployments" "$MOCK_LOG.inventory-saved"
+  for drift in missing release group extra; do
+    case "$drift" in
+      missing)
+        jq 'del(.items[] | select(.metadata.name == "recipes"))' "$MOCK_LOG.inventory-saved" \
+          > "$MOCK_LOG.restore-deployments"
+        ;;
+      release)
+        jq '(.items[] | select(.metadata.name == "recipes")
+          | .spec.template.metadata.annotations["recipe-db/release"]) = "unexpected"' \
+          "$MOCK_LOG.inventory-saved" > "$MOCK_LOG.restore-deployments"
+        ;;
+      group)
+        jq '(.items[] | select(.metadata.name == "recipes")
+          | .metadata.labels["recipe-db.io/startup-group"]) = "unexpected"' \
+          "$MOCK_LOG.inventory-saved" > "$MOCK_LOG.restore-deployments"
+        ;;
+      extra)
+        jq '.items += [(.items[] | select(.metadata.name == "recipes")
+          | .metadata.name = "unexpected")]' "$MOCK_LOG.inventory-saved" \
+          > "$MOCK_LOG.restore-deployments"
+        ;;
+    esac
+    local drift_calls
+    drift_calls=$(wc -l < "$MOCK_LOG")
+    run bash .scripts/production-k3d.sh release-migration-recover \
+      "$VALUES" "$STATE" "$CANDIDATE" "$PACKAGE_MANIFEST" "$PACKAGE_ARCHIVE" "$HOLDER" \
+      "CLEAR-AND-RESTORE-$HOLDER-$revision-ATTEMPT-3"
+    [ "$status" -ne 0 ]
+    [[ $output == *"live recovery workload membership, release or startup groups differ"* ]]
+    sed -n "$((drift_calls + 1)),\$p" "$MOCK_LOG" > "$MOCK_LOG.inventory-drift-calls"
+    run ! grep -Eq 'create -f .*restore-volume-pod|exec restore-volume-' "$MOCK_LOG.inventory-drift-calls"
+    cp "$MOCK_LOG.inventory-saved" "$MOCK_LOG.restore-deployments"
+    cp "$MOCK_LOG.unsafe-recovery-state" "$STATE/backup-state.json"
+    cp "$MOCK_LOG.unsafe-recovery-lease" "$MOCK_LOG.lease"
   done
   local guard_status_calls
   guard_status_calls=$(wc -l < "$MOCK_LOG")
@@ -363,6 +464,31 @@ PY
   [ "$status" -ne 0 ]
   cp "$MOCK_LOG.unsafe-recovery-state" "$STATE/backup-state.json"
   export MOCK_RESTORE_IMPORT_FAIL=false
+  jq '.phase = "migration-recovery-import-complete"
+    | .migrationRecovery.status = "in-progress"
+    | .migrationRecovery.phase = "import-tags"
+    | .migrationRecovery.importStatus = "complete"
+    | .migrationRecovery.importCompletedAt = "2026-01-01T00:00:00Z"
+    | .migrationRecovery.leaseTransition = {
+        from:"migration-recovery-import-tags",to:"migration-recovery-import-complete"}
+    | del(.migrationRecovery.safeToRetry, .migrationRecovery.failureReason, .migrationRecovery.failedAt)' \
+    "$STATE/backup-state.json" > "$STATE/backup-state.next"
+  mv "$STATE/backup-state.next" "$STATE/backup-state.json"
+  jq '.metadata.annotations["recipe-db/phase"] = "migration-recovery-import-tags"' \
+    "$MOCK_LOG.lease" > "$MOCK_LOG.lease.next"
+  mv "$MOCK_LOG.lease.next" "$MOCK_LOG.lease"
+  cp "$STATE/backup-state.json" "$MOCK_LOG.import-complete-state"
+  jq 'del(.migrationRecovery.importStatus)' "$MOCK_LOG.import-complete-state" > "$STATE/backup-state.json"
+  local incomplete_import_calls
+  incomplete_import_calls=$(wc -l < "$MOCK_LOG")
+  run bash .scripts/production-k3d.sh release-migration-recover \
+    "$VALUES" "$STATE" "$CANDIDATE" "$PACKAGE_MANIFEST" "$PACKAGE_ARCHIVE" "$HOLDER" \
+    "CLEAR-AND-RESTORE-$HOLDER-$revision-ATTEMPT-3"
+  [ "$status" -ne 0 ]
+  [[ $output == *"retained recovery phase does not prove which workload inventory is installed"* ]]
+  sed -n "$((incomplete_import_calls + 1)),\$p" "$MOCK_LOG" > "$MOCK_LOG.incomplete-import-calls"
+  run ! grep -Eq 'create -f .*restore-volume-pod|exec restore-volume-' "$MOCK_LOG.incomplete-import-calls"
+  cp "$MOCK_LOG.import-complete-state" "$STATE/backup-state.json"
   run bash .scripts/production-k3d.sh release-migration-recover \
     "$VALUES" "$STATE" "$CANDIDATE" "$PACKAGE_MANIFEST" "$PACKAGE_ARCHIVE" "$HOLDER" \
     "CLEAR-AND-RESTORE-$HOLDER-$revision-ATTEMPT-3"
@@ -403,6 +529,47 @@ PY
   for service in recipes images tags; do
     [ "$(cat "$FIXTURE_ROOT/imported/$service/storage-version")" = 1 ]
   done
+  cp "$STATE/backup-state.json" "$MOCK_LOG.preopen-state"
+  cp "$MOCK_LOG.lease" "$MOCK_LOG.preopen-lease"
+  cp "$MOCK_LOG.restore-deployments" "$MOCK_LOG.preopen-deployments"
+  mv bin/kubectl bin/kubectl-preopen-real
+  cat > bin/kubectl << 'EOF'
+#!/usr/bin/env bash
+if [[ $* == *" get deployments -o json" && -f $MOCK_LOG.lease &&
+  ! -e $MOCK_LOG.preopen-mode-drift ]] &&
+  [[ $(jq -r '.metadata.annotations["recipe-db/phase"]' "$MOCK_LOG.lease") == migration-reopening ]]; then
+  jq '(.items[] | select(.metadata.name == "recipes").spec.template.spec.containers[] |
+    select(.name == "recipes").env[] | select(.name == "MODE").value)="backup"' \
+    "$MOCK_LOG.restore-deployments" > "$MOCK_LOG.restore-deployments.next"
+  mv "$MOCK_LOG.restore-deployments.next" "$MOCK_LOG.restore-deployments"
+  touch "$MOCK_LOG.preopen-mode-drift"
+fi
+exec "$(dirname "$0")/kubectl-preopen-real" "$@"
+EOF
+  chmod +x bin/kubectl
+  local before_drift
+  before_drift=$(wc -l < "$MOCK_LOG")
+  run bash .scripts/production-k3d.sh release-recovery-reopen \
+    "$VALUES" "$STATE" "$ARTIFACT" "OPEN-RECOVERY-$HOLDER-$revision"
+  [ "$status" -ne 0 ]
+  [[ $output == *"previous release, recovery barrier or Lease changed before reopening"* ]]
+  [ -e "$MOCK_LOG.preopen-mode-drift" ]
+  [ -e "$MOCK_LOG.lease" ]
+  jq -e --arg holder "$HOLDER" '.spec.holderIdentity == $holder
+    and .metadata.annotations["recipe-db/phase"] == "migration-recovery-failed"' "$MOCK_LOG.lease" > /dev/null
+  jq -e '.status == "recovery-required" and .phase == "migration-reopen-failed"
+    and .migrationRecovery.status == "verified"' "$STATE/backup-state.json" > /dev/null
+  jq -e '.http.routers["restore-public-barrier"] != null' "$MOCK_LOG.restore-routes" > /dev/null
+  jq -e 'any(.items[]; .metadata.name == "graphql" and
+    any(.spec.template.spec.containers[]; .name == "graphql" and
+      any(.env[]?; .name == "MODE" and .value == "backup")))' \
+    "$MOCK_LOG.restore-deployments" > /dev/null
+  run ! awk -v before="$before_drift" 'NR > before && /set env deployment\/graphql MODE=production/ {found=1}
+    END {exit !found}' "$MOCK_LOG"
+  mv bin/kubectl-preopen-real bin/kubectl
+  cp "$MOCK_LOG.preopen-state" "$STATE/backup-state.json"
+  cp "$MOCK_LOG.preopen-lease" "$MOCK_LOG.lease"
+  cp "$MOCK_LOG.preopen-deployments" "$MOCK_LOG.restore-deployments"
   cp "$MOCK_LOG.lease" "$MOCK_LOG.recovered-lease"
   jq --arg phase "$(jq -er .migrationRecovery.leaseTransition.from "$STATE/backup-state.json")" \
     '.metadata.annotations["recipe-db/phase"]=$phase' \

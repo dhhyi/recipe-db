@@ -10,6 +10,24 @@
       "if": {
         "properties": {
           "category": {
+            "enum": ["frontend", "api", "backend"]
+          }
+        },
+        "required": ["category"]
+      },
+      "then": {
+        "required": ["startupGroup"]
+      },
+      "else": {
+        "not": {
+          "required": ["startupGroup"]
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "category": {
             "enum": ["api", "backend"]
           }
         },
@@ -89,6 +107,11 @@
     "category": {
       "type": "string",
       "enum": ["api", "frontend", "backend", "test", "job", "static", "tooling"]
+    },
+    "startupGroup": {
+      "description": "Startup phase for application Deployments.",
+      "type": "string",
+      "enum": ["foundation", "backend", "gateway", "projection"]
     },
     "backupRole": {
       "description": "Backup-cleanup role for API/backend projects; required for these categories.",

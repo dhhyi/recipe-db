@@ -216,6 +216,47 @@ render() {
   ' manifests.json
 }
 
+@test "application and infrastructure Deployment labels declare startup groups" {
+  jq '.config.runtime.googleOAuthClientId="client" |
+    .config.infrastructure.oauth2Proxy="oauth" |
+    .config.infrastructure.redis="redis"' values.json > grouped-values.json
+  render grouped-values.json
+  jq -e --slurpfile projects projects.jsonl '
+    [.items[] | select(.kind == "Deployment")] as $deployments |
+    all($projects[];
+      . as $project |
+      ($deployments | map(select(.metadata.name == $project.name))) as $matching |
+      ($matching | length) == 1
+      and $matching[0].metadata.labels["recipe-db.io/startup-group"] == $project.startupGroup
+      and ($project.startupGroup ==
+        (if $project.name == "search" then "projection"
+         elif $project.category == "backend" then "backend" else "gateway" end)))
+    and all({"nats":"foundation", "typesense":"foundation", "redis":"foundation",
+             "oauth2-proxy":"gateway", "browse-maintenance":"gateway"} | to_entries[];
+      . as $expected |
+      ($deployments | map(select(.metadata.name == $expected.key))) as $matching |
+      ($matching | length) == 1
+      and $matching[0].metadata.labels["recipe-db.io/startup-group"] == $expected.value)
+    and all($deployments[];
+      (.spec.selector.matchLabels | has("recipe-db.io/startup-group") | not)
+      and (.spec.template.metadata.labels | has("recipe-db.io/startup-group") | not))
+  ' manifests.json
+}
+
+@test "historical application metadata without startup groups renders without application labels" {
+  jq 'del(.projects[].startupGroup)' values.json > historical-values.json
+  render historical-values.json
+  jq -e --slurpfile projects projects.jsonl '
+    [.items[] | select(.kind == "Deployment")] as $deployments |
+    all($projects[]; .name as $name |
+      ($deployments | map(select(.metadata.name == $name))) as $matching |
+      ($matching | length) == 1
+      and ($matching[0].metadata.labels | has("recipe-db.io/startup-group") | not))
+    and all($deployments[] | select(.metadata.name == "nats" or .metadata.name == "typesense");
+      .metadata.labels["recipe-db.io/startup-group"] == "foundation")
+  ' manifests.json
+}
+
 @test "only explicitly durable services have independent local-path claims" {
   render values.json
   jq -e --slurpfile config config.json '
