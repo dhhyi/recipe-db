@@ -6,6 +6,7 @@ load production-k3d-setup
 load production-k3d-restore-setup
 
 @test "pending restore can select another backup through preview reset and recovery restore" {
+  export MOCK_STARTUP_GROUPS=true
   restore_real_package_fixture
   set_value '.timeoutSeconds=8'
   run_restore
@@ -40,7 +41,6 @@ load production-k3d-restore-setup
   mv "$MOCK_LOG.restore-deployments.next" "$MOCK_LOG.restore-deployments"
   local alternate_id=backup-20261101123456-43
   restore_alternate_real_package "$alternate_id" "2026-11-01T12:34:56Z"
-  export MOCK_STARTUP_GROUPS=true
   run bash .scripts/production-k3d.sh recovery-plan "$VALUES" "$RESTORE_ALT_MANIFEST" \
     "$RESTORE_ALT_ARCHIVE" "$alternate_id" "$RESTORE_STATE"
   [ "$status" -eq 0 ]
