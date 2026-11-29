@@ -574,7 +574,8 @@ jq --arg case "${CASE:-backend}" '
     {name:"recipes",replicas:(if $case == "backend" then 0 else 1 end),release:"old-release"},
     {name:"browse",replicas:(if $case == "frontend" or $case == "safe" then 0 else 1 end),release:"old-release"}] +
     (if $case == "incomplete" then [] else [
-      {name:"old-only",replicas:(if $case == "old-only" then 0 else 1 end),release:"old-release"}] end)) end' \
+      {name:"old-only",replicas:(if $case == "old-only" or $case == "retry" then 0 else 1 end),
+        release:"old-release"}] end)) end' \
   "$work/reset-identity.json" > "$FIXTURE_ROOT/pending.json"
 mkdir -m 700 "$RECOVERY_STATE"
 cp "$FIXTURE_ROOT/pending.json" "$RECOVERY_STATE/restore-state.json"
@@ -583,11 +584,18 @@ jq '.metadata.annotations["recipe-db/phase"]="awaiting-signoff"' lease.json > le
 mv lease.next lease.json
 printf 'public barrier retained\n' > barrier.json
 recovery_plan "$MANIFEST" "$ARCHIVE" "$BACKUP_ID" "$RECOVERY_STATE"
+if [[ ${CASE:-backend} == retry ]]; then
+  jq '.status="in-progress" | .phase="reset-prepared"
+    | .reset.previousRestore=.reset.pendingRestoreState
+    | del(.reset.pendingRestore,.reset.pendingRestoreState)' \
+    "$RECOVERY_STATE/restore-state.json" > "$work/state.next"
+  mv "$work/state.next" "$RECOVERY_STATE/restore-state.json"
+fi
 cp "$RECOVERY_STATE/restore-state.json" "$FIXTURE_ROOT/planned.json"
 cp lease.json lease.saved
 recovery_reset "$MANIFEST" "$ARCHIVE" "$BACKUP_ID" "$RECOVERY_STATE" "RESET-$BACKUP_ID"
 EOF
-  for case in backend frontend old-only incomplete missing; do
+  for case in backend frontend old-only retry incomplete missing; do
     rm -rf "$RECOVERY_STATE" lease.json lease.saved
     : > "$MOCK_LOG"
     run env CASE="$case" bash harness.sh
@@ -595,7 +603,7 @@ EOF
     case "$case" in
       backend) [[ $output == *"deployment/recipes"* ]] ;;
       frontend) [[ $output == *"deployment/browse"* ]] ;;
-      old-only) [[ $output == *"deployment/old-only"* ]] ;;
+      old-only|retry) [[ $output == *"deployment/old-only"* ]] ;;
       incomplete|missing) [[ $output == *"replica evidence is incomplete"* ]] ;;
     esac
     cmp "$RECOVERY_STATE/restore-state.json" planned.json
