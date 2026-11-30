@@ -468,21 +468,6 @@ export const test = base.extend({
     }
     await use(recipes);
   },
-  degradedRecipes: async ({ request, overviewRecipes }, use) => {
-    await withIgnoredServices(
-      request,
-      [
-        "search",
-        "ratings",
-        "inspirations",
-        "images",
-        "tags",
-        "image-inline",
-        "link-extract",
-      ],
-      () => use(overviewRecipes),
-    );
-  },
   taggedDemoRecipe: async ({ request, demoRecipe }, use) => {
     await seedRandomRecipeTags(request, [demoRecipe]);
     await use(demoRecipe);
