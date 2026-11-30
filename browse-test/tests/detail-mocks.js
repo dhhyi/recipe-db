@@ -46,15 +46,19 @@ export function detailFragments(id) {
   ];
 }
 
+export function recipeInspirations(id) {
+  return {
+    operationName: "RecipeInspirations",
+    variables: { id },
+    response: {
+      data: { recipe: { id, inspirations: [] }, inspirationsOnline: true },
+    },
+  };
+}
+
 export function detailLazy(id) {
   return [
-    {
-      operationName: "RecipeInspirations",
-      variables: { id },
-      response: {
-        data: { recipe: { id, inspirations: [] }, inspirationsOnline: true },
-      },
-    },
+    recipeInspirations(id),
     {
       operationName: "SimilarRecipeIds",
       variables: { recipeId: id },
