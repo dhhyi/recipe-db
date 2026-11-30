@@ -363,6 +363,33 @@ done
   printf ')\n'
 } >> "$output"
 
+auth_lifecycle_inputs=(
+  .generated/integration-identities/auth-lifecycle.json
+  .scripts/auth-lifecycle.bats .scripts/tests/test_helper.bash
+  .scripts/traefik-ingress-entrypoint.sh .scripts/lib/project-metadata.sh
+  .scripts/templates/traefik-template.yml .scripts/templates/service-template.lib.yml
+  .scripts/templates/browse-maintenance-template.lib.yml .scripts/templates/oauth2-proxy-alpha-template.yml
+  .scripts/run-bazel-validation.sh .scripts/prepare-auth-lifecycle-identity.sh
+  .mise/tasks/validation.toml .mise/config.toml mise.toml
+  graphql/.project.yaml browse/.project.yaml
+)
+while IFS= read -r -d '' file; do
+  [[ -f "$file" ]] && auth_lifecycle_inputs+=("$file")
+done < <(git ls-files --cached --others --exclude-standard -z -- '.scripts/tests/fixtures/auth-lifecycle/**' | sort -zu)
+{
+  printf '\ngenrule(\n'
+  printf '    name = "auth_lifecycle_validation",\n'
+  printf '    srcs = [\n'
+  for file in "${auth_lifecycle_inputs[@]}"; do
+    printf '        %s,\n' "$(quote "$file")"
+  done
+  printf '    ],\n'
+  printf '    outs = ["auth_lifecycle_validation.ok"],\n'
+  printf '    cmd = "AUTH_LIFECYCLE_IDENTITY=.generated/integration-identities/auth-lifecycle.json sh .scripts/run-bazel-validation.sh test-auth-lifecycle && touch $@",\n'
+  printf '    tags = ["manual", "no-sandbox", "no-remote"],\n'
+  printf ')\n'
+} >> "$output"
+
 integration_shared_inputs=(
   .scripts/generate-bazel-build.sh
   .scripts/bazel.sh

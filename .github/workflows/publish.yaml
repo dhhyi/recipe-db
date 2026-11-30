@@ -180,7 +180,6 @@ jobs:
           mise run --raw bazel test \
             --test_env=PATH \
             --test_env=TEST_AUTH_INGRESS=false \
-            --test_env=TEST_AUTH_LIFECYCLE=false \
             --test_env=CI=true \
             --test_env=GITHUB_ACTIONS=true \
             --test_output=errors \
@@ -479,7 +478,7 @@ jobs:
           cache: true
 
       - name: install Compose generation tools
-        run: mise --no-hooks install jq yq ytt oras aqua:bazelbuild/bazelisk
+        run: mise --no-hooks install jq yq ytt oras aqua:bazelbuild/bazelisk aqua:bats-core/bats-core
 
       - name: restore ARM64 Bazel disk cache artifacts
         id: restore-bazel-cache
@@ -549,6 +548,15 @@ jobs:
       - name: record ARM64 Bazel cache build start
         id: bazel-cache-build-start
         run: echo "epoch=$(date +%s)" >> "$GITHUB_OUTPUT"
+
+      - name: verify authentication lifecycle
+        run: |
+          mkdir -p "$RUNNER_TEMP/bazel-integration-executions"
+          mise run --raw bazel build \
+            --action_env=PATH \
+            --disk_cache="$RUNNER_TEMP/bazel-disk" \
+            --execution_log_json_file="$RUNNER_TEMP/bazel-integration-executions/integration-auth-lifecycle.json" \
+            //:auth_lifecycle_validation
 
       - name: start development stack and run standalone integration tests
         id: integration-tests

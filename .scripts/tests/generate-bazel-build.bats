@@ -479,6 +479,55 @@ EOF
   [ "$(wc -l < "$invocations")" -eq 8 ]
 }
 
+@test "authentication lifecycle validation caches image and fixture inputs" {
+  bazel_bin=$(command -v bazel || command -v bazelisk)
+  printf '%s\n' '8.5.0' > .bazelversion
+  : > MODULE.bazel
+  mkdir -p browse .generated/integration-identities .scripts/tests/fixtures/auth-lifecycle
+  touch browse/.project.yaml .scripts/auth-lifecycle.bats .scripts/traefik-ingress-entrypoint.sh \
+    .scripts/prepare-auth-lifecycle-identity.sh .scripts/templates/traefik-template.yml \
+    .scripts/tests/fixtures/auth-lifecycle/compose.yaml
+  printf '%s\n' '{"images":"first"}' > .generated/integration-identities/auth-lifecycle.json
+  cat > .scripts/run-bazel-validation.sh << 'EOF'
+#!/bin/sh
+set -eu
+test "$1" = test-auth-lifecycle
+test "$AUTH_LIFECYCLE_IDENTITY" = .generated/integration-identities/auth-lifecycle.json
+printf '%s\n' run >> "$AUTH_INVOCATIONS"
+EOF
+  run bash .scripts/generate-bazel-build.sh
+  [ "$status" -eq 0 ]
+  sed -n '/name = "auth_lifecycle_validation"/,/^)/p' BUILD.bazel > auth-rule
+  grep -Fx '        ".generated/integration-identities/auth-lifecycle.json",' auth-rule
+  grep -Fx '        ".scripts/tests/fixtures/auth-lifecycle/compose.yaml",' auth-rule
+  grep -Fx '    tags = ["manual", "no-sandbox", "no-remote"],' auth-rule
+
+  invocations="$BATS_TEST_TMPDIR/auth-invocations"
+  cache="$BATS_TEST_TMPDIR/auth-cache"
+  mkdir -p "$cache"
+  run_auth_build() {
+    "$bazel_bin" --batch \
+      --output_user_root="$BATS_TEST_TMPDIR/bazel-user-root" \
+      --output_base="$BATS_TEST_TMPDIR/$1" \
+      build --disk_cache="$cache" --action_env="AUTH_INVOCATIONS=$invocations" \
+      //:auth_lifecycle_validation
+  }
+  run run_auth_build auth-first
+  [ "$status" -eq 0 ]
+  [ "$(wc -l < "$invocations")" -eq 1 ]
+  run run_auth_build auth-unchanged
+  [ "$status" -eq 0 ]
+  [ "$(wc -l < "$invocations")" -eq 1 ]
+  printf '%s\n' '{"images":"second"}' > .generated/integration-identities/auth-lifecycle.json
+  run run_auth_build auth-image-changed
+  [ "$status" -eq 0 ]
+  [ "$(wc -l < "$invocations")" -eq 2 ]
+  printf '%s\n' changed >> .scripts/tests/fixtures/auth-lifecycle/compose.yaml
+  run run_auth_build auth-fixture-changed
+  [ "$status" -eq 0 ]
+  [ "$(wc -l < "$invocations")" -eq 3 ]
+}
+
 @test "project check targets depend on devcontainer build inputs" {
   mkdir -p example/.devcontainer
   touch example/.devcontainer/devcontainer.json example/.devcontainer/Dockerfile

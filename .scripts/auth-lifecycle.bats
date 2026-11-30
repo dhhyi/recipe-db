@@ -1,6 +1,6 @@
 #!/usr/bin/env bats
 
-load test_helper
+load tests/test_helper
 
 compose() {
   docker compose -p "$lifecycle_project" -f compose.yaml "$@"
@@ -25,23 +25,28 @@ teardown() {
 }
 
 @test "real GraphQL and browse integrate OIDC lifecycle and auth dependency outages" {
-  [ "${TEST_AUTH_LIFECYCLE:-false}" = true ] || skip "set TEST_AUTH_LIFECYCLE=true after mise run dev-up"
-  setup_fixture traefik-ingress-entrypoint.sh
+  identity=${AUTH_LIFECYCLE_IDENTITY:-"$BATS_TEST_TMPDIR/auth-lifecycle-identity.json"}
+  if [ -z "${AUTH_LIFECYCLE_IDENTITY:-}" ]; then
+    bash "$BATS_TEST_DIRNAME/prepare-auth-lifecycle-identity.sh" "$identity"
+  fi
+  export AUTH_LIFECYCLE_GRAPHQL_IMAGE AUTH_LIFECYCLE_BROWSE_IMAGE
+  AUTH_LIFECYCLE_GRAPHQL_IMAGE=$(jq -er '.images[] | select(.name == "graphql") | .digest' "$identity")
+  AUTH_LIFECYCLE_BROWSE_IMAGE=$(jq -er '.images[] | select(.name == "browse") | .digest' "$identity")
+  FIXTURE_ROOT="$BATS_TEST_TMPDIR/repository"
+  mkdir -p "$FIXTURE_ROOT/.scripts"
+  cp "$BATS_TEST_DIRNAME/traefik-ingress-entrypoint.sh" "$FIXTURE_ROOT/.scripts/"
+  cd "$FIXTURE_ROOT"
   lifecycle_project="recipe-db-auth-lifecycle-$$-$BATS_TEST_NUMBER"
   mkdir -p .scripts/lib .scripts/templates graphql browse secrets
   chmod 700 "$FIXTURE_ROOT" secrets
-  cp "$BATS_TEST_DIRNAME/fixtures/auth-lifecycle/"* .
-  cp "$BATS_TEST_DIRNAME/../lib/project-metadata.sh" .scripts/lib/
-  cp "$BATS_TEST_DIRNAME/../templates/traefik-template.yml" .scripts/templates/
-  cp "$BATS_TEST_DIRNAME/../templates/service-template.lib.yml" .scripts/templates/
-  cp "$BATS_TEST_DIRNAME/../templates/browse-maintenance-template.lib.yml" .scripts/templates/
-  cp "$BATS_TEST_DIRNAME/../templates/oauth2-proxy-alpha-template.yml" .scripts/templates/
-  cp "$BATS_TEST_DIRNAME/../../graphql/.project.yaml" graphql/
-  cp "$BATS_TEST_DIRNAME/../../browse/.project.yaml" browse/
-  export AUTH_LIFECYCLE_GRAPHQL_IMAGE AUTH_LIFECYCLE_BROWSE_IMAGE
-  AUTH_LIFECYCLE_GRAPHQL_IMAGE=$(docker image inspect ghcr.io/dhhyi/recipe-db-graphql:latest --format '{{.Id}}')
-  AUTH_LIFECYCLE_BROWSE_IMAGE=$(docker image inspect ghcr.io/dhhyi/recipe-db-browse:latest --format '{{.Id}}')
-  [ -n "$AUTH_LIFECYCLE_GRAPHQL_IMAGE" ] && [ -n "$AUTH_LIFECYCLE_BROWSE_IMAGE" ]
+  cp "$BATS_TEST_DIRNAME/tests/fixtures/auth-lifecycle/"* .
+  cp "$BATS_TEST_DIRNAME/lib/project-metadata.sh" .scripts/lib/
+  cp "$BATS_TEST_DIRNAME/templates/traefik-template.yml" .scripts/templates/
+  cp "$BATS_TEST_DIRNAME/templates/service-template.lib.yml" .scripts/templates/
+  cp "$BATS_TEST_DIRNAME/templates/browse-maintenance-template.lib.yml" .scripts/templates/
+  cp "$BATS_TEST_DIRNAME/templates/oauth2-proxy-alpha-template.yml" .scripts/templates/
+  cp "$BATS_TEST_DIRNAME/../graphql/.project.yaml" graphql/
+  cp "$BATS_TEST_DIRNAME/../browse/.project.yaml" browse/
   printf '# GraphQL image %s; browse image %s\n' "$AUTH_LIFECYCLE_GRAPHQL_IMAGE" "$AUTH_LIFECYCLE_BROWSE_IMAGE" >&3
   openssl rand -base64 32 | tr -d '\n=' | tr '+/' '-_' > secrets/cookie
   openssl rand -hex 32 | tr -d '\n' > secrets/client
@@ -52,7 +57,9 @@ teardown() {
     googleAccounts:{"owner@example.test":"owner","member@example.test":"member"}
   }' > secrets/accounts.json
   chmod 444 secrets/*
-  use_mise_tools
+  ln -s "$BATS_TEST_DIRNAME/../mise.toml" mise.toml
+  mkdir -p .mise
+  cp "$BATS_TEST_DIRNAME/../.mise/config.toml" .mise/
   . .scripts/lib/project-metadata.sh
   printf '%s\n' '{"repository":"github:example/fixture"}' > package.json
   project_metadata_to_jsonl "$PWD" projects.jsonl
