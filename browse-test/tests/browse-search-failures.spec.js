@@ -102,6 +102,42 @@ async function triggerSentinel(page) {
   await page.evaluate(() => window.triggerBrowseSentinel());
 }
 
+test("rendered online failure removes previous-query cards without fallback", async ({
+  page,
+  graphqlMocks,
+}) => {
+  await manualSentinel(page);
+  await graphqlMocks.add([
+    ...initialBrowse(),
+    browseServices(),
+    searchResults("boundary", 1, 1, ["previous-query"]),
+    browseServices(),
+    {
+      operationName: "BrowseSearch",
+      variables: { options: { q: "failure", page: 1, per_page: 24 } },
+      response: { data: null, errors: [{ message: "search unavailable" }] },
+    },
+  ]);
+  await page.goto("/");
+  const input = page.getByRole("searchbox");
+  await input.fill("boundary");
+  await input.press("Enter");
+  await expect(page.locator("[data-recipe-id]")).toHaveCount(1);
+  await input.fill("failure");
+  await input.press("Enter");
+  await expect(
+    page.getByText("Rezepte konnten nicht geladen werden.", { exact: true }),
+  ).toBeVisible();
+  await expect(page.locator("[data-recipe-id]")).toHaveCount(0);
+  await expect(input).toBeEnabled();
+  await expect(
+    page.getByLabel("Sortieren nach", { exact: true }),
+  ).toBeEnabled();
+  await expect(
+    page.getByText("Suche nicht verfügbar. Alle Rezepte werden angezeigt."),
+  ).toHaveCount(0);
+});
+
 for (const failure of ["network", "502"]) {
   const fail = (route) =>
     failure === "network"

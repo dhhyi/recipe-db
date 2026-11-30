@@ -1041,43 +1041,6 @@ test("typing debounces by 300ms while Enter and sorting submit immediately", asy
   expect(queries).toHaveLength(3);
 });
 
-test("rendered online failure removes previous-query cards without fallback", async ({
-  page,
-  authContexts,
-}) => {
-  await manualSentinel(page);
-  await page.route(/\/\?[^#]*\bq=/, async (route) => {
-    const query = new URL(route.request().url()).searchParams.get("q");
-    await fulfillBrowse(
-      route,
-      {
-        query,
-        kind: query === "failure" ? "error" : "search",
-        ids: query === "failure" ? [] : ["previous-query"],
-      },
-      authContexts.authorizationHeader("owner"),
-    );
-  });
-  await page.goto("/");
-  const input = page.getByRole("searchbox");
-  await input.fill("boundary");
-  await input.press("Enter");
-  await expect(page.locator("[data-recipe-id]")).toHaveCount(1);
-  await input.fill("failure");
-  await input.press("Enter");
-  await expect(
-    page.getByText("Rezepte konnten nicht geladen werden.", { exact: true }),
-  ).toBeVisible();
-  await expect(page.locator("[data-recipe-id]")).toHaveCount(0);
-  await expect(input).toBeEnabled();
-  await expect(
-    page.getByLabel("Sortieren nach", { exact: true }),
-  ).toBeEnabled();
-  await expect(
-    page.getByText("Suche nicht verfügbar. Alle Rezepte werden angezeigt."),
-  ).toHaveCount(0);
-});
-
 test.describe("pagination", () => {
   test("scrolling into the loading placeholder requests the next page", async ({
     page,
