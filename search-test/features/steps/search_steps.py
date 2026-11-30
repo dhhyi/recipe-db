@@ -65,6 +65,44 @@ def search_options(context):
     search(context, **json.loads(context.text))
 
 
+@when("the same search term occurs in a recipe name, tag, method and ingredient")
+def create_relevance_matches(context):
+    term = context.client.scope + "tag"
+    context.relevance_term = term
+    context.relevance_ids = [
+        context.client.create(term, "Name", None),
+        context.client.create("Tag match", "Tag", None),
+        context.client.create("Method match", "Method", None),
+        context.client.create("Ingredient match", term, None),
+    ]
+    tag_id = context.client.create_tag()
+    context.client.tag(context.relevance_ids[1], tag_id)
+    context.add_cleanup(context.client.tag, context.relevance_ids[1], tag_id, add=False)
+    context.client.update(context.relevance_ids[2], {"method": term})
+
+
+@then("default search ranks the matches in that order")
+def default_relevance(context):
+    search(context, q=context.relevance_term, num_typos=0, prefix=False)
+    eventually(context, lambda actual: actual == context.relevance_ids)
+
+
+@then("the relevance preset outranks recency, while newest-first does not")
+def relevance_before_recency(context):
+    recipes = {recipe["id"]: recipe for recipe in source_recipes(context)}
+    older, newer = context.relevance_ids[0], context.relevance_ids[-1]
+    assert micros(recipes[older]["createdAt"]) < micros(recipes[newer]["createdAt"])
+    options = {"q": context.relevance_term, "num_typos": 0, "prefix": False}
+    search(context, **options,
+           sort_by="_text_match:desc,created_at:desc,recipe_id_sort:asc")
+    eventually(context, lambda actual: actual == context.relevance_ids)
+    newest_first = sorted(context.relevance_ids,
+                          key=lambda recipe_id: (-micros(recipes[recipe_id]["createdAt"]), recipe_id))
+    assert newest_first[0] == newer, newest_first
+    search(context, **options, sort_by="created_at:desc,recipe_id_sort:asc")
+    eventually(context, lambda actual: actual == newest_first)
+
+
 @when("I search all scoped recipes")
 def search_all(context):
     search(context)

@@ -28,6 +28,11 @@ Feature: Search recipes on the deployed stack
       """
     Then eventually the results are exactly "soup, salad"
 
+  Scenario: Default search fields rank name, tag, method and ingredient matches
+    When the same search term occurs in a recipe name, tag, method and ingredient
+    Then default search ranks the matches in that order
+    And the relevance preset outranks recency, while newest-first does not
+
   Scenario: Composed options preserve facets, pagination and grouping
     When I search with options:
       """
@@ -183,6 +188,7 @@ Feature: Search recipes on the deployed stack
       | options                              |
       | {"q": []}                            |
       | {"q": "*", "filter_by": "missing:=1"} |
+      | {"q": "*", "sort_by": "missing:desc"} |
 
   Scenario: German name keys, unrated recipes and every fixed sort
     When I update "soup" through GraphQL:
