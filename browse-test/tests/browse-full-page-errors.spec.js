@@ -28,7 +28,9 @@ async function expectErrorPage(page, { status, title, message }) {
 
 test("unknown routes keep their status, shared layout, and message", async ({
   page,
+  graphqlMocks,
 }) => {
+  await graphqlMocks.add([browseIdentity()]);
   const testCase = {
     status: 404,
     title: "Seite nicht gefunden | RezeptDB",
@@ -36,12 +38,18 @@ test("unknown routes keep their status, shared layout, and message", async ({
   };
   const response = await page.goto("/does-not-exist");
   expect(response.status()).toBe(testCase.status);
+  await expect(page.locator("header-component")).toHaveAttribute(
+    "auth-role",
+    "anonymous",
+  );
   await expectErrorPage(page, testCase);
 });
 
 test("invalid page parameters keep their status and message", async ({
   page,
+  graphqlMocks,
 }) => {
+  await graphqlMocks.add([browseIdentity()]);
   const testCase = {
     status: 400,
     title: "Ungültige Suchparameter | RezeptDB",
@@ -49,12 +57,18 @@ test("invalid page parameters keep their status and message", async ({
   };
   const response = await page.goto("/?page=invalid");
   expect(response.status()).toBe(testCase.status);
+  await expect(page.locator("header-component")).toHaveAttribute(
+    "auth-role",
+    "anonymous",
+  );
   await expectErrorPage(page, testCase);
 });
 
 test("invalid sort parameters keep their status and message", async ({
   page,
+  graphqlMocks,
 }) => {
+  await graphqlMocks.add([browseIdentity()]);
   const testCase = {
     status: 400,
     title: "Sortierung konnte nicht angewendet werden | RezeptDB",
@@ -62,6 +76,10 @@ test("invalid sort parameters keep their status and message", async ({
   };
   const response = await page.goto("/?sort_by=unknown_sort_field%3Adesc");
   expect(response.status()).toBe(testCase.status);
+  await expect(page.locator("header-component")).toHaveAttribute(
+    "auth-role",
+    "anonymous",
+  );
   await expectErrorPage(page, testCase);
 });
 
@@ -85,5 +103,9 @@ test("a missing recipe keeps its status, shared layout, and message", async ({
   };
   const response = await page.goto("/recipe/missing-recipe");
   expect(response.status()).toBe(testCase.status);
+  await expect(page.locator("header-component")).toHaveAttribute(
+    "auth-role",
+    "anonymous",
+  );
   await expectErrorPage(page, testCase);
 });
