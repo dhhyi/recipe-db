@@ -792,50 +792,6 @@ test("returning to the same query cannot revive its older response", async ({
   await expect(page).toHaveTitle("1 Rezept für 'old' | RezeptDB");
 });
 
-test("typing debounces by 300ms while Enter and sorting submit immediately", async ({
-  page,
-  authContexts,
-}) => {
-  await manualSentinel(page);
-  await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
-  const queries = [];
-  await page.route(/\/\?[^#]*\bq=/, async (route) => {
-    const url = new URL(route.request().url());
-    queries.push([
-      url.searchParams.get("q"),
-      url.searchParams.get("sort_by") || null,
-    ]);
-    await fulfillBrowse(
-      route,
-      { query: url.searchParams.get("q") },
-      authContexts.authorizationHeader("owner"),
-    ).catch(() => {});
-  });
-  await page.goto("/");
-  await page.clock.pauseAt(new Date("2026-01-01T00:00:01Z"));
-  const input = page.getByRole("searchbox");
-  await input.fill("boundary");
-  await page.clock.runFor(299);
-  expect(queries).toEqual([]);
-  await page.clock.runFor(1);
-  await expect.poll(() => queries).toEqual([["boundary", null]]);
-  await input.fill("enter");
-  await input.press("Enter");
-  await expect.poll(() => queries).toHaveLength(2);
-  await page
-    .getByLabel("Sortieren nach", { exact: true })
-    .selectOption(sortByValues.updated);
-  await expect.poll(() => queries).toHaveLength(3);
-  expect(queries[2]).toEqual(["enter", sortByValues.updated]);
-  await expect(page.locator("#browse-metadata")).toHaveAttribute(
-    "data-sort-by",
-    sortByValues.updated,
-  );
-  await input.blur();
-  await page.clock.runFor(400);
-  expect(queries).toHaveLength(3);
-});
-
 test.describe("pagination", () => {
   test("scrolling into the loading placeholder requests the next page", async ({
     page,

@@ -6,10 +6,17 @@ function browseServices() {
   };
 }
 
-function searchResults(query, page, found, ids) {
+function searchResults(query, page, found, ids, sortBy = "") {
   return {
     operationName: "BrowseSearch",
-    variables: { options: { q: query, page, per_page: 24 } },
+    variables: {
+      options: {
+        q: query,
+        page,
+        per_page: 24,
+        ...(sortBy && { sort_by: sortBy }),
+      },
+    },
     response: {
       data: {
         searchRecipes: {
