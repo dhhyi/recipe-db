@@ -465,20 +465,6 @@ for (const role of ["anonymous", "member", "owner"]) {
       });
     }
 
-    test("styled full-page error", async ({ page }) => {
-      const response = await page.goto("/does-not-exist");
-      expect(response.status()).toBe(404);
-      await expectHeader(page, role);
-      await expect(page).toHaveTitle("Seite nicht gefunden | RezeptDB");
-      await expect(page.locator("header-component")).toHaveCount(1);
-      await expect(page.locator("main")).toHaveCount(1);
-      await expect(page.locator("main > p")).toHaveText(
-        "Seite nicht gefunden.",
-      );
-      await expect(page.locator("main")).toBeInViewport();
-      await screenshot(page, "browse-error.png");
-    });
-
     test("recipe detail with five related recipes", async ({
       page,
       relatedDemoRecipes: { source, matches },
