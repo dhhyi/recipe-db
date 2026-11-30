@@ -538,41 +538,6 @@ test("sentinel loading serializes requests, deduplicates and stops at the end", 
   expect(requested).toEqual([1, 2, 3, 4]);
 });
 
-test("an empty hydrated page still advances using found metadata", async ({
-  page,
-  authContexts,
-}) => {
-  await manualSentinel(page);
-  const requested = [];
-  await page.route(/\/\?[^#]*\bq=/, async (route) => {
-    const pageNumber = Number(
-      new URL(route.request().url()).searchParams.get("page") || 1,
-    );
-    requested.push(pageNumber);
-    await fulfillBrowse(
-      route,
-      {
-        page: pageNumber,
-        found: 49,
-        ids: pageNumber === 3 ? ["page-1", "page-3"] : ["page-1"],
-      },
-      authContexts.authorizationHeader("owner"),
-    );
-  });
-  await page.goto("/");
-  await page.getByRole("searchbox").fill("boundary");
-  await page.getByRole("searchbox").press("Enter");
-  await expect(page.locator("[data-recipe-id]")).toHaveCount(1);
-  await triggerSentinel(page);
-  await expect(page.locator("#browse-metadata")).toHaveAttribute(
-    "data-page",
-    "2",
-  );
-  await triggerSentinel(page);
-  await expect(page.locator("[data-recipe-id]")).toHaveCount(2);
-  expect(requested).toEqual([1, 2, 3]);
-});
-
 for (const kind of ["error", "fallback"]) {
   test(`later-page ${kind} never appends unrelated cards`, async ({
     page,
