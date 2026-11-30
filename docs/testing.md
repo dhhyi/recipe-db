@@ -152,7 +152,9 @@ Keep exhaustive logic cases in unit tests, browser-specific cases in mocked brow
 
 #### Checking GraphQL mocks
 
-Declare `graphqlSchema` in the mocked browser project's metadata. Its `check` script must use a GraphQL parser and schema-aware validator to validate mock queries and mutations against the distributed GraphQL schema. Mock response data must also be validated against the operation's selected fields and their schema types. Checking JSON syntax or matching field names alone is not sufficient. See the [schema distribution](../CONTRIBUTING.md#generated-source-synchronization) and [project script contract](../CONTRIBUTING.md#project-checks-tests-and-formatting).
+The shared GraphQL mock server validates actual operations and mock responses against its distributed schema during browser tests. Projects using it may rely on this runtime validation rather than duplicating it in `check`. Run all mocked browser tests in CI so their mocks are validated.
+
+Other mocked browser projects must declare `graphqlSchema` in their metadata and use a GraphQL parser and schema-aware validator in `check` to validate mock queries, mutations and response data against the distributed schema, including selected fields and their types. Checking JSON syntax or matching field names alone is not sufficient. See the [schema distribution](../CONTRIBUTING.md#generated-source-synchronization) and [project script contract](../CONTRIBUTING.md#project-checks-tests-and-formatting).
 
 A GraphQL response can contain both data and errors. Compose mocks to reflect real backend responses, including scenarios where some data is available despite an error.
 
@@ -160,7 +162,7 @@ Write mock responses for the scenario being tested. There is no need to record r
 
 #### Updating mocks when the backend changes
 
-Passing the schema check does not prove that a mock matches the backend's behavior. For example, a mock can use the right field types but return an error code that the backend no longer uses.
+Passing schema validation does not prove that a mock matches the backend's behavior. For example, a mock can use the right field types but return an error code that the backend no longer uses.
 
 When backend behavior changes, check the mocks for that behavior and update them too. This includes changed error codes, returned fields and which data remains available after an error.
 
