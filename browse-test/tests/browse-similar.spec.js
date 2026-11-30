@@ -153,6 +153,8 @@ test("lazy similarity loads and appends cards only on explicit actions", async (
     expect(await remainingIds(page)).toEqual(ids.slice(3));
     expect(appendRequests).toHaveLength(0);
 
+    const changedIds = [ids[0], ids[1], randomUUID()];
+    await graphqlMocks.add(similarResults(sourceId, changedIds));
     const button = section.getByRole("button", { name: "Mehr anzeigen" });
     for (const count of [6, 9, 11]) {
       await button.scrollIntoViewIfNeeded();
@@ -187,6 +189,17 @@ test("lazy similarity loads and appends cards only on explicit actions", async (
     }
     await expect(button).toHaveCount(0);
     expect(initialRequests).toHaveLength(1);
+
+    await graphqlMocks.add([
+      browseIdentity(),
+      ...detailFragments(sourceId),
+      recipeInspirations(sourceId),
+    ]);
+    await loadSimilar(page, sourceId, "Mock similar source", () =>
+      page.reload(),
+    );
+    await expect.poll(() => cardIds(page)).toEqual(changedIds);
+    expect(initialRequests).toHaveLength(2);
   } finally {
     releaseInitial();
   }
