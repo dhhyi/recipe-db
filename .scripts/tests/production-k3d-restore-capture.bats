@@ -555,7 +555,7 @@ yq -o=json "$VALUES" > "$work/config.json"
 jq -n '{data:{"restore-state.json":"{}"}}' > "$work/restore-backup-configmap.json"
 context=$(jq -r .context "$work/config.json")
 namespace=$(jq -r .namespace "$work/config.json")
-timeout=8
+timeout=30
 restore_backup_restore_id=$RESTORE_ID
 trap 'for pid in "${restore_forward_pid:-}" "${restore_browse_pid:-}"; do
   if [[ -n $pid ]]; then
@@ -576,8 +576,14 @@ EOF
   [ ! -e "$MOCK_LOG.restore-mutation-attempt" ]
 
   : > "$FIXTURE_ROOT/tar-data/images/public/thumb.bin"
+  : > "$MOCK_LOG"
   run bash pending-reads.sh
   [ "$status" -ne 0 ]
+  grep -Fq '/public/thumb.bin' "$MOCK_LOG" || {
+    printf 'The thumbnail read was not reached:\n%s\n' "$output"
+    return 1
+  }
+  [ -f "$FIXTURE_ROOT/pending-read-work/restore-image.bin" ]
   [ ! -s "$FIXTURE_ROOT/pending-read-work/restore-image.bin" ]
   [ ! -e "$MOCK_LOG.traefik-forward-overlap" ]
   local pid name

@@ -2038,6 +2038,7 @@ restore_stop_forwards() {
 restore_forward() {
   local resource=$1 port=$2 file=$3 pid forward_namespace=$namespace deadline=$((SECONDS + timeout)) forwarded_port
   [[ $resource != deployment/traefik ]] || forward_namespace=kube-system
+  : > "$file" || return 1
   # Launch the executable, not the kube shell function, so the saved PID owns the tunnel.
   kubectl --kubeconfig "$work/kubeconfig" --context "$context" --namespace "$forward_namespace" \
     --request-timeout="${timeout}s" port-forward --address=127.0.0.1 "$resource" ":$port" \

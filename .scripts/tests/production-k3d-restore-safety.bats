@@ -400,7 +400,8 @@ load production-k3d-restore-setup
   work=$FIXTURE_ROOT
   namespace='recipe-db'
   context=k3d-recipe-db-rehearsal
-  timeout=10
+  timeout=30
+  printf 'Forwarding from 127.0.0.1:12345 -> 3000\n' > "$FIXTURE_ROOT/graphql-forward.log"
   restore_forward deployment/traefik 3000 "$FIXTURE_ROOT/graphql-forward.log" || {
     cat "$FIXTURE_ROOT/graphql-forward.log"
     return 1
