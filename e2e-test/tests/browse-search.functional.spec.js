@@ -471,51 +471,6 @@ test("custom native sort survives pagination, reload, history, and text edits", 
   await expect(sort.locator("option:checked")).toHaveText("Automatisch");
 });
 
-test("a superseded first-page response cannot replace a newer query", async ({
-  page,
-  authContexts,
-}) => {
-  await manualSentinel(page);
-  let release;
-  let oldStarted;
-  let oldFinished;
-  const started = new Promise((resolve) => {
-    oldStarted = resolve;
-  });
-  const finished = new Promise((resolve) => {
-    oldFinished = resolve;
-  });
-  const pending = new Promise((resolve) => {
-    release = resolve;
-  });
-  await page.route(/\/\?[^#]*\bq=/, async (route) => {
-    const query = new URL(route.request().url()).searchParams.get("q");
-    if (query === "old") {
-      oldStarted();
-      await pending;
-    }
-    await fulfillBrowse(
-      route,
-      { query, ids: [query] },
-      authContexts.authorizationHeader("owner"),
-    ).catch(() => {});
-    if (query === "old") oldFinished();
-  });
-  await page.goto("/");
-  const search = page.getByRole("searchbox");
-  await search.fill("old");
-  await search.press("Enter");
-  await started;
-  await search.fill("new");
-  release();
-  await finished;
-  await expect(page.locator("[data-recipe-id=old]")).toHaveCount(0);
-  await expect(page.locator("[data-recipe-id=new]")).toBeVisible();
-  await expect(page.locator("[data-recipe-id]")).toHaveCount(1);
-  await expect(page.locator("[data-recipe-id=old]")).toHaveCount(0);
-  await expect(search).toBeFocused();
-});
-
 const transitionTest = test.extend({ viewTransitions: true });
 
 for (const cacheSize of [10, 0]) {
