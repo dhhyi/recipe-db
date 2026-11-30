@@ -165,7 +165,10 @@ test("failed append retains cards and permits retry", async ({
   ).toHaveCount(1);
 
   await page.unroute(`**/recipe/${sourceId}/similar/more`, failureHandler);
-  await button.click();
+  await page
+    .locator("#similar-recipes")
+    .getByRole("button", { name: "Erneut versuchen" })
+    .click();
   await expect(
     page.locator("recipe-tile-component[data-recipe-id]"),
   ).toHaveCount(4);

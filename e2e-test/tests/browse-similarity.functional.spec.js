@@ -43,6 +43,17 @@ test("exact-tag similarity matches real indexed recipes", async ({
     matches.push(recipe);
   }
 
+  await expect
+    .poll(async () => {
+      const { similarRecipeIds } = await graphql(
+        request,
+        "query($id: ID!) { similarRecipeIds(recipeId: $id) }",
+        { id: source.id },
+      );
+      return similarRecipeIds;
+    })
+    .toEqual(matches.map((recipe) => recipe.id).toSorted());
+
   await page.goto(`/recipe/${source.id}`);
   await page.evaluate(() =>
     window.scrollTo(0, document.documentElement.scrollHeight),
