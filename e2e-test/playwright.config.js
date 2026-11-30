@@ -44,6 +44,7 @@ export default defineConfig({
         ...devices["Pixel 7"],
         viewport: { width: 390, height: 844 },
       },
+      testIgnore: "**/*.desktop.spec.js",
     },
     {
       name: "mobile-landscape",
