@@ -1,0 +1,7 @@
+<Project>
+  <PropertyGroup>
+    <BaseOutputPath>../../mcp-test/target/mcp-unit-tests/bin/</BaseOutputPath>
+    <BaseIntermediateOutputPath
+    >../../mcp-test/target/mcp-unit-tests/obj/</BaseIntermediateOutputPath>
+  </PropertyGroup>
+</Project>
