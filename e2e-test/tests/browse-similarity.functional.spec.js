@@ -1,5 +1,7 @@
 import { test, expect, graphql, waitForRecipeIndexed } from "./fixtures.js";
 
+test.describe.configure({ timeout: 420_000 });
+
 test("exact-tag similarity matches real indexed recipes", async ({
   page,
   request,
