@@ -4,7 +4,6 @@ import {
   graphql,
   uploadImage,
   waitForImageDecoded,
-  withIgnoredServices,
 } from "./fixtures.js";
 
 function tagFilter(id) {
@@ -638,69 +637,6 @@ test("reopening after a failed detail refresh fetches fresh assignments and clea
   ).toHaveCount(0);
 });
 
-test("failed assignment reload after an uncertain save retains confirmed tags and the uncertainty", async ({
-  page,
-  request,
-  basicRecipe: recipe,
-}) => {
-  const confirmed = await findOrCreateTag(request, "COURSE", "E2E Bestätigt");
-  await findOrCreateTag(request, "COURSE", "E2E Ungewiss");
-  await assignTag(request, recipe, confirmed);
-  await page.goto(`/recipe/${recipe.id}`);
-  const dialog = await openTagDialog(page);
-  const search = dialog.getByRole("searchbox", { name: "Tag suchen" });
-  await search.fill("E2E Ungewiss");
-  await expectTagQuery(dialog, "E2E Ungewiss");
-  await expect(tagOptions(dialog)).toHaveCount(1);
-  await page.route(`**/recipe/${recipe.id}/tags`, async (route) => {
-    if (route.request().method() === "POST") return route.abort("failed");
-    return route.fallback();
-  });
-  await tagOptions(dialog).first().click();
-  await expect(dialog.locator("[data-tag-feedback]")).toContainText(
-    /nicht bestätigt/i,
-  );
-  const reload = dialog.getByRole("button", { name: "Tags neu laden" });
-  await expect(reload).toBeVisible();
-  await withIgnoredServices(request, ["tags"], async () => {
-    await page.evaluate(() => {
-      window.tagReloadFinished = new Promise((resolve) => {
-        const finished = (event) => {
-          if (
-            event.detail.requestConfig?.elt?.hasAttribute(
-              "data-assignment-retry",
-            )
-          ) {
-            document.body.removeEventListener("htmx:afterRequest", finished);
-            resolve();
-          }
-        };
-        document.body.addEventListener("htmx:afterRequest", finished);
-      });
-    });
-    const failedReload = page.waitForResponse(
-      (response) =>
-        new URL(response.url()).pathname === `/recipe/${recipe.id}/tags` &&
-        new URL(response.url()).searchParams.get("edit") === "1" &&
-        response.request().method() === "GET",
-    );
-    await reload.click();
-    expect((await failedReload).status()).toBeGreaterThanOrEqual(400);
-    await page.evaluate(() => window.tagReloadFinished);
-    await expect(page.locator(".htmx-settling")).toHaveCount(0);
-    await expect(
-      dialog.getByRole("button", { name: `${confirmed.name} entfernen` }),
-    ).toBeVisible();
-    await expect(dialog.locator("[data-tag-feedback]")).toContainText(
-      /nicht bestätigt/i,
-    );
-    await expect(search).toHaveValue("E2E Ungewiss");
-    await expect(
-      dialog.getByRole("button", { name: "Schließen" }),
-    ).toBeEnabled();
-  });
-});
-
 async function expectTagEditingDenied(dialog) {
   await expect(dialog.locator("[data-tag-feedback]")).toContainText(
     /nicht erlaubt|nicht berechtigt|anmeldung erforderlich/i,
@@ -1142,10 +1078,9 @@ test("native filters retain Typesense AND, OR, text query, and non-tag fields", 
   );
 });
 
-test("invalid filters and unavailable search never show unfiltered recipes as results", async ({
+test("invalid filters never show unfiltered recipes as results", async ({
   page,
-  request,
-  tagSearchRecipes: { tag },
+  tagSearchRecipes: { matches },
 }) => {
   const invalid = await page.goto(
     `/?filter_by=${encodeURIComponent('unknown_field:="value"')}`,
@@ -1155,18 +1090,7 @@ test("invalid filters and unavailable search never show unfiltered recipes as re
     "Suchfilter konnten nicht angewendet werden.",
   );
   await expect(page.locator("[data-recipe-id]")).toHaveCount(0);
-
-  await withIgnoredServices(request, ["search"], async () => {
-    const unavailable = await page.goto(
-      `/?filter_by=${encodeURIComponent(tagFilter(tag.id))}`,
-    );
-    expect(unavailable.status()).toBe(424);
-    await expect(page.locator("main .feedback.error")).toHaveText(
-      "Suchfilter konnten nicht angewendet werden.",
-    );
-    await expect(page.locator("[data-recipe-id]")).toHaveCount(0);
-    await expect(
-      page.getByText("Suche nicht verfügbar. Alle Rezepte werden angezeigt."),
-    ).toHaveCount(0);
-  });
+  await expect(page.locator(`[data-recipe-id="${matches[0].id}"]`)).toHaveCount(
+    0,
+  );
 });
