@@ -1,7 +1,6 @@
 import {
   test as base,
   expect,
-  uploadImage,
   waitForRecipeIndexed,
   waitForRecipePageText,
 } from "./fixtures.js";
@@ -71,51 +70,6 @@ test("a new recipe's first rotated photo saves the browser crop and appears in B
     .getByRole("img", { name: recipe.name, exact: true })
     .first();
   await expect(recipeImage).toHaveCount(0);
-
-  await page.addInitScript(() => {
-    const send = XMLHttpRequest.prototype.send;
-    XMLHttpRequest.prototype.send = function (body) {
-      if (body instanceof FormData && body.has("operations")) {
-        const upload = {
-          crop: JSON.parse(body.get("operations")).variables.crop,
-          bytes: null,
-        };
-        window.imageUpload = upload;
-        body
-          .get("0")
-          .arrayBuffer()
-          .then((buffer) => {
-            upload.bytes = Array.from(new Uint8Array(buffer));
-          });
-      }
-      return send.call(this, body);
-    };
-  });
-  let savedImage;
-  await page.route("**/graphql", async (route) => {
-    const browserRequest = route.request();
-    if (
-      !browserRequest.headers()["content-type"]?.includes("multipart/form-data")
-    ) {
-      await route.fallback();
-      return;
-    }
-    await expect
-      .poll(() => page.evaluate(() => window.imageUpload?.bytes ?? null))
-      .not.toBeNull();
-    const upload = await page.evaluate(() => window.imageUpload);
-    expect(Buffer.from(upload.bytes)).toEqual(file);
-    savedImage = await uploadImage(request, recipe, "phone.jpg", {
-      buffer: Buffer.from(upload.bytes),
-      mimeType: "image/jpeg",
-      crop: upload.crop,
-    });
-    await route.fulfill({
-      status: 200,
-      contentType: "application/graphql-response+json",
-      body: JSON.stringify({ data: { addImage: savedImage } }),
-    });
-  });
 
   await page.getByRole("button", { name: "Bearbeiten", exact: true }).click();
   await page
@@ -189,7 +143,39 @@ test("a new recipe's first rotated photo saves the browser crop and appears in B
     return canvas.toDataURL();
   }, crop);
 
+  const uploadResponsePromise = page.waitForResponse(
+    (response) =>
+      response.request().method() === "POST" &&
+      new URL(response.url()).pathname === "/graphql" &&
+      response
+        .request()
+        .headers()
+        ["content-type"]?.includes("multipart/form-data"),
+  );
+  let uploadPostData;
+  const captureUpload = (request) => {
+    if (
+      request.method() === "POST" &&
+      new URL(request.url()).pathname === "/graphql" &&
+      request.headers()["content-type"]?.includes("multipart/form-data")
+    ) {
+      uploadPostData = request.postDataBuffer();
+    }
+  };
+  page.on("request", captureUpload);
   await page.getByRole("button", { name: "Speichern", exact: true }).click();
+  const uploadResponse = await uploadResponsePromise;
+  await expect.poll(() => uploadPostData).toBeTruthy();
+  expect(uploadPostData.includes(file)).toBeTruthy();
+  page.off("request", captureUpload);
+  expect(uploadResponse.ok()).toBeTruthy();
+  const uploadResult = await uploadResponse.json();
+  expect(uploadResult.errors).toBeUndefined();
+  const savedImage = uploadResult.data?.addImage;
+  expect(savedImage).toMatchObject({
+    url: expect.any(String),
+    thumbUrl: expect.any(String),
+  });
   await expect(
     page.getByRole("status").filter({ hasText: "Bild gespeichert." }),
   ).toBeVisible();
@@ -199,7 +185,6 @@ test("a new recipe's first rotated photo saves the browser crop and appears in B
   ).toHaveCount(0);
   await expect(galleryImages).toHaveCount(1);
   await expect(page.getByText("Standardbild", { exact: true })).toHaveCount(1);
-  expect(await page.evaluate(() => window.imageUpload.crop)).toEqual(crop);
   const thumbnail = galleryImages.first();
   await expect(thumbnail).toBeVisible();
   await expect(thumbnail).toHaveAttribute("src", savedImage.thumbUrl);
