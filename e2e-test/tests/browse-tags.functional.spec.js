@@ -1052,6 +1052,12 @@ transitionTest(
       expect(names.length).toBeGreaterThan(0);
       expect(names.every((name) => name === "none")).toBe(true);
     }
+    // Keep the automatic options refresh from interrupting the edit transition.
+    await page.evaluate(() => {
+      document.addEventListener("htmx:beforeRequest", (event) => {
+        if (event.target.id === "recipe-tag-search") event.preventDefault();
+      });
+    });
     await page
       .locator("#recipe-tag-options")
       .getByRole("button", { name: tag.name, exact: true })
