@@ -12,30 +12,9 @@ test("ordinary GET search works without JavaScript", async ({
       response: { data: { searchOnline: true, ratingsOnline: false } },
     },
     {
-      operationName: "BrowseIdentity",
+      operationName: "BrowseServices",
       variables: {},
-      response: {
-        data: {
-          maintenance: false,
-          myCapabilities: { role: "anonymous" },
-          myEmail: null,
-        },
-      },
-    },
-    {
-      operationName: "BrowseControls",
-      variables: {},
-      response: {
-        data: {
-          maintenance: false,
-          myCapabilities: {
-            role: "anonymous",
-            canManageRecipes: false,
-            canManageImages: false,
-          },
-          recipeEditOnline: false,
-        },
-      },
+      response: { data: { searchOnline: true, ratingsOnline: false } },
     },
     {
       operationName: "BrowseSearch",
