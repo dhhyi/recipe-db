@@ -68,7 +68,33 @@ test("invalid sort parameters keep their status and message", async ({
   page,
   graphqlMocks,
 }) => {
-  await graphqlMocks.add([browseIdentity()]);
+  await graphqlMocks.add([
+    {
+      operationName: "BrowseServices",
+      variables: {},
+      response: { data: { searchOnline: true, ratingsOnline: false } },
+    },
+    {
+      operationName: "BrowseSearch",
+      variables: {
+        options: {
+          q: "*",
+          sort_by: "unknown_sort_field:desc",
+          page: 1,
+          per_page: 24,
+        },
+      },
+      response: {
+        errors: [
+          {
+            message: "invalid Typesense sort",
+            extensions: { code: "invalid-search-options", status: 400 },
+          },
+        ],
+      },
+    },
+    browseIdentity(),
+  ]);
   const testCase = {
     status: 400,
     title: "Sortierung konnte nicht angewendet werden | RezeptDB",
