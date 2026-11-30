@@ -40,6 +40,12 @@ function recipeById(id, images) {
   };
 }
 
+async function expectCarouselReady(carousel) {
+  await expect(
+    carousel.getByRole("button", { name: "Nächstes Bild" }),
+  ).toBeVisible();
+}
+
 async function setupCarousel(page, graphqlMocks, id, images) {
   await page.route("**/images/*.png", (route) =>
     route.fulfill({
@@ -76,7 +82,7 @@ test("carousel follows collection order and stays local", async ({
   ];
   await setupCarousel(page, graphqlMocks, id, images);
   const carousel = page.locator("recipe-image-carousel");
-  await expect(carousel).toHaveAttribute("data-enhanced", "true");
+  await expectCarouselReady(carousel);
   const region = page.getByRole("region", { name: "Rezeptbilder" });
   await expect(region).toHaveCount(1);
   await expect(carousel.locator(".swiper-slide")).toHaveCount(2);
@@ -145,7 +151,7 @@ test.describe("touch navigation", () => {
     ];
     await setupCarousel(page, graphqlMocks, id, images);
     const carousel = page.locator("recipe-image-carousel");
-    await expect(carousel).toHaveAttribute("data-enhanced", "true");
+    await expectCarouselReady(carousel);
     const box = await carousel.locator(".swiper").boundingBox();
     const session = await page.context().newCDPSession(page);
     try {
@@ -221,7 +227,7 @@ test("carousel survives swaps, reinsertion, and history restoration", async ({
   await setupCarousel(page, graphqlMocks, id, images);
 
   let carousel = page.locator("recipe-image-carousel");
-  await expect(carousel).toHaveAttribute("data-enhanced", "true");
+  await expectCarouselReady(carousel);
   await carousel.getByRole("button", { name: "Nächstes Bild" }).click();
   await expect(carousel.locator(".swiper-slide-active img")).toHaveAttribute(
     "data-image-id",
@@ -253,7 +259,7 @@ test("carousel survives swaps, reinsertion, and history restoration", async ({
     element.remove();
     parent.insertBefore(element, sibling);
   });
-  await expect(carousel).toHaveAttribute("data-enhanced", "true");
+  await expectCarouselReady(carousel);
   await expect(carousel.locator(".swiper-slide-active img")).toHaveAttribute(
     "data-image-id",
     "first-image",
@@ -279,7 +285,7 @@ test("carousel survives swaps, reinsertion, and history restoration", async ({
     });
   }, id);
   carousel = page.locator("recipe-image-carousel");
-  await expect(carousel).toHaveAttribute("data-enhanced", "true");
+  await expectCarouselReady(carousel);
   await expect(carousel.locator(".swiper-slide-active img")).toHaveAttribute(
     "data-image-id",
     "first-image",
@@ -336,7 +342,7 @@ test("carousel survives swaps, reinsertion, and history restoration", async ({
   await page.goBack();
   await expect(page).toHaveURL(`/recipe/${id}`);
   carousel = page.locator("recipe-image-carousel");
-  await expect(carousel).toHaveAttribute("data-enhanced", "true");
+  await expectCarouselReady(carousel);
   await expect(carousel.locator(".swiper-slide-active img")).toHaveAttribute(
     "data-image-id",
     "first-image",
@@ -365,7 +371,7 @@ test("reinserted carousel handles an already-failed image", async ({
   );
 
   const carousel = page.locator("recipe-image-carousel");
-  await expect(carousel).toHaveAttribute("data-enhanced", "true");
+  await expectCarouselReady(carousel);
   await carousel
     .locator('[data-image-id="failed-image"]')
     .evaluate((image) => image.decode());
@@ -388,7 +394,7 @@ test("reinserted carousel handles an already-failed image", async ({
     parent.insertBefore(element, sibling);
   }, "failed-image");
 
-  await expect(carousel).toHaveAttribute("data-enhanced", "true");
+  await expectCarouselReady(carousel);
   await expect(
     carousel.locator('[data-image-id="failed-image"]'),
   ).toHaveAttribute("src", /image-not-available/);
