@@ -32,7 +32,7 @@ GraphQL is the permission authority for the website, MCP and API clients. Author
 | Recipe, import, inspiration and image management | Deny | Deny | Allow |
 | Private backend testing resets through GraphQL/MCP/public ingress | Deny | Deny | Deny |
 
-Testing-only service-availability controls have their separate documented contract; they are not a grant of management permissions or public reset access. Backend reset and maintenance APIs remain private and mode-restricted.
+Backend reset and maintenance APIs remain private and mode-restricted.
 
 The startup-loaded, read-only `/run/secrets/auth-accounts.json` is the sole server-side policy source. Credential-free member/owner roles are supported deliberately; all credential-free callers share one identity. Token IDs and Google issuer/subject identify voters independently of role, display name or email. No voter directory, caller-selected rating author or Google-bound MCP token is part of this model.
 

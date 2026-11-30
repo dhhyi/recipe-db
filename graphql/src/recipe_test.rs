@@ -129,6 +129,21 @@ async fn rejects_name_sort_key_in_recipe_input() {
 
 #[tokio::test]
 async fn outage_preserves_unaffected_recipe_fields() {
+    struct BackendGuard {
+        task: tokio::task::JoinHandle<()>,
+        previous_endpoint: Option<std::ffi::OsString>,
+    }
+
+    impl Drop for BackendGuard {
+        fn drop(&mut self) {
+            self.task.abort();
+            match &self.previous_endpoint {
+                Some(value) => std::env::set_var("REST_ENDPOINT", value),
+                None => std::env::remove_var("REST_ENDPOINT"),
+            }
+        }
+    }
+
     let _lock = crate::REST_ENDPOINT_TEST_MUTEX.lock().await;
     let offline = Arc::new(Mutex::new(""));
     let app = Router::new()
@@ -172,7 +187,10 @@ async fn outage_preserves_unaffected_recipe_fields() {
         "REST_ENDPOINT",
         format!("http://{}", listener.local_addr().unwrap()),
     );
-    let backend = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let _backend = BackendGuard {
+        task: tokio::spawn(async move { axum::serve(listener, app).await.unwrap() }),
+        previous_endpoint,
+    };
     let schema = crate::schema::build_schema(crate::mode::RuntimeMode::Production, None);
     let query = r#"{
         myCapabilities { role }
@@ -258,11 +276,5 @@ async fn outage_preserves_unaffected_recipe_fields() {
             assert_eq!(extensions.get("status"), Some(&503.into()));
             assert_eq!(extensions.get("service"), Some(&service.into()));
         }
-    }
-
-    backend.abort();
-    match previous_endpoint {
-        Some(value) => std::env::set_var("REST_ENDPOINT", value),
-        None => std::env::remove_var("REST_ENDPOINT"),
     }
 }

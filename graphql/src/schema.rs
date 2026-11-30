@@ -1,7 +1,6 @@
-use async_graphql::{EmptySubscription, MergedObject, ObjectType, Request, Response, Schema};
+use async_graphql::{EmptySubscription, MergedObject, Schema};
 
 use crate::events::EventPublisher;
-use crate::ignored_services::{IgnoredServices, TestingMutation};
 use crate::image_inline::ImageInlineApi;
 use crate::images::{ImagesApi, ImagesMutation};
 use crate::inspirations::InspirationsApi;
@@ -31,73 +30,23 @@ pub struct MutationRoot(
     TagsMutation,
 );
 
-#[derive(MergedObject, Default)]
-#[graphql(name = "MutationRoot")]
-pub struct TestingMutationRoot(
-    RecipesMutation,
-    RatingsMutation,
-    ImagesMutation,
-    TagsMutation,
-    TestingMutation,
-);
-
-#[derive(Clone)]
-pub enum ApiSchema {
-    Normal(Schema<QueryRoot, MutationRoot, EmptySubscription>),
-    Testing(Schema<QueryRoot, TestingMutationRoot, EmptySubscription>),
-}
-
-impl ApiSchema {
-    pub async fn execute(&self, request: impl Into<Request>) -> Response {
-        match self {
-            Self::Normal(schema) => schema.execute(request).await,
-            Self::Testing(schema) => schema.execute(request).await,
-        }
-    }
-
-    pub fn sdl(&self) -> String {
-        match self {
-            Self::Normal(schema) => schema.sdl(),
-            Self::Testing(schema) => schema.sdl(),
-        }
-    }
-}
+pub type ApiSchema = Schema<QueryRoot, MutationRoot, EmptySubscription>;
 
 pub fn build_schema(mode: RuntimeMode, publisher: Option<EventPublisher>) -> ApiSchema {
-    if mode == RuntimeMode::Testing {
-        ApiSchema::Testing(build_with_mutation(
-            TestingMutationRoot::default(),
-            mode,
-            publisher,
-        ))
-    } else {
-        ApiSchema::Normal(build_with_mutation(
-            MutationRoot::default(),
-            mode,
-            publisher,
-        ))
-    }
-}
-
-fn build_with_mutation<M: ObjectType + 'static>(
-    mutation: M,
-    mode: RuntimeMode,
-    publisher: Option<EventPublisher>,
-) -> Schema<QueryRoot, M, EmptySubscription> {
-    let ignored = IgnoredServices::default();
-    let mut builder = Schema::build(QueryRoot::default(), mutation, EmptySubscription)
-        .data(RecipesApi::new(ignored.clone()))
-        .data(SearchApi::new(ignored.clone()))
-        .data(RatingsApi::new(ignored.clone()))
-        .data(ImagesApi::new(ignored.clone()))
-        .data(InspirationsApi::new(ignored.clone()))
-        .data(LinkExtractApi::new(ignored.clone()))
-        .data(ImageInlineApi::new(ignored.clone()))
-        .data(TraefikApi::new(ignored.clone()))
-        .data(TagsApi::new(ignored.clone()));
-    if mode == RuntimeMode::Testing {
-        builder = builder.data(ignored);
-    }
+    let mut builder = Schema::build(
+        QueryRoot::default(),
+        MutationRoot::default(),
+        EmptySubscription,
+    )
+    .data(RecipesApi::new())
+    .data(SearchApi::new())
+    .data(RatingsApi::new())
+    .data(ImagesApi::new())
+    .data(InspirationsApi::new())
+    .data(LinkExtractApi::new())
+    .data(ImageInlineApi::new())
+    .data(TraefikApi::new())
+    .data(TagsApi::new());
 
     if let Some(publisher) = publisher {
         builder = builder.data(publisher);
@@ -151,6 +100,23 @@ mod tests {
             "deleteTagsForTesting",
         ] {
             assert!(!schema.sdl().contains(operation));
+        }
+    }
+
+    #[tokio::test]
+    async fn service_override_is_not_exposed_in_any_mode() {
+        for mode in [
+            RuntimeMode::Production,
+            RuntimeMode::Testing,
+            RuntimeMode::Backup,
+            RuntimeMode::Maintenance,
+        ] {
+            let schema = build_schema(mode, None);
+            assert!(!schema.sdl().contains("setIgnoredServices"));
+            let response = schema
+                .execute("mutation { setIgnoredServices(names: []) }")
+                .await;
+            assert!(!response.errors.is_empty());
         }
     }
 

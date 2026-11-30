@@ -9,8 +9,4 @@ mise run dev-up
 mise run --raw in-devcontainer e2e-test test
 ```
 
-Some tests temporarily ignore auxiliary backends through the testing-only GraphQL control. Fixtures clear ignored state before resetting/seeding data and in `finally` teardown. Setup or cleanup failures fail the test. After an interrupted run or failed cleanup, verify `setIgnoredServices(names: [])` succeeds before reusing the stack.
-
 For browser history checks after a full-page link, wait for the destination URL to load and its main content to appear before calling `page.goBack()`. A completed click alone can precede the new document loading and race Chromium's navigation-history session.
-
-See [testing-only degraded pages](../docs/browser-authentication.md#testing-only-degraded-pages) for the control.

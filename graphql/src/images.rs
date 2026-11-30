@@ -37,9 +37,9 @@ pub struct ImagesApi {
 }
 
 impl ImagesApi {
-    pub fn new(ignored: crate::ignored_services::IgnoredServices) -> Self {
+    pub fn new() -> Self {
         Self {
-            client: RestClient::new("images").with_ignored_services(ignored),
+            client: RestClient::new("images"),
         }
     }
 

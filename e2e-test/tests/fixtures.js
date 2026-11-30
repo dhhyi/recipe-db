@@ -23,24 +23,6 @@ export async function graphql(
   return result.data;
 }
 
-export async function withIgnoredServices(request, names, use) {
-  const set = async (names) => {
-    const data = await graphql(
-      request,
-      "mutation($names: [String!]!) { setIgnoredServices(names: $names) }",
-      { names },
-      "Set ignored services",
-    );
-    expect(data.setIgnoredServices).toEqual([...new Set(names)]);
-  };
-  try {
-    await set(names);
-    await use();
-  } finally {
-    await set([]);
-  }
-}
-
 async function resetRestService(request, service) {
   const response = await request.delete(`${process.env.REST_API}/${service}`);
   const body = await response.text();
@@ -424,10 +406,8 @@ export const test = base.extend({
   },
   resetApplicationData: [
     async ({ request }, use) => {
-      await withIgnoredServices(request, [], async () => {
-        await resetApplicationData(request);
-        await use();
-      });
+      await resetApplicationData(request);
+      await use();
     },
     { auto: true },
   ],
