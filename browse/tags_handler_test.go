@@ -241,7 +241,7 @@ func TestRecipeTagLegendIncludesDiscoveredEmptyCategories(t *testing.T) {
 
 func TestRecipeTagLegendDiscoveryFailureIsExplicit(t *testing.T) {
 	state := &tagHandlerState{
-		assigned: []testTag{{id: "assigned", category: "CUISINE", name: "Apfelkuchen"}},
+		assigned:         []testTag{{id: "assigned", category: "CUISINE", name: "Apfelkuchen"}},
 		categoriesFailed: true,
 	}
 	handler, _ := newTagHandlerTest(t, state, nil)

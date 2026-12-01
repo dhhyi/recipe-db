@@ -218,7 +218,10 @@ let sort_tags db tags =
     (category.position, category.id,
      fold_utf8 (Uunf_string.normalize_utf_8 `NFC tag.name), tag.id)
   in
-  List.sort (fun left right -> compare (sort_key left) (sort_key right)) tags
+  tags
+  |> List.map (fun tag -> (sort_key tag, tag))
+  |> List.sort (fun (left, _) (right, _) -> compare left right)
+  |> List.map snd
 
 let validate_category db value =
   with_statement db "SELECT 1 FROM categories WHERE id = ?" (fun statement ->

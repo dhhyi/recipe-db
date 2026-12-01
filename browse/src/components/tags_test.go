@@ -31,8 +31,8 @@ func TestOrderedTagsUsesCategoryFoldedNameAndID(t *testing.T) {
 var (
 	cuisineCategory = gql.TagCategoryFields{Id: "cuisine", Name: "Küche", Color: "#93c5fd"}
 	dietaryCategory = gql.TagCategoryFields{Id: "dietary-style", Name: "Ernährungsweise", Color: "#86efac"}
-	courseCategory = gql.TagCategoryFields{Id: "course", Name: "Gang", Color: "#d8b4fe"}
-	otherCategory = gql.TagCategoryFields{Id: "other", Name: "Sonstiges", Color: "#9ca3af"}
+	courseCategory  = gql.TagCategoryFields{Id: "course", Name: "Gang", Color: "#d8b4fe"}
+	otherCategory   = gql.TagCategoryFields{Id: "other", Name: "Sonstiges", Color: "#9ca3af"}
 )
 
 func TestDynamicCategoryAppearsInAllTagViews(t *testing.T) {

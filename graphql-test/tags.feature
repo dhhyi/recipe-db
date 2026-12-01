@@ -10,7 +10,8 @@ Feature: tags
     * request { query: '{ tagCategories { id name color } }' }
     * method post
     * status 200
-    * match response.data.tagCategories contains { id: 'other', name: 'Sonstiges', color: '#9ca3af' }
+    * def otherColor = '#9ca3af'
+    * match response.data.tagCategories contains { id: 'other', name: 'Sonstiges', color: '#(otherColor)' }
     * def otherCategory = { id: 'other', name: 'Sonstiges', color: '#9ca3af' }
     * def tagName = 'Other category ' + java.util.UUID.randomUUID()
     * request

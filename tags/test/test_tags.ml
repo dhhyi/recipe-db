@@ -268,7 +268,11 @@ let test_stored_categories () =
       assert_status 204 (request ~method_:`DELETE db "/tags");
       check (List.length (Tags.select_categories db) = 6) "reset preserves all categories";
       check (Tags.select_tags db () = []) "reset removes tags";
-      check (Tags.assigned_tags db "recipe" = []) "reset removes assignments")
+      check (Tags.assigned_tags db "recipe" = []) "reset removes assignments";
+      Tags.exec db "PRAGMA foreign_keys = OFF";
+      Tags.exec db "INSERT INTO tags(id, category, name) VALUES ('orphan', 'missing', 'Orphan')";
+      Tags.exec db "PRAGMA foreign_keys = ON";
+      assert_problem 500 "database-error" (request db "/tags"))
 
 let test_runtime_modes_and_http_reset () =
   check (Tags.mode_of_environment None = Tags.Production) "unset mode is production";

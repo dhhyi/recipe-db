@@ -125,10 +125,11 @@ async fn category_contract_and_failures() {
         json!({"id": "new-category", "name": "New", "color": "#123456"})
     );
     assert_eq!(data["tags"][1]["id"], "opaque/two");
-    let state = fixture.lock().unwrap();
-    assert_eq!(state.filter.as_deref(), Some("new-category"));
-    assert_eq!(state.category_reads, 2); // One discovery request and one for both tags.
-    drop(state);
+    {
+        let state = fixture.lock().unwrap();
+        assert_eq!(state.filter.as_deref(), Some("new-category"));
+        assert_eq!(state.category_reads, 2); // One discovery request and one for both tags.
+    }
 
     let response = execute("mutation { createTag(category: \"new-category\", name: \"Custom\") { id category { id name color } } }").await;
     assert!(response.errors.is_empty(), "{response:?}");
