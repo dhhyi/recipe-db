@@ -63,6 +63,36 @@ Feature: All Ratings Endpoint
     * status 200
     * match response == {rating: null}
 
+  Scenario: form and query encoding preserve distinct opaque user IDs
+    * url backend
+    * def firstUser = "token:v1:user +&='?/"
+    * def secondUser = "token:v1:other' OR '1'='1"
+
+    * path 'ratings/encoding'
+    * form field rating = 5
+    * form field userId = firstUser
+    * method put
+    * status 200
+
+    * path 'ratings/encoding'
+    * form field rating = 2
+    * form field userId = secondUser
+    * method put
+    * status 200
+    * match response == {id: "encoding", rating: 3.5, count: 2}
+
+    * path 'ratings/encoding'
+    * param userId = firstUser
+    * method get
+    * status 200
+    * match response == {rating: 5}
+
+    * path 'ratings/encoding'
+    * param userId = secondUser
+    * method get
+    * status 200
+    * match response == {rating: 2}
+
   Scenario: replacing a user's vote updates the aggregate without adding a voter
     * url backend
     * path 'ratings/1'
