@@ -6,7 +6,8 @@ project_root=$(cd "$(dirname "$0")/../.." && pwd -P)
 migrator="$project_root/migrators/tags-2-to-3"
 test_id="recipe-db-tags-migrator-$$"
 image="$test_id"
-work="$project_root/.tags-migrator-test-$$"
+work="$project_root/.generated/tags-migrator-test-$$"
+mkdir -p "$project_root/.generated"
 mkdir "$work"
 image_built=false
 

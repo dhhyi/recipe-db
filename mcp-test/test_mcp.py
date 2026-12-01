@@ -742,6 +742,28 @@ async def test_recipe_images_outage_preserves_recipe_and_reports_write_failure()
             assert (await call_image_tool(session, "get_recipe", recipe_id))["images"] == []
 
 
+async def test_tag_service_outage_reports_errors_instead_of_empty_results():
+    async with mcp_session() as session:
+        recipe_id = await create_recipe(session, "Tag service outage")
+        token = AUTH_TOKENS.get("owner") or MCP_API_TOKEN
+        async with httpx.AsyncClient(
+            headers={**TRAEFIK_HEADERS, "Authorization": "Bearer " + token},
+            timeout=30,
+        ) as http:
+            async with ignored_services(http) as set_ignored:
+                await set_ignored(["tags"])
+                for tool, arguments in (
+                    ("list_tag_categories", {}),
+                    ("list_tags", {}),
+                    ("create_tag", {"category": "cuisine", "name": "Unavailable tag"}),
+                    ("change_recipe_tags", {"recipeId": recipe_id}),
+                ):
+                    failure = await session.call_tool(tool, arguments)
+                    assert failure.is_error is True
+                    assert "service-unavailable" in failure.content[0].text
+                    assert "(status: 503)" in failure.content[0].text
+
+
 async def test_add_rating_updates_the_recipe_rating():
     async with mcp_session() as session:
         recipe_id = await create_recipe(session, "Rating Test Recipe")

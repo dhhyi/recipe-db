@@ -467,10 +467,10 @@ recipe-image-carousel:not([data-enhanced]) .swiper-pagination {
 
 .recipe-tag {
   align-items: center;
-  background: var(--recipe-tag-background);
-  border: 1px solid var(--recipe-tag-border);
+  background: color-mix(in srgb, var(--category-color, #9ca3af) 15%, var(--tag-surface, white));
+  border: 1px solid color-mix(in srgb, var(--category-color, #9ca3af) 55%, var(--tag-surface, white));
   border-radius: 9999px;
-  color: var(--recipe-tag-color);
+  color: color-mix(in srgb, var(--category-color, #9ca3af) 20%, var(--tag-ink, black));
   display: inline-flex;
   flex: 0 0 auto;
   font-size: 0.75rem;
@@ -495,30 +495,6 @@ recipe-tile-component a[slot="image"] > img {
   height: 100%;
   object-fit: cover;
   width: 100%;
-}
-
-.recipe-tag--cuisine {
-  --recipe-tag-background: #dbeafe;
-  --recipe-tag-border: #93c5fd;
-  --recipe-tag-color: #1e3a8a;
-}
-
-.recipe-tag--dietary-style {
-  --recipe-tag-background: #dcfce7;
-  --recipe-tag-border: #86efac;
-  --recipe-tag-color: #14532d;
-}
-
-.recipe-tag--course {
-  --recipe-tag-background: #f3e8ff;
-  --recipe-tag-border: #d8b4fe;
-  --recipe-tag-color: #581c87;
-}
-
-.recipe-tag--other {
-  --recipe-tag-background: #f3f4f6;
-  --recipe-tag-border: #9ca3af;
-  --recipe-tag-color: #374151;
 }
 
 .recipe-tags-detail .recipe-tag {
@@ -561,53 +537,20 @@ recipe-tile-component a[slot="image"] > img {
 }
 
 @media (prefers-color-scheme: dark) {
-  .recipe-tag--cuisine {
-    --recipe-tag-background: #1e3a8a;
-    --recipe-tag-border: #60a5fa;
-    --recipe-tag-color: #eff6ff;
-  }
-
-  .recipe-tag--dietary-style {
-    --recipe-tag-background: #14532d;
-    --recipe-tag-border: #4ade80;
-    --recipe-tag-color: #f0fdf4;
-  }
-
-  .recipe-tag--course {
-    --recipe-tag-background: #581c87;
-    --recipe-tag-border: #c084fc;
-    --recipe-tag-color: #faf5ff;
-  }
-
-  .recipe-tag--other {
-    --recipe-tag-background: #374151;
-    --recipe-tag-border: #9ca3af;
-    --recipe-tag-color: #f9fafb;
+  :root:not([data-theme="light"]) {
+    --tag-surface: black;
+    --tag-ink: white;
   }
 }
 
-[data-theme="dark"] .recipe-tag--cuisine {
-  --recipe-tag-background: #1e3a8a;
-  --recipe-tag-border: #60a5fa;
-  --recipe-tag-color: #eff6ff;
+[data-theme="dark"] {
+  --tag-surface: black;
+  --tag-ink: white;
 }
 
-[data-theme="dark"] .recipe-tag--dietary-style {
-  --recipe-tag-background: #14532d;
-  --recipe-tag-border: #4ade80;
-  --recipe-tag-color: #f0fdf4;
-}
-
-[data-theme="dark"] .recipe-tag--course {
-  --recipe-tag-background: #581c87;
-  --recipe-tag-border: #c084fc;
-  --recipe-tag-color: #faf5ff;
-}
-
-[data-theme="dark"] .recipe-tag--other {
-  --recipe-tag-background: #374151;
-  --recipe-tag-border: #9ca3af;
-  --recipe-tag-color: #f9fafb;
+[data-theme="light"] {
+  --tag-surface: white;
+  --tag-ink: black;
 }
 
 rating-component[hx-post] {

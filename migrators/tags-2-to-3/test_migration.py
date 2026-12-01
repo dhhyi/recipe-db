@@ -70,7 +70,9 @@ def verify_v3_data(directory):
 
 class TagsMigrationTest(unittest.TestCase):
     def setUp(self):
-        self.directory = Path.cwd() / f".tags-2-to-3-test-{os.getpid()}-{self._testMethodName}"
+        workspace = Path(__file__).resolve().parents[2] / ".generated"
+        workspace.mkdir(exist_ok=True)
+        self.directory = workspace / f"tags-2-to-3-test-{os.getpid()}-{self._testMethodName}"
         self.directory.mkdir()
         self.addCleanup(shutil.rmtree, self.directory)
         create_v2_data(self.directory)
@@ -89,7 +91,7 @@ class TagsMigrationTest(unittest.TestCase):
         )
         with self.assertRaises(sqlite3.IntegrityError):
             connection.execute("INSERT INTO tags VALUES ('bad', 'missing', 'Bad')")
-        for color in ("#abcdex", "#12345", "1234567"):
+        for color in ("#abcdex", "#12345", "1234567", "#123456\0bad"):
             with self.assertRaises(sqlite3.IntegrityError):
                 connection.execute(
                     "INSERT INTO categories (id, name, color) VALUES (?, 'bad', ?)",

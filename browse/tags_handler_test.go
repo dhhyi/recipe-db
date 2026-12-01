@@ -29,6 +29,7 @@ type tagHandlerState struct {
 	inventoryDenied      bool
 	mutationFailed       bool
 	failNextTags         bool
+	categoriesFailed     bool
 	failConfirm          bool
 	tagsHTTPStatus       int
 	maintenance          bool
@@ -62,7 +63,18 @@ func (state *tagHandlerState) graphqlHandler(w http.ResponseWriter, r *http.Requ
 			_, _ = w.Write([]byte(`{"errors":[{"message":"access denied"}]}`))
 			return
 		}
-		if state.failNextTags {
+		if state.categoriesFailed {
+			response = map[string]any{
+				"data": map[string]any{
+					"maintenance": state.maintenance, "myCapabilities": capabilities,
+					"tagCategories": nil, "recipe": map[string]any{"id": "42", "tags": testTagsJSON(state.assigned)},
+				},
+				"errors": []any{map[string]any{
+					"message": "categories unavailable", "path": []any{"tagCategories"},
+					"extensions": map[string]any{"code": "service-unavailable", "status": 503, "service": "tags"},
+				}},
+			}
+		} else if state.failNextTags {
 			state.failNextTags = false
 			response = map[string]any{
 				"data": map[string]any{
@@ -171,10 +183,10 @@ func (state *tagHandlerState) graphqlHandler(w http.ResponseWriter, r *http.Requ
 
 func testCategoriesJSON() []any {
 	return []any{
-		map[string]any{"id": "CUISINE", "name": "Küche", "color": "#93c5fd"},
-		map[string]any{"id": "DIETARY_STYLE", "name": "Ernährungsweise", "color": "#86efac"},
-		map[string]any{"id": "COURSE", "name": "Gang", "color": "#d8b4fe"},
-		map[string]any{"id": "OTHER", "name": "Sonstiges", "color": "#9ca3af"},
+		map[string]any{"id": "cuisine", "name": "Küche", "color": "#93c5fd"},
+		map[string]any{"id": "dietary-style", "name": "Ernährungsweise", "color": "#86efac"},
+		map[string]any{"id": "course", "name": "Gang", "color": "#d8b4fe"},
+		map[string]any{"id": "other", "name": "Sonstiges", "color": "#9ca3af"},
 		map[string]any{"id": "new", "name": "Neue Kategorie", "color": "#123456"},
 	}
 }
@@ -182,9 +194,10 @@ func testCategoriesJSON() []any {
 func testTagsJSON(tags []testTag) []any {
 	result := make([]any, len(tags))
 	for index, tag := range tags {
+		categoryID := strings.ToLower(strings.ReplaceAll(tag.category, "_", "-"))
 		for _, raw := range testCategoriesJSON() {
 			category := raw.(map[string]any)
-			if category["id"] == tag.category {
+			if category["id"] == categoryID {
 				result[index] = map[string]any{"id": tag.id, "category": category, "name": tag.name}
 				break
 			}
@@ -223,6 +236,18 @@ func TestRecipeTagLegendIncludesDiscoveredEmptyCategories(t *testing.T) {
 		!strings.Contains(response.Body.String(), "Neue Kategorie") ||
 		!strings.Contains(response.Body.String(), "--category-color: #123456") {
 		t.Fatalf("discovered empty category missing: %d %s", response.Code, response.Body.String())
+	}
+}
+
+func TestRecipeTagLegendDiscoveryFailureIsExplicit(t *testing.T) {
+	state := &tagHandlerState{
+		assigned: []testTag{{id: "assigned", category: "CUISINE", name: "Apfelkuchen"}},
+		categoriesFailed: true,
+	}
+	handler, _ := newTagHandlerTest(t, state, nil)
+	response := tagRequest(handler, http.MethodGet, "/recipe/42/tags", "", false)
+	if response.Code != http.StatusBadGateway || !strings.Contains(response.Body.String(), "Tags konnten nicht geladen werden.") {
+		t.Fatalf("category outage was not reported: %d %s", response.Code, response.Body.String())
 	}
 }
 

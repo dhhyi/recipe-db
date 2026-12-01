@@ -309,8 +309,8 @@ create_fixture_recipe() {
       '{value:{name:$name,method:"synthetic backup rehearsal",inspirations:[$url]}}')"
   recipe_id=$(jq -er '.data.createRecipe.id | select(type == "string" and length > 0)' "$response")
   graphql_at "$values" \
-    'mutation($category: TagCategory!, $name: String!) { createTag(category: $category, name: $name) { id name } }' \
-    "$(jq -nc --arg name "$name" '{category:"CUISINE",name:$name}')"
+    'mutation($category: ID!, $name: String!) { createTag(category: $category, name: $name) { id name } }' \
+    "$(jq -nc --arg name "$name" '{category:"cuisine",name:$name}')"
   tag_id=$(jq -er '.data.createTag.id | select(type == "string" and length > 0)' "$response")
   graphql_at "$values" \
     'mutation($recipe: ID!, $tag: ID!) { addRecipeTag(recipeId: $recipe, tagId: $tag) }' \
@@ -323,7 +323,7 @@ create_fixture_recipe() {
 verify_fixture_recipe() {
   local values=$1 expected_name=$2
   graphql_at "$values" \
-    'query($id: ID!) { recipe(id: $id) { id name method image { url thumbUrl } inspirations { url } rating { average count } tags { id category name } } }' \
+    'query($id: ID!) { recipe(id: $id) { id name method image { url thumbUrl } inspirations { url } rating { average count } tags { id category { id } name } } }' \
     "$(jq -nc --arg id "$recipe_id" '{id:$id}')" || return 1
   jq -e --arg id "$recipe_id" --arg name "$expected_name" --arg tag "$tag_id" \
     '.data.recipe.id == $id and .data.recipe.name == $name
@@ -331,7 +331,7 @@ verify_fixture_recipe() {
       and .data.recipe.rating.count == 1 and .data.recipe.rating.average == 5
       and (.data.recipe.inspirations | length == 1)
       and (.data.recipe.inspirations[0].url | startswith("https://backup-e2e.invalid/"))
-      and any(.data.recipe.tags[]; .id == $tag and .category == "CUISINE")
+      and any(.data.recipe.tags[]; .id == $tag and .category.id == "cuisine")
       and (.data.recipe.image.url | test("^/public/[^/]+-[a-f0-9]{64}[.]png$"))
       and (.data.recipe.image.thumbUrl | test("^/public/[^/]+-[a-f0-9]{64}-thumb[.]png$"))' \
     "$response" > /dev/null || return 1

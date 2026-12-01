@@ -39,10 +39,13 @@ async fn categories(State(state): State<Arc<Mutex<Fixture>>>) -> (StatusCode, Js
     if fixture.categories_mode == "offline" {
         return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({})));
     }
-    (StatusCode::OK, Json(json!([
-        {"id": "new-category", "name": "New", "color": "#123456"},
-        {"id": "empty", "name": "Empty", "color": "#abcdef"}
-    ])))
+    (
+        StatusCode::OK,
+        Json(json!([
+            {"id": "new-category", "name": "New", "color": "#123456"},
+            {"id": "empty", "name": "Empty", "color": "#abcdef"}
+        ])),
+    )
 }
 
 async fn inventory(
@@ -54,13 +57,24 @@ async fn inventory(
     Json(tags(&fixture))
 }
 
-async fn create(State(state): State<Arc<Mutex<Fixture>>>, Json(body): Json<Value>) -> (StatusCode, Json<Value>) {
+async fn create(
+    State(state): State<Arc<Mutex<Fixture>>>,
+    Json(body): Json<Value>,
+) -> (StatusCode, Json<Value>) {
     let mut fixture = state.lock().unwrap();
     fixture.created = Some(body.clone());
     if body["category"] == "invalid" {
-        return (StatusCode::BAD_REQUEST, Json(json!({"detail": "Invalid category", "code": "invalid-category", "field": "category"})));
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(
+                json!({"detail": "Invalid category", "code": "invalid-category", "field": "category"}),
+            ),
+        );
     }
-    (StatusCode::OK, Json(json!({"id": "opaque/one", "category": body["category"], "name": body["name"]})))
+    (
+        StatusCode::OK,
+        Json(json!({"id": "opaque/one", "category": body["category"], "name": body["name"]})),
+    )
 }
 
 async fn recipe_tags(State(state): State<Arc<Mutex<Fixture>>>) -> Json<Value> {
@@ -75,15 +89,23 @@ async fn category_contract_and_failures() {
         .route("/tags", get(inventory).post(create))
         .route("/tags/categories", get(categories))
         .route("/tags/recipes/{id}", get(recipe_tags).patch(recipe_tags))
-        .route("/recipes/{id}", get(|| async { Json(json!({
-            "id": "r", "name": "Recipe", "nameSortKey": "recipe",
-            "createdAt": "2026-10-23T13:00:00Z", "updatedAt": "2026-10-23T13:00:00Z"
-        })) }))
+        .route(
+            "/recipes/{id}",
+            get(|| async {
+                Json(json!({
+                    "id": "r", "name": "Recipe", "nameSortKey": "recipe",
+                    "createdAt": "2026-10-23T13:00:00Z", "updatedAt": "2026-10-23T13:00:00Z"
+                }))
+            }),
+        )
         .with_state(fixture.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let previous_endpoint = std::env::var_os("REST_ENDPOINT");
     let previous_nats = std::env::var_os("NATS_URL");
-    std::env::set_var("REST_ENDPOINT", format!("http://{}", listener.local_addr().unwrap()));
+    std::env::set_var(
+        "REST_ENDPOINT",
+        format!("http://{}", listener.local_addr().unwrap()),
+    );
     std::env::set_var("NATS_URL", "nats://127.0.0.1:1");
     let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let schema = crate::schema::build_schema(
@@ -98,7 +120,10 @@ async fn category_contract_and_failures() {
     assert!(response.errors.is_empty(), "{response:?}");
     let data = response.data.into_json().unwrap();
     assert_eq!(data["tagCategories"].as_array().unwrap().len(), 2);
-    assert_eq!(data["tags"][0]["category"], json!({"id": "new-category", "name": "New", "color": "#123456"}));
+    assert_eq!(
+        data["tags"][0]["category"],
+        json!({"id": "new-category", "name": "New", "color": "#123456"})
+    );
     assert_eq!(data["tags"][1]["id"], "opaque/two");
     let state = fixture.lock().unwrap();
     assert_eq!(state.filter.as_deref(), Some("new-category"));
@@ -107,16 +132,54 @@ async fn category_contract_and_failures() {
 
     let response = execute("mutation { createTag(category: \"new-category\", name: \"Custom\") { id category { id name color } } }").await;
     assert!(response.errors.is_empty(), "{response:?}");
-    assert_eq!(response.data.into_json().unwrap()["createTag"]["category"]["id"], "new-category");
-    assert_eq!(fixture.lock().unwrap().created, Some(json!({"category":"new-category","name":"Custom"})));
-    let response = execute("mutation { createTag(category: \"invalid\", name: \"X\") { id } }").await;
-    assert_eq!(response.errors[0].extensions.as_ref().unwrap().get("code"), Some(&async_graphql::value!("invalid-category")));
+    assert_eq!(
+        response.data.into_json().unwrap()["createTag"]["category"]["id"],
+        "new-category"
+    );
+    assert_eq!(
+        fixture.lock().unwrap().created,
+        Some(json!({"category":"new-category","name":"Custom"}))
+    );
+    let response =
+        execute("mutation { createTag(category: \"invalid\", name: \"X\") { id } }").await;
+    assert_eq!(
+        response.errors[0].extensions.as_ref().unwrap().get("code"),
+        Some(&async_graphql::value!("invalid-category"))
+    );
+
+    let response =
+        execute("{ recipe(id: \"r\") { tags { id category { id name color } } } }").await;
+    assert!(response.errors.is_empty(), "{response:?}");
+    assert_eq!(
+        response.data.into_json().unwrap()["recipe"]["tags"][0]["category"]["id"],
+        "new-category"
+    );
+    let response = execute("mutation { changeRecipeTags(recipeId: \"r\", addTagIds: [\"opaque/one\"]) { id category { id name color } } }").await;
+    assert!(response.errors.is_empty(), "{response:?}");
+    assert_eq!(
+        response.data.into_json().unwrap()["changeRecipeTags"][0]["category"]["name"],
+        "New"
+    );
+    let response =
+        execute("mutation { changeRecipeTags(recipeId: \"r\", addTagIds: null) { id } }").await;
+    assert_eq!(
+        response.errors[0].extensions.as_ref().unwrap().get("code"),
+        Some(&async_graphql::value!("invalid-tag-id-list"))
+    );
 
     for mode in ["missing", "offline"] {
         {
             let mut state = fixture.lock().unwrap();
-            state.tag_mode = if mode == "missing" { "missing".into() } else { String::new() };
-            state.categories_mode = if mode == "offline" { "offline".into() } else { String::new() };
+            state.tag_mode = if mode == "missing" {
+                "missing".into()
+            } else {
+                String::new()
+            };
+            state.categories_mode = if mode == "offline" {
+                "offline".into()
+            } else {
+                String::new()
+            };
         }
         for (query, path) in [
             ("{ tags { id category { id } } }", "tags"),

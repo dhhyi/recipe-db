@@ -55,7 +55,10 @@ impl TagsApi {
     }
 
     pub async fn list_categories(&self) -> Result<Vec<TagCategory>, Error> {
-        self.client.get("categories").await.map_err(RestError::into_error)
+        self.client
+            .get("categories")
+            .await
+            .map_err(RestError::into_error)
     }
 
     async fn resolve_tags(&self, tags: Vec<RestTag>) -> Result<Vec<Tag>, Error> {
@@ -108,13 +111,7 @@ impl TagsApi {
     pub async fn create_tag(&self, category: &str, name: &str) -> Result<Tag, Error> {
         let tag: RestTag = self
             .client
-            .post(
-                "",
-                &CreateTag {
-                    category,
-                    name,
-                },
-            )
+            .post("", &CreateTag { category, name })
             .await
             .map_err(RestError::into_error)?;
         Ok(self.resolve_tags(vec![tag]).await?.remove(0))
@@ -262,7 +259,14 @@ impl TagsQuery {
         if let Err(error) = request.require(crate::auth::Capability::ReadPublic) {
             return Some(Err(error.into_graphql_error()));
         }
-        Some(async { ctx.data::<TagsApi>()?.list_tags(category.as_ref().map(ID::as_str)).await }.await)
+        Some(
+            async {
+                ctx.data::<TagsApi>()?
+                    .list_tags(category.as_ref().map(|id| id.as_str()))
+                    .await
+            }
+            .await,
+        )
     }
 }
 
@@ -284,7 +288,14 @@ impl TagsMutation {
         if let Err(error) = request.require(crate::auth::Capability::ManageRecipes) {
             return Some(Err(error.into_graphql_error()));
         }
-        Some(async { ctx.data::<TagsApi>()?.create_tag(category.as_str(), &name).await }.await)
+        Some(
+            async {
+                ctx.data::<TagsApi>()?
+                    .create_tag(category.as_str(), &name)
+                    .await
+            }
+            .await,
+        )
     }
 
     async fn delete_tag(&self, ctx: &Context<'_>, id: ID) -> Option<Result<bool, Error>> {

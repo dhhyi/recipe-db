@@ -117,7 +117,7 @@ let test_backup_rejects_missing_tables () =
       check (In_channel.with_open_bin path In_channel.input_all = original)
         "backup rejection leaves the database unchanged";
       Sys.remove path)
-    [ "tags"; "assignments" ]
+    [ "categories"; "tags"; "assignments" ]
 
 let test_backup_rejects_missing_database_paths () =
   let root = Filename.temp_file "tags-backup-startup" "" in
@@ -222,6 +222,8 @@ let test_stored_categories () =
       expect_database_error (fun () ->
           Tags.exec db "INSERT INTO categories(id, name, color) VALUES ('invalid', 'Invalid', '#12345z')");
       expect_database_error (fun () ->
+          Tags.exec db "INSERT INTO categories(id, name, color) VALUES ('invalid', 'Invalid', '#123456' || char(0) || 'bad')");
+      expect_database_error (fun () ->
           Tags.exec db "INSERT INTO tags(id, category, name) VALUES ('orphan', 'missing', 'Orphan')");
       Tags.exec db
         "INSERT INTO categories(id, name, color) VALUES \
@@ -243,13 +245,30 @@ let test_stored_categories () =
         (json "/tags" |> to_list |> List.map (fun entry -> entry |> member "category" |> to_string)
          = [ "course"; "a-extra"; "z-extra" ])
         "tags follow stored category order";
+      assert_status 204
+        (request ~method_:`PUT db "/tags/recipes/recipe/assignments/a-extra-example");
+      check
+        (json "/tags/recipes/recipe" |> to_list
+         |> List.map (fun entry -> entry |> member "category" |> to_string)
+         = [ "a-extra" ])
+        "additional categories work in assignments";
       assert_status 200 (request db "/tags?category=a-extra");
+      List.iter
+        (fun mode ->
+          let response = request ~mode db "/tags/categories" in
+          assert_status 200 response;
+          check
+            (Lwt_main.run (Dream.body response) |> Yojson.Basic.from_string
+             |> to_list |> List.length = 6)
+            "category discovery is available in all runtime modes")
+        [ Tags.Production; Tags.Testing; Tags.Backup ];
       assert_problem 422 "invalid-category" (request db "/tags?category=missing");
       assert_problem 422 "invalid-category"
         (request ~method_:`POST ~body:{|{"category":"missing","name":"Example"}|} db "/tags");
       assert_status 204 (request ~method_:`DELETE db "/tags");
       check (List.length (Tags.select_categories db) = 6) "reset preserves all categories";
-      check (Tags.select_tags db () = []) "reset removes tags")
+      check (Tags.select_tags db () = []) "reset removes tags";
+      check (Tags.assigned_tags db "recipe" = []) "reset removes assignments")
 
 let test_runtime_modes_and_http_reset () =
   check (Tags.mode_of_environment None = Tags.Production) "unset mode is production";

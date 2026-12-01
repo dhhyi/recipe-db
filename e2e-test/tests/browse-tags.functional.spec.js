@@ -515,7 +515,7 @@ test("single-result click and Enter clear search; multi-result click preserves i
   await expect(search).toHaveValue("");
   await expect(search).toBeFocused();
   await expect(
-    dialog.getByRole("button", { name: "E2E Einzig", exact: true }),
+    dialog.getByRole("button", { name: "Gang: E2E Einzig", exact: true }),
   ).toHaveCount(0);
 
   await search.fill("E2E Paar");
@@ -524,7 +524,7 @@ test("single-result click and Enter clear search; multi-result click preserves i
   await search.press("Enter");
   await expect(dialog.locator("[data-tag-remove]")).toHaveCount(1);
   await dialog
-    .getByRole("button", { name: "E2E Paar Eins", exact: true })
+    .getByRole("button", { name: "Gang: E2E Paar Eins", exact: true })
     .click();
   await expect(
     dialog.getByRole("button", { name: "E2E Paar Eins entfernen" }),
@@ -634,7 +634,7 @@ test("reopening after a failed detail refresh fetches fresh assignments and clea
     dialog.getByText("Keine passenden Tags gefunden."),
   ).toBeVisible();
   await expect(
-    dialog.getByRole("button", { name: added.name, exact: true }),
+    dialog.getByRole("button", { name: `Gang: ${added.name}`, exact: true }),
   ).toHaveCount(0);
 });
 
@@ -1060,7 +1060,7 @@ transitionTest(
     });
     await page
       .locator("#recipe-tag-options")
-      .getByRole("button", { name: tag.name, exact: true })
+      .getByRole("button", { name: `Küche: ${tag.name}`, exact: true })
       .click();
     await expect(
       page.getByRole("button", { name: `${tag.name} entfernen` }),

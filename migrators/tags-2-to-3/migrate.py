@@ -94,7 +94,7 @@ def _check_schema(connection, target):
             "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'categories'"
         ).fetchone()
         normalized = "".join(category_sql[0].lower().split()) if category_sql else ""
-        if f"check(length(color)=7andcolorglob'{COLOR_PATTERN.lower()}')" not in normalized:
+        if f"check(length(cast(colorasblob))=7andcolorglob'{COLOR_PATTERN.lower()}')" not in normalized:
             raise RuntimeError("unexpected category color constraint")
         if "check(categoryin(" in schema_sql:
             raise RuntimeError("obsolete tag category constraint")
@@ -195,7 +195,7 @@ def migrate(data_directory=Path("/data")):
             "id TEXT PRIMARY KEY NOT NULL,"
             "name TEXT NOT NULL,"
             "color TEXT NOT NULL CHECK "
-            f"(length(color) = 7 AND color GLOB '{COLOR_PATTERN}'),"
+            f"(length(CAST(color AS BLOB)) = 7 AND color GLOB '{COLOR_PATTERN}'),"
             "position INTEGER NOT NULL DEFAULT 4)"
         )
         connection.executemany(

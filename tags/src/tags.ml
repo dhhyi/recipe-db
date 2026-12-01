@@ -256,7 +256,7 @@ let open_database ?(mode = Production) configured_location =
              (fun statement ->
                if not (step db statement) then
                  database_failure ("missing " ^ table ^ " table in backup mode")))
-         [ "tags"; "assignments" ]
+         [ "categories"; "tags"; "assignments" ]
    with error ->
      ignore (Sqlite3.db_close db);
      raise error);
@@ -269,17 +269,16 @@ let open_database ?(mode = Production) configured_location =
           bind_text db statement 1 name;
           step db statement)
     in
-    let fresh = not (has_table "categories") in
-    if fresh && has_table "tags" then (
-      ignore (Sqlite3.db_close db);
-      database_failure "tags database requires a storage migration");
     exec db "BEGIN IMMEDIATE";
     (try
+    let fresh = not (has_table "categories") in
+    if fresh && has_table "tags" then
+      database_failure "tags database requires a storage migration";
     exec db
       "CREATE TABLE IF NOT EXISTS categories (\
        id TEXT PRIMARY KEY NOT NULL,\
        name TEXT NOT NULL,\
-       color TEXT NOT NULL CHECK (length(color) = 7 AND color GLOB \
+       color TEXT NOT NULL CHECK (length(CAST(color AS BLOB)) = 7 AND color GLOB \
        '#[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]'),\
        position INTEGER NOT NULL DEFAULT 4)";
     if fresh then exec db
