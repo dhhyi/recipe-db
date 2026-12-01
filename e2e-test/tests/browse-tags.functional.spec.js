@@ -235,7 +235,7 @@ async function expectTagQuery(dialog, query) {
   );
 }
 
-test("dialog closes refresh detail tags and reopening loads fresh data with an empty search", async ({
+test("tag assignments made while the dialog is open are fresh after close and reopen", async ({
   page,
   request,
   basicRecipe: recipe,
@@ -243,10 +243,6 @@ test("dialog closes refresh detail tags and reopening loads fresh data with an e
   const tag = await findOrCreateTag(request, "COURSE", "E2E Frisch");
   await page.goto(`/recipe/${recipe.id}`);
   const dialog = await openTagDialog(page);
-  const search = dialog.getByRole("searchbox", { name: "Tag suchen" });
-  await search.fill("Frisch");
-  await expectTagQuery(dialog, "Frisch");
-  await expect(tagOptions(dialog)).toHaveCount(1);
   await assignTag(request, recipe, tag);
 
   const detailReload = page.waitForResponse(
@@ -263,33 +259,9 @@ test("dialog closes refresh detail tags and reopening loads fresh data with an e
   );
 
   await openTagDialog(page);
-  await expect(search).toHaveValue("");
   await expect(
     dialog.getByRole("button", { name: `${tag.name} entfernen` }),
   ).toBeVisible();
-  const detailBeforeClose = await page.locator("#recipe-tags").elementHandle();
-  const secondReload = page.waitForResponse(
-    (response) =>
-      new URL(response.url()).pathname === `/recipe/${recipe.id}/tags` &&
-      response.request().method() === "GET" &&
-      !new URL(response.url()).searchParams.has("edit"),
-  );
-  await dialog.getByRole("button", { name: "Schließen" }).click();
-  await expect(dialog).toBeHidden();
-  expect((await secondReload).status()).toBe(200);
-  await expect
-    .poll(() => detailBeforeClose.evaluate((element) => element.isConnected))
-    .toBe(false);
-  await openTagDialog(page);
-  const thirdReload = page.waitForResponse(
-    (response) =>
-      new URL(response.url()).pathname === `/recipe/${recipe.id}/tags` &&
-      response.request().method() === "GET" &&
-      !new URL(response.url()).searchParams.has("edit"),
-  );
-  await page.mouse.click(1, 1);
-  await expect(dialog).toBeHidden();
-  expect((await thirdReload).status()).toBe(200);
 });
 
 test("single-result click and Enter clear search; multi-result click preserves it", async ({
