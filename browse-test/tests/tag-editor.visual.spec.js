@@ -1,16 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { expect, test } from "./graphql-mocks.js";
-import {
-  controls,
-  expectHeader,
-  identity,
-  screenshot,
-} from "./degraded.helpers.js";
-import { detailFragments, detailLazy } from "./detail-mocks.js";
+import { expectHeader, screenshot } from "./degraded.helpers.js";
+import { detailLazy } from "./detail-mocks.js";
 import {
   visualRecipes,
   visualRecipeById,
   visualTags,
+  visualDetailFragments,
 } from "./visual.helpers.js";
 import { assignments, inventory, openTagDialog } from "./tag-editor.helpers.js";
 
@@ -19,28 +15,9 @@ test.use({ reducedMotion: "reduce" });
 test("owner: recipe tag editor", async ({ page, graphqlMocks }) => {
   const id = randomUUID();
   const tags = visualRecipes[0].tags;
-  const fragments = detailFragments(id);
-  fragments[0] = assignments(id, tags);
-  fragments[1] = controls("owner", true);
-  fragments[1].response.data.imagesOnline = true;
-  fragments[2].response.data.myCapabilities = { role: "owner", canRate: true };
   await graphqlMocks.add([
     visualRecipeById(id),
-    identity("owner"),
-    ...fragments,
-    {
-      operationName: "RecipeRating",
-      variables: { id },
-      response: {
-        data: {
-          myCapabilities: { role: "owner", canRate: true },
-          recipe: {
-            id,
-            rating: { recipeId: id, average: 0, count: 0, myRating: null },
-          },
-        },
-      },
-    },
+    ...visualDetailFragments(id, "owner"),
     ...detailLazy(id),
     assignments(id, tags),
     assignments(id, tags),

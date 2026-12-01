@@ -1,57 +1,27 @@
 import { randomUUID } from "node:crypto";
 import { expect, test } from "./graphql-mocks.js";
-import { detailFragments, detailLazy } from "./detail-mocks.js";
-import { visualRecipes, visualRecipeById } from "./visual.helpers.js";
+import { detailLazy } from "./detail-mocks.js";
 import {
-  controls,
-  expectHeader,
-  identity,
-  screenshot,
-} from "./degraded.helpers.js";
+  visualRecipes,
+  visualRecipeById,
+  visualDetailFragments,
+} from "./visual.helpers.js";
+import { expectHeader, screenshot } from "./degraded.helpers.js";
 
 test.use({ reducedMotion: "reduce" });
 
 for (const role of ["anonymous", "member", "owner"]) {
   test(`${role}: recipe detail`, async ({ page, graphqlMocks }) => {
     const id = randomUUID();
-    const canRate = role !== "anonymous";
     const aggregate = { recipeId: id, average: 4, count: 2 };
     const recipe = visualRecipeById(id);
     recipe.response.data.recipe.rating = aggregate;
-    const fragments = detailFragments(id);
-    fragments[0].response.data.myCapabilities = {
-      role,
-      canManageRecipes: role === "owner",
-    };
-    fragments[0].response.data.recipe.tags = visualRecipes[0].tags;
-    fragments[1] = controls(role, true);
-    fragments[1].response.data.imagesOnline = true;
-    fragments[2].response.data.myCapabilities = { role, canRate };
-    fragments[2].response.data.rating = aggregate;
     await graphqlMocks.add([
       recipe,
-      identity(role),
-      ...fragments,
-      ...(canRate
-        ? [
-            {
-              operationName: "RecipeRating",
-              variables: { id },
-              response: {
-                data: {
-                  myCapabilities: { role, canRate },
-                  recipe: {
-                    id,
-                    rating: {
-                      ...aggregate,
-                      myRating: role === "owner" ? 5 : 3,
-                    },
-                  },
-                },
-              },
-            },
-          ]
-        : []),
+      ...visualDetailFragments(id, role, {
+        ...aggregate,
+        myRating: role === "owner" ? 5 : 3,
+      }),
       ...detailLazy(id),
     ]);
     await page.goto(`/recipe/${id}`);

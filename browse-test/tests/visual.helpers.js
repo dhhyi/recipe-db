@@ -1,5 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { recipeById } from "./bring-link.helpers.js";
+import { controls, identity } from "./degraded.helpers.js";
+import { detailFragments } from "./detail-mocks.js";
 
 export const visualTags = [
   { category: "CUISINE", name: "Deutsch" },
@@ -78,4 +80,48 @@ export function visualRecipeById(id) {
     rating: { recipeId: id, average: 0, count: 0 },
   });
   return recipe;
+}
+
+export function visualDetailFragments(
+  id,
+  role,
+  rating = { average: 0, count: 0, myRating: null },
+) {
+  const canRate = role !== "anonymous";
+  const aggregate = {
+    recipeId: id,
+    average: rating.average,
+    count: rating.count,
+  };
+  const fragments = detailFragments(id);
+  fragments[0].response.data.myCapabilities = {
+    role,
+    canManageRecipes: role === "owner",
+  };
+  fragments[0].response.data.recipe.tags = visualRecipes[0].tags;
+  fragments[1] = controls(role, true);
+  fragments[1].response.data.imagesOnline = true;
+  fragments[2].response.data.myCapabilities = { role, canRate };
+  fragments[2].response.data.rating = aggregate;
+  return [
+    identity(role),
+    ...fragments,
+    ...(canRate
+      ? [
+          {
+            operationName: "RecipeRating",
+            variables: { id },
+            response: {
+              data: {
+                myCapabilities: { role, canRate },
+                recipe: {
+                  id,
+                  rating: { ...aggregate, myRating: rating.myRating },
+                },
+              },
+            },
+          },
+        ]
+      : []),
+  ];
 }
