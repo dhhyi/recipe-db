@@ -34,10 +34,22 @@ export default defineConfig({
     screenshot: "only-on-failure",
   },
   projects: [
-    { name: "functional", testIgnore: "**/*.visual.spec.js" },
+    {
+      name: "functional",
+      testIgnore: [
+        "**/*.visual.spec.js",
+        "**/*.desktop.spec.js",
+        "**/*.mobile.spec.js",
+        "**/*.mobile-desktop.spec.js",
+      ],
+    },
     {
       name: "mobile",
-      testMatch: "**/*.visual.spec.js",
+      testMatch: [
+        "**/*.visual.spec.js",
+        "**/*.mobile.spec.js",
+        "**/*.mobile-desktop.spec.js",
+      ],
       use: { ...devices["Pixel 7"], viewport: { width: 390, height: 844 } },
     },
     {
@@ -60,7 +72,11 @@ export default defineConfig({
     },
     {
       name: "desktop",
-      testMatch: "**/*.visual.spec.js",
+      testMatch: [
+        "**/*.visual.spec.js",
+        "**/*.desktop.spec.js",
+        "**/*.mobile-desktop.spec.js",
+      ],
       use: {
         ...devices["Desktop Chrome"],
         viewport: { width: 1280, height: 900 },
