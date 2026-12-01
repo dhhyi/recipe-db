@@ -503,21 +503,6 @@ export const test = base.extend({
       .toEqual(matches.map((recipe) => recipe.id));
     await use({ source: taggedDemoRecipe, matches });
   },
-  searchRecipes: async ({ request }, use) => {
-    const recipes = [];
-    for (let index = 1; index <= 25; index++) {
-      recipes.push(
-        await createRecipe(
-          request,
-          `E2E Suchrezept ${String(index).padStart(2, "0")}`,
-        ),
-      );
-    }
-    for (const recipe of recipes) {
-      await waitForRecipeIndexed(request, recipe.id);
-    }
-    await use(recipes);
-  },
   demoRecipe: async ({ recipeWithImage }, use) => {
     await use(recipeWithImage);
   },
