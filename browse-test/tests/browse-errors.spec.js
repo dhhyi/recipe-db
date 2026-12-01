@@ -140,6 +140,13 @@ test("category pills use service colors with readable explicit and automatic the
       if (theme) document.documentElement.dataset.theme = theme;
       else delete document.documentElement.dataset.theme;
     }, explicit);
+    await pills.evaluateAll(async (elements) => {
+      await Promise.all(
+        elements.flatMap((element) =>
+          element.getAnimations().map((animation) => animation.finished),
+        ),
+      );
+    });
     const backgrounds = new Set();
     const foregrounds = new Set();
     for (let index = 0; index < colors.length; index++) {
@@ -312,7 +319,7 @@ test("boosted recipe errors replace previous Browse pages", async ({
     {
       operationName: "RecipeById",
       variables: { id: recipe.id },
-      response: { data: { recipe: null } },
+      response: { data: { tagCategories: [], recipe: null } },
     },
   ]);
   responsePromise = page.waitForResponse(
