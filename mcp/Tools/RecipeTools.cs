@@ -327,7 +327,7 @@ public class RecipeTools(
     [McpServerTool(Name = "change_recipe_tags")]
     [Description(
         "Atomically adds and/or removes tag IDs from a recipe in one bulk operation. Omit either array or pass an empty array for no change; explicit null is invalid. " +
-        "Each optional array must contain unique opaque IDs; unknown IDs, duplicates, overlaps, or any invalid change reject the entire operation."
+        "Each optional array contains opaque IDs; duplicates within an array are deduplicated. Unknown IDs, overlaps between arrays, or any invalid change reject the entire operation."
     )]
     public async Task<string> ChangeRecipeTags(
         [Description("Recipe ID")] string recipeId,
@@ -340,7 +340,9 @@ public class RecipeTools(
         {
             if (context.Params?.Arguments?.TryGetValue(name, out var value) == true && value.ValueKind == JsonValueKind.Null)
             {
-                throw new McpException($"{name} must be an array, not null");
+                throw new McpException(
+                    $"invalid-tag-id-list: Tag ID lists cannot be null; omit the list or provide an array. (field: {name}) (status: 400)"
+                );
             }
         }
 

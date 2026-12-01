@@ -203,6 +203,7 @@ async def test_tag_tools_describe_categories_and_optional_bulk_lists():
         assert "removeTagIds" not in change_schema.get("required", [])
         assert "collision" in tools["create_tag"].description.lower()
         assert "null" in tools["change_recipe_tags"].description.lower()
+        assert "duplicates within an array are deduplicated" in tools["change_recipe_tags"].description.lower()
 
 
 async def test_tag_category_discovery_and_inventory_create_collision_and_delete():
@@ -276,7 +277,9 @@ async def test_change_recipe_tags_rejects_explicit_null(field):
             "change_recipe_tags", {"recipeId": recipe_id, field: None}
         )
         assert result.is_error is True
-        assert f"{field} must be an array, not null" in result.content[0].text
+        assert "invalid-tag-id-list" in result.content[0].text
+        assert f"(field: {field})" in result.content[0].text
+        assert "(status: 400)" in result.content[0].text
         recipe = json.loads(
             (await session.call_tool("get_recipe", {"recipeId": recipe_id})).content[0].text
         )
@@ -309,7 +312,7 @@ async def test_change_recipe_tags_bulk_and_get_recipe_includes_tags():
             "change_recipe_tags",
             {
                 "recipeId": recipe_id,
-                "addTagIds": [tag["id"] for tag in tags],
+                "addTagIds": [tag["id"] for tag in tags] + [tags[0]["id"]],
             },
         )
         assert {tag["id"]: tag for tag in json.loads(changed.content[0].text)} == {

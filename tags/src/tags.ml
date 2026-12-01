@@ -130,8 +130,20 @@ let identity_key name =
   if value = "" then invalid_name "The name must contain an ASCII letter or number.";
   value
 
-let id_for category name =
-  category ^ "-" ^ identity_key name
+let safe_tag_id id =
+  let alphanumeric = function
+    | 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' -> true
+    | _ -> false
+  in
+  String.length id <= 256 && id <> "" && alphanumeric id.[0]
+  && String.for_all (fun character -> alphanumeric character || character = '-') id
+
+let fallback_tag_id category key attempt =
+  let input =
+    Printf.sprintf "%d:%s%d:%s:%d" (String.length category) category
+      (String.length key) key attempt
+  in
+  "tag-" ^ Digestif.SHA256.(to_hex (digest_string input))
 
 let tag_json (tag : tag) =
   `Assoc
@@ -339,18 +351,43 @@ let raise_collision name =
 
 let create_tag db category name =
   let display = display_name name in
-  let id = id_for category display in
+  let key = identity_key display in
+  let legacy_id = category ^ "-" ^ key in
   with_transaction db (fun () ->
-      with_statement db
-        "INSERT INTO tags(id, category, name) VALUES (?, ?, ?) \
-         ON CONFLICT(id) DO NOTHING"
-        (fun statement ->
-          bind_text db statement 1 id;
-          bind_text db statement 2 category;
-          bind_text db statement 3 display;
-          ignore (step db statement));
-      if Sqlite3.changes db = 0 then raise_collision name;
-      { id; category; name = display })
+      let collision =
+        with_statement db "SELECT name FROM tags WHERE category = ?" (fun statement ->
+            bind_text db statement 1 category;
+            let rec scan found =
+              if step db statement then
+                let existing = column_text statement 0 in
+                let existing_key =
+                  try identity_key existing with
+                  | Problem _ -> database_failure "Invalid stored tag name"
+                in
+                scan (found || existing_key = key)
+              else found
+            in
+            scan false)
+      in
+      if collision then raise_collision name;
+      let rec insert attempt =
+        if attempt >= 1024 then database_failure "Unable to allocate a unique tag ID";
+        let id =
+          if attempt = 0 && safe_tag_id legacy_id then legacy_id
+          else fallback_tag_id category key (if safe_tag_id legacy_id then attempt - 1 else attempt)
+        in
+        with_statement db
+          "INSERT INTO tags(id, category, name) VALUES (?, ?, ?) \
+           ON CONFLICT(id) DO NOTHING"
+          (fun statement ->
+            bind_text db statement 1 id;
+            bind_text db statement 2 category;
+            bind_text db statement 3 display;
+            ignore (step db statement));
+        if Sqlite3.changes db = 0 then insert (attempt + 1)
+        else { id; category; name = display }
+      in
+      insert 0)
 
 let select_tags db ?category () =
   let query, bind =
