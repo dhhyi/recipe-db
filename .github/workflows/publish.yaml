@@ -526,6 +526,7 @@ jobs:
           docker buildx create --use
           docker buildx inspect --bootstrap
           mise run --raw sync-files
+          mise run --raw sync-devcontainer:provisioning
           mise run --raw generate-docker-compose
           mise run --raw merge-graphql-schemas
           mise run --raw generate-bazel-build
