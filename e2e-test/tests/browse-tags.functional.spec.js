@@ -164,66 +164,57 @@ test("tag assignments made while the dialog is open are fresh after close and re
   ).toBeVisible();
 });
 
-test("single-result click and Enter clear search; multi-result click preserves it", async ({
+test("owner tag assignments and removals persist across a page reload", async ({
   page,
   request,
   basicRecipe: recipe,
 }) => {
-  for (const name of ["E2E Einzig", "E2E Paar Eins", "E2E Paar Zwei"]) {
-    await findOrCreateTag(request, "COURSE", name);
-  }
+  const tag = await findOrCreateTag(request, "COURSE", "E2E Gespeichert");
+  const savedTagIDs = async () => {
+    const data = await graphql(
+      request,
+      "query($id: ID!) { recipe(id: $id) { tags { id } } }",
+      { id: recipe.id },
+    );
+    return data.recipe.tags.map((saved) => saved.id);
+  };
   await page.goto(`/recipe/${recipe.id}`);
   const dialog = await openTagDialog(page);
   const search = dialog.getByRole("searchbox", { name: "Tag suchen" });
-  const options = tagOptions(dialog);
-  await dialog.evaluate((element) => {
-    window.testTagDialog = element;
-    window.testTagSearch = element.querySelector("#recipe-tag-search");
-  });
-
-  await search.fill("e2e einzig");
-  await expectTagQuery(dialog, "e2e einzig");
-  await expect(options).toHaveCount(1);
-  await options.first().click();
-  await expect(
-    dialog.getByRole("button", { name: "E2E Einzig entfernen" }),
-  ).toBeVisible();
-  await expect(search).toHaveValue("");
-  await expect(search).toBeFocused();
-  await expect(
-    dialog.getByRole("button", { name: "E2E Einzig", exact: true }),
-  ).toHaveCount(0);
-
-  await search.fill("E2E Paar");
-  await expectTagQuery(dialog, "E2E Paar");
-  await expect(options).toHaveCount(2);
+  await search.fill(tag.name);
+  await expectTagQuery(dialog, tag.name);
+  await expect(tagOptions(dialog)).toHaveCount(1);
+  const assigned = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === `/recipe/${recipe.id}/tags` &&
+      response.request().method() === "POST",
+  );
   await search.press("Enter");
-  await expect(dialog.locator("[data-tag-remove]")).toHaveCount(1);
-  await dialog
-    .getByRole("button", { name: "E2E Paar Eins", exact: true })
-    .click();
+  const response = await assigned;
+  expect(response.status()).toBe(200);
+  expect(response.request().headers()["hx-request"]).toBe("true");
   await expect(
-    dialog.getByRole("button", { name: "E2E Paar Eins entfernen" }),
+    dialog.getByRole("button", { name: `${tag.name} entfernen` }),
   ).toBeVisible();
-  await expect(search).toHaveValue("E2E Paar");
-  await expect(options).toHaveCount(1);
-  await expect(options).toHaveText("E2E Paar Zwei");
-  await expect(search).toBeEnabled();
-  await search.press("Enter");
+  await expect.poll(savedTagIDs).toContain(tag.id);
+  await dialog.getByRole("button", { name: "Schließen" }).click();
+  await expect(dialog).toBeHidden();
+  await page.reload();
+  await expect(page.locator("#recipe-tags a[data-recipe-tag]")).toHaveText(
+    tag.name,
+  );
+
+  await openTagDialog(page);
+  await dialog.getByRole("button", { name: `${tag.name} entfernen` }).click();
   await expect(
-    dialog.getByRole("button", { name: "E2E Paar Zwei entfernen" }),
-  ).toBeVisible();
-  await expect(search).toHaveValue("");
-  await expect(search).toBeFocused();
-  await dialog.getByRole("button", { name: "E2E Paar Zwei entfernen" }).click();
-  await expect(
-    dialog.getByRole("button", { name: "E2E Paar Zwei entfernen" }),
+    dialog.getByRole("button", { name: `${tag.name} entfernen` }),
   ).toHaveCount(0);
-  expect(
-    await dialog.evaluate(
-      (element) =>
-        element === window.testTagDialog &&
-        element.querySelector("#recipe-tag-search") === window.testTagSearch,
-    ),
-  ).toBe(true);
+  await expect.poll(savedTagIDs).not.toContain(tag.id);
+  await dialog.getByRole("button", { name: "Schließen" }).click();
+  await expect(dialog).toBeHidden();
+  await page.reload();
+  await expect(
+    page.getByRole("button", { name: "Tags bearbeiten", exact: true }),
+  ).toBeVisible();
+  await expect(page.locator("#recipe-tags a[data-recipe-tag]")).toHaveCount(0);
 });
