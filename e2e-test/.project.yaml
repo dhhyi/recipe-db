@@ -37,8 +37,6 @@ vscode:
   tasks:
     - label: Run end-to-end tests
       command: pnpm test
-    - label: Update e2e snapshots
-      command: pnpm test -u
     - label: Show e2e reports
       command: pnpm exec playwright show-report target/playwright-report --host 0.0.0.0
 extras:

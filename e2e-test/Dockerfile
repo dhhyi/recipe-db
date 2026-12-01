@@ -8,6 +8,5 @@ RUN playwright install --with-deps chromium
 COPY package.json pnpm-lock.yaml ./
 RUN pnpm install --frozen-lockfile && local_version="$(pnpm exec playwright --version)" && global_version="$(playwright --version)" && printf 'Playwright versions must match: project=%s, global=%s\n' "$local_version" "$global_version" && test "$local_version" = "$global_version" && chmod -R a+rX /app /ms-playwright
 COPY playwright.config.js ./
-COPY screenshot.css ./
 COPY tests ./tests
 CMD ["pnpm", "test"]

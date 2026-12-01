@@ -120,6 +120,16 @@ Within those boundaries:
 
 E2E fixtures disable View Transitions by default, and the Playwright configuration requests reduced motion. Tests specifically covering View Transitions opt in with `test.extend({ viewTransitions: true })`; tests covering CSS motion also select `reducedMotion: "no-preference"`.
 
+Browse and E2E Playwright suites select profiles through explicit filename suffixes:
+
+- `*.mobile-desktop.spec.js`: browser interaction journeys on mobile and desktop, including search, history, tags, and native intersection loading.
+- `*.desktop.spec.js`: device-independent DOM/HTTP checks and single-run shared-layout or Storybook smoke coverage.
+- `*.mobile.spec.js`: touch-specific interaction coverage.
+- `*.nojs.desktop.spec.js`: no-JavaScript coverage once, with JavaScript explicitly disabled. A focused layout check may set a narrower viewport.
+- `*.visual.spec.js`: Browse appearance coverage across mobile, landscape, tablet, and desktop, preserving each scenario's roles.
+
+Let projects supply device settings rather than repeating device loops inside a suite. Shared-layout checks may cover explicit breakpoint widths within their single desktop run.
+
 ### Screenshots and explicit assertions
 
 Screenshots are an assertion method, not another testing bucket. Both mocked browser tests and real-stack E2E tests may use them.

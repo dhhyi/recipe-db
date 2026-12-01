@@ -66,7 +66,7 @@ test("failed tag reload retains the last confirmed assignment and uncertainty", 
     response: { data: { tags: [confirmed, uncertain] } },
   });
   await graphqlMocks.add([
-    ...initial.slice(0, 3),
+    ...initial,
     controls("owner", true),
     identity("owner"),
     assignments(),
@@ -75,7 +75,16 @@ test("failed tag reload retains the last confirmed assignment and uncertainty", 
     assignments(),
     inventory(),
   ]);
+  const lazyResponses = ["inspirations", "similar"].map((suffix) =>
+    page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === `/recipe/${id}/${suffix}`,
+    ),
+  );
   await page.goto(`/recipe/${id}`);
+  await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+  await Promise.all(lazyResponses);
+  await expect(page.locator(".htmx-settling")).toHaveCount(0);
   await page.getByRole("button", { name: "Tags bearbeiten" }).click();
   const dialog = page.locator("#recipe-tags-dialog");
   await expect(dialog).toBeVisible();

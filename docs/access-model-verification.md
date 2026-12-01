@@ -66,10 +66,10 @@ Existing automated coverage is located below. Presence of a regression is not, b
 | Trusted ingress, forged identity stripping and bearer precedence | [Ingress regression](../.scripts/tests/traefik-ingress.bats), [GraphQL HTTP tests](../graphql/src/main.rs), application implementation's real-Traefik results; Pi genuine-cookie plus invalid-bearer browser probe |
 | Browser writes, same-origin checks, mutation-over-GET | GraphQL HTTP tests and [browse request tests](../browse/request_test.go); application implementation's browser-write contract |
 | Request-scoped forwarding and cookie relay | Browse request transport tests; bearer-or-cookie forwarding only, renewal/clearing cookie propagation |
-| Independent votes, repeated updates, absent-vote null, aggregates | [GraphQL ratings integration](../graphql-test/ratings.feature), [integration scenarios](../graphql-test/integration.feature), [two-member browser scenario](../e2e-test/tests/recipes.functional.spec.js); passing counts reported by the application implementation |
+| Independent votes, repeated updates, absent-vote null, aggregates | [GraphQL ratings integration](../graphql-test/ratings.feature), [integration scenarios](../graphql-test/integration.feature), [two-member browser scenario](../e2e-test/tests/recipes.mobile-desktop.spec.js); passing counts reported by the application implementation |
 | MCP anonymous/denied writes, current bearer after initialize, malformed credentials, cookies and concurrent identities | [MCP auth integration tests](../mcp-test/test_auth.py); explicit denied-write side-effect and independent-vote assertions |
 | MCP multipart and external redirect credential isolation | MCP auth integration upload/redirect regression; separate credential-free external download client |
-| Shared HTML versus personal fragments, public metadata, editor denials and visual roles | [Browser auth contract](browser-authentication.md), [auth contexts](../e2e-test/tests/auth-contexts.functional.spec.js), [role visual scenarios](../e2e-test/tests/pages.visual.spec.js) and browser rating scenarios. This session refreshed 164 baselines and reported all 116 visual tests passing twice before live Google verification. Baselines assume Google is absent. |
+| Shared HTML versus personal fragments, public metadata, editor denials and visual roles | [Browser auth contract](browser-authentication.md), [auth-context tooling](../e2e-test/tooling-tests/auth-contexts.spec.js), [Browse role visual scenarios](../browse-test/tests/recipe-detail.visual.spec.js) and browser rating scenarios. This session refreshed 164 baselines and reported all 116 visual tests passing twice before live Google verification. Baselines assume Google is absent. |
 | Backend/admin isolation and optional Google routing | [Kubernetes regressions](../.scripts/tests/kubernetes-templates.bats), [deployment regressions](../.scripts/tests/production-k3d.bats), live Pi private OAuth/admin 404 probes and trusted HTTPS 200 checks |
 | Runtime restrictions | Current service/runtime contracts and tests remain authoritative; access roles do not enable production reset routes |
 
@@ -153,7 +153,7 @@ The existing GraphQL image/partial-response and denied-backend-side-effect tests
 
 ### Access matrix, transport, recovery and browser history (2026-11-06)
 
-Current-source tests used the local amd64 testing Compose stack and its isolated owner/two-member token fixtures, not Pi Google sessions. The focused [access-model E2E suite](../e2e-test/tests/access-model.functional.spec.js) creates/deletes its own sentinel recipes and disables traces and shared-data resets. The existing image-retry regression uses its normal local testing fixture/reset; it was run sequentially.
+Current-source tests used the local amd64 testing Compose stack and its isolated owner/two-member token fixtures, not Pi Google sessions. The focused [access-model E2E suite](../e2e-test/tests/access-model.mobile-desktop.spec.js) creates/deletes its own sentinel recipes and disables traces and shared-data resets. The existing image-retry regression uses its normal local testing fixture/reset; it was run sequentially.
 
 | Criterion | Executed evidence |
 | --- | --- |

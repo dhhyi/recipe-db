@@ -1,8 +1,9 @@
 import { expect, test } from "./graphql-mocks.js";
 
+test.use({ javaScriptEnabled: false });
+
 test("ordinary GET search works without JavaScript", async ({
-  browser,
-  baseURL,
+  page,
   graphqlMocks,
 }) => {
   await graphqlMocks.add([
@@ -59,30 +60,19 @@ test("ordinary GET search works without JavaScript", async ({
       },
     },
   ]);
-  const context = await browser.newContext({
-    javaScriptEnabled: false,
-    baseURL,
-  });
-  try {
-    const page = await context.newPage();
-    await page.goto("/");
-    await page
-      .getByRole("searchbox", { name: "Rezepte suchen" })
-      .fill("Mock recipe");
-    await page
-      .getByLabel("Sortieren nach", { exact: true })
-      .selectOption("name_sort:asc,recipe_id_sort:asc");
-    await page
-      .getByRole("searchbox", { name: "Rezepte suchen" })
-      .press("Enter");
-    await expect(page).toHaveURL(/q=Mock\+recipe/);
-    await expect(
-      page.getByRole("link", { name: "Rezept Mock recipe", exact: true }),
-    ).toBeVisible();
-    expect(new URL(page.url()).searchParams.get("sort_by")).toBe(
-      "name_sort:asc,recipe_id_sort:asc",
-    );
-  } finally {
-    await context.close();
-  }
+  await page.goto("/");
+  await page
+    .getByRole("searchbox", { name: "Rezepte suchen" })
+    .fill("Mock recipe");
+  await page
+    .getByLabel("Sortieren nach", { exact: true })
+    .selectOption("name_sort:asc,recipe_id_sort:asc");
+  await page.getByRole("searchbox", { name: "Rezepte suchen" }).press("Enter");
+  await expect(page).toHaveURL(/q=Mock\+recipe/);
+  await expect(
+    page.getByRole("link", { name: "Rezept Mock recipe", exact: true }),
+  ).toBeVisible();
+  expect(new URL(page.url()).searchParams.get("sort_by")).toBe(
+    "name_sort:asc,recipe_id_sort:asc",
+  );
 });

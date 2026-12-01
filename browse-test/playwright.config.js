@@ -35,15 +35,6 @@ export default defineConfig({
   },
   projects: [
     {
-      name: "functional",
-      testIgnore: [
-        "**/*.visual.spec.js",
-        "**/*.desktop.spec.js",
-        "**/*.mobile.spec.js",
-        "**/*.mobile-desktop.spec.js",
-      ],
-    },
-    {
       name: "mobile",
       testMatch: [
         "**/*.visual.spec.js",

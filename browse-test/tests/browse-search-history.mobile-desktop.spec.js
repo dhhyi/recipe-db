@@ -21,8 +21,6 @@ function recipeWithImage(id) {
 
 for (const cacheSize of [10, 0]) {
   test.describe(`history cache size ${cacheSize}`, () => {
-    test.use({ viewTransitions: true });
-
     test("Back reconstructs loaded depth and controls without transitions", async ({
       page,
       graphqlMocks,
@@ -157,8 +155,6 @@ for (const cacheSize of [10, 0]) {
 }
 
 test.describe("cacheable history", () => {
-  test.use({ viewTransitions: true });
-
   test("back and forward restore cached pages without transitions", async ({
     page,
     graphqlMocks,

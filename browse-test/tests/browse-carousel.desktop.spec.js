@@ -1,75 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { expect, test } from "./graphql-mocks.js";
 import { detailFragments, detailLazy, recipeControls } from "./detail-mocks.js";
-
-function browseIdentity() {
-  return {
-    operationName: "BrowseIdentity",
-    variables: {},
-    response: {
-      data: {
-        maintenance: false,
-        myCapabilities: { role: "anonymous" },
-        myEmail: null,
-      },
-    },
-  };
-}
-
-function recipeById(id, images) {
-  return {
-    operationName: "RecipeById",
-    variables: { id },
-    response: {
-      data: {
-        recipe: {
-          id,
-          name: "Mock carousel recipe",
-          updatedAt: "2026-01-01T00:00:00Z",
-          method: "Mock recipe",
-          tags: [],
-          image: images[0]
-            ? { url: images[0].url, thumbUrl: images[0].url }
-            : null,
-          images,
-          ingredients: [],
-          rating: { recipeId: id, average: 0, count: 0 },
-        },
-      },
-    },
-  };
-}
-
-async function expectCarouselReady(carousel) {
-  await expect(
-    carousel.getByRole("button", { name: "Nächstes Bild" }),
-  ).toBeVisible();
-}
-
-async function setupCarousel(page, graphqlMocks, id, images) {
-  await page.route("**/images/*.png", (route) =>
-    route.fulfill({
-      contentType: "image/svg+xml",
-      body: '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"></svg>',
-    }),
-  );
-  await graphqlMocks.add([
-    browseIdentity(),
-    recipeById(id, images),
-    ...detailFragments(id),
-    ...detailLazy(id),
-  ]);
-  const lazyResponses = ["inspirations", "similar"].map((suffix) =>
-    page.waitForResponse(
-      (response) =>
-        new URL(response.url()).pathname === `/recipe/${id}/${suffix}`,
-    ),
-  );
-  await page.goto(`/recipe/${id}`);
-  await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
-  await Promise.all(lazyResponses);
-  await page.evaluate(() => window.scrollTo(0, 0));
-}
+import {
+  browseIdentity,
+  recipeById,
+  expectCarouselReady,
+  setupCarousel,
+} from "./carousel.helpers.js";
 
 test("carousel follows collection order and stays local", async ({
   page,
@@ -134,58 +71,6 @@ test("carousel follows collection order and stays local", async ({
   expect(Math.abs(footprint.width / footprint.height - 4 / 3)).toBeLessThan(
     0.02,
   );
-});
-
-test.describe("touch navigation", () => {
-  test.use({
-    hasTouch: true,
-    isMobile: true,
-    viewport: { width: 390, height: 844 },
-  });
-
-  test("swiping advances the carousel", async ({ page, graphqlMocks }) => {
-    const id = randomUUID();
-    const images = [
-      { id: "first-image", url: "/images/first.png" },
-      { id: "second-image", url: "/images/second.png" },
-    ];
-    await setupCarousel(page, graphqlMocks, id, images);
-    const carousel = page.locator("recipe-image-carousel");
-    await expectCarouselReady(carousel);
-    const box = await carousel.locator(".swiper").boundingBox();
-    const session = await page.context().newCDPSession(page);
-    try {
-      await session.send("Input.dispatchTouchEvent", {
-        type: "touchStart",
-        touchPoints: [
-          { x: box.x + box.width * 0.75, y: box.y + box.height / 2, id: 1 },
-        ],
-      });
-      for (let step = 1; step <= 8; step += 1) {
-        await session.send("Input.dispatchTouchEvent", {
-          type: "touchMove",
-          touchPoints: [
-            {
-              x: box.x + box.width * (0.75 - (0.65 * step) / 8),
-              y: box.y + box.height / 2,
-              id: 1,
-            },
-          ],
-        });
-        await page.waitForTimeout(20);
-      }
-      await session.send("Input.dispatchTouchEvent", {
-        type: "touchEnd",
-        touchPoints: [],
-      });
-    } finally {
-      await session.detach();
-    }
-    await expect(carousel.locator(".swiper-slide-active img")).toHaveAttribute(
-      "data-image-id",
-      "second-image",
-    );
-  });
 });
 
 test("failed carousel images keep their position and use the design fallback", async ({
