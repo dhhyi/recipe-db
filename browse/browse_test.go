@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/Khan/genqlient/graphql"
@@ -385,10 +386,18 @@ func TestBrowseTagFilterReachesSearchAndSurvivesPageRestoration(t *testing.T) {
 }
 
 func TestBrowseFilterFailureNeverFallsBackToUnfilteredRecipes(t *testing.T) {
+	const filter = `unknown_field:="value"`
+	const message = "Suchfilter konnten nicht angewendet werden."
 	for _, searchOnline := range []bool{false, true} {
 		t.Run(strconv.FormatBool(searchOnline), func(t *testing.T) {
+			var searchCalls atomic.Int32
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				var request struct{ OperationName string }
+				var request struct {
+					OperationName string
+					Variables     struct {
+						Options browseOptions
+					}
+				}
 				if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 					t.Error(err)
 				}
@@ -401,6 +410,10 @@ func TestBrowseFilterFailureNeverFallsBackToUnfilteredRecipes(t *testing.T) {
 					}})
 					return
 				}
+				searchCalls.Add(1)
+				if request.Variables.Options.FilterBy == nil || *request.Variables.Options.FilterBy != filter {
+					t.Errorf("invalid filter was not forwarded unchanged: %+v", request.Variables.Options)
+				}
 				_ = json.NewEncoder(w).Encode(map[string]any{"errors": []any{
 					map[string]any{"message": "invalid Typesense filter", "extensions": map[string]any{
 						"code": "invalid-search-options", "status": http.StatusBadRequest,
@@ -409,19 +422,25 @@ func TestBrowseFilterFailureNeverFallsBackToUnfilteredRecipes(t *testing.T) {
 			}))
 			defer upstream.Close()
 			handler := newHandler(graphql.NewClient(upstream.URL, upstream.Client()), nil)
-			query := url.Values{"filter_by": {`unknown_field:="value"`}}.Encode()
+			query := url.Values{"filter_by": {filter}}.Encode()
 			response := httptest.NewRecorder()
 			handler.ServeHTTP(response, httptest.NewRequest("GET", "/?"+query, nil))
 			body := response.Body.String()
 			wantStatus := http.StatusBadRequest
+			wantSearchCalls := int32(1)
 			if !searchOnline {
 				wantStatus = http.StatusFailedDependency
+				wantSearchCalls = 0
 			}
-			if response.Code != wantStatus ||
-				!strings.Contains(body, "Suchfilter konnten nicht angewendet werden.") ||
-				strings.Contains(body, "data-recipe-id") ||
+			assertStyledErrorPage(t, response, wantStatus, "Suchfilter konnten nicht angewendet werden | RezeptDB", message, false)
+			_, main, _ := strings.Cut(body, "<main>")
+			main, _, _ = strings.Cut(main, "</main>")
+			if strings.TrimSpace(main) != `<p class="feedback error">`+message+`</p>` ||
 				strings.Contains(body, "Suche nicht verfügbar. Alle Rezepte werden angezeigt.") {
 				t.Fatalf("filter failure was not explicit and isolated: %d %s", response.Code, body)
+			}
+			if searchCalls.Load() != wantSearchCalls {
+				t.Fatalf("search requests = %d, want %d", searchCalls.Load(), wantSearchCalls)
 			}
 		})
 	}

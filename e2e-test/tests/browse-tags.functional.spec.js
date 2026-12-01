@@ -448,20 +448,3 @@ test("single-result click and Enter clear search; multi-result click preserves i
     ),
   ).toBe(true);
 });
-
-test("invalid filters never show unfiltered recipes as results", async ({
-  page,
-  tagSearchRecipes: { matches },
-}) => {
-  const invalid = await page.goto(
-    `/?filter_by=${encodeURIComponent('unknown_field:="value"')}`,
-  );
-  expect(invalid.status()).toBe(400);
-  await expect(page.locator("main .feedback.error")).toHaveText(
-    "Suchfilter konnten nicht angewendet werden.",
-  );
-  await expect(page.locator("[data-recipe-id]")).toHaveCount(0);
-  await expect(page.locator(`[data-recipe-id="${matches[0].id}"]`)).toHaveCount(
-    0,
-  );
-});
