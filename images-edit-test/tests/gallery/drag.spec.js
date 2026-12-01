@@ -13,7 +13,7 @@ test.use({
   imageMocks,
 });
 
-const { first, second } = images;
+const { first } = images;
 
 async function openGallery(page) {
   const writes = [];
@@ -76,13 +76,14 @@ test("dragging over a row previews the order and returning drops nothing", async
   page,
 }) => {
   const { rows, handles, writes } = await openGallery(page);
-  const { x } = await grab(page, handles.nth(1));
+  const { x, y } = await grab(page, handles.nth(1));
   await moveOver(page, x, rows.first());
-  await expect(rows.first().getByRole("img")).toHaveAttribute(
-    "src",
-    second.thumbUrl,
-  );
-  await moveOver(page, x, rows.nth(1));
+  await expect
+    .poll(
+      async () => (await bounds(rows.nth(1))).y - (await bounds(rows.first())).y,
+    )
+    .toBeLessThan(0);
+  await page.mouse.move(x, y);
   await expect(rows.first().getByRole("img")).toHaveAttribute(
     "src",
     first.thumbUrl,
@@ -99,15 +100,16 @@ test("Escape cancels a drag preview without writing", async ({ page }) => {
   const target = await bounds(rows.first());
   const pointerY = target.y + target.height / 2;
   await page.mouse.move(x, pointerY);
-  await expect(rows.first().getByRole("img")).toHaveAttribute(
-    "src",
-    second.thumbUrl,
-  );
   await expect
-    .poll(async () => (await bounds(rows.first())).y)
+    .poll(
+      async () => (await bounds(rows.nth(1))).y - (await bounds(rows.first())).y,
+    )
+    .toBeLessThan(0);
+  await expect
+    .poll(async () => (await bounds(rows.nth(1))).y)
     .toBeCloseTo(pointerY - (y - grabbed.y), 0);
   await expect(
-    rows.first().getByText("Standardbild", { exact: true }),
+    rows.nth(1).getByText("Standardbild", { exact: true }),
   ).toBeVisible();
   await expect(page.getByLabel("Bild hinzufügen")).toBeDisabled();
   await expect(handles.first()).toHaveCSS("touch-action", "auto");

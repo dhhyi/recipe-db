@@ -60,10 +60,11 @@ test("touch drag cancels and drops from the handle, not the row", async ({
   expect(writes).toHaveLength(0);
 
   await gesture(handles.nth(1), handles.first());
-  await expect(rows.first().getByRole("img")).toHaveAttribute(
-    "src",
-    second.thumbUrl,
-  );
+  await expect
+    .poll(
+      async () => (await bounds(rows.nth(1))).y - (await bounds(rows.first())).y,
+    )
+    .toBeLessThan(0);
   await touch("touchCancel");
   await expect(rows.first().getByRole("img")).toHaveAttribute(
     "src",

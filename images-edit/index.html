@@ -94,6 +94,24 @@
       .image-editor .crop-dimensions {
         overflow-wrap: anywhere;
       }
+      .image-editor .drag-capture {
+        position: fixed;
+        inset: 0;
+        z-index: 1000;
+        touch-action: none;
+        cursor: grabbing;
+      }
+      .image-editor .gallery-row {
+        transition: transform 200ms ease-out;
+      }
+      .image-editor .gallery-row[data-dragged="true"] {
+        transition: none;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .image-editor .gallery-row {
+          transition: none;
+        }
+      }
     </style>
   </head>
 
@@ -115,105 +133,11 @@
         const sources = new Map();
         let guarded = false;
         let saving = false;
-        let pointer = null;
         const send = (event) => app.ports.editorEvent.send(event);
         document.addEventListener("htmx:afterSwap", () => {
           const header = document.querySelector("header-component");
           if (header) header.inert = saving;
         });
-
-        // Read dimensions and EXIF without allocating a decoded pixel buffer.
-        // The browser then displays the original using its native orientation.
-        function metadata(buffer, type) {
-          const view = new DataView(buffer);
-          const bytes = new Uint8Array(buffer);
-          let width = 0;
-          let height = 0;
-          let orientation = 1;
-          function exif(start, length) {
-            const end = start + length;
-            if (length < 8 || end > view.byteLength) throw new Error();
-            const little = view.getUint16(start) === 0x4949;
-            if (
-              (!little && view.getUint16(start) !== 0x4d4d) ||
-              view.getUint16(start + 2, little) !== 42
-            )
-              throw new Error();
-            const offset = start + view.getUint32(start + 4, little);
-            if (offset < start + 8 || offset + 2 > end) throw new Error();
-            const count = view.getUint16(offset, little);
-            if (offset + 2 + count * 12 > end) throw new Error();
-            for (let i = 0; i < count; i++) {
-              const entry = offset + 2 + i * 12;
-              if (view.getUint16(entry, little) === 0x112) {
-                if (
-                  view.getUint16(entry + 2, little) !== 3 ||
-                  view.getUint32(entry + 4, little) !== 1
-                )
-                  throw new Error();
-                orientation = view.getUint16(entry + 8, little);
-                if (orientation < 1 || orientation > 8) throw new Error();
-              }
-            }
-          }
-          if (
-            type === "image/png" &&
-            bytes.length >= 33 &&
-            view.getUint32(0) === 0x89504e47 &&
-            view.getUint32(4) === 0x0d0a1a0a &&
-            view.getUint32(8) === 13 &&
-            view.getUint32(12) === 0x49484452
-          ) {
-            width = view.getUint32(16);
-            height = view.getUint32(20);
-            let offset = 8;
-            while (offset + 12 <= bytes.length) {
-              const length = view.getUint32(offset);
-              if (offset + 12 + length > bytes.length) throw new Error();
-              if (view.getUint32(offset + 4) === 0x65584966)
-                exif(offset + 8, length);
-              offset += length + 12;
-            }
-          } else if (
-            type === "image/jpeg" &&
-            bytes.length >= 4 &&
-            view.getUint16(0) === 0xffd8
-          ) {
-            let offset = 2;
-            while (offset + 4 <= bytes.length) {
-              if (bytes[offset++] !== 0xff) throw new Error();
-              while (bytes[offset] === 0xff) offset++;
-              const marker = bytes[offset++];
-              if (marker === 0xda || marker === 0xd9) break;
-              const length = view.getUint16(offset);
-              if (length < 2 || offset + length > bytes.length)
-                throw new Error();
-              if (
-                marker === 0xe1 &&
-                length >= 8 &&
-                view.getUint32(offset + 2) === 0x45786966 &&
-                view.getUint16(offset + 6) === 0
-              )
-                exif(offset + 8, length - 8);
-              if (
-                marker >= 0xc0 &&
-                marker <= 0xcf &&
-                ![0xc4, 0xc8, 0xcc].includes(marker)
-              ) {
-                if (length < 8) throw new Error();
-                height = view.getUint16(offset + 3);
-                width = view.getUint16(offset + 5);
-              }
-              offset += length;
-            }
-          } else {
-            throw new Error();
-          }
-          if (!width || !height) throw new Error();
-          return orientation >= 5
-            ? { width: height, height: width }
-            : { width, height };
-        }
 
         function release(token) {
           const source = sources.get(token);
@@ -230,29 +154,21 @@
           return file;
         }
 
-        async function inspect(token) {
-          const source = { file: clearInput() };
-          sources.set(token, source);
+        function prepare(token) {
           try {
-            source.size = metadata(
-              await source.file.arrayBuffer(),
-              source.file.type,
-            );
-            if (sources.get(token) !== source) return;
-            // Elm must authorize the dimensions before any pixel buffer is allocated.
-            send({ kind: "metadata", token, ...source.size });
+            // Elm reads this URL with a fallible HTTP bytes task before authorizing decode.
+            const url = URL.createObjectURL(clearInput());
+            sources.set(token, { url });
+            send({ kind: "source-url", token, url });
           } catch {
-            if (sources.get(token) !== source) return;
-            release(token);
             send({ kind: "failed", token });
           }
         }
 
-        async function decode(token) {
+        async function decode(token, size) {
           const source = sources.get(token);
-          if (!source?.size || source.image) return;
+          if (!source || source.image) return;
           try {
-            source.url = URL.createObjectURL(source.file);
             source.image = new Image();
             source.image.src = source.url;
             await source.image.decode();
@@ -261,7 +177,7 @@
               kind: "loaded",
               token,
               url: source.url,
-              ...source.size,
+              ...size,
               naturalWidth: source.image.naturalWidth,
               naturalHeight: source.image.naturalHeight,
             });
@@ -272,222 +188,10 @@
           }
         }
 
-        function endPointer(notify = true, cancelled = true) {
-          if (!pointer) return;
-          const previous = pointer;
-          pointer = null;
-          if (previous.stage.hasPointerCapture(previous.id))
-            previous.stage.releasePointerCapture(previous.id);
-          if (!previous.gallery) {
-            if (notify) send({ kind: "end" });
-            return;
-          }
-          const visual = galleryVisual(previous.stage);
-          if (notify) send({ kind: "gallery-drag-end", cancelled });
-          galleryFrame(previous, visual);
-        }
-
-        // Row bounds without the drag offset and slide animations, so hit
-        // testing follows the layout rather than the visual position.
-        function galleryLayout(list) {
-          return [...list.querySelectorAll("[data-gallery-id]")].map((row) => {
-            const box = row.getBoundingClientRect();
-            const style = window.getComputedStyle?.(row);
-            const shift = style
-              ? new DOMMatrixReadOnly(style.transform).m42
-              : 0;
-            return {
-              row,
-              id: row.dataset.galleryId,
-              top: box.top - shift,
-              bottom: box.bottom - shift,
-            };
-          });
-        }
-
-        function galleryVisual(list) {
-          return new Map(
-            [...list.querySelectorAll("[data-gallery-id]")].map((row) => [
-              row.dataset.galleryId,
-              row.getBoundingClientRect().top,
-            ]),
-          );
-        }
-
-        // Runs after Elm has rendered the order sent in the same frame: keeps
-        // the dragged row under the pointer and slides the others into place.
-        function galleryFrame(current, visual) {
-          requestAnimationFrame(() => {
-            const reduced = window.matchMedia(
-              "(prefers-reduced-motion: reduce)",
-            ).matches;
-            for (const entry of galleryLayout(current.stage)) {
-              if (entry.id === current.imageId && pointer === current) {
-                entry.row.style.transform = `translateY(${current.lastY - current.grab - entry.top}px)`;
-                continue;
-              }
-              entry.row.style.transform = "";
-              const delta = (visual.get(entry.id) ?? entry.top) - entry.top;
-              if (reduced || Math.abs(delta) < 0.5) continue;
-              entry.row.slide?.cancel();
-              entry.row.slide = entry.row.animate?.(
-                [
-                  { transform: `translateY(${delta}px)` },
-                  { transform: "none" },
-                ],
-                { duration: 200, easing: "ease-out" },
-              );
-            }
-          });
-        }
-
-        function galleryPosition(event, current) {
-          const dy = event.clientY - current.startY;
-          if (!current.moved && Math.abs(dy) < 5) return;
-          if (
-            current.moved &&
-            event.clientX === current.lastX &&
-            event.clientY === current.lastY
-          )
-            return;
-          current.moved = true;
-          current.lastX = event.clientX;
-          current.lastY = event.clientY;
-          const rows = galleryLayout(current.stage);
-          const currentIndex = rows.findIndex(
-            (row) => row.id === current.imageId,
-          );
-          if (currentIndex < 0) return;
-          // A row swaps once the dragged card covers all but this share of it.
-          const margin = 0.35;
-          const top = event.clientY - current.grab;
-          const bottom =
-            top + rows[currentIndex].bottom - rows[currentIndex].top;
-          let index = currentIndex;
-          for (let i = 0; i < currentIndex; i++) {
-            const row = rows[i];
-            if (top <= row.top + (row.bottom - row.top) * margin) {
-              index = i;
-              break;
-            }
-          }
-          for (let i = rows.length - 1; i > currentIndex; i--) {
-            const row = rows[i];
-            if (bottom >= row.bottom - (row.bottom - row.top) * margin) {
-              index = i;
-              break;
-            }
-          }
-          const visual = galleryVisual(current.stage);
-          send({ kind: "gallery-drag-move", index });
-          galleryFrame(current, visual);
-        }
-
-        function position(event, current) {
-          const box = current.box;
-          return {
-            kind: "pointer",
-            handle: current.handle,
-            x: event.clientX - box.left,
-            y: event.clientY - box.top,
-            displayWidth: box.width,
-            displayHeight: box.height,
-          };
-        }
-
-        document.addEventListener("pointerdown", (event) => {
-          const handle = event.target.closest("[data-gallery-handle]");
-          const list = handle && handle.closest(".gallery-list");
-          if (handle && list) {
-            if (
-              pointer ||
-              handle.dataset.enabled !== "true" ||
-              !event.isPrimary ||
-              event.button !== 0
-            )
-              return;
-            const start = galleryLayout(list).find(
-              (row) => row.id === handle.dataset.galleryHandle,
-            );
-            if (!start) return;
-            event.preventDefault();
-            pointer = {
-              id: event.pointerId,
-              stage: list,
-              gallery: true,
-              imageId: handle.dataset.galleryHandle,
-              startX: event.clientX,
-              startY: event.clientY,
-              grab: event.clientY - start.top,
-              moved: false,
-            };
-            list.setPointerCapture(event.pointerId);
-            send({
-              kind: "gallery-drag-start",
-              imageId: handle.dataset.galleryHandle,
-            });
-            return;
-          }
-          const target = event.target.closest("[data-handle]");
-          const stage = target && target.closest(".crop-stage");
-          if (
-            pointer ||
-            !stage ||
-            stage.dataset.editable !== "true" ||
-            !event.isPrimary ||
-            event.button !== 0
-          )
-            return;
-          event.preventDefault();
-          pointer = {
-            id: event.pointerId,
-            stage,
-            handle: target.dataset.handle,
-            box: stage.getBoundingClientRect(),
-          };
-          stage.setPointerCapture(event.pointerId);
-          send({ ...position(event, pointer), event: "start" });
-        });
-        document.addEventListener(
-          "pointermove",
-          (event) => {
-            if (!pointer || event.pointerId !== pointer.id) return;
-            if (pointer.gallery) {
-              event.preventDefault();
-              galleryPosition(event, pointer);
-              return;
-            }
-            if (pointer.stage.dataset.editable !== "true") {
-              endPointer();
-              return;
-            }
-            event.preventDefault();
-            send({ ...position(event, pointer), event: "move" });
-          },
-          { passive: false },
-        );
-        document.addEventListener("pointerup", (event) => {
-          if (!pointer || event.pointerId !== pointer.id) return;
-          if (pointer.gallery) {
-            galleryPosition(event, pointer);
-            endPointer(true, false);
-            return;
-          }
-          send({ ...position(event, pointer), event: "move" });
-          endPointer();
-        });
-        for (const name of ["pointercancel", "lostpointercapture"])
-          document.addEventListener(name, (event) => {
-            if (pointer && event.pointerId === pointer.id) endPointer();
-          });
-        document.addEventListener("keydown", (event) => {
-          if (event.key === "Escape" && pointer?.gallery) {
-            event.preventDefault();
-            endPointer();
-          }
-        });
-        window.addEventListener("resize", endPointer);
-        window.addEventListener("blur", endPointer);
+        // Elm has no window-blur subscription. Only cancellation crosses this
+        // boundary; pointer events, geometry and drag decisions stay in Elm.
+        const cancelDrag = () => send({ kind: "cancel-drag" });
+        window.addEventListener("blur", cancelDrag);
         document.addEventListener(
           "click",
           (event) => {
@@ -526,7 +230,6 @@
               event.stopImmediatePropagation();
               return;
             }
-            endPointer(false);
             for (const token of sources.keys()) release(token);
             setGuard(false);
           },
@@ -568,26 +271,26 @@
           });
         }
         window.addEventListener("pagehide", (event) => {
-          endPointer();
+          cancelDrag();
           if (event.persisted) return;
           setGuard(false);
           for (const token of sources.keys()) release(token);
         });
         app.ports.editorCommand.subscribe((message) => {
           switch (message.action) {
-            case "inspect":
-              endPointer();
-              inspect(message.token);
+            case "prepare":
+              prepare(message.token);
               break;
             case "clear":
-              endPointer();
               clearInput();
               break;
             case "decode":
-              decode(message.token);
+              decode(message.token, {
+                width: message.width,
+                height: message.height,
+              });
               break;
             case "release":
-              if (sources.has(message.token)) endPointer();
               release(message.token);
               break;
             case "guard":
@@ -624,7 +327,6 @@
                   "Ungespeicherte Änderungen verwerfen und zum Rezept zurückkehren?",
                 )
               ) {
-                endPointer(false);
                 for (const token of sources.keys()) release(token);
                 setGuard(false);
                 window.location.assign(message.url);
