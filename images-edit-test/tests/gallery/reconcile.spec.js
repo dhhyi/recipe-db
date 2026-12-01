@@ -60,14 +60,19 @@ test("three-row drag uses live layout, gates both phases and reconciles a differ
     target.y + target.height / 2,
   );
   await expect
-    .poll(() => rows.evaluateAll((elements) =>
-      elements
-        .sort((left, right) =>
-          left.querySelector("[data-gallery-card]").getBoundingClientRect().top -
-          right.querySelector("[data-gallery-card]").getBoundingClientRect().top,
-        )
-        .map((row) => row.dataset.galleryId),
-    ))
+    .poll(() =>
+      rows.evaluateAll((elements) =>
+        elements
+          .sort(
+            (left, right) =>
+              left.querySelector("[data-gallery-card]").getBoundingClientRect()
+                .top -
+              right.querySelector("[data-gallery-card]").getBoundingClientRect()
+                .top,
+          )
+          .map((row) => row.dataset.galleryId),
+      ),
+    )
     .toEqual([a.id, b.id, c.id]);
   await page.mouse.up();
   await write.started;

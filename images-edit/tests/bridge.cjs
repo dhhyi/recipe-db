@@ -231,13 +231,26 @@ test("accepted navigation does not notify Elm and rearm its unload guard", () =>
 
 test("the native boundary only notifies Elm when window focus is lost", () => {
   const bridge = harness();
-  for (const name of ["pointerdown", "pointermove", "pointerup", "pointercancel", "lostpointercapture", "keydown"])
+  for (const name of [
+    "pointerdown",
+    "pointermove",
+    "pointerup",
+    "pointercancel",
+    "lostpointercapture",
+    "keydown",
+  ])
     bridge.dispatch(name, {});
   assert.deepEqual(bridge.events, []);
   bridge.windowListeners.get("blur")();
-  assert.deepEqual(bridge.events.map((event) => event.kind), ["cancel-drag"]);
+  assert.deepEqual(
+    bridge.events.map((event) => event.kind),
+    ["cancel-drag"],
+  );
   assert.equal(bridge.windowListeners.has("resize"), false);
-  assert.doesNotMatch(script, /getBoundingClientRect|setPointerCapture|galleryPosition|galleryFrame/);
+  assert.doesNotMatch(
+    script,
+    /getBoundingClientRect|setPointerCapture|galleryPosition|galleryFrame/,
+  );
 });
 
 test("native decode uses the original object URL without re-encoding", async () => {

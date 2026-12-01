@@ -63,7 +63,10 @@ test("crop blur ends a drag without saving and leaves resize and cancel controls
   const box = await bounds(selection);
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
   await page.mouse.down();
-  await page.mouse.move(box.x + box.width / 2 + 10, box.y + box.height / 2 + 10);
+  await page.mouse.move(
+    box.x + box.width / 2 + 10,
+    box.y + box.height / 2 + 10,
+  );
   await page.evaluate(() => window.dispatchEvent(new Event("blur")));
   const cancelled = await crop();
   await page.mouse.move(1, 1);

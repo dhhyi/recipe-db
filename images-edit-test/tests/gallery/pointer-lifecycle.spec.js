@@ -43,8 +43,7 @@ async function expectOriginal(rows, writes) {
   await expect
     .poll(
       async () =>
-        (await cardBounds(rows.nth(1))).y -
-        (await cardBounds(rows.first())).y,
+        (await cardBounds(rows.nth(1))).y - (await cardBounds(rows.first())).y,
     )
     .toBeGreaterThan(0);
   expect(writes).toEqual([]);
@@ -54,17 +53,17 @@ async function expectPreview(rows) {
   await expect
     .poll(
       async () =>
-        (await cardBounds(rows.nth(1))).y -
-        (await cardBounds(rows.first())).y,
+        (await cardBounds(rows.nth(1))).y - (await cardBounds(rows.first())).y,
     )
     .toBeLessThan(0);
 }
 
 async function rendered(page) {
   await page.evaluate(
-    () => new Promise((resolve) => {
-      requestAnimationFrame(() => requestAnimationFrame(resolve));
-    }),
+    () =>
+      new Promise((resolve) => {
+        requestAnimationFrame(() => requestAnimationFrame(resolve));
+      }),
   );
 }
 
@@ -98,10 +97,11 @@ test("mouse activation needs 5px and preview swaps at 65% card overlap without m
     .poll(async () => (await bounds(card)).y)
     .toBeCloseTo(target.y + target.height * 0.34, 0);
   expect(
-    await rows.evaluateAll((elements) =>
-      elements
-        .flatMap((row) => row.getAnimations({ subtree: true }))
-        .filter((animation) => animation.playState === "running").length,
+    await rows.evaluateAll(
+      (elements) =>
+        elements
+          .flatMap((row) => row.getAnimations({ subtree: true }))
+          .filter((animation) => animation.playState === "running").length,
     ),
   ).toBe(0);
   await page.keyboard.press("Escape");
@@ -139,11 +139,13 @@ test("normal motion slides the other card while the grabbed card tracks directly
     .toBeGreaterThan(0);
 
   const slide = await sibling.evaluate((element) => {
-    const transition = element.getAnimations().find(
-      (animation) =>
-        animation instanceof CSSTransition &&
-        animation.transitionProperty === "transform",
-    );
+    const transition = element
+      .getAnimations()
+      .find(
+        (animation) =>
+          animation instanceof CSSTransition &&
+          animation.transitionProperty === "transform",
+      );
     const duration = transition.effect.getComputedTiming().duration;
     transition.currentTime = duration / 2;
     const halfway = element.getBoundingClientRect().top;
@@ -160,7 +162,9 @@ test("normal motion slides the other card while the grabbed card tracks directly
   await expect
     .poll(async () => (await bounds(card)).y)
     .toBeCloseTo(target.y - (start.y - grabbed.y), 0);
-  expect(await card.evaluate((element) => element.getAnimations().length)).toBe(0);
+  expect(await card.evaluate((element) => element.getAnimations().length)).toBe(
+    0,
+  );
   await expectPreview(rows);
   expect(writes).toEqual([]);
 
@@ -297,46 +301,54 @@ test("a same-turn move and release uses release coordinates, not stale measureme
   const end = center(await cardBounds(rows.first()));
   // Dispatch a browser event burst in one task, before async DOM measurements
   // can finish. No application ports or internal state are involved.
-  await handle.evaluate((element, { start, end }) => {
-    const send = (type, point, buttons) =>
-      element.dispatchEvent(
-        new PointerEvent(type, {
-          bubbles: true,
-          pointerId: 71,
-          pointerType: "mouse",
-          isPrimary: true,
-          button: 0,
-          buttons,
-          clientX: point.x,
-          clientY: point.y,
-        }),
-      );
-    send("pointerdown", start, 1);
-    send("pointermove", end, 1);
-    send("pointerup", start, 0);
-  }, { start, end });
+  await handle.evaluate(
+    (element, { start, end }) => {
+      const send = (type, point, buttons) =>
+        element.dispatchEvent(
+          new PointerEvent(type, {
+            bubbles: true,
+            pointerId: 71,
+            pointerType: "mouse",
+            isPrimary: true,
+            button: 0,
+            buttons,
+            clientX: point.x,
+            clientY: point.y,
+          }),
+        );
+      send("pointerdown", start, 1);
+      send("pointermove", end, 1);
+      send("pointerup", start, 0);
+    },
+    { start, end },
+  );
   await rendered(page);
   await expect(page.getByLabel("Bild hinzufügen")).toBeEnabled();
   await expectOriginal(rows, writes);
 
-  await handle.evaluate((element, { start, end }) => {
-    for (const [type, point, buttons] of [
-      ["pointerdown", start, 1],
-      ["pointermove", start, 1],
-      ["pointerup", end, 0],
-    ]) {
-      element.dispatchEvent(new PointerEvent(type, {
-        bubbles: true,
-        pointerId: 72,
-        pointerType: "mouse",
-        isPrimary: true,
-        button: 0,
-        buttons,
-        clientX: point.x,
-        clientY: point.y,
-      }));
-    }
-  }, { start, end });
+  await handle.evaluate(
+    (element, { start, end }) => {
+      for (const [type, point, buttons] of [
+        ["pointerdown", start, 1],
+        ["pointermove", start, 1],
+        ["pointerup", end, 0],
+      ]) {
+        element.dispatchEvent(
+          new PointerEvent(type, {
+            bubbles: true,
+            pointerId: 72,
+            pointerType: "mouse",
+            isPrimary: true,
+            button: 0,
+            buttons,
+            clientX: point.x,
+            clientY: point.y,
+          }),
+        );
+      }
+    },
+    { start, end },
+  );
   await expect.poll(() => writes.length).toBe(1);
   expect(writes[0]).toEqual({
     recipeId: "test-recipe",
