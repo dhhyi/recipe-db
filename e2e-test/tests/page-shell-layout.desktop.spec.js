@@ -1,5 +1,7 @@
 import { test, expect } from "./fixtures.js";
 
+// Keep in E2E: intentional cross-app coverage of actual responsive container
+// widths and full-height/footer layout in Browse and both editors.
 test("shared page shells preserve consistent container widths and full-height layout across apps", async ({
   authContexts,
 }) => {
