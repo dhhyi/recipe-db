@@ -246,7 +246,7 @@ func browseHandler(client graphql.Client) http.HandlerFunc {
 			}
 			state.Kind, state.Recipes, state.NextURL = "error", nil, ""
 		}
-		if !fragment && status >= 400 {
+		if !fragment && status >= 400 && (status < 500 || r.Header.Get("HX-History-Restore-Request") != "true") {
 			title, message := "Rezepte konnten nicht geladen werden | RezeptDB", "Rezepte konnten nicht geladen werden."
 			if filterExecutionFailed {
 				title, message = "Suchfilter konnten nicht angewendet werden | RezeptDB", "Suchfilter konnten nicht angewendet werden."

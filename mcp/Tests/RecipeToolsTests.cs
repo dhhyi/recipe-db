@@ -1,0 +1,261 @@
+using System.Net;
+using System.Text.Json;
+using Mcp.GraphQL;
+using Mcp.Tools;
+using Microsoft.AspNetCore.Http;
+using Moq;
+using ModelContextProtocol;
+using StrawberryShake;
+using Xunit;
+
+namespace Mcp.Tests;
+
+public sealed class RecipeToolsTests
+{
+    [Fact]
+    public async Task GetRecipe_returns_partial_recipe_when_images_are_unavailable()
+    {
+        var recipe = new GetRecipe_Recipe_Recipe(
+            "recipe-id",
+            "Preserved recipe",
+            null,
+            null,
+            null,
+            null,
+            null,
+            null
+        );
+        var query = new Mock<IGetRecipeQuery>();
+        query
+            .Setup(operation => operation.ExecuteAsync("recipe-id", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(
+                OperationResult<IGetRecipeResult>(
+                    new GetRecipeResult(recipe),
+                    GraphQLError(
+                        ["recipe", "images"],
+                        new Dictionary<string, object?>
+                        {
+                            ["code"] = "service-unavailable",
+                            ["status"] = 503,
+                            ["service"] = "images",
+                        }
+                    )
+                )
+            );
+        var client = new Mock<IMcpClient>();
+        client.SetupGet(value => value.GetRecipe).Returns(query.Object);
+
+        using var result = JsonDocument.Parse(await CreateTools(client.Object).GetRecipe("recipe-id"));
+
+        Assert.Equal("Preserved recipe", result.RootElement.GetProperty("recipe").GetProperty("name").GetString());
+        Assert.Equal(JsonValueKind.Null, result.RootElement.GetProperty("recipe").GetProperty("images").ValueKind);
+        var error = Assert.Single(result.RootElement.GetProperty("errors").EnumerateArray());
+        Assert.Equal("service-unavailable", error.GetProperty("code").GetString());
+        Assert.Equal(503, error.GetProperty("status").GetInt32());
+        Assert.Equal("images", error.GetProperty("service").GetString());
+        Assert.Equal(
+            new[] { "recipe", "images" },
+            error.GetProperty("path").EnumerateArray().Select(value => value.GetString())
+        );
+    }
+
+    [Fact]
+    public async Task AddRecipeImage_propagates_graphql_write_errors()
+    {
+        var capability = ImageManagementCapabilityQuery();
+        var addImage = new Mock<IAddImageMutation>();
+        addImage
+            .Setup(operation =>
+                operation.ExecuteAsync(
+                    "recipe-id",
+                    It.IsAny<Upload>(),
+                    It.IsAny<CancellationToken>()
+                )
+            )
+            .ReturnsAsync(
+                OperationResult<IAddImageResult>(
+                    null,
+                    ImageServiceUnavailableError()
+                )
+            );
+        var client = new Mock<IMcpClient>();
+        client.SetupGet(value => value.ImageManagementCapability).Returns(capability.Object);
+        client.SetupGet(value => value.AddImage).Returns(addImage.Object);
+        var tools = new RecipeTools(
+            client.Object,
+            new TestHttpClientFactory(),
+            new HttpContextAccessor()
+        );
+
+        var error = await Assert.ThrowsAsync<McpException>(() =>
+            tools.AddRecipeImage("recipe-id", "https://images.example.test/photo.jpg", default)
+        );
+
+        AssertImageServiceUnavailable(error);
+        addImage.Verify(
+            operation =>
+                operation.ExecuteAsync(
+                    "recipe-id",
+                    It.IsAny<Upload>(),
+                    It.IsAny<CancellationToken>()
+                ),
+            Times.Once
+        );
+    }
+
+    [Fact]
+    public async Task DeleteRecipeImage_propagates_graphql_write_errors()
+    {
+        var deleteImage = new Mock<IDeleteImageMutation>();
+        deleteImage
+            .Setup(operation =>
+                operation.ExecuteAsync(
+                    "recipe-id",
+                    "image-id",
+                    It.IsAny<CancellationToken>()
+                )
+            )
+            .ReturnsAsync(
+                OperationResult<IDeleteImageResult>(null, ImageServiceUnavailableError())
+            );
+        var client = new Mock<IMcpClient>();
+        client.SetupGet(value => value.DeleteImage).Returns(deleteImage.Object);
+
+        var error = await Assert.ThrowsAsync<McpException>(() =>
+            CreateTools(client.Object).DeleteRecipeImage("recipe-id", "image-id")
+        );
+
+        AssertImageServiceUnavailable(error);
+        deleteImage.Verify(
+            operation =>
+                operation.ExecuteAsync(
+                    "recipe-id",
+                    "image-id",
+                    It.IsAny<CancellationToken>()
+                ),
+            Times.Once
+        );
+    }
+
+    [Fact]
+    public async Task ReorderRecipeImages_propagates_graphql_write_errors()
+    {
+        var reorderImages = new Mock<IReorderImagesMutation>();
+        reorderImages
+            .Setup(operation =>
+                operation.ExecuteAsync(
+                    "recipe-id",
+                    It.Is<IReadOnlyList<string>>(ids => ids.SequenceEqual(new[] { "image-id" })),
+                    It.IsAny<CancellationToken>()
+                )
+            )
+            .ReturnsAsync(
+                OperationResult<IReorderImagesResult>(null, ImageServiceUnavailableError())
+            );
+        var client = new Mock<IMcpClient>();
+        client.SetupGet(value => value.ImageManagementCapability)
+            .Returns(ImageManagementCapabilityQuery().Object);
+        client.SetupGet(value => value.ReorderImages).Returns(reorderImages.Object);
+
+        var error = await Assert.ThrowsAsync<McpException>(() =>
+            CreateTools(client.Object).ReorderRecipeImages(
+                "recipe-id",
+                ["image-id"],
+                default
+            )
+        );
+
+        AssertImageServiceUnavailable(error);
+        reorderImages.Verify(
+            operation =>
+                operation.ExecuteAsync(
+                    "recipe-id",
+                    It.Is<IReadOnlyList<string>>(ids => ids.SequenceEqual(new[] { "image-id" })),
+                    It.IsAny<CancellationToken>()
+                ),
+            Times.Once
+        );
+    }
+
+    private static RecipeTools CreateTools(IMcpClient client) =>
+        new(client, new TestHttpClientFactory(), new HttpContextAccessor());
+
+    private static Mock<IImageManagementCapabilityQuery> ImageManagementCapabilityQuery()
+    {
+        var query = new Mock<IImageManagementCapabilityQuery>();
+        query
+            .Setup(operation => operation.ExecuteAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(
+                OperationResult<IImageManagementCapabilityResult>(
+                    new ImageManagementCapabilityResult(
+                        new ImageManagementCapability_MyCapabilities_MyCapabilities("owner", true)
+                    )
+                )
+            );
+        return query;
+    }
+
+    private static IClientError ImageServiceUnavailableError() =>
+        GraphQLError(
+            [],
+            new Dictionary<string, object?>
+            {
+                ["code"] = "service-unavailable",
+                ["status"] = 503,
+                ["service"] = "images",
+            },
+            "Image service is unavailable"
+        );
+
+    private static void AssertImageServiceUnavailable(McpException error)
+    {
+        Assert.Contains("service-unavailable", error.Message);
+        Assert.Contains("Image service is unavailable", error.Message);
+        Assert.Contains("(status: 503)", error.Message);
+    }
+
+    private static IOperationResult<T> OperationResult<T>(
+        T? data,
+        params IClientError[] errors
+    )
+        where T : class
+    {
+        var result = new Mock<IOperationResult<T>>();
+        result.SetupGet(value => value.Data).Returns(data);
+        result.SetupGet(value => value.Errors).Returns(errors);
+        return result.Object;
+    }
+
+    private static IClientError GraphQLError(
+        IReadOnlyList<object> path,
+        IReadOnlyDictionary<string, object?> extensions,
+        string message = "Images service is unavailable"
+    )
+    {
+        var error = new Mock<IClientError>();
+        error.SetupGet(value => value.Message).Returns(message);
+        error.SetupGet(value => value.Path).Returns(path);
+        error.SetupGet(value => value.Extensions).Returns(extensions);
+        return error.Object;
+    }
+
+    private sealed class TestHttpClientFactory : IHttpClientFactory
+    {
+        public HttpClient CreateClient(string name) =>
+            new(new ImageResponseHandler()) { Timeout = TimeSpan.FromSeconds(1) };
+    }
+
+    private sealed class ImageResponseHandler : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken
+        ) =>
+            Task.FromResult(
+                new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new ByteArrayContent([0xFF]),
+                }
+            );
+    }
+}

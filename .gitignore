@@ -29,6 +29,7 @@ pwa/icons/
 .prettierrc.*
 docker-compose.yml
 recipe-db.graphqls
+/*/playwright-profiles.js
 .dockerignore
 /design/Dockerfile.dockerignore
 *.log*

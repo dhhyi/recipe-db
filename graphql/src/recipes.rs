@@ -10,9 +10,9 @@ pub struct RecipesApi {
 }
 
 impl RecipesApi {
-    pub fn new(ignored: crate::ignored_services::IgnoredServices) -> Self {
+    pub fn new() -> Self {
         Self {
-            client: RestClient::new("recipes").with_ignored_services(ignored),
+            client: RestClient::new("recipes"),
         }
     }
 

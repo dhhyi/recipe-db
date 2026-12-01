@@ -8,9 +8,9 @@ pub struct LinkExtractApi {
 }
 
 impl LinkExtractApi {
-    pub fn new(ignored: crate::ignored_services::IgnoredServices) -> Self {
+    pub fn new() -> Self {
         Self {
-            client: RestClient::new("link-extract").with_ignored_services(ignored),
+            client: RestClient::new("link-extract"),
         }
     }
 
@@ -61,7 +61,7 @@ mod tests {
         );
         let backend = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
-        let api = LinkExtractApi::new(Default::default());
+        let api = LinkExtractApi::new();
         for (input, canonical, title) in [
             (
                 "https://example.test/missing",

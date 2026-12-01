@@ -19,6 +19,28 @@ Feature: ratings
     * status 200
     * match response.data == { rate: { average: 2, count: 1 } }
 
+  Scenario: denied own-vote fields preserve public GraphQL data and aliased error paths
+    * request { query: '#(read("graphql/create-recipe.graphql"))', variables: { value: { name: 'Access partial GraphQL' } } }
+    * method post
+    * status 200
+    * match response.errors == '#notpresent'
+    * def recipe = response.data.createRecipe
+    * configure headers = {}
+    * request { query: 'query($id: ID!) { publicRecipe: recipe(id: $id) { name aggregate: rating { average count own: myRating } } }', variables: { id: '#(recipe.id)' } }
+    * method post
+    * status 200
+    * match response.data == { publicRecipe: { name: '#(recipe.name)', aggregate: { average: 0, count: 0, own: null } } }
+    * match response.errors == '#[1]'
+    * match response.errors[0].path == ['publicRecipe', 'aggregate', 'own']
+    * match response.errors[0].extensions contains { code: 'authentication-required', status: 401 }
+
+    * configure headers = { Authorization: '#(memberOneAuthorization)' }
+    * request { query: 'query($id: ID!) { rating(id: $id) { average count myRating } }', variables: { id: '#(recipe.id)' } }
+    * method post
+    * status 200
+    * match response.errors == '#notpresent'
+    * match response.data == { rating: { average: 0, count: 0, myRating: null } }
+
   Scenario: ratings are associated with the authenticated member
     * def ownRatingQuery = 'query($id: ID!) { rating(id: $id) { average count myRating } }'
     * def rateQuery = 'mutation($id: ID!, $rating: Int!) { rate(id: $id, rating: $rating) { myRating } }'

@@ -1,0 +1,37 @@
+import { defineConfig, devices } from "@playwright/test";
+import { playwrightProfiles } from "./playwright-profiles.js";
+
+const profiles = playwrightProfiles(devices);
+
+// These tokens exercise the fixture against local HTTP servers, not the app.
+process.env.E2E_AUTH_TOKENS = JSON.stringify({
+  owner: "fixture-owner",
+  memberOne: "fixture-member-one",
+  memberTwo: "fixture-member-two",
+});
+
+export default defineConfig({
+  testDir: "./tooling-tests",
+  workers: 1,
+  forbidOnly: !!process.env.CI,
+  timeout: 30_000,
+  outputDir: "target/tooling/test-results",
+  reporter: [["dot"], ["junit", { outputFile: "target/tooling/junit.xml" }]],
+  use: {
+    reducedMotion: "reduce",
+    trace: "off",
+  },
+  projects: [
+    {
+      name: "mobile",
+      use: profiles.mobile,
+    },
+    {
+      name: "desktop",
+      use: {
+        ...profiles.desktop,
+        colorScheme: "dark",
+      },
+    },
+  ],
+});

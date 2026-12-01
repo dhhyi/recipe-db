@@ -38,6 +38,10 @@ description = "Verify production ingress token routing and configuration isolati
 env = { TEST_AUTH_INGRESS = "true" }
 run = "bash .scripts/test-scripts.sh .scripts/tests/traefik-ingress.bats"
 
+[test-auth-lifecycle]
+description = "Verify authentication lifecycle and outages against isolated application images"
+run = "bats --print-output-on-failure .scripts/auth-lifecycle.bats"
+
 [test-message-bus]
 description = "Validate GraphQL events, fan-out, outages and broker restart against an isolated JetStream broker"
 run = "sh .scripts/test-message-bus.sh"

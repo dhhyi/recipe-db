@@ -12,7 +12,7 @@ Story `play` functions run automatically when a story opens, including in the pu
 
 Run Design's local browser tests with `mise run --raw in-devcontainer design test`. The command runs Storybook story-render smoke tests and assertion-only `play` functions, plus standalone Vitest Browser interaction and visual tests. It does not require the shared application stack and is run in CI, not pre-commit. The Vitest addon is configured for the test command only; the normal static Storybook does not include its test-running UI.
 
-Use deterministic, isolated fixtures for data-fetching stories; unexpected requests should fail closed rather than reach application services. Keep app-specific header wiring and representative assembled-page screenshots in E2E, where they protect a distinct integration boundary.
+Use deterministic, isolated fixtures for data-fetching stories; unexpected requests should fail closed rather than reach application services. Put app-specific header wiring and assembled-page visual permutations in the owning application's browser tests against its real renderer. Reserve E2E for representative cross-application navigation, shared-layout smoke checks, and assembled-page screenshots that protect a distinct full-stack integration risk.
 
 ## Form labels
 

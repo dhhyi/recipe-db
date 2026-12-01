@@ -7,9 +7,9 @@ pub struct InspirationsApi {
 }
 
 impl InspirationsApi {
-    pub fn new(ignored: crate::ignored_services::IgnoredServices) -> Self {
+    pub fn new() -> Self {
         Self {
-            client: RestClient::new("inspirations").with_ignored_services(ignored),
+            client: RestClient::new("inspirations"),
         }
     }
 
@@ -94,7 +94,7 @@ mod tests {
         std::env::set_var("NATS_URL", "nats://127.0.0.1:1");
         let backend = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
-        let api = InspirationsApi::new(Default::default());
+        let api = InspirationsApi::new();
         let publisher = EventPublisher::from_env().unwrap();
         assert!(!api
             .set_inspirations("absent", &[], &publisher)
