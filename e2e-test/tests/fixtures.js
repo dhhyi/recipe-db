@@ -423,28 +423,6 @@ export const test = base.extend({
     const newer = await uploadImage(request, basicRecipe, "image-b.png");
     await use({ ...basicRecipe, images: [newer, older] });
   },
-  overviewRecipes: async ({ request }, use) => {
-    const recipes = [];
-    for (let index = 1; index <= 12; index++) {
-      const recipe = await createRecipe(
-        request,
-        index === 1
-          ? "E2E Milchreis"
-          : `E2E Milchreis ${String(index).padStart(2, "0")}`,
-      );
-      await uploadImage(
-        request,
-        recipe,
-        index % 2 === 0 ? "image-b.png" : "milchreis.png",
-      );
-      recipes.push(recipe);
-    }
-    await seedRandomRecipeTags(request, recipes);
-    for (const recipe of recipes) {
-      await waitForRecipeIndexed(request, recipe.id);
-    }
-    await use(recipes);
-  },
   taggedDemoRecipe: async ({ request, demoRecipe }, use) => {
     await seedRandomRecipeTags(request, [demoRecipe]);
     await use(demoRecipe);

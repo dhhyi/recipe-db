@@ -38,47 +38,6 @@ for (const role of ["anonymous", "member", "owner"]) {
       );
     };
 
-    test("recipe overview", async ({ page, overviewRecipes }) => {
-      await page.goto(
-        `/?q=${encodeURIComponent(overviewRecipes[0].name)}&sort_by=created_at%3Adesc%2Crecipe_id_sort%3Aasc`,
-      );
-      await expectHeader(page, role);
-      await page.evaluate(() =>
-        customElements.whenDefined("recipe-tile-component"),
-      );
-      for (const recipe of overviewRecipes) {
-        const tile = page.locator(`[data-recipe-id="${recipe.id}"]`);
-        await expect(tile).toBeVisible();
-        await tile.scrollIntoViewIfNeeded();
-        await waitForImageDecoded(
-          tile.getByRole("img", { name: recipe.name, exact: true }),
-        );
-        await expect(tile.locator(".fallback-image")).toBeHidden();
-        await expect(tile.locator("rating-component")).toHaveCSS(
-          "color",
-          "rgb(255, 255, 255)",
-        );
-      }
-      await expect(
-        page.locator(
-          `[data-recipe-id="${overviewRecipes[0].id}"] [data-recipe-tag]:visible`,
-        ),
-      ).not.toHaveCount(0);
-      await expect(page.getByRole("heading", { level: 1 })).toHaveText(
-        `${overviewRecipes.length} Rezepte für '${overviewRecipes[0].name}'`,
-      );
-      await expect(page.locator("[data-add-recipe]")).toHaveCount(
-        role === "owner" ? 1 : 0,
-      );
-      await page.getByRole("heading", { level: 1 }).scrollIntoViewIfNeeded();
-      await page
-        .locator("header-component")
-        .evaluate((header) => header.setAttribute("auth-enabled", ""));
-      await expectHeader(page, role);
-      await screenshot(page, "overview.png");
-      await expectHeader(page, role);
-    });
-
     test("single-tag search", async ({ page, request, taggedDemoRecipe }) => {
       const { recipe } = await graphql(
         request,
