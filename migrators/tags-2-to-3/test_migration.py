@@ -12,6 +12,14 @@ from unittest.mock import patch
 import migrate as migration
 
 
+EXPECTED_CATEGORIES = [
+    ("cuisine", "Küche", "#93c5fd", 0),
+    ("dietary-style", "Ernährungsweise", "#86efac", 1),
+    ("course", "Gang", "#d8b4fe", 2),
+    ("other", "Sonstiges", "#9ca3af", 3),
+]
+
+
 def create_v2_data(directory):
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
@@ -50,7 +58,7 @@ def verify_v3_data(directory):
     connection.execute("PRAGMA foreign_keys = ON")
     assert connection.execute(
         "SELECT id, name, color, position FROM categories ORDER BY position, id"
-    ).fetchall() == migration.CATEGORIES
+    ).fetchall() == EXPECTED_CATEGORIES
     assert connection.execute("SELECT id, category, name FROM tags ORDER BY id").fetchall() == [
         ("course-id", "course", "Soup"),
         ("cuisine-id", "cuisine", "Thai"),
@@ -87,7 +95,7 @@ class TagsMigrationTest(unittest.TestCase):
         connection.execute("INSERT INTO tags VALUES ('new', 'a', 'New')")
         self.assertEqual(
             connection.execute("SELECT id FROM categories ORDER BY position, id").fetchall(),
-            [(category[0],) for category in migration.CATEGORIES] + [("a",), ("z",)],
+            [(category[0],) for category in EXPECTED_CATEGORIES] + [("a",), ("z",)],
         )
         with self.assertRaises(sqlite3.IntegrityError):
             connection.execute("INSERT INTO tags VALUES ('bad', 'missing', 'Bad')")
