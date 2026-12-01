@@ -1,4 +1,4 @@
-module Editor.Drag exposing (Gesture, Pointer, Rect, Row, Target(..), advance, decoder, offset, primary, targetIndex)
+module Editor.Drag exposing (Gesture, Pointer, Rect, Row, Target(..), advance, decoder, offset, primary, slots, targetIndex)
 
 import Crop exposing (Point)
 import Json.Decode as D
@@ -71,17 +71,12 @@ advance pointer released gesture =
 slots : List String -> List Row -> List Row
 slots order rows =
     let
-        gap : Float
-        gap =
-            case rows of
-                first :: second :: _ ->
-                    second.rect.y - first.rect.y - first.rect.height
+        gaps : List Float
+        gaps =
+            List.map2 (\row next -> next.rect.y - row.rect.y - row.rect.height) rows (List.drop 1 rows)
 
-                _ ->
-                    0
-
-        add : String -> ( Float, List Row ) -> ( Float, List Row )
-        add id ( top, placed ) =
+        add : ( Int, String ) -> ( Float, List Row ) -> ( Float, List Row )
+        add ( index, id ) ( top, placed ) =
             case List.filter (.id >> (==) id) rows |> List.head of
                 Just row ->
                     let
@@ -89,12 +84,12 @@ slots order rows =
                         rect =
                             row.rect
                     in
-                    ( top + rect.height + gap, placed ++ [ { row | rect = { rect | y = top } } ] )
+                    ( top + rect.height + (gaps |> List.drop index |> List.head |> Maybe.withDefault 0), placed ++ [ { row | rect = { rect | y = top } } ] )
 
                 Nothing ->
                     ( top, placed )
     in
-    List.foldl add ( rows |> List.head |> Maybe.map (.rect >> .y) |> Maybe.withDefault 0, [] ) order
+    List.foldl add ( rows |> List.head |> Maybe.map (.rect >> .y) |> Maybe.withDefault 0, [] ) (List.indexedMap Tuple.pair order)
         |> Tuple.second
 
 

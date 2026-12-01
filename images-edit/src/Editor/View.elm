@@ -499,25 +499,10 @@ galleryRow model failed index image =
         , attribute "data-gallery-id" image.id
         , attribute "tabindex" "-1"
         , classList [ ( "relative z-10", dragging ) ]
-        , class "gallery-row m-0"
-        , style "order"
-            (String.fromInt
-                (if model.galleryDrag /= Nothing then
-                    case model.recipe of
-                        RemoteData.Success (Just recipe) ->
-                            recipe.images |> Maybe.withDefault [] |> List.indexedMap Tuple.pair |> List.filter (Tuple.second >> .id >> (==) image.id) |> List.head |> Maybe.map Tuple.first |> Maybe.withDefault index
-
-                        _ ->
-                            index
-
-                 else
-                    index
-                )
-            )
-        , style "transform" transform
+        , class "gallery-row"
         , attribute "data-dragged" (boolString dragging)
         ]
-        [ article [ class "m-0 flex flex-wrap items-center gap-1 p-2 sm:gap-2", classList [ ( "shadow-xl", dragging ) ], attribute "data-gallery-card" "" ]
+        [ article [ class "m-0 flex flex-wrap items-center gap-1 p-2 sm:gap-2", classList [ ( "shadow-xl", dragging ) ], attribute "data-gallery-card" "", style "transform" transform ]
             [ if imageCount > 1 then
                 span
                     [ class "grid size-8 select-none place-items-center data-[enabled=true]:cursor-grab data-[enabled=true]:touch-none"

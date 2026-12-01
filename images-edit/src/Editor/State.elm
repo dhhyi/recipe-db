@@ -655,7 +655,7 @@ measureDrag model gesture =
                     [ "crop-stage" ]
 
                 Drag.Gallery _ ->
-                    "gallery-list" :: (currentImages model |> Maybe.withDefault [] |> List.map (\image -> "gallery-image-" ++ image.id))
+                    currentImages model |> Maybe.withDefault [] |> List.map (\image -> "gallery-image-" ++ image.id)
 
         measuring : Drag.Gesture
         measuring =
@@ -677,34 +677,8 @@ measurementRows model gesture measured =
                 find : String -> Maybe Drag.Row
                 find id =
                     measured |> List.filter (.id >> (==) id) |> List.head
-
-                rows : List Drag.Row
-                rows =
-                    currentImages model |> Maybe.withDefault [] |> List.filterMap (\image -> find ("gallery-image-" ++ image.id) |> Maybe.map (\row -> { row | id = image.id }))
-
-                list : Drag.Rect
-                list =
-                    find "gallery-list" |> Maybe.map .rect |> Maybe.withDefault { x = 0, y = 0, width = 0, height = 0 }
-
-                gap : Float
-                gap =
-                    if List.length rows > 1 then
-                        (list.height - List.sum (List.map (.rect >> .height) rows)) / toFloat (List.length rows - 1)
-
-                    else
-                        0
-
-                place : Drag.Row -> ( Float, List Drag.Row ) -> ( Float, List Drag.Row )
-                place row ( top, placed ) =
-                    let
-                        box : Drag.Rect
-                        box =
-                            row.rect
-                    in
-                    ( top + box.height + gap, placed ++ [ { row | rect = { box | y = top } } ] )
             in
-            -- Transforms and CSS slide animation must not affect hit testing.
-            List.foldl place ( list.y, [] ) rows |> Tuple.second
+            currentImages model |> Maybe.withDefault [] |> List.filterMap (\image -> find ("gallery-image-" ++ image.id) |> Maybe.map (\row -> { row | id = image.id }))
 
 
 applyDragMeasurement : List Drag.Row -> Drag.Gesture -> Model -> ( Model, Cmd Msg )

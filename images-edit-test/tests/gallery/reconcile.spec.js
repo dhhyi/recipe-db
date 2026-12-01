@@ -63,7 +63,8 @@ test("three-row drag uses live layout, gates both phases and reconciles a differ
     .poll(() => rows.evaluateAll((elements) =>
       elements
         .sort((left, right) =>
-          left.getBoundingClientRect().top - right.getBoundingClientRect().top,
+          left.querySelector("[data-gallery-card]").getBoundingClientRect().top -
+          right.querySelector("[data-gallery-card]").getBoundingClientRect().top,
         )
         .map((row) => row.dataset.galleryId),
     ))

@@ -101,14 +101,14 @@
         touch-action: none;
         cursor: grabbing;
       }
-      .image-editor .gallery-list[data-dragging="true"] .gallery-row {
+      .image-editor .gallery-list[data-dragging="true"] [data-gallery-card] {
         transition: transform 200ms ease-out;
       }
-      .image-editor .gallery-list[data-dragging="true"] .gallery-row[data-dragged="true"] {
+      .image-editor .gallery-list[data-dragging="true"] .gallery-row[data-dragged="true"] [data-gallery-card] {
         transition: none;
       }
       @media (prefers-reduced-motion: reduce) {
-        .image-editor .gallery-list[data-dragging="true"] .gallery-row {
+        .image-editor .gallery-list[data-dragging="true"] [data-gallery-card] {
           transition: none;
         }
       }

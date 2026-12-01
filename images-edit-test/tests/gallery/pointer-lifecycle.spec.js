@@ -18,6 +18,7 @@ const center = (box) => ({
   x: box.x + box.width / 2,
   y: box.y + box.height / 2,
 });
+const cardBounds = (row) => bounds(row.locator("[data-gallery-card]"));
 
 async function openGallery(page) {
   const writes = [];
@@ -41,7 +42,9 @@ async function expectOriginal(rows, writes) {
   );
   await expect
     .poll(
-      async () => (await bounds(rows.nth(1))).y - (await bounds(rows.first())).y,
+      async () =>
+        (await cardBounds(rows.nth(1))).y -
+        (await cardBounds(rows.first())).y,
     )
     .toBeGreaterThan(0);
   expect(writes).toEqual([]);
@@ -50,7 +53,9 @@ async function expectOriginal(rows, writes) {
 async function expectPreview(rows) {
   await expect
     .poll(
-      async () => (await bounds(rows.nth(1))).y - (await bounds(rows.first())).y,
+      async () =>
+        (await cardBounds(rows.nth(1))).y -
+        (await cardBounds(rows.first())).y,
     )
     .toBeLessThan(0);
 }
@@ -69,7 +74,7 @@ test("mouse activation needs 5px and preview swaps at 65% card overlap without m
   const { rows, handle, card, writes } = await openGallery(page);
   const start = center(await bounds(handle));
   const before = await bounds(card);
-  const target = await bounds(rows.first());
+  const target = await cardBounds(rows.first());
   await page.mouse.move(start.x, start.y);
   await page.mouse.down();
   await page.mouse.move(start.x, start.y - 4);
@@ -86,7 +91,7 @@ test("mouse activation needs 5px and preview swaps at 65% card overlap without m
     .poll(async () => (await bounds(card)).y)
     .toBeCloseTo(target.y + target.height * 0.36, 0);
   await expectOriginal(rows, writes);
-  expect((await bounds(rows.first())).y).toBeCloseTo(target.y, 0);
+  expect((await cardBounds(rows.first())).y).toBeCloseTo(target.y, 0);
   await page.mouse.move(start.x, target.y + target.height * 0.34 + grab);
   await expectPreview(rows);
   await expect
@@ -110,7 +115,7 @@ test("non-primary and non-left pointer starts do not lock the next pen drag", as
 }) => {
   const { rows, handle, writes } = await openGallery(page);
   const start = center(await bounds(handle));
-  const end = center(await bounds(rows.first()));
+  const end = center(await cardBounds(rows.first()));
   for (const invalid of [
     { isPrimary: false, button: 0 },
     { isPrimary: true, button: 2 },
@@ -166,7 +171,7 @@ test("a same-turn move and release uses release coordinates, not stale measureme
 }) => {
   const { rows, handle, writes } = await openGallery(page);
   const start = center(await bounds(handle));
-  const end = center(await bounds(rows.first()));
+  const end = center(await cardBounds(rows.first()));
   // Dispatch a browser event burst in one task, before async DOM measurements
   // can finish. No application ports or internal state are involved.
   await handle.evaluate((element, { start, end }) => {
@@ -223,7 +228,7 @@ for (const reason of ["resize", "blur", "outside-window", "released-outside"]) {
   }) => {
     const { rows, handle, writes } = await openGallery(page);
     const start = center(await bounds(handle));
-    const end = center(await bounds(rows.first()));
+    const end = center(await cardBounds(rows.first()));
     await page.mouse.move(start.x, start.y);
     await page.mouse.down();
     await page.mouse.move(end.x, end.y);
@@ -254,7 +259,7 @@ for (const reason of ["resize", "blur", "outside-window", "released-outside"]) {
     const again = center(await bounds(handle));
     await page.mouse.move(again.x, again.y);
     await page.mouse.down();
-    const destination = center(await bounds(rows.first()));
+    const destination = center(await cardBounds(rows.first()));
     await page.mouse.move(destination.x, destination.y);
     await expectPreview(rows);
     await page.keyboard.press("Escape");

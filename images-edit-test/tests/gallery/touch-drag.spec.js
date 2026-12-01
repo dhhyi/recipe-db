@@ -62,10 +62,17 @@ test("touch drag cancels and drops from the handle, not the row", async ({
   await gesture(handles.nth(1), handles.first());
   await expect
     .poll(
-      async () => (await bounds(rows.nth(1))).y - (await bounds(rows.first())).y,
+      async () =>
+        (await bounds(rows.nth(1).locator("[data-gallery-card]"))).y -
+        (await bounds(rows.first().locator("[data-gallery-card]"))).y,
     )
     .toBeLessThan(0);
   await touch("touchCancel");
+  await expect(page.getByLabel("Bild hinzufügen")).toBeEnabled();
+  await expect(rows.nth(1).locator("[data-gallery-card]")).toHaveCSS(
+    "transform",
+    "none",
+  );
   await expect(rows.first().getByRole("img")).toHaveAttribute(
     "src",
     first.thumbUrl,

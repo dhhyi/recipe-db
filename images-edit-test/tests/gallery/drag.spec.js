@@ -46,7 +46,7 @@ async function grab(page, handle) {
 }
 
 async function moveOver(page, x, row) {
-  const box = await bounds(row);
+  const box = await bounds(row.locator("[data-gallery-card]"));
   await page.mouse.move(x, box.y + box.height / 2);
 }
 
@@ -80,7 +80,9 @@ test("dragging over a row previews the order and returning drops nothing", async
   await moveOver(page, x, rows.first());
   await expect
     .poll(
-      async () => (await bounds(rows.nth(1))).y - (await bounds(rows.first())).y,
+      async () =>
+        (await bounds(rows.nth(1).locator("[data-gallery-card]"))).y -
+        (await bounds(rows.first().locator("[data-gallery-card]"))).y,
     )
     .toBeLessThan(0);
   await page.mouse.move(x, y);
@@ -89,24 +91,31 @@ test("dragging over a row previews the order and returning drops nothing", async
     first.thumbUrl,
   );
   await page.mouse.up();
-  await expect(rows.nth(1)).toHaveCSS("transform", "none");
+  await expect(rows.nth(1).locator("[data-gallery-card]")).toHaveCSS(
+    "transform",
+    "none",
+  );
   expect(writes).toHaveLength(0);
 });
 
 test("Escape cancels a drag preview without writing", async ({ page }) => {
   const { rows, handles, writes } = await openGallery(page);
-  const grabbed = await bounds(rows.nth(1));
+  const grabbed = await bounds(rows.nth(1).locator("[data-gallery-card]"));
   const { x, y } = await grab(page, handles.nth(1));
-  const target = await bounds(rows.first());
+  const target = await bounds(rows.first().locator("[data-gallery-card]"));
   const pointerY = target.y + target.height / 2;
   await page.mouse.move(x, pointerY);
   await expect
     .poll(
-      async () => (await bounds(rows.nth(1))).y - (await bounds(rows.first())).y,
+      async () =>
+        (await bounds(rows.nth(1).locator("[data-gallery-card]"))).y -
+        (await bounds(rows.first().locator("[data-gallery-card]"))).y,
     )
     .toBeLessThan(0);
   await expect
-    .poll(async () => (await bounds(rows.nth(1))).y)
+    .poll(
+      async () => (await bounds(rows.nth(1).locator("[data-gallery-card]"))).y,
+    )
     .toBeCloseTo(pointerY - (y - grabbed.y), 0);
   await expect(
     rows.nth(1).getByText("Standardbild", { exact: true }),
@@ -121,7 +130,10 @@ test("Escape cancels a drag preview without writing", async ({ page }) => {
     "src",
     first.thumbUrl,
   );
-  await expect(rows.nth(1)).toHaveCSS("transform", "none");
+  await expect(rows.nth(1).locator("[data-gallery-card]")).toHaveCSS(
+    "transform",
+    "none",
+  );
   await expect(page.getByLabel("Bild hinzufügen")).toBeEnabled();
   expect(writes).toHaveLength(0);
 });

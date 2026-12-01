@@ -86,15 +86,10 @@ element row =
 
 finishMeasurement : Int -> Editor.Model -> Editor.Model
 finishMeasurement generation current =
-    let
-        list : Drag.Row
-        list =
-            { id = "gallery-list", rect = { x = 0, y = 40, width = 300, height = 420 } }
-    in
     List.foldl
         (\row next -> apply (DragElementMeasured generation row.id (Ok (element row))) next)
         current
-        (list :: List.map (\row -> { row | id = "gallery-image-" ++ row.id }) rows)
+        (List.map (\row -> { row | id = "gallery-image-" ++ row.id }) rows)
 
 
 suite : Test
@@ -167,6 +162,15 @@ suite =
         , test "other cards slide to the preview's variable-height slots" <|
             \_ ->
                 Expect.equal [ 200, -100, 0 ] (List.map (\id -> Drag.offset id [ "b", "a", "c" ] { gesture | moved = True, latest = { x = 20, y = 290 } }) [ "a", "b", "c" ])
+        , test "preview slots retain the real first offset and individual measured interrow gaps" <|
+            \_ ->
+                [ { id = "a", rect = { x = 0, y = 40, width = 300, height = 100 } }
+                , { id = "b", rect = { x = 0, y = 145, width = 300, height = 200 } }
+                , { id = "c", rect = { x = 0, y = 362, width = 300, height = 120 } }
+                ]
+                    |> Drag.slots [ "b", "a", "c" ]
+                    |> List.map (.rect >> .y)
+                    |> Expect.equal [ 40, 245, 362 ]
         , test "moves during a pending measurement retain the latest pointer instead of starving the response" <|
             \_ ->
                 let
