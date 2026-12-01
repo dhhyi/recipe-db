@@ -25,6 +25,22 @@ export function inventory(tags) {
   };
 }
 
+export function addTag(recipeId, tagId) {
+  return {
+    operationName: "AddRecipeTag",
+    variables: { recipeId, tagId },
+    response: { data: { addRecipeTag: true } },
+  };
+}
+
+export function removeTag(recipeId, tagId) {
+  return {
+    operationName: "RemoveRecipeTag",
+    variables: { recipeId, tagId },
+    response: { data: { removeRecipeTag: true } },
+  };
+}
+
 export async function setupTagRecipe(page, graphqlMocks, id, tags = []) {
   const recipe = recipeById(id, []);
   recipe.response.data.recipe.tags = tags;
