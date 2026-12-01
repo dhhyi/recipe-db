@@ -344,7 +344,7 @@ test("accepted Back abandons pending decode immediately", async () => {
   bridge.receive({ action: "navigate", dirty: false, url: "/recipe/123" });
   complete();
   await new Promise(setImmediate);
-  assert.equal(bridge.events.every((event) => event.kind === "cancel-drag"), true);
+  assert.deepEqual(bridge.events, []);
   assert.deepEqual(bridge.revoked, ["blob:original"]);
   assert.deepEqual(bridge.navigations, ["/recipe/123"]);
 });

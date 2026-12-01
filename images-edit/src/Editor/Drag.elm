@@ -1,4 +1,4 @@
-module Editor.Drag exposing (Gesture, Pointer, Rect, Row, Target(..), advance, decoder, offset, primary, slots, targetIndex)
+module Editor.Drag exposing (Gesture, Pointer, Rect, Row, Target(..), advance, decoder, offset, primary, targetIndex)
 
 import Crop exposing (Point)
 import Json.Decode as D
@@ -27,7 +27,6 @@ type alias Gesture =
     , start : Point
     , latest : Point
     , generation : Int
-    , origin : Int
     , measuring : Bool
     , measurement : Int
     , pending : Int
@@ -64,7 +63,6 @@ advance : Pointer -> Bool -> Gesture -> Gesture
 advance pointer released gesture =
     { gesture
         | latest = pointer.point
-        , generation = gesture.generation
         , released = released
         , moved = gesture.moved || abs (pointer.point.y - gesture.start.y) >= 5
     }
@@ -73,6 +71,7 @@ advance pointer released gesture =
 slots : List String -> List Row -> List Row
 slots order rows =
     let
+        gap : Float
         gap =
             case rows of
                 first :: second :: _ ->
@@ -81,10 +80,12 @@ slots order rows =
                 _ ->
                     0
 
+        add : String -> ( Float, List Row ) -> ( Float, List Row )
         add id ( top, placed ) =
             case List.filter (.id >> (==) id) rows |> List.head of
                 Just row ->
                     let
+                        rect : Rect
                         rect =
                             row.rect
                     in
@@ -100,6 +101,7 @@ slots order rows =
 offset : String -> List String -> Gesture -> Float
 offset id order gesture =
     let
+        top : List Row -> Float
         top entries =
             entries |> List.filter (.id >> (==) id) |> List.head |> Maybe.map (.rect >> .y) |> Maybe.withDefault 0
     in
@@ -122,12 +124,11 @@ offset id order gesture =
 targetIndex : String -> List String -> Gesture -> Int
 targetIndex id order gesture =
     let
-        positioned =
-            slots order gesture.rows
-
+        current : Int
         current =
             order |> List.indexedMap Tuple.pair |> List.filter (Tuple.second >> (==) id) |> List.head |> Maybe.map Tuple.first |> Maybe.withDefault 0
 
+        original : Maybe Row
         original =
             gesture.rows |> List.filter (.id >> (==) id) |> List.head
     in
@@ -138,15 +139,19 @@ targetIndex id order gesture =
 
             else
                 let
+                    positioned : List Row
+                    positioned =
+                        slots order gesture.rows
+
+                    top : Float
                     top =
                         (gesture.stage |> Maybe.map .y |> Maybe.withDefault row.rect.y) + gesture.latest.y - gesture.start.y
 
+                    bottom : Float
                     bottom =
                         top + row.rect.height
 
-                    above =
-                        positioned |> List.indexedMap Tuple.pair |> List.filter (\( index, entry ) -> index < current && top <= entry.rect.y + entry.rect.height * 0.35) |> List.head
-
+                    below : Maybe ( Int, Row )
                     below =
                         positioned |> List.indexedMap Tuple.pair |> List.reverse |> List.filter (\( index, entry ) -> index > current && bottom >= entry.rect.y + entry.rect.height * 0.65) |> List.head
                 in
@@ -155,7 +160,7 @@ targetIndex id order gesture =
                         below
 
                     Nothing ->
-                        above
+                        positioned |> List.indexedMap Tuple.pair |> List.filter (\( index, entry ) -> index < current && top <= entry.rect.y + entry.rect.height * 0.35) |> List.head
                 )
                     |> Maybe.map Tuple.first
                     |> Maybe.withDefault current

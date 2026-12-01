@@ -6,8 +6,8 @@ import Editor.Bridge
 import Editor.State
 import Editor.Types exposing (Model, Msg(..))
 import Editor.View
-import RecipeDB
 import Json.Decode as D
+import RecipeDB
 
 
 main : Program { recipeId : String } Model Msg
@@ -32,7 +32,14 @@ main =
                             [ Browser.Events.onResize (\_ _ -> DragCancelled)
                             , Browser.Events.onKeyDown
                                 (D.field "key" D.string
-                                    |> D.andThen (\key -> if key == "Escape" then D.succeed DragCancelled else D.fail "Not Escape")
+                                    |> D.andThen
+                                        (\key ->
+                                            if key == "Escape" then
+                                                D.succeed DragCancelled
+
+                                            else
+                                                D.fail "Not Escape"
+                                        )
                                 )
                             , Browser.Events.onVisibilityChange (\_ -> DragCancelled)
                             ]

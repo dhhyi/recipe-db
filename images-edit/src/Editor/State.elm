@@ -1,7 +1,7 @@
 module Editor.State exposing (update)
 
 import Browser.Dom
-import Crop exposing (Handle)
+import Crop exposing (Crop, Handle, Point)
 import Editor.Bridge exposing (Incoming(..), command, incoming, release)
 import Editor.Drag as Drag
 import Editor.Source as Source
@@ -22,14 +22,16 @@ update msg model =
         ( stepped, effect ) =
             step msg model
 
+        next : Model
         next =
             case stepped.gesture of
                 Just gesture ->
                     let
+                        valid : Bool
                         valid =
                             case gesture.target of
                                 Drag.Selection _ ->
-                                    stepped.phase == Editing || stepped.phase == SaveFailed
+                                    (stepped.phase == Editing || stepped.phase == SaveFailed) && (stepped.session |> Maybe.map .previewReady |> Maybe.withDefault False)
 
                                 Drag.Gallery _ ->
                                     stepped.phase == Viewing && stepped.galleryMutation == Nothing && not stepped.galleryRefreshing
@@ -38,7 +40,17 @@ update msg model =
                         stepped
 
                     else
-                        { stepped | gesture = Nothing, drag = Nothing, galleryDrag = Nothing, galleryPreview = if stepped.galleryDrag /= Nothing then Nothing else stepped.galleryPreview }
+                        { stepped
+                            | gesture = Nothing
+                            , drag = Nothing
+                            , galleryDrag = Nothing
+                            , galleryPreview =
+                                if stepped.galleryDrag /= Nothing then
+                                    Nothing
+
+                                else
+                                    stepped.galleryPreview
+                        }
 
                 Nothing ->
                     stepped
@@ -485,6 +497,7 @@ step msg model =
 
             else
                 let
+                    allowed : Bool
                     allowed =
                         case target of
                             Drag.Gallery imageId ->
@@ -492,22 +505,26 @@ step msg model =
 
                             Drag.Selection _ ->
                                 (model.phase == Editing || model.phase == SaveFailed) && (model.session |> Maybe.map .previewReady |> Maybe.withDefault False)
-
-                    generation =
-                        model.dragGeneration + 1
-
-                    gesture =
-                        { target = target, pointer = pointer.id, start = pointer.point, latest = pointer.point, generation = generation, origin = generation, measuring = False, measurement = generation, pending = 0, measured = [], released = False, moved = False, stage = Nothing, rows = [] }
-
-                    started =
-                        case target of
-                            Drag.Gallery imageId ->
-                                galleryEvent (GalleryStarted imageId) model |> Tuple.first
-
-                            Drag.Selection _ ->
-                                model
                 in
                 if allowed then
+                    let
+                        started : Model
+                        started =
+                            case target of
+                                Drag.Gallery imageId ->
+                                    galleryEvent (GalleryStarted imageId) model |> Tuple.first
+
+                                Drag.Selection _ ->
+                                    model
+
+                        generation : Int
+                        generation =
+                            model.dragGeneration + 1
+
+                        gesture : Drag.Gesture
+                        gesture =
+                            { target = target, pointer = pointer.id, start = pointer.point, latest = pointer.point, generation = generation, measuring = False, measurement = generation, pending = 0, measured = [], released = False, moved = False, stage = Nothing, rows = [] }
+                    in
                     measureDrag { started | gesture = Just gesture, dragGeneration = generation } gesture
 
                 else
@@ -534,23 +551,6 @@ step msg model =
             , Cmd.none
             )
 
-        DragMeasured generation result ->
-            case model.gesture of
-                Just gesture ->
-                    if generation /= gesture.generation then
-                        ( model, Cmd.none )
-
-                    else
-                        case result of
-                            Err _ ->
-                                step DragCancelled model
-
-                            Ok rows ->
-                                applyDragMeasurement rows { gesture | measuring = False } model
-
-                Nothing ->
-                    ( model, Cmd.none )
-
         DragElementMeasured generation id result ->
             case model.gesture of
                 Just gesture ->
@@ -564,9 +564,11 @@ step msg model =
 
                             Ok element ->
                                 let
+                                    measured : List Drag.Row
                                     measured =
                                         { id = id, rect = { x = element.element.x - element.viewport.x, y = element.element.y - element.viewport.y, width = element.element.width, height = element.element.height } } :: gesture.measured
 
+                                    next : Drag.Gesture
                                     next =
                                         { gesture | pending = gesture.pending - 1, measured = measured }
                                 in
@@ -601,9 +603,11 @@ continueDrag pointer released model =
 
             else
                 let
+                    advanced : Drag.Gesture
                     advanced =
                         Drag.advance pointer released gesture
 
+                    next : Drag.Gesture
                     next =
                         if released then
                             { advanced | generation = model.dragGeneration + 1 }
@@ -611,12 +615,14 @@ continueDrag pointer released model =
                         else
                             advanced
 
+                    moved : Model
                     moved =
                         { model | gesture = Just next, dragGeneration = next.generation }
                 in
                 case next.target of
                     Drag.Selection _ ->
                         let
+                            cropped : Model
                             cropped =
                                 applyCropGesture next moved
                         in
@@ -642,6 +648,7 @@ continueDrag pointer released model =
 measureDrag : Model -> Drag.Gesture -> ( Model, Cmd Msg )
 measureDrag model gesture =
     let
+        ids : List String
         ids =
             case gesture.target of
                 Drag.Selection _ ->
@@ -650,6 +657,7 @@ measureDrag model gesture =
                 Drag.Gallery _ ->
                     "gallery-list" :: (currentImages model |> Maybe.withDefault [] |> List.map (\image -> "gallery-image-" ++ image.id))
 
+        measuring : Drag.Gesture
         measuring =
             { gesture | measuring = True, measurement = gesture.generation, pending = List.length ids, measured = [] }
     in
@@ -666,15 +674,19 @@ measurementRows model gesture measured =
 
         Drag.Gallery _ ->
             let
+                find : String -> Maybe Drag.Row
                 find id =
                     measured |> List.filter (.id >> (==) id) |> List.head
 
+                rows : List Drag.Row
                 rows =
                     currentImages model |> Maybe.withDefault [] |> List.filterMap (\image -> find ("gallery-image-" ++ image.id) |> Maybe.map (\row -> { row | id = image.id }))
 
+                list : Drag.Rect
                 list =
                     find "gallery-list" |> Maybe.map .rect |> Maybe.withDefault { x = 0, y = 0, width = 0, height = 0 }
 
+                gap : Float
                 gap =
                     if List.length rows > 1 then
                         (list.height - List.sum (List.map (.rect >> .height) rows)) / toFloat (List.length rows - 1)
@@ -682,8 +694,10 @@ measurementRows model gesture measured =
                     else
                         0
 
+                place : Drag.Row -> ( Float, List Drag.Row ) -> ( Float, List Drag.Row )
                 place row ( top, placed ) =
                     let
+                        box : Drag.Rect
                         box =
                             row.rect
                     in
@@ -696,6 +710,7 @@ measurementRows model gesture measured =
 applyDragMeasurement : List Drag.Row -> Drag.Gesture -> Model -> ( Model, Cmd Msg )
 applyDragMeasurement rows gesture model =
     let
+        measured : Drag.Gesture
         measured =
             { gesture
                 | rows = rows
@@ -715,12 +730,14 @@ applyDragMeasurement rows gesture model =
                                 |> Maybe.map .rect
             }
 
+        next : Model
         next =
             { model | gesture = Just measured }
     in
     case measured.target of
         Drag.Selection handle ->
             let
+                started : Model
                 started =
                     case ( model.drag, model.session, measured.stage ) of
                         ( Nothing, Just session, Just box ) ->
@@ -729,6 +746,7 @@ applyDragMeasurement rows gesture model =
                         _ ->
                             next
 
+                cropped : Model
                 cropped =
                     applyCropGesture measured started
             in
@@ -742,14 +760,19 @@ applyDragMeasurement rows gesture model =
 
         Drag.Gallery imageId ->
             let
+                order : List String
                 order =
                     model.galleryPreview |> Maybe.withDefault [] |> List.map .id
 
+                moved : Model
                 moved =
                     galleryEvent (GalleryMoved (Drag.targetIndex imageId order measured)) next |> Tuple.first
             in
             if measured.released then
                 galleryEvent (GalleryEnded False) { moved | gesture = Nothing }
+
+            else if model.galleryPreview /= moved.galleryPreview then
+                measureDrag moved measured
 
             else
                 ( moved, Cmd.none )
@@ -760,12 +783,15 @@ applyCropGesture gesture model =
     case ( model.drag, model.session, gesture.stage ) of
         ( Just drag, Just session, Just box ) ->
             let
+                point : Point
                 point =
                     Crop.fromDisplay session.size { width = box.width, height = box.height } { x = gesture.latest.x - box.x, y = gesture.latest.y - box.y }
 
+                delta : Point
                 delta =
                     { x = point.x - drag.start.x, y = point.y - drag.start.y }
 
+                crop : Crop
                 crop =
                     case drag.handle of
                         Just handle ->

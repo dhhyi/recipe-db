@@ -5,11 +5,15 @@ import Editor.Bridge
 import Editor.Drag as Drag
 import Editor.State
 import Editor.Types as Editor exposing (Msg(..))
+import Editor.View
 import Expect
 import Json.Decode as D
 import Json.Encode as E
 import RemoteData
 import Test exposing (Test, describe, test)
+import Test.Html.Event as Event
+import Test.Html.Query as Query
+import Test.Html.Selector as Selector
 
 
 pointer : Float -> Drag.Pointer
@@ -32,7 +36,6 @@ gesture =
     , start = { x = 20, y = 90 }
     , latest = { x = 20, y = 90 }
     , generation = 1
-    , origin = 1
     , measuring = False
     , measurement = 1
     , pending = 0
@@ -47,6 +50,7 @@ gesture =
 model : Editor.Model
 model =
     let
+        initial : Editor.Model
         initial =
             Editor.init "recipe"
     in
@@ -69,7 +73,7 @@ started =
 
 measured : Editor.Model
 measured =
-    apply (DragMeasured 1 (Ok rows)) started
+    finishMeasurement 1 started
 
 
 element : Drag.Row -> Browser.Dom.Element
@@ -83,6 +87,7 @@ element row =
 finishMeasurement : Int -> Editor.Model -> Editor.Model
 finishMeasurement generation current =
     let
+        list : Drag.Row
         list =
             { id = "gallery-list", rect = { x = 0, y = 40, width = 300, height = 420 } }
     in
@@ -98,6 +103,7 @@ suite =
         [ test "primary mouse, touch and pen use one decoder; other buttons and pointers are rejected" <|
             \_ ->
                 let
+                    event : Bool -> Int -> String -> E.Value
                     event primary button kind =
                         E.object
                             [ ( "pointerId", E.int 7 )
@@ -109,6 +115,7 @@ suite =
                             , ( "pointerType", E.string kind )
                             ]
 
+                    accepted : E.Value -> Bool
                     accepted value =
                         D.decodeValue Drag.primary value |> Result.toMaybe |> (/=) Nothing
                 in
@@ -117,6 +124,7 @@ suite =
         , test "only vertical movement of at least five pixels activates preview" <|
             \_ ->
                 let
+                    horizontal : Drag.Pointer
                     horizontal =
                         { id = 7, point = { x = 500, y = 94.99 }, buttons = 1 }
                 in
@@ -135,9 +143,23 @@ suite =
         , test "card follows the frozen grab offset when layout shifts" <|
             \_ ->
                 let
+                    shifted : Drag.Gesture
                     shifted =
-                        { gesture | rows = List.map (\row -> let box = row.rect in { row | rect = { box | y = box.y + 120 } }) rows }
+                        { gesture
+                            | rows =
+                                List.map
+                                    (\row ->
+                                        let
+                                            box : Drag.Rect
+                                            box =
+                                                row.rect
+                                        in
+                                        { row | rect = { box | y = box.y + 120 } }
+                                    )
+                                    rows
+                        }
 
+                    moved : Drag.Gesture
                     moved =
                         Drag.advance (pointer 220) False shifted
                 in
@@ -148,22 +170,39 @@ suite =
         , test "moves during a pending measurement retain the latest pointer instead of starving the response" <|
             \_ ->
                 let
+                    moving : Editor.Model
                     moving =
                         started |> apply (DragMoved (pointer 150)) |> apply (DragMoved (pointer 220)) |> finishMeasurement 1
                 in
                 Expect.equal ( Just [ "b", "a", "c" ], 0 ) ( moving.galleryPreview |> Maybe.map (List.map .id), moving.mutationToken )
+        , test "a changed preview remeasures badge reflow even when the pointer stops" <|
+            \_ ->
+                let
+                    preview : Editor.Model
+                    preview =
+                        measured |> apply (DragMoved (pointer 220)) |> finishMeasurement 1
+
+                    settled : Editor.Model
+                    settled =
+                        finishMeasurement 1 preview
+                in
+                Expect.equal ( Just True, Just False ) ( Maybe.map .measuring preview.gesture, Maybe.map .measuring settled.gesture )
         , test "release awaits a fresh final measurement before exactly one mutation" <|
             \_ ->
                 let
+                    released : Editor.Model
                     released =
                         measured |> apply (DragReleased (pointer 220))
 
+                    stale : Editor.Model
                     stale =
-                        apply (DragMeasured 1 (Ok rows)) released
+                        finishMeasurement 1 released
 
+                    finished : Editor.Model
                     finished =
                         finishMeasurement 2 stale
 
+                    duplicate : Editor.Model
                     duplicate =
                         finishMeasurement 2 finished |> apply (DragReleased (pointer 220))
                 in
@@ -171,9 +210,11 @@ suite =
         , test "a final position returning to the origin does not write an earlier preview" <|
             \_ ->
                 let
+                    preview : Editor.Model
                     preview =
                         measured |> apply (DragMoved (pointer 220)) |> finishMeasurement 1
 
+                    released : Editor.Model
                     released =
                         preview |> apply (DragReleased (pointer 90)) |> finishMeasurement 2
                 in
@@ -181,6 +222,7 @@ suite =
         , test "cancelling while final measurement is pending restores order without writing" <|
             \_ ->
                 let
+                    cancelled : Editor.Model
                     cancelled =
                         measured |> apply (DragReleased (pointer 220)) |> apply DragCancelled |> finishMeasurement 2
                 in
@@ -188,35 +230,59 @@ suite =
         , test "outside-window recovery with no pressed buttons cancels and cannot later drop" <|
             \_ ->
                 let
+                    releasedPointer : Drag.Pointer
                     releasedPointer =
                         pointer 220
 
+                    recovered : Editor.Model
                     recovered =
                         measured |> apply (DragMoved { releasedPointer | buttons = 0 }) |> apply (DragReleased (pointer 220)) |> finishMeasurement 2
                 in
                 Expect.equal ( 0, Nothing ) ( recovered.mutationToken, recovered.galleryPreview )
+        , test "entering the capture overlay checks released buttons before a later pointerup" <|
+            \_ ->
+                Editor.View.view measured
+                    |> Query.fromHtml
+                    |> Query.find [ Selector.class "drag-capture" ]
+                    |> Event.simulate
+                        (Event.custom "pointerenter"
+                            (E.object
+                                [ ( "pointerId", E.int 7 )
+                                , ( "clientX", E.int 20 )
+                                , ( "clientY", E.int 220 )
+                                , ( "buttons", E.int 0 )
+                                ]
+                            )
+                        )
+                    |> Event.expect (DragMoved { id = 7, point = { x = 20, y = 220 }, buttons = 0 })
         , test "unrelated pointers cannot move or end the active gesture" <|
             \_ ->
                 let
+                    other : Drag.Pointer
                     other =
                         pointer 220
                 in
                 Expect.equal measured (measured |> apply (DragMoved { other | id = 8 }) |> apply (DragReleased { other | id = 8 }))
-        , test "crop freezes the first start measurement despite movement and release arriving first" <|
+        , test "a crop whose preview is no longer ready cancels pending start measurements" <|
             \_ ->
                 let
+                    cropGesture : Drag.Gesture
                     cropGesture =
                         { gesture | target = Drag.Selection "move", stage = Nothing, rows = [], measuring = True, pending = 1 }
 
+                    starting : Editor.Model
                     starting =
                         { model | gesture = Just cropGesture, dragGeneration = 1, phase = Editor.Editing }
 
+                    pending : Editor.Model
                     pending =
                         starting |> apply (DragMoved (pointer 110)) |> apply (DragReleased (pointer 130))
 
+                    firstBox : Drag.Row
                     firstBox =
                         { id = "crop-stage", rect = { x = 20, y = 10, width = 600, height = 450 } }
 
+                    finished : Editor.Model
                     finished =
                         apply (DragElementMeasured 1 "crop-stage" (Ok (element firstBox))) pending
                 in
@@ -224,6 +290,7 @@ suite =
         , test "stale measurement failures cannot cancel a later gesture" <|
             \_ ->
                 let
+                    restarted : Editor.Model
                     restarted =
                         measured |> apply DragCancelled |> apply (DragStarted (Drag.Gallery "b") (pointer 190))
                 in

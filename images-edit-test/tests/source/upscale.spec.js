@@ -1,5 +1,6 @@
 import { test, expect } from "../../fixtures.js";
 import { pngFile } from "../png.js";
+import { mouseDrag as drag } from "../crop/crop.helpers.js";
 import {
   graphqlMocks,
   identityHtml,
@@ -12,17 +13,6 @@ test.use({
   identityHtml,
   imageMocks,
 });
-
-async function drag(page, locator, dx, dy) {
-  const box = await locator.boundingBox();
-  expect(box).not.toBeNull();
-  const x = box.x + box.width / 2;
-  const y = box.y + box.height / 2;
-  await page.mouse.move(x, y);
-  await page.mouse.down();
-  await page.mouse.move(x + dx, y + dy, { steps: 8 });
-  await page.mouse.up();
-}
 
 test("the upscale warning follows the effective crop and never blocks a valid small source", async ({
   page,

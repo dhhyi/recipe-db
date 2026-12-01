@@ -115,6 +115,7 @@ suite =
         , test "stale byte completions do not change another session" <|
             \_ ->
                 let
+                    model : Editor.Model
                     model =
                         Editor.init "recipe"
 

@@ -125,7 +125,6 @@ type Msg
     | DragMoved Drag.Pointer
     | DragReleased Drag.Pointer
     | DragCancelled
-    | DragMeasured Int (Result Browser.Dom.Error (List Drag.Row))
     | DragElementMeasured Int String (Result Browser.Dom.Error Browser.Dom.Element)
     | GalleryStarted String
     | GalleryMoved Int

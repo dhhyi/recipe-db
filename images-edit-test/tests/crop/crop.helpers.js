@@ -64,8 +64,14 @@ export async function mouseDrag(page, locator, dx, dy) {
   const box = await bounds(locator);
   const x = box.x + box.width / 2;
   const y = box.y + box.height / 2;
+  const viewport = page.viewportSize();
+  // Keep the pointer in the window: without explicit pointer capture, browsers
+  // may stop delivering events outside it. Destinations can still exceed the
+  // image bounds to exercise crop clamping.
+  const endX = Math.max(1, Math.min(viewport.width - 1, x + dx));
+  const endY = Math.max(1, Math.min(viewport.height - 1, y + dy));
   await page.mouse.move(x, y);
   await page.mouse.down();
-  await page.mouse.move(x + dx, y + dy, { steps: 8 });
+  await page.mouse.move(endX, endY, { steps: 8 });
   await page.mouse.up();
 }

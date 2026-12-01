@@ -171,6 +171,7 @@ editorPage model content =
                     div
                         [ class "drag-capture"
                         , attribute "aria-hidden" "true"
+                        , dragEvent "pointerenter" DragMoved (activePointer model)
                         , on "pointerleave" (D.field "relatedTarget" (D.null DragCancelled))
                         ]
                         []
@@ -214,7 +215,8 @@ dragEvent name message decoder =
 
 dragStart : Bool -> Drag.Target -> Html.Attribute Msg
 dragStart enabled target =
-    dragEvent "pointerdown" (DragStarted target)
+    dragEvent "pointerdown"
+        (DragStarted target)
         (if enabled then
             Drag.primary
 
@@ -436,7 +438,7 @@ galleryContent model images failed =
 
                   else
                     Html.Keyed.node "ol"
-                        [ id "gallery-list", class "gallery-list flex list-none flex-col gap-2 p-0", attribute "aria-label" "Rezeptbilder" ]
+                        [ id "gallery-list", class "gallery-list flex list-none flex-col gap-2 p-0", attribute "aria-label" "Rezeptbilder", attribute "data-dragging" (boolString (model.galleryDrag /= Nothing)) ]
                         (List.indexedMap (galleryRow model failed)
                             (if model.galleryDrag /= Nothing then
                                 case model.recipe of
@@ -482,14 +484,7 @@ galleryRow model failed index image =
         dragging =
             Maybe.map Tuple.first model.galleryDrag == Just image.id
 
-        originalIndex =
-            case model.recipe of
-                RemoteData.Success (Just recipe) ->
-                    recipe.images |> Maybe.withDefault [] |> List.indexedMap Tuple.pair |> List.filter (Tuple.second >> .id >> (==) image.id) |> List.head |> Maybe.map Tuple.first |> Maybe.withDefault index
-
-                _ ->
-                    index
-
+        transform : String
         transform =
             case model.gesture of
                 Just gesture ->
@@ -504,8 +499,21 @@ galleryRow model failed index image =
         , attribute "data-gallery-id" image.id
         , attribute "tabindex" "-1"
         , classList [ ( "relative z-10", dragging ) ]
-        , class "gallery-row"
-        , style "order" (String.fromInt (if model.galleryDrag /= Nothing then originalIndex else index))
+        , class "gallery-row m-0"
+        , style "order"
+            (String.fromInt
+                (if model.galleryDrag /= Nothing then
+                    case model.recipe of
+                        RemoteData.Success (Just recipe) ->
+                            recipe.images |> Maybe.withDefault [] |> List.indexedMap Tuple.pair |> List.filter (Tuple.second >> .id >> (==) image.id) |> List.head |> Maybe.map Tuple.first |> Maybe.withDefault index
+
+                        _ ->
+                            index
+
+                 else
+                    index
+                )
+            )
         , style "transform" transform
         , attribute "data-dragged" (boolString dragging)
         ]
@@ -563,7 +571,7 @@ galleryRow model failed index image =
                         , on "error" (D.succeed (ThumbnailFailed image.id))
                         ]
                         []
-                , if index == 0 then
+                , if model.galleryPreview |> Maybe.andThen List.head |> Maybe.map (.id >> (==) image.id) |> Maybe.withDefault (index == 0) then
                     span [] [ text "Standardbild" ]
 
                   else

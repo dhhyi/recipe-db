@@ -270,6 +270,7 @@ galleryTests =
         dragEvent : String -> List ( String, E.Value ) -> Msg
         dragEvent kind fields =
             let
+                value : E.Value
                 value =
                     E.object fields
             in

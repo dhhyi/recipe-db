@@ -246,6 +246,9 @@ for (const reason of ["resize", "blur", "outside-window", "released-outside"]) {
       });
     }
     await page.mouse.up();
+    if (reason === "outside-window") {
+      await page.mouse.move(start.x, start.y);
+    }
     await expect(page.getByLabel("Bild hinzufügen")).toBeEnabled();
     await expectOriginal(rows, writes);
     const again = center(await bounds(handle));
