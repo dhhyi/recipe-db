@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises";
+import { recipeById } from "./bring-link.helpers.js";
 
 export const visualTags = [
   { category: "CUISINE", name: "Deutsch" },
@@ -11,7 +12,7 @@ export const visualTags = [
   { category: "COURSE", name: "Hauptgericht" },
 ].map((tag, index) => ({ id: `visual-tag-${index}`, ...tag }));
 
-// Preserve the seeded E2E fixtures and processed thumbnail pixels.
+// Preserve the seeded E2E fixtures and processed image pixels.
 const tagIndices = [
   [2, 4, 7],
   [0, 1, 2, 4, 5, 6, 7],
@@ -34,6 +35,17 @@ const thumbnails = await Promise.all(
     return `data:image/png;base64,${bytes.toString("base64")}`;
   }),
 );
+export const visualImages = await Promise.all(
+  ["milchreis", "image-b"].map(async (name, index) => {
+    const bytes = await readFile(
+      new URL(`./assets/${name}.png`, import.meta.url),
+    );
+    return {
+      url: `data:image/png;base64,${bytes.toString("base64")}`,
+      thumbUrl: thumbnails[index],
+    };
+  }),
+);
 export const visualRecipes = tagIndices.map((assigned, index) => {
   const id = `overview-${index + 1}`;
   const url = thumbnails[index % 2];
@@ -48,3 +60,22 @@ export const visualRecipes = tagIndices.map((assigned, index) => {
     rating: { recipeId: id, average: 0, count: 0 },
   };
 });
+
+export function visualRecipeById(id) {
+  const recipe = recipeById(id, []);
+  Object.assign(recipe.response.data.recipe, visualRecipes[0], {
+    id,
+    method:
+      "Milchreis und Milch langsam aufkochen.\n\nUnter Rühren garen und mit Salz abschmecken.",
+    ingredients: [
+      { amount: "200", unit: "g", name: "Milchreis", optional: null },
+      { amount: "500", unit: "ml", name: "Milch", optional: null },
+      { amount: null, unit: null, name: "Salz", optional: null },
+      { amount: null, unit: null, name: "Zimt", optional: true },
+    ],
+    image: visualImages[0],
+    images: [{ id: "visual-image", url: visualImages[0].url }],
+    rating: { recipeId: id, average: 0, count: 0 },
+  });
+  return recipe;
+}

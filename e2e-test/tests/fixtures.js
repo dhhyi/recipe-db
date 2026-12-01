@@ -418,11 +418,6 @@ export const test = base.extend({
     await uploadImage(request, basicRecipe, "milchreis.png");
     await use(basicRecipe);
   },
-  multiImageRecipe: async ({ request, basicRecipe }, use) => {
-    const older = await uploadImage(request, basicRecipe, "milchreis.png");
-    const newer = await uploadImage(request, basicRecipe, "image-b.png");
-    await use({ ...basicRecipe, images: [newer, older] });
-  },
   taggedDemoRecipe: async ({ request, demoRecipe }, use) => {
     await seedRandomRecipeTags(request, [demoRecipe]);
     await use(demoRecipe);

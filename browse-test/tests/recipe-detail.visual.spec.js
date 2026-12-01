@@ -1,9 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
 import { expect, test } from "./graphql-mocks.js";
-import { recipeById } from "./bring-link.helpers.js";
 import { detailFragments, detailLazy } from "./detail-mocks.js";
-import { visualRecipes } from "./visual.helpers.js";
+import { visualRecipes, visualRecipeById } from "./visual.helpers.js";
 import {
   controls,
   expectHeader,
@@ -13,31 +11,13 @@ import {
 
 test.use({ reducedMotion: "reduce" });
 
-const imageBytes = await readFile(
-  new URL("./assets/milchreis.png", import.meta.url),
-);
-const imageURL = `data:image/png;base64,${imageBytes.toString("base64")}`;
-
 for (const role of ["anonymous", "member", "owner"]) {
   test(`${role}: recipe detail`, async ({ page, graphqlMocks }) => {
     const id = randomUUID();
     const canRate = role !== "anonymous";
     const aggregate = { recipeId: id, average: 4, count: 2 };
-    const recipe = recipeById(id, []);
-    Object.assign(recipe.response.data.recipe, visualRecipes[0], {
-      id,
-      method:
-        "Milchreis und Milch langsam aufkochen.\n\nUnter Rühren garen und mit Salz abschmecken.",
-      ingredients: [
-        { amount: "200", unit: "g", name: "Milchreis", optional: null },
-        { amount: "500", unit: "ml", name: "Milch", optional: null },
-        { amount: null, unit: null, name: "Salz", optional: null },
-        { amount: null, unit: null, name: "Zimt", optional: true },
-      ],
-      image: { url: imageURL, thumbUrl: visualRecipes[0].image.thumbUrl },
-      images: [{ id: "visual-image", url: imageURL }],
-      rating: aggregate,
-    });
+    const recipe = visualRecipeById(id);
+    recipe.response.data.recipe.rating = aggregate;
     const fragments = detailFragments(id);
     fragments[0].response.data.myCapabilities = {
       role,
