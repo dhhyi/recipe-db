@@ -1,5 +1,6 @@
 import { defineConfig, devices } from "@playwright/test";
 import { fileURLToPath } from "node:url";
+import { playwrightProjects } from "./playwright-profiles.js";
 
 export default defineConfig({
   testDir: "./tests",
@@ -26,52 +27,9 @@ export default defineConfig({
     ["junit", { outputFile: "target/junit.xml" }],
   ],
   use: {
-    ...devices["Desktop Chrome"],
     baseURL: process.env.BASE_URL || "http://traefik",
-    locale: "de-DE",
-    timezoneId: "Europe/Berlin",
     trace: "retain-on-failure",
     screenshot: "only-on-failure",
   },
-  projects: [
-    {
-      name: "mobile",
-      testMatch: [
-        "**/*.visual.spec.js",
-        "**/*.mobile.spec.js",
-        "**/*.mobile-desktop.spec.js",
-      ],
-      use: { ...devices["Pixel 7"], viewport: { width: 390, height: 844 } },
-    },
-    {
-      name: "mobile-landscape",
-      testMatch: "**/*.visual.spec.js",
-      use: {
-        ...devices["Pixel 7 landscape"],
-        viewport: { width: 844, height: 390 },
-      },
-    },
-    {
-      name: "tablet",
-      testMatch: "**/*.visual.spec.js",
-      use: {
-        ...devices["Desktop Chrome"],
-        viewport: { width: 768, height: 1024 },
-        hasTouch: true,
-        colorScheme: "dark",
-      },
-    },
-    {
-      name: "desktop",
-      testMatch: [
-        "**/*.visual.spec.js",
-        "**/*.desktop.spec.js",
-        "**/*.mobile-desktop.spec.js",
-      ],
-      use: {
-        ...devices["Desktop Chrome"],
-        viewport: { width: 1280, height: 900 },
-      },
-    },
-  ],
+  projects: playwrightProjects(devices, { visuals: true }),
 });

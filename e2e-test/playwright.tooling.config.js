@@ -1,4 +1,7 @@
 import { defineConfig, devices } from "@playwright/test";
+import { playwrightProfiles } from "./playwright-profiles.js";
+
+const profiles = playwrightProfiles(devices);
 
 // These tokens exercise the fixture against local HTTP servers, not the app.
 process.env.E2E_AUTH_TOKENS = JSON.stringify({
@@ -15,25 +18,18 @@ export default defineConfig({
   outputDir: "target/tooling/test-results",
   reporter: [["dot"], ["junit", { outputFile: "target/tooling/junit.xml" }]],
   use: {
-    locale: "de-DE",
-    timezoneId: "Europe/Berlin",
     reducedMotion: "reduce",
     trace: "off",
   },
   projects: [
     {
       name: "mobile",
-      use: {
-        ...devices["Pixel 7"],
-        viewport: { width: 390, height: 844 },
-        colorScheme: "light",
-      },
+      use: profiles.mobile,
     },
     {
       name: "desktop",
       use: {
-        ...devices["Desktop Chrome"],
-        viewport: { width: 1280, height: 900 },
+        ...profiles.desktop,
         colorScheme: "dark",
       },
     },

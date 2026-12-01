@@ -15,6 +15,12 @@ quote() {
   jq -Rn --arg value "$1" '$value'
 }
 
+for config in */playwright.config.js; do
+  [[ -f "$config" ]] || continue
+  sh .scripts/sync-playwright-profiles.sh
+  break
+done
+
 for project_file in */.project.yaml; do
   project=${project_file%/.project.yaml}
   yq eval-all -o=json 'select(documentIndex == 1)' "$project_file" \
@@ -95,6 +101,15 @@ for project_file in */.project.yaml; do
       included_files["$file"]=1
     fi
   done
+
+  if [[ -f "$project/playwright.config.js" ]]; then
+    for file in playwright-profiles.js .scripts/sync-playwright-profiles.sh "$project/playwright-profiles.js"; do
+      if [[ -z ${included_files["$file"]+x} ]]; then
+        files+=("$file")
+        included_files["$file"]=1
+      fi
+    done
+  fi
 
   graphql_schema=$(yq eval-all -r 'select(documentIndex == 1) | .graphqlSchema // ""' "$project_file")
   if [[ -n "$graphql_schema" ]]; then
@@ -467,6 +482,9 @@ for project_file in */.project.yaml; do
     integration_rule_files+=("$dependency/.project.yaml")
   done <<< "$dependency_projects"
   integration_rule_files+=("${integration_shared_inputs[@]}")
+  if [[ -f "$project/playwright.config.js" ]]; then
+    integration_rule_files+=(playwright-profiles.js .scripts/sync-playwright-profiles.sh "$project/playwright-profiles.js")
+  fi
   if grep -Fxq graphql <<< "$dependency_projects"; then
     for file in .scripts/create-auth-accounts.sh .scripts/create-auth-test-fixture.sh; do
       if [[ ! -f "$file" ]]; then

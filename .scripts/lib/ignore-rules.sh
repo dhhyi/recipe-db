@@ -19,8 +19,8 @@ prefix_ignore_rules() {
 }
 
 project_root_docker_ignores() {
-  # Generated schemas are needed in project-local build contexts.
-  awk '$0 != "recipe-db.graphqls"' .gitignore
+  # Generated schemas and Playwright profiles are needed in project-local builds.
+  awk '$0 != "recipe-db.graphqls" && $0 != "/*/playwright-profiles.js"' .gitignore
 }
 
 project_default_docker_ignores() {

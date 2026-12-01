@@ -24,6 +24,7 @@ EOF
   cp "$BATS_TEST_DIRNAME/../bazel-project-action.sh" .scripts/
   cp "$BATS_TEST_DIRNAME/../integration-dependencies.py" .scripts/
   cp "$BATS_TEST_DIRNAME/../project-schema.json" .scripts/
+  cp "$BATS_TEST_DIRNAME/../sync-playwright-profiles.sh" .scripts/
   cp "$BATS_TEST_DIRNAME/../bazel.sh" .scripts/
   cp "$BATS_TEST_DIRNAME/../run-integration-tests.sh" .scripts/
   cp "$BATS_TEST_DIRNAME/../run-integration-suite.sh" .scripts/
@@ -248,6 +249,50 @@ EOF
   grep -Fx "    cmd = \"sh \$(location .scripts/bazel-project-action.sh) test-only test \$@ \$(location :test-only_generate) 2>&1\"," test-rule
   run -1 grep -F 'name = "test-only_check"' BUILD.bazel
   run -1 grep -F 'name = "test-only_precommit"' BUILD.bazel
+}
+
+@test "Playwright consumers refresh ignored local profiles and track canonical and generator inputs" {
+  printf '%s\n' '/*/playwright-profiles.js' > .gitignore
+  printf '%s\n' 'export const profile = "canonical";' > playwright-profiles.js
+  for project in browser-test e2e-test unrelated-test; do
+    mkdir "$project"
+    cat > "$project/.project.yaml" << EOF
+name: $project
+---
+category: test
+check: echo checked
+test: echo tested
+integration: echo integrated
+integrationDependencies: []
+EOF
+  done
+  touch browser-test/playwright.config.js e2e-test/playwright.config.js
+  printf '%s\n' stale > browser-test/playwright-profiles.js
+
+  run bash .scripts/generate-bazel-build.sh
+
+  [ "$status" -eq 0 ]
+  for project in browser-test e2e-test unrelated-test; do
+    for target in "${project}_check" "${project}_precommit" "${project}_test" "integration_suite_$project"; do
+      sed -n "/name = \"$target\"/,/^)/p" BUILD.bazel > target-rule
+      if [[ "$project" == unrelated-test ]]; then
+        run -1 grep -F 'playwright-profiles' target-rule
+      else
+        for file in playwright-profiles.js .scripts/sync-playwright-profiles.sh "$project/playwright-profiles.js"; do
+          grep -Fx "        \"$file\"," target-rule
+        done
+      fi
+    done
+  done
+  sed '1d' browser-test/playwright-profiles.js > actual
+  cmp playwright-profiles.js actual
+  cmp browser-test/playwright-profiles.js e2e-test/playwright-profiles.js
+
+  printf '%s\n' 'export const profile = "changed";' > playwright-profiles.js
+  run bash .scripts/generate-bazel-build.sh
+  [ "$status" -eq 0 ]
+  sed '1d' browser-test/playwright-profiles.js > actual
+  cmp playwright-profiles.js actual
 }
 
 @test "integration targets track transitive metadata, identities and selective NATS configuration" {

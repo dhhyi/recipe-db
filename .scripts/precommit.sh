@@ -25,6 +25,17 @@ for file in "${staged_files[@]}"; do
   esac
 done
 
+if [[ " ${staged_files[*]} " == *" playwright-profiles.js "* ]]; then
+  for config in */playwright.config.js; do
+    project=${config%/playwright.config.js}
+    [[ -f "$project/.project.yaml" ]] || continue
+    case " ${projects[*]} " in
+      *" $project "*) ;;
+      *) projects+=("$project") ;;
+    esac
+  done
+fi
+
 graphql_projects=()
 for project_file in */.project.yaml; do
   project=${project_file%/.project.yaml}

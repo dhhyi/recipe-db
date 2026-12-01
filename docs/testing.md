@@ -130,6 +130,19 @@ Browse and E2E Playwright suites select profiles through explicit filename suffi
 
 Let projects supply device settings rather than repeating device loops inside a suite. Shared-layout checks may cover explicit breakpoint widths within their single desktop run.
 
+The root [`playwright-profiles.js`](../playwright-profiles.js) is the source for shared device settings and project selection. `mise run sync-playwright-profiles` copies it beside every project-root `playwright.config.js`, with a generated-file warning. `mise run sync` includes this task. Edit only the root source: project copies are Git-ignored and keep Docker build contexts project-local.
+
+Import `playwrightProjects` from `./playwright-profiles.js`. Call `playwrightProjects(devices, { visuals: true })` for the four-profile visual matrix, or `playwrightProjects(devices)` for mobile/desktop journeys. Pass `devices` from the consuming project's `@playwright/test`; the shared source has no separate Playwright dependency.
+
+| Profile | Viewport (CSS px) | Emulation | Theme |
+| --- | --- | --- | --- |
+| `mobile` | 390 x 844 | Pixel 7, mobile and touch | Light |
+| `mobile-landscape` | 844 x 390 | Pixel 7 landscape, mobile and touch | Light |
+| `tablet` | 768 x 1024 | Desktop Chrome with touch, not iPad emulation | Dark |
+| `desktop` | 1280 x 900 | Desktop Chrome | Light |
+
+These are Chromium profiles, not cross-browser or physical-device coverage. All use `de-DE` and `Europe/Berlin`. Roles, JavaScript disabling, motion settings, backend isolation, concurrency and screenshot styles remain explicit suite/project responsibilities. Local tooling may use `playwrightProfiles(devices)` directly to retain intentional overrides without filename filtering.
+
 ### Screenshots and explicit assertions
 
 Screenshots are an assertion method, not another testing bucket. Both mocked browser tests and real-stack E2E tests may use them.

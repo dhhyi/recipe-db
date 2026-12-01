@@ -487,6 +487,7 @@ tooling:
     - .scripts/tests/project-schema.bats
     - .scripts/tests/integration-dependencies.bats
     - .scripts/tests/sync-ignore-files.bats
+    - .scripts/tests/sync-playwright-profiles.bats
     - .scripts/tests/sync-tailwind.bats
   suite_inputs:
     .scripts/tests/bazel-script-cache.bats: *format-cache-inputs
@@ -494,6 +495,7 @@ tooling:
       - .scripts/check-forbidden-files.sh
     .scripts/tests/generate-bazel-build.bats:
       - .scripts/generate-bazel-build.sh
+      - .scripts/sync-playwright-profiles.sh
       - .scripts/create-auth-accounts.sh
       - .scripts/create-auth-test-fixture.sh
       - .bazelversion
@@ -549,6 +551,9 @@ tooling:
       - ":(glob)*/.project.yaml"
       - ":(glob)*/.gitignore"
       - ":(glob)*/.project.yaml"
+    .scripts/tests/sync-playwright-profiles.bats:
+      - .scripts/sync-playwright-profiles.sh
+      - .gitignore
     .scripts/tests/sync-tailwind.bats:
       - .scripts/sync-tailwind.sh
       - .scripts/lib/ignore-rules.sh
