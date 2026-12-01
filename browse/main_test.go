@@ -233,6 +233,74 @@ func TestInstallMetadata(t *testing.T) {
 	}
 }
 
+func TestRatingRouteRejectsCrossOriginBeforeGraphQL(t *testing.T) {
+	var calls atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		var request struct {
+			OperationName string
+			Variables     struct {
+				ID     string `json:"id"`
+				Rating int    `json:"rating"`
+			}
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if request.OperationName != "RateRecipe" || request.Variables.ID != "42" || request.Variables.Rating != 5 ||
+			r.Header.Get("Authorization") != "Bearer member-token" || r.Header.Get("Origin") != "http://traefik" {
+			t.Errorf("unexpected rating mutation or forwarded identity: %+v", request)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"data":{"rate":{"recipeId":"42","average":5,"count":1,"myRating":5}}}`)
+	}))
+	defer upstream.Close()
+	cache, err := newPageCache(t.TempDir(), cacheTTL, cacheMaxBytes, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := newHandlerWithEndpoint(graphql.NewClient(upstream.URL, upstream.Client()), cache, upstream.URL)
+	for _, identity := range []struct {
+		name          string
+		authorization string
+	}{
+		{name: "anonymous"},
+		{name: "member", authorization: "Bearer member-token"},
+		{name: "owner", authorization: "Bearer owner-token"},
+	} {
+		t.Run(identity.name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodPost, "/recipe/42/rate", strings.NewReader("rating=1"))
+			request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			request.Header.Set("Origin", "https://attacker.test")
+			if identity.authorization != "" {
+				request.Header.Set("Authorization", identity.authorization)
+			}
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			if response.Code != http.StatusForbidden {
+				t.Fatalf("cross-origin rating status = %d, want 403", response.Code)
+			}
+			if calls.Load() != 0 {
+				t.Fatal("rejected rating reached GraphQL and could change stored data")
+			}
+		})
+	}
+
+	request := httptest.NewRequest(http.MethodPost, "/recipe/42/rate", strings.NewReader("rating=5"))
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	request.Header.Set("Origin", "http://example.com")
+	request.Header.Set("Authorization", "Bearer member-token")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusOK || calls.Load() != 1 ||
+		!strings.Contains(response.Body.String(), `my-rating="5"`) ||
+		!strings.Contains(response.Body.String(), "data-rating-saved") {
+		t.Fatalf("same-origin member rating failed: status=%d calls=%d body=%s", response.Code, calls.Load(), response.Body.String())
+	}
+}
+
 func TestDetailHTTPAndLiveWidgets(t *testing.T) {
 	const imageURL = "https://cdn.example.test/opaque/full-token.png?signature=abc&version=two"
 	const thumbURL = "/assets/unrelated/thumb-token.png?rev=opaque&size=small"

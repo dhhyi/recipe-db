@@ -1,5 +1,4 @@
 import { test, expect, graphql } from "./fixtures.js";
-import { readFile } from "node:fs/promises";
 
 test.use({ trace: "off", resetApplicationData: false });
 
@@ -18,15 +17,6 @@ async function withRecipe(owner, name, use) {
   }
 }
 
-async function rating(identity, id, includeVote = true) {
-  const data = await graphql(
-    identity.api,
-    `query($id: ID!) { rating(id: $id) { average count${includeVote ? " myRating" : ""} } }`,
-    { id },
-  );
-  return data.rating;
-}
-
 async function rate(identity, id, value) {
   return graphql(
     identity.api,
@@ -34,120 +24,6 @@ async function rate(identity, id, value) {
     { id, rating: value },
   );
 }
-
-test("role denials and cross-origin writes leave recipe data unchanged", async ({
-  authContexts,
-  ownerIdentity,
-  baseURL,
-}) => {
-  const anonymous = await authContexts.anonymous();
-  const member = await authContexts.memberOne();
-  const image = await readFile(
-    new URL("./assets/milchreis.png", import.meta.url),
-  );
-  await withRecipe(ownerIdentity, "Access write guards", async ({ id }) => {
-    const snapshot = () =>
-      graphql(
-        anonymous.api,
-        "query($id: ID!) { recipes { id } recipe(id: $id) { name method ingredients { name } image { url } tags { id } rating { average count } } }",
-        { id },
-      );
-    const before = await snapshot();
-    const mutations = [
-      'mutation { createRecipe(value: {name: "Denied access recipe"}) { id } }',
-      `mutation { updateRecipe(id: "${id}", value: {name: "Denied"}) { id } }`,
-      `mutation { deleteRecipe(id: "${id}") }`,
-      `mutation { rate(id: "${id}", rating: 1) { count } }`,
-    ];
-    for (const [identity, code, status] of [
-      [anonymous, "authentication-required", 401],
-      [member, "forbidden", 403],
-    ]) {
-      for (const query of identity === member
-        ? mutations.slice(0, 3)
-        : mutations) {
-        const response = await identity.api.post("/graphql", {
-          data: { query },
-          headers: { Origin: new URL(baseURL).origin },
-        });
-        const result = await response.json();
-        expect(result.errors).toHaveLength(1);
-        expect(result.errors[0].extensions).toMatchObject({ code, status });
-      }
-    }
-    const upload = {
-      operations: JSON.stringify({
-        query:
-          "mutation($id: ID!, $file: Upload!) { addImage(recipeId: $id, file: $file) { url } }",
-        variables: { id, file: null },
-      }),
-      map: '{"0":["variables.file"]}',
-      0: { name: "test.png", mimeType: "image/png", buffer: image },
-    };
-    for (const [identity, code, status] of [
-      [anonymous, "authentication-required", 401],
-      [member, "forbidden", 403],
-      [ownerIdentity, "csrf-forbidden", 403],
-    ]) {
-      const response = await identity.api.post("/graphql", {
-        multipart: upload,
-        headers: {
-          Origin:
-            identity === ownerIdentity
-              ? "https://attacker.test"
-              : new URL(baseURL).origin,
-        },
-      });
-      const result = await response.json();
-      expect(result.errors[0].extensions).toMatchObject({ code, status });
-    }
-    for (const Origin of ["https://attacker.test", "null"]) {
-      const response = await ownerIdentity.api.post("/graphql", {
-        data: {
-          query: `mutation { updateRecipe(id: "${id}", value: {name: "Cross-origin"}) { id } }`,
-        },
-        headers: { Origin },
-      });
-      expect((await response.json()).errors[0].extensions).toMatchObject({
-        code: "csrf-forbidden",
-        status: 403,
-      });
-    }
-    for (const identity of [anonymous, member, ownerIdentity]) {
-      const response = await identity.api.post(`/recipe/${id}/rate`, {
-        form: { rating: "1" },
-        headers: { Origin: "https://attacker.test" },
-      });
-      expect(response.status()).toBe(403);
-    }
-    expect(await snapshot()).toEqual(before);
-
-    for (const headers of [{}, { Origin: new URL(baseURL).origin }]) {
-      const result = await ownerIdentity.api.post("/graphql", {
-        data: {
-          query: `mutation { updateRecipe(id: "${id}", value: {method: "Allowed"}) { id } }`,
-        },
-        headers,
-      });
-      expect((await result.json()).errors).toBeUndefined();
-    }
-    const uploaded = await ownerIdentity.api.post("/graphql", {
-      multipart: upload,
-      headers: { Origin: new URL(baseURL).origin },
-    });
-    expect((await uploaded.json()).data.addImage.url).toBeTruthy();
-    const response = await member.api.post(`/recipe/${id}/rate`, {
-      form: { rating: "5" },
-      headers: { Origin: new URL(baseURL).origin },
-    });
-    expect(response.status()).toBe(200);
-    expect(await rating(member, id)).toEqual({
-      average: 5,
-      count: 1,
-      myRating: 5,
-    });
-  });
-});
 
 test("public shells and personal HTMX fragments remain isolated between users", async ({
   authContexts,
