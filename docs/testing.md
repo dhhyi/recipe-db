@@ -120,10 +120,10 @@ Within those boundaries:
 
 E2E fixtures disable View Transitions by default, and the Playwright configuration requests reduced motion. Tests specifically covering View Transitions opt in with `test.extend({ viewTransitions: true })`; tests covering CSS motion also select `reducedMotion: "no-preference"`.
 
-Browse, image-editor and E2E Playwright suites select profiles through explicit filename suffixes:
+Browse, image-editor, recipe-editor and E2E Playwright suites select profiles through explicit filename suffixes:
 
 - `*.mobile-desktop.spec.js`: browser interaction journeys on mobile and desktop, including search, history, tags, and native intersection loading.
-- `*.desktop.spec.js`: desktop-specific mouse interactions, device-independent DOM/HTTP checks, and single-run shared-layout or Storybook smoke coverage.
+- `*.desktop.spec.js`: desktop-specific mouse interactions, device-independent browser/HTTP checks, and single-run shared-layout or Storybook smoke coverage.
 - `*.mobile.spec.js`: touch-specific interaction coverage.
 - `*.nojs.desktop.spec.js`: no-JavaScript coverage once, with JavaScript explicitly disabled. A focused layout check may set a narrower viewport.
 - `*.visual.spec.js`: mocked-browser appearance coverage across mobile, landscape, tablet, and desktop, preserving each scenario's roles.
