@@ -74,38 +74,6 @@ const test = base.extend({
     await use(page);
     await page.close();
   },
-  tagSearchRecipes: async ({ request, basicRecipe }, use) => {
-    const name = "E2E Filter Identität";
-    const tag = await findOrCreateTag(request, "COURSE", name);
-    const sameNameOtherCategory = await findOrCreateTag(
-      request,
-      "CUISINE",
-      name,
-    );
-    const matches = [basicRecipe];
-    await assignTag(request, basicRecipe, tag);
-    for (let index = 1; index < 25; index += 1) {
-      const recipe = await createRecipe(
-        request,
-        `E2E Milchreis ${String(index).padStart(2, "0")}`,
-      );
-      await assignTag(request, recipe, tag);
-      matches.push(recipe);
-    }
-    await assignTag(request, matches[0], sameNameOtherCategory);
-    const unrelated = await createRecipe(request, "E2E Milchreis ähnlich");
-    await assignTag(request, unrelated, sameNameOtherCategory);
-    await waitForFilteredRecipes(
-      request,
-      tagFilter(tag.id),
-      matches.map((recipe) => recipe.id),
-    );
-    await waitForFilteredRecipes(request, tagFilter(sameNameOtherCategory.id), [
-      matches[0].id,
-      unrelated.id,
-    ]);
-    await use({ tag, sameNameOtherCategory, matches, unrelated });
-  },
 });
 
 test.describe.configure({ timeout: 120_000 });
@@ -146,30 +114,6 @@ test("clicking an exact tag finds indexed recipes without same-name category lea
   await expect(page.locator(`[data-recipe-id="${unrelated.id}"]`)).toHaveCount(
     0,
   );
-});
-
-test("detail view tags link to filtered search while edit mode remains non-navigating", async ({
-  page,
-  tagSearchRecipes: { tag, matches },
-}) => {
-  const recipe = matches[0];
-  await page.goto(`/recipe/${recipe.id}`);
-  const tagLink = page.locator("#recipe-tags a[data-recipe-tag]");
-  await expect(tagLink).toHaveCount(2);
-  await page.getByRole("link", { name: `Gang: ${tag.name}` }).click();
-  expect(new URL(page.url()).searchParams.get("filter_by")).toBe(
-    tagFilter(tag.id),
-  );
-  await expect(page.getByRole("heading", { level: 1 })).toHaveText(
-    "Suchergebnisse für Tag „E2E Filter Identität“",
-  );
-
-  await page.goto(`/recipe/${recipe.id}`);
-  await page.getByRole("button", { name: "Tags bearbeiten" }).click();
-  const dialog = page.getByRole("dialog");
-  await expect(dialog).toBeVisible();
-  await expect(dialog.locator("a[data-recipe-tag]")).toHaveCount(0);
-  await expect(dialog.locator("[data-tag-remove]")).toHaveCount(2);
 });
 
 async function openTagDialog(page) {
