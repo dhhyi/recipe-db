@@ -128,6 +128,33 @@ Feature: Search recipes on the deployed stack
     When I search for scoped recipes with that exact tag
     Then eventually the results are empty
 
+  Scenario: Native filters compose exact tag IDs, text and non-tag fields
+    When same-named tags in distinct categories overlap on scoped recipes
+    And I search scoped recipes with "&&" between those exact tag IDs
+    Then eventually the results are exactly "soup"
+    And the response contains:
+      """
+      {"found": 1}
+      """
+    When I search scoped recipes with "||" between those exact tag IDs
+    Then the results contain exactly "soup, salad, cake" in any order
+    And the response contains:
+      """
+      {"found": 3}
+      """
+    When I combine text "Kartoffel" with exact recipe ID "soup"
+    Then the results are exactly "soup"
+    And the response contains:
+      """
+      {"found": 1}
+      """
+    When I combine text "Apfelkuchen" with exact recipe ID "soup"
+    Then the results are empty
+    And the response contains:
+      """
+      {"found": 0}
+      """
+
   Scenario: Image presence survives a rebuild
     When I search for scoped recipes with images
     Then the results are empty

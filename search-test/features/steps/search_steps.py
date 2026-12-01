@@ -240,6 +240,41 @@ def add_tag(context, recipe):
     context.client.tag(context.recipes[recipe], context.tag_id)
 
 
+@when("same-named tags in distinct categories overlap on scoped recipes")
+def overlapping_tags(context):
+    context.native_filter_tags = [
+        context.client.create_tag(category) for category in ("COURSE", "CUISINE")
+    ]
+    assert len(set(context.native_filter_tags)) == 2, context.native_filter_tags
+    for recipe, tags in (
+        ("soup", context.native_filter_tags),
+        ("salad", context.native_filter_tags[:1]),
+        ("cake", context.native_filter_tags[1:]),
+    ):
+        for tag_id in tags:
+            context.client.tag(context.recipes[recipe], tag_id)
+            context.add_cleanup(context.client.tag, context.recipes[recipe], tag_id, add=False)
+    for tag_id, recipes in zip(context.native_filter_tags, ("soup, salad", "soup, cake")):
+        expected = set(recipe_ids(context, recipes))
+        wait_for(lambda: set(context.client.search(
+            filter_by=context.client.filter + f" && tag_ids:={json.dumps(tag_id)}"
+        )["recipeIds"]) == expected)
+
+
+@when('I search scoped recipes with "{operator}" between those exact tag IDs')
+def search_tag_expression(context, operator):
+    assert operator in ("&&", "||"), operator
+    expression = f" {operator} ".join(
+        f"tag_ids:={json.dumps(tag_id)}" for tag_id in context.native_filter_tags
+    )
+    search(context, filter_by=context.client.filter + f" && ({expression})")
+
+
+@when('I combine text "{query}" with exact recipe ID "{recipe}"')
+def search_text_and_recipe_id(context, query, recipe):
+    search(context, q=query, filter_by=context.client.filter + f" && id:={context.recipes[recipe]}")
+
+
 @when('I remove that tag from "{recipe}" through GraphQL')
 def remove_tag(context, recipe):
     context.client.tag(context.recipes[recipe], context.tag_id, add=False)

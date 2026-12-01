@@ -449,52 +449,6 @@ test("single-result click and Enter clear search; multi-result click preserves i
   ).toBe(true);
 });
 
-test("native filters retain Typesense AND, OR, text query, and non-tag fields", async ({
-  page,
-  tagSearchRecipes: { tag, sameNameOtherCategory, matches, unrelated },
-}) => {
-  const andFilter = `${tagFilter(tag.id)} && ${tagFilter(sameNameOtherCategory.id)}`;
-  const orFilter = `${tagFilter(tag.id)} || ${tagFilter(sameNameOtherCategory.id)}`;
-  await page.goto(`/?filter_by=${encodeURIComponent(andFilter)}`);
-  await expect(page.getByRole("heading", { level: 1 })).toHaveText(
-    "Gefilterte Suchergebnisse",
-  );
-  await expect(page.locator("[data-recipe-id]")).toHaveCount(1);
-  await expect(
-    page.locator(`[data-recipe-id="${matches[0].id}"]`),
-  ).toBeVisible();
-
-  await page.goto(`/?filter_by=${encodeURIComponent(orFilter)}`);
-  await expect(page.locator("#browse-metadata")).toHaveAttribute(
-    "data-found",
-    "26",
-  );
-  const actual = await page
-    .locator("[data-recipe-id]")
-    .evaluateAll((cards) => cards.map((card) => card.dataset.recipeId));
-  expect(
-    actual.every((id) =>
-      [...matches, unrelated].some((recipe) => recipe.id === id),
-    ),
-  ).toBe(true);
-
-  const text = "E2E Milchreis";
-  const url = new URL("/", process.env.BASE_URL || "http://traefik");
-  url.searchParams.set("q", text);
-  url.searchParams.set("filter_by", `id:=${matches[0].id}`);
-  await page.goto(url.pathname + url.search);
-  await expect(
-    page.getByRole("searchbox", { name: "Rezepte suchen" }),
-  ).toHaveValue(text);
-  await expect(page.locator("[data-recipe-id]")).toHaveCount(1);
-  await expect(
-    page.locator(`[data-recipe-id="${matches[0].id}"]`),
-  ).toBeVisible();
-  expect(new URL(page.url()).searchParams.get("filter_by")).toBe(
-    `id:=${matches[0].id}`,
-  );
-});
-
 test("invalid filters never show unfiltered recipes as results", async ({
   page,
   tagSearchRecipes: { matches },
