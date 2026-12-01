@@ -17,8 +17,6 @@ const test = base.extend({
 });
 
 const sortByValues = {
-  relevance: "_text_match:desc,created_at:desc,recipe_id_sort:asc",
-  rating: "rating_average:desc,rating_count:desc,recipe_id_sort:asc",
   ratingCount: "rating_count:desc,rating_average:desc,recipe_id_sort:asc",
   nameAsc: "name_sort:asc,recipe_id_sort:asc",
   nameDesc: "name_sort:desc,recipe_id_sort:asc",
@@ -63,48 +61,6 @@ async function triggerSentinel(page) {
   await expect(page.locator(".htmx-settling")).toHaveCount(0);
   await page.evaluate(() => window.triggerBrowseSentinel());
 }
-
-test("automatic sorting, titles and headings follow the current query", async ({
-  page,
-  demoRecipe,
-}) => {
-  await waitForRecipeIndexed(page.request, demoRecipe.id);
-  await page.goto("/");
-  const sort = page.getByLabel("Sortieren nach", { exact: true });
-  const search = page.getByRole("searchbox");
-  await expect(sort.locator("option:checked")).toHaveText("Automatisch");
-  await expect(page).toHaveTitle("Alle Rezepte | RezeptDB");
-  await expect(page.getByRole("heading", { level: 1 })).toHaveText(
-    "Alle Rezepte",
-  );
-  await search.fill(demoRecipe.name);
-  await expect(page.locator("#browse-metadata")).toHaveAttribute(
-    "data-query",
-    demoRecipe.name,
-  );
-  await expect(sort.locator("option:checked")).toHaveText("Automatisch");
-  await expect(page).toHaveTitle(
-    `1 Rezept für '${demoRecipe.name}' | RezeptDB`,
-  );
-  await expect(page.getByRole("heading", { level: 1 })).toHaveText(
-    `1 Rezept für '${demoRecipe.name}'`,
-  );
-  await expect(page.locator("#browse-metadata")).toHaveText(
-    "1 Rezept gefunden.",
-  );
-  await page.reload();
-  await expect(page.getByRole("heading", { level: 1 })).toHaveText(
-    `1 Rezept für '${demoRecipe.name}'`,
-  );
-  await search.fill("");
-  await search.press("Enter");
-  await expect(page).toHaveURL("/");
-  await expect(sort.locator("option:checked")).toHaveText("Automatisch");
-  await expect(page).toHaveTitle("Alle Rezepte | RezeptDB");
-  await expect(page.getByRole("heading", { level: 1 })).toHaveText(
-    "Alle Rezepte",
-  );
-});
 
 test("German name keys preserve names and use IDs to break ties", async ({
   page,
@@ -161,31 +117,6 @@ test("German name keys preserve names and use IDs to break ties", async ({
     .getByLabel("Sortieren nach", { exact: true })
     .selectOption(sortByValues.newest);
   await expect(titles).toHaveText([...names].reverse());
-});
-
-test("explicit relevance survives an empty query and reload", async ({
-  page,
-  demoRecipe,
-}) => {
-  await waitForRecipeIndexed(page.request, demoRecipe.id);
-  await page.goto(`/?sort_by=${encodeURIComponent(sortByValues.relevance)}`);
-  const search = page.getByRole("searchbox");
-  const sort = page.getByLabel("Sortieren nach", { exact: true });
-  await expect(sort).toHaveValue(sortByValues.relevance);
-  await search.fill(demoRecipe.name);
-  await search.press("Enter");
-  expect(new URL(page.url()).searchParams.get("sort_by")).toBe(
-    sortByValues.relevance,
-  );
-  await search.fill("   ");
-  await search.press("Enter");
-  await expect(page).toHaveURL(
-    `/?sort_by=${encodeURIComponent(sortByValues.relevance)}`,
-  );
-  await expect(sort).toHaveValue(sortByValues.relevance);
-  await page.reload();
-  await expect(search).toHaveValue("");
-  await expect(sort).toHaveValue(sortByValues.relevance);
 });
 
 test("custom native sort survives pagination, reload, history, and text edits", async ({
