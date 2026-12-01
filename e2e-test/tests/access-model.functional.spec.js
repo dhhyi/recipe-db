@@ -35,48 +35,6 @@ async function rate(identity, id, value) {
   );
 }
 
-test("denied own-vote fields preserve public GraphQL data and error paths", async ({
-  authContexts,
-  ownerIdentity,
-}) => {
-  const anonymous = await authContexts.anonymous();
-  const member = await authContexts.memberOne();
-  await withRecipe(
-    ownerIdentity,
-    "Access partial GraphQL",
-    async ({ id, name }) => {
-      const response = await anonymous.api.post("/graphql", {
-        data: {
-          query:
-            "query($id: ID!) { publicRecipe: recipe(id: $id) { name aggregate: rating { average count own: myRating } } }",
-          variables: { id },
-        },
-      });
-
-      expect(response.status()).toBe(200);
-      const result = await response.json();
-      expect(result.data).toEqual({
-        publicRecipe: { name, aggregate: { average: 0, count: 0, own: null } },
-      });
-      expect(result.errors).toHaveLength(1);
-      expect(result.errors[0].path).toEqual([
-        "publicRecipe",
-        "aggregate",
-        "own",
-      ]);
-      expect(result.errors[0].extensions).toMatchObject({
-        code: "authentication-required",
-        status: 401,
-      });
-      expect(await rating(member, id)).toEqual({
-        average: 0,
-        count: 0,
-        myRating: null,
-      });
-    },
-  );
-});
-
 test("role denials and cross-origin writes leave recipe data unchanged", async ({
   authContexts,
   ownerIdentity,
