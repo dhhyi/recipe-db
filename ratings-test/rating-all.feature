@@ -87,6 +87,18 @@ Feature: All Ratings Endpoint
     * status 200
     * match response == {rating: 5}
 
+    * url backend + '/ratings/encoding?userId=token%3Av1%3Auser+%2b%26%3D%27%3F%2F'
+    * method get
+    * status 200
+    * match response == {rating: 5}
+
+    * url backend
+    * path 'ratings/encoding'
+    * param userId = "token:v1:user  &='?/"
+    * method get
+    * status 200
+    * match response == {rating: null}
+
     * path 'ratings/encoding'
     * param userId = secondUser
     * method get
