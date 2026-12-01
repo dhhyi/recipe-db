@@ -210,6 +210,7 @@ Feature: Search recipes on the deployed stack
       | street2 | Straße  | Salz       | 4      |
       | onion   | Zwiebel | Zwiebeln   |        |
     And all scoped recipes have been indexed
+    Then German display names and dictionary ordering are preserved
     Then every explicit sort follows the source metadata and stable ID ties
     When I rebuild the search index successfully
     Then every explicit sort follows the source metadata and stable ID ties

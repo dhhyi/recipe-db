@@ -346,6 +346,25 @@ def micros(timestamp):
     return (delta.days * 86400 + delta.seconds) * 1_000_000 + delta.microseconds
 
 
+@then("German display names and dictionary ordering are preserved")
+def german_name_order(context):
+    recipes = source_recipes(context)
+    names = {
+        "soup": "Äpfelsuppe", "salad": "Apfel", "cake": "Banane",
+        "oil": "Ölsuppe", "street1": "Strasse", "street2": "Straße",
+        "onion": "Zwiebel",
+    }
+    assert {r["id"]: r["name"] for r in recipes} == {
+        context.recipes[alias]: name for alias, name in names.items()
+    }
+    keys = {r["id"]: r["nameSortKey"] for r in recipes}
+    assert keys[context.recipes["street1"]] == keys[context.recipes["street2"]], keys
+    streets = sorted(recipe_ids(context, "street1, street2"))
+    expected = recipe_ids(context, "salad, soup, cake, oil") + streets + recipe_ids(context, "onion")
+    actual = [r["id"] for r in sorted(recipes, key=lambda r: (r["nameSortKey"], r["id"]))]
+    assert actual == expected, (actual, expected, recipes)
+
+
 @then("every explicit sort follows the source metadata and stable ID ties")
 def check_sorts(context):
     recipes = source_recipes(context)

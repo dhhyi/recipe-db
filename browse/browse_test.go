@@ -27,6 +27,7 @@ func TestBrowseSortSelection(t *testing.T) {
 		{"", "", `value="" selected>Automatisch</option>`, 8},
 		{"Apfel", "", `value="" selected>Automatisch</option>`, 8},
 		{"", "_text_match:desc,created_at:desc,recipe_id_sort:asc", `value="_text_match:desc,created_at:desc,recipe_id_sort:asc" selected>Relevanz`, 8},
+		{"", "name_sort:desc,recipe_id_sort:asc", `value="name_sort:desc,recipe_id_sort:asc" selected>Name Z-A`, 8},
 		{"", "created_at:desc,recipe_id_sort:asc", `value="created_at:desc,recipe_id_sort:asc" selected>Neueste zuerst`, 8},
 		{"Apfel", "created_at:desc,recipe_id_sort:asc", `value="created_at:desc,recipe_id_sort:asc" selected>Neueste zuerst`, 8},
 		{"", "rating_average:desc,_text_match:desc,recipe_id_sort:asc", `value="rating_average:desc,_text_match:desc,recipe_id_sort:asc" selected>Benutzerdefinierte Sortierung`, 9},
