@@ -114,6 +114,7 @@ test("custom native sort survives pagination, reload, history, and text edits", 
   await expect(
     page.getByRole("heading", { name: `Mock ${id}`, exact: true }),
   ).toBeVisible();
+  await expect(page.locator(".htmx-settling")).toHaveCount(0);
   await page.evaluate(() => window.triggerBrowseSentinel());
   for (const response of await detailLoaded) expect(response.ok()).toBeTruthy();
   await page.goBack();
@@ -127,6 +128,7 @@ test("custom native sort survives pagination, reload, history, and text edits", 
   await expect(
     page.getByRole("heading", { name: `Mock ${id}`, exact: true }),
   ).toBeVisible();
+  await expect(page.locator(".htmx-settling")).toHaveCount(0);
   await page.evaluate(() => window.triggerBrowseSentinel());
   for (const response of await forwardLoaded)
     expect(response.ok()).toBeTruthy();
