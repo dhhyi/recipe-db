@@ -92,6 +92,42 @@ finishMeasurement generation current =
         (List.map (\row -> { row | id = "gallery-image-" ++ row.id }) rows)
 
 
+pointerLeave : Int -> Editor.Model -> Result String Msg
+pointerLeave id current =
+    Editor.View.view current
+        |> Query.fromHtml
+        |> Query.find [ Selector.class "drag-capture" ]
+        |> Event.simulate
+            (Event.custom "pointerleave"
+                (E.object
+                    [ ( "pointerId", E.int id )
+                    , ( "relatedTarget", E.null )
+                    ]
+                )
+            )
+        |> Event.toResult
+
+
+expectMeasurementFailure : Int -> Editor.Model -> Expect.Expectation
+expectMeasurementFailure generation pending =
+    let
+        failed : Editor.Model
+        failed =
+            apply (DragElementMeasured generation "gallery-image-b" (Err (Browser.Dom.NotFound "gallery-image-b"))) pending
+
+        late : Editor.Model
+        late =
+            failed |> finishMeasurement generation |> apply (DragReleased (pointer 220))
+    in
+    Expect.all
+        [ \_ -> Expect.equal ( 0, Nothing, Nothing ) ( late.mutationToken, late.gesture, late.galleryPreview )
+        , \_ -> Expect.equal model.recipe late.recipe
+        , \_ -> Expect.equal Nothing late.galleryMutation
+        , \_ -> Expect.equal failed late
+        ]
+        ()
+
+
 suite : Test
 suite =
     describe "Elm drag ownership"
@@ -259,6 +295,23 @@ suite =
                             )
                         )
                     |> Event.expect (DragMoved { id = 7, point = { x = 20, y = 220 }, buttons = 0 })
+        , test "only the active pointer can cancel by leaving the capture overlay" <|
+            \_ ->
+                Expect.equal ( Nothing, Just DragCancelled )
+                    ( pointerLeave 99 measured |> Result.toMaybe, pointerLeave 7 measured |> Result.toMaybe )
+        , test "natural pointerleave after release cannot cancel the pending final measurement" <|
+            \_ ->
+                measured
+                    |> apply (DragReleased (pointer 220))
+                    |> pointerLeave 7
+                    |> Result.toMaybe
+                    |> Expect.equal Nothing
+        , test "an active measurement failure restores the original order and ignores late replies" <|
+            \_ ->
+                measured |> apply (DragMoved (pointer 220)) |> expectMeasurementFailure 1
+        , test "a final release measurement failure restores order without writing or accepting late replies" <|
+            \_ ->
+                measured |> apply (DragReleased (pointer 220)) |> expectMeasurementFailure 2
         , test "unrelated pointers cannot move or end the active gesture" <|
             \_ ->
                 let

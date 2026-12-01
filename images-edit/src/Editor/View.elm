@@ -172,7 +172,11 @@ editorPage model content =
                         [ class "drag-capture"
                         , attribute "aria-hidden" "true"
                         , dragEvent "pointerenter" DragMoved (activePointer model)
-                        , on "pointerleave" (D.field "relatedTarget" (D.null DragCancelled))
+                        , on "pointerleave"
+                            (D.map2 (\_ message -> message)
+                                (D.field "relatedTarget" (D.null ()))
+                                (cancelPointer True model)
+                            )
                         ]
                         []
 

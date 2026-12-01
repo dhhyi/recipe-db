@@ -774,7 +774,11 @@ applyCropGesture gesture model =
                         Nothing ->
                             Crop.move session.size delta drag.crop
             in
-            { model | session = Just { session | crop = crop }, phase = Editing, error = Nothing, savedFeedback = False }
+            if crop == session.crop then
+                model
+
+            else
+                { model | session = Just { session | crop = crop }, phase = Editing, error = Nothing, savedFeedback = False }
 
         _ ->
             model

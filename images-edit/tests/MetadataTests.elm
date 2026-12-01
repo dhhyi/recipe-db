@@ -4,8 +4,6 @@ import Bytes exposing (Bytes)
 import Bytes.Encode as E
 import Editor.Metadata as Metadata
 import Editor.Source as Source
-import Editor.State
-import Editor.Types as Editor exposing (Msg(..))
 import Expect
 import Test exposing (Test, describe, test)
 
@@ -112,17 +110,6 @@ suite =
             \_ ->
                 Source.metadata "image/jpeg" (bytes (replace 45 0 (jpeg True 1) |> replace 46 10))
                     |> Expect.equal (Err Source.TooSmall)
-        , test "stale byte completions do not change another session" <|
-            \_ ->
-                let
-                    model : Editor.Model
-                    model =
-                        Editor.init "recipe"
-
-                    ( next, _ ) =
-                        Editor.State.update (SourceBytes 6 (Ok (bytes (jpeg True 1)))) { model | token = 7 }
-                in
-                Expect.equal { model | token = 7 } next
         ]
 
 

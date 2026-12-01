@@ -8,18 +8,36 @@ test.use({
   imageMocks,
 });
 
-test("native image decode failure restores the gallery and permits another selection", async ({
-  page,
-}) => {
+async function observeNativeImages(page) {
   await page.addInitScript(() => {
     window.failedImageDecodes = 0;
+    window.nativeImageAttempts = 0;
+    window.nativeDecodeAttempts = 0;
     window.Image = class extends Image {
       constructor(...args) {
         super(...args);
+        window.nativeImageAttempts++;
         this.addEventListener("error", () => window.failedImageDecodes++);
+      }
+
+      decode() {
+        window.nativeDecodeAttempts++;
+        return super.decode();
       }
     };
   });
+}
+
+const nativeAttempts = (page) =>
+  page.evaluate(() => ({
+    images: window.nativeImageAttempts,
+    decodes: window.nativeDecodeAttempts,
+  }));
+
+test("native image decode failure restores the gallery and permits another selection", async ({
+  page,
+}) => {
+  await observeNativeImages(page);
   await page.goto("/images-edit/test-recipe");
   const add = page.getByLabel("Bild hinzufügen");
   const file = pngFile(1200, 900);
@@ -52,6 +70,7 @@ test("native image decode failure restores the gallery and permits another selec
 test("a failed native source read unlocks the editor without decoding or writing", async ({
   page,
 }) => {
+  await observeNativeImages(page);
   await page.addInitScript(() => {
     const open = XMLHttpRequest.prototype.open;
     const send = XMLHttpRequest.prototype.send;
@@ -79,10 +98,25 @@ test("a failed native source read unlocks the editor without decoding or writing
   );
   await expect(page.getByTestId("crop-source")).toHaveCount(0);
   await expect(add).toBeEnabled();
+  expect(await nativeAttempts(page)).toEqual({ images: 0, decodes: 0 });
+
+  // Declare an unsafe pixel count in a tiny source. Its pixel data must never
+  // reach the native decoder.
+  const oversized = pngFile(1, 1);
+  oversized.buffer.writeUInt32BE(8001, 16);
+  oversized.buffer.writeUInt32BE(5000, 20);
+  await add.setInputFiles(oversized);
+  await expect(page.getByRole("alert")).toContainText(
+    "Erlaubt sind höchstens 40 Millionen Pixel.",
+  );
+  await expect(add).toBeEnabled();
+  expect(await nativeAttempts(page)).toEqual({ images: 0, decodes: 0 });
+
   await add.setInputFiles(file);
   await expect(page.getByTestId("crop-source")).toHaveJSProperty(
     "naturalWidth",
     1200,
   );
   await expect(page.getByTestId("crop-selection")).toBeVisible();
+  expect(await nativeAttempts(page)).toEqual({ images: 1, decodes: 1 });
 });
