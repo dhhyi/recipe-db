@@ -63,4 +63,11 @@ if docker run --rm --name "$test_id" \
   exit 1
 fi
 python3 "$migrator/test_migration.py" --verify "$data"
-python3 -m unittest discover -s "$migrator" -p 'test_*.py'
+docker run --rm --name "$test_id" \
+  --user "$(id -u):$(id -g)" \
+  --network none \
+  --env PYTHONDONTWRITEBYTECODE=1 \
+  --mount "type=bind,src=$project_root,dst=/workspace,readonly" \
+  --mount "type=bind,src=$work,dst=/workspace/.generated" \
+  --workdir /workspace --entrypoint python3 "$image" \
+  -m unittest discover -s /workspace/migrators/tags-2-to-3 -p 'test_*.py'

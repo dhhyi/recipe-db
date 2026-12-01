@@ -291,9 +291,9 @@ let test_corrupt_category_colors () =
       Tags.exec db "UPDATE categories SET color = '#ABCDEF' WHERE id = 'course'";
       assert_status 200 (request db "/tags/categories"))
 
-let test_fallback_tag_ids () =
+let test_dynamic_category_tag_ids () =
   with_database (fun db ->
-      let categories = [ ""; "a category`with spaces"; String.make 300 'x'; "-leading"; "é" ] in
+      let categories = [ ""; "a category`with spaces"; String.make 2100 'x'; "-leading"; "é" ] in
       List.iter
         (fun category ->
           Tags.with_statement db
@@ -312,13 +312,12 @@ let test_fallback_tag_ids () =
           let open Yojson.Basic.Util in
           let id = Lwt_main.run (Dream.body created) |> Yojson.Basic.from_string
                    |> member "id" |> to_string in
-          check (String.length id = 68 && String.starts_with ~prefix:"tag-" id
-                 && Tags.safe_tag_id id)
-            "unsafe category IDs generate bounded search-safe tag IDs";
+          check (id = category ^ "-soup")
+            "dynamic category IDs use the exact legacy identity algorithm";
           assert_problem 409 "tag-collision" (create "soup");
           Tags.assign_one db "recipe" id;
           check (List.exists (fun (tag : Tags.tag) -> tag.id = id) (Tags.assigned_tags db "recipe"))
-            "fallback IDs can be assigned";
+            "dynamic category tags can be assigned";
           Tags.remove_one db "recipe" id;
           Tags.delete_tag db id;
           let recreated = create "soup" in
@@ -326,42 +325,25 @@ let test_fallback_tag_ids () =
           check
             (Lwt_main.run (Dream.body recreated) |> Yojson.Basic.from_string
              |> member "id" |> to_string = id)
-            "fallback IDs are deterministic across deletion and normalized spelling")
+            "IDs are deterministic across deletion and normalized spelling")
         categories;
       let long_name = String.concat "" (List.init 100 (fun _ -> "ﬃ")) in
       let tag = Tags.create_tag db "course" long_name in
-      check (String.length tag.id = 68 && Tags.safe_tag_id tag.id)
-        "long normalized names also use bounded IDs")
+      check (tag.id = "course-" ^ String.concat "" (List.init 100 (fun _ -> "ffi")))
+        "legacy IDs are preserved for 300-character normalized names";
+      let maximum_expansion = String.concat "" (List.init 100 (fun _ -> "㎯")) in
+      let expanded = Tags.create_tag db "course" maximum_expansion in
+      check (expanded.id = "course-" ^ String.concat "" (List.init 100 (fun _ -> "rads2")))
+        "legacy IDs are preserved for the largest per-character ASCII expansion";
+      ())
 
-let test_tag_id_conflicts_and_corrupt_names () =
+let test_occupied_derived_tag_id () =
   with_database (fun db ->
-      let category = "unsafe category" in
-      Tags.exec db
-        "INSERT INTO categories(id, name, color) VALUES ('unsafe category', 'Extra', '#123456')";
-      let first_candidate = Tags.fallback_tag_id category "soup" 0 in
-      Tags.with_statement db "INSERT INTO tags(id, category, name) VALUES (?, 'course', 'Occupied')"
-        (fun statement -> Tags.bind_text db statement 1 first_candidate; ignore (Tags.step db statement));
-      let first = Tags.create_tag db category "Soup" in
-      check (first.id = Tags.fallback_tag_id category "soup" 1)
-        "fallback collisions retry rather than conflating categories";
-      Tags.delete_tag db first.id;
-      let recreated = Tags.create_tag db category "Soup" in
-      check (recreated.id = first.id) "retry choice is deterministic while occupied";
-      Tags.delete_tag db first_candidate;
-      assert_problem 409 "tag-collision"
-        (request ~method_:`POST ~body:{|{"category":"unsafe category","name":"soup!"}|} db "/tags");
       Tags.exec db "INSERT INTO tags(id, category, name) VALUES ('cuisine-soup', 'course', 'Other')";
-      let legacy_conflict = Tags.create_tag db "cuisine" "Soup" in
-      check (legacy_conflict.id <> "cuisine-soup" && Tags.safe_tag_id legacy_conflict.id)
-        "unrelated legacy candidate collision uses a safe fallback";
       assert_problem 409 "tag-collision"
-        (request ~method_:`POST ~body:{|{"category":"cuisine","name":"SOUP"}|} db "/tags");
-      Tags.exec db "INSERT INTO tags(id, category, name) VALUES ('legacy-arbitrary', 'other', 'Crème brûlée')";
-      assert_problem 409 "tag-collision"
-        (request ~method_:`POST ~body:{|{"category":"other","name":"Creme Brulee"}|} db "/tags");
-      Tags.exec db "INSERT INTO tags(id, category, name) VALUES ('corrupt', 'other', '!!!')";
-      assert_problem 500 "database-error"
-        (request ~method_:`POST ~body:{|{"category":"other","name":"New"}|} db "/tags"))
+        (request ~method_:`POST ~body:{|{"category":"cuisine","name":"Soup"}|} db "/tags");
+      check (List.length (Tags.select_tags db ()) = 1)
+        "an occupied derived ID does not create another tag")
 
 let test_runtime_modes_and_http_reset () =
   check (Tags.mode_of_environment None = Tags.Production) "unset mode is production";
@@ -475,8 +457,8 @@ let () =
         [
           Alcotest.test_case "stored categories" `Quick test_stored_categories;
           Alcotest.test_case "corrupt category colors" `Quick test_corrupt_category_colors;
-          Alcotest.test_case "fallback tag IDs" `Quick test_fallback_tag_ids;
-          Alcotest.test_case "tag ID conflicts and corrupt names" `Quick test_tag_id_conflicts_and_corrupt_names;
+          Alcotest.test_case "dynamic category tag IDs" `Quick test_dynamic_category_tag_ids;
+          Alcotest.test_case "occupied derived tag ID" `Quick test_occupied_derived_tag_id;
           Alcotest.test_case "runtime modes and reset" `Quick test_runtime_modes_and_http_reset;
           Alcotest.test_case "errors and rollback" `Quick test_http_errors_and_rollback;
         ] );

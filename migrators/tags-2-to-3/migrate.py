@@ -3,6 +3,7 @@ import sqlite3
 import stat
 import sys
 import tempfile
+import unicodedata
 from pathlib import Path
 
 
@@ -18,6 +19,11 @@ CATEGORIES = [
 ]
 SOURCE_CATEGORIES = {category[0] for category in CATEGORIES}
 COLOR_PATTERN = "#" + "[0-9a-fA-F]" * 6
+UNICODE_WHITE_SPACE = (
+    "\u0009\u000a\u000b\u000c\u000d\u0020\u0085\u00a0\u1680"
+    "\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a"
+    "\u2028\u2029\u202f\u205f\u3000"
+)
 
 
 def _require_regular_file(path):
@@ -110,7 +116,28 @@ def _rows(connection, query):
     return connection.execute(query).fetchall()
 
 
+def _valid_name(name):
+    if not isinstance(name, str):
+        return False
+    display = unicodedata.normalize("NFC", name.strip(UNICODE_WHITE_SPACE))
+    if not 1 <= len(display) <= 100 or any(
+        unicodedata.category(character) == "Cc" for character in display
+    ):
+        return False
+    folded = unicodedata.normalize(
+        "NFKD", unicodedata.normalize("NFKD", display).casefold()
+    )
+    if any(
+        ord(character) > 127 and unicodedata.category(character)[0] in ("L", "N")
+        for character in folded
+    ):
+        return False
+    return any("a" <= character <= "z" or "0" <= character <= "9" for character in folded)
+
+
 def _validate_database(connection, target=False):
+    if unicodedata.unidata_version != "15.0.0":
+        raise RuntimeError("tags migration requires Unicode 15.0.0")
     _check_schema(connection, target)
     integrity = _rows(connection, "PRAGMA integrity_check")
     if integrity != [("ok",)]:
@@ -123,8 +150,7 @@ def _validate_database(connection, target=False):
         not isinstance(tag_id, str)
         or not tag_id
         or category not in SOURCE_CATEGORIES
-        or not isinstance(name, str)
-        or not name
+        or not _valid_name(name)
         for tag_id, category, name in tags
     ):
         raise RuntimeError("invalid tag data")

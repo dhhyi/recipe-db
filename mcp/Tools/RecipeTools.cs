@@ -336,20 +336,10 @@ public class RecipeTools(
         [Description("Optional opaque tag IDs to remove; omit or pass [] for no change, null is invalid")] string[] removeTagIds = null!
     )
     {
-        foreach (var name in new[] { "addTagIds", "removeTagIds" })
-        {
-            if (context.Params?.Arguments?.TryGetValue(name, out var value) == true && value.ValueKind == JsonValueKind.Null)
-            {
-                throw new McpException(
-                    $"invalid-tag-id-list: Tag ID lists cannot be null; omit the list or provide an array. (field: {name}) (status: 400)"
-                );
-            }
-        }
-
         var response = await client.ChangeRecipeTags.ExecuteAsync(
             recipeId,
-            addTagIds ?? [],
-            removeTagIds ?? []
+            context.Params?.Arguments?.ContainsKey("addTagIds") == true ? addTagIds : [],
+            context.Params?.Arguments?.ContainsKey("removeTagIds") == true ? removeTagIds : []
         );
         if (response.Errors.Count > 0) throw GraphQLError(response.Errors);
         var tags = response.Data?.ChangeRecipeTags

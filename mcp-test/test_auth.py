@@ -238,6 +238,31 @@ async def test_tag_tools_forward_credentials_per_request(accounts, raw_client):
         raw_payload(await call(client, "delete_tag", {"tagId": created["id"]}, bearer(accounts["owner"])))
 
 
+@pytest.mark.parametrize("field", ["addTagIds", "removeTagIds"])
+async def test_null_tag_lists_preserve_authorization_precedence(field, accounts, raw_client):
+    async with raw_client as client:
+        await initialize(client)
+        owner = bearer(accounts["owner"])
+        recipe_id = raw_payload(await call(
+            client, "add_recipe", {"recipeJson": '{"name":"Null tag list authorization"}'}, owner
+        ))["id"]
+        arguments = {"recipeId": recipe_id, field: None}
+        for headers, code in (
+            (None, "authentication-required"),
+            (bearer(accounts["memberOne"]), "forbidden"),
+            (bearer("not-a-valid-token"), "invalid-credentials"),
+            (owner, "invalid-tag-id-list"),
+        ):
+            result = await call(client, "change_recipe_tags", arguments, headers)
+            raw_denied(result, code)
+            if headers == owner:
+                text = result["content"][0]["text"]
+                assert f"(field: {field})" in text
+                assert "(status: 400)" in text
+        recipe = raw_payload(await call(client, "get_recipe", {"recipeId": recipe_id}, owner))
+        assert recipe["tags"] == []
+
+
 @pytest.mark.parametrize(
     "authorization",
     [

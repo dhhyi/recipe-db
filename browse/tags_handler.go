@@ -327,7 +327,7 @@ func parseTagID(w http.ResponseWriter, r *http.Request) (string, error) {
 		return "", errInvalidTagRequest
 	}
 	id := r.PostForm.Get("tagId")
-	if strings.TrimSpace(id) == "" || len(id) > 256 || !utf8.ValidString(id) {
+	if strings.TrimSpace(id) == "" || !utf8.ValidString(id) {
 		return "", errInvalidTagRequest
 	}
 	return id, nil

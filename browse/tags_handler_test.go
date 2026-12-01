@@ -435,6 +435,71 @@ func TestRecipeTagMutationsUseDedicatedGraphQLAndRefreshCache(t *testing.T) {
 	}
 }
 
+func TestRecipeTagMutationAcceptsLegacyLongIDsAndBoundsRequests(t *testing.T) {
+	legacyID := "cuisine-" + strings.Repeat("a", 300)
+	largeID := strings.Repeat("z", 3000)
+	limitID := strings.Repeat("l", (4<<10)-len("tagId="))
+	escapedID := strings.Repeat("a", 300) + "/%?"
+	removeOnlyID := strings.Repeat("r", 4200)
+	state := &tagHandlerState{
+		assigned: []testTag{{id: removeOnlyID, category: "OTHER", name: "Long removal"}},
+		inventory: []testTag{
+			{id: legacyID, category: "CUISINE", name: "Legacy"},
+			{id: largeID, category: "COURSE", name: "Large"},
+			{id: limitID, category: "COURSE", name: "Limit"},
+			{id: escapedID, category: "OTHER", name: "Escaped"},
+		},
+	}
+	handler, _ := newTagHandlerTest(t, state, nil)
+	for _, id := range []string{legacyID, largeID, limitID, escapedID} {
+		add := tagRequest(handler, http.MethodPost, "/recipe/42/tags", url.Values{"tagId": {id}}.Encode(), true)
+		if add.Code != http.StatusOK {
+			t.Fatalf("adding %d-byte ID failed: %d %s", len(id), add.Code, add.Body.String())
+		}
+		remove := tagRequest(handler, http.MethodPost, "/recipe/42/tags/"+url.PathEscape(id)+"/remove", "", true)
+		if remove.Code != http.StatusOK {
+			t.Fatalf("removing %d-byte ID failed: %d %s", len(id), remove.Code, remove.Body.String())
+		}
+	}
+	remove := tagRequest(handler, http.MethodPost, "/recipe/42/tags/"+url.PathEscape(removeOnlyID)+"/remove", "", true)
+	if remove.Code != http.StatusOK {
+		t.Fatalf("removing %d-byte ID failed: %d %s", len(removeOnlyID), remove.Code, remove.Body.String())
+	}
+
+	state.mu.Lock()
+	mutationsBefore := 0
+	for _, operation := range state.operations {
+		if operation == "AddRecipeTag" || operation == "RemoveRecipeTag" {
+			mutationsBefore++
+		}
+	}
+	state.mu.Unlock()
+	for _, body := range []string{
+		"tagId=" + strings.Repeat("x", 4<<10),
+		"tagId=%FF",
+		"tagId=+++",
+	} {
+		response := tagRequest(handler, http.MethodPost, "/recipe/42/tags", body, true)
+		if response.Code != http.StatusBadRequest {
+			t.Fatalf("oversized or malformed form accepted: %d", response.Code)
+		}
+	}
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if len(state.assigned) != 0 {
+		t.Fatalf("oversized requests changed assignments: %v", state.assigned)
+	}
+	mutationsAfter := 0
+	for _, operation := range state.operations {
+		if operation == "AddRecipeTag" || operation == "RemoveRecipeTag" {
+			mutationsAfter++
+		}
+	}
+	if mutationsAfter != mutationsBefore {
+		t.Fatal("oversized requests reached a GraphQL mutation")
+	}
+}
+
 func TestRecipeTagMutationFailuresRetainConfirmedAssignments(t *testing.T) {
 	state := &tagHandlerState{
 		assigned:       []testTag{{id: "assigned", category: "CUISINE", name: "Apfelkuchen"}},

@@ -124,6 +124,30 @@ class TagsMigrationTest(unittest.TestCase):
         connection.close()
         self.assert_rejected_unchanged()
 
+    def test_invalid_tag_names_rejected_without_changes(self):
+        for name in ("!!!", "   ", "a\0b", "\u001cA", "A" * 101, "Soup Ж"):
+            with self.subTest(name=name):
+                connection = sqlite3.connect(self.directory / "tags.sqlite")
+                connection.execute("UPDATE tags SET name = ? WHERE id = 'course-id'", (name,))
+                connection.commit()
+                connection.close()
+                self.assert_rejected_unchanged()
+
+    def test_valid_legacy_names_are_preserved_verbatim(self):
+        names = ["  Cafe\u0301  ", "Straße", "🍲 Soup", "A" * 99 + "\u1c89"]
+        connection = sqlite3.connect(self.directory / "tags.sqlite")
+        ids = ["course-id", "cuisine-id", "diet-id", "other-id"]
+        connection.executemany("UPDATE tags SET name = ? WHERE id = ?", zip(names, ids))
+        connection.commit()
+        connection.close()
+        migration.migrate(self.directory)
+        connection = sqlite3.connect(self.directory / "tags.sqlite")
+        self.assertEqual(
+            connection.execute("SELECT id, name FROM tags ORDER BY id").fetchall(),
+            list(zip(ids, names)),
+        )
+        connection.close()
+
     def test_orphan_assignment_rejected(self):
         connection = sqlite3.connect(self.directory / "tags.sqlite")
         connection.execute("INSERT INTO assignments VALUES ('recipe', 'missing')")
@@ -156,6 +180,21 @@ class TagsMigrationTest(unittest.TestCase):
             return original(connection)
 
         with patch.object(migration, "_validate_database", side_effect=fail_target):
+            self.assert_rejected_unchanged()
+
+    def test_invalid_result_name_rolls_back(self):
+        original = migration._validate_database
+
+        def corrupt_target(connection, target=False):
+            if target:
+                connection.execute("UPDATE tags SET name = '!!!' WHERE id = 'course-id'")
+            return original(connection, target)
+
+        with patch.object(migration, "_validate_database", side_effect=corrupt_target):
+            self.assert_rejected_unchanged()
+
+    def test_mismatched_unicode_version_fails_closed(self):
+        with patch.object(migration.unicodedata, "unidata_version", "16.0.0"):
             self.assert_rejected_unchanged()
 
     def test_publication_failure_is_reported_as_failure(self):
