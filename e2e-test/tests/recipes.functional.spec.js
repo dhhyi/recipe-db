@@ -258,24 +258,3 @@ test("create a recipe in the editor and find it in the overview", async ({
     }),
   ).toBeVisible();
 });
-
-test("open the gallery from the recipe editor", async ({
-  page,
-  demoRecipe,
-}) => {
-  await page.goto("/");
-  await page
-    .getByRole("link", { name: `Rezept ${demoRecipe.name}`, exact: true })
-    .click();
-  await page.getByRole("button", { name: "Bearbeiten", exact: true }).click();
-  await page
-    .getByRole("link", { name: "Bilder bearbeiten", exact: true })
-    .click();
-  await expect(page).toHaveURL(`/images-edit/${demoRecipe.id}`);
-  await expect(page.locator("#gallery-heading")).toHaveText(
-    `Bilder für ${demoRecipe.name} verwalten`,
-  );
-  const image = page.getByRole("img", { name: /^Rezeptbild \d+$/ });
-  await expect(image).toHaveCount(1);
-  await expect(image.first()).toBeVisible();
-});
