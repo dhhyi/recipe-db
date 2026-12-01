@@ -342,8 +342,31 @@ let test_occupied_derived_tag_id () =
       Tags.exec db "INSERT INTO tags(id, category, name) VALUES ('cuisine-soup', 'course', 'Other')";
       assert_problem 409 "tag-collision"
         (request ~method_:`POST ~body:{|{"category":"cuisine","name":"Soup"}|} db "/tags");
-      check (List.length (Tags.select_tags db ()) = 1)
+      check (Tags.tag_exists db "cuisine-soup" && Tags.select_tags db ~category:"cuisine" () = [])
         "an occupied derived ID does not create another tag")
+
+let test_corrupt_tag_reads () =
+  List.iter
+    (fun (id, name) ->
+      with_database (fun db ->
+          Tags.with_statement db
+            "INSERT INTO tags(id, category, name) VALUES (?, 'course', ?)"
+            (fun statement ->
+              Tags.bind_text db statement 1 id;
+              Tags.bind_text db statement 2 name;
+              ignore (Tags.step db statement));
+          Tags.assign_one db "recipe" id;
+          List.iter
+            (fun mode ->
+              assert_problem 500 "database-error" (request ~mode db "/tags");
+              assert_problem 500 "database-error" (request ~mode db "/tags/recipes/recipe");
+              assert_status 200 (request ~mode db "/tags/categories");
+              assert_status 204 (request ~mode db "/health"))
+            [ Tags.Production; Tags.Testing; Tags.Backup ];
+          check (Tags.tag_exists db id) "failed reads preserve corrupt data";
+          check (Tags.assigned_recipe_ids db = [ "recipe" ])
+            "failed reads preserve assignments"))
+    [ ("course-invalid", "!!!"); ("course-other", "Soup"); ("course-soup", " Soup ") ]
 
 let test_runtime_modes_and_http_reset () =
   check (Tags.mode_of_environment None = Tags.Production) "unset mode is production";
@@ -459,6 +482,7 @@ let () =
           Alcotest.test_case "corrupt category colors" `Quick test_corrupt_category_colors;
           Alcotest.test_case "dynamic category tag IDs" `Quick test_dynamic_category_tag_ids;
           Alcotest.test_case "occupied derived tag ID" `Quick test_occupied_derived_tag_id;
+          Alcotest.test_case "corrupt tag reads" `Quick test_corrupt_tag_reads;
           Alcotest.test_case "runtime modes and reset" `Quick test_runtime_modes_and_http_reset;
           Alcotest.test_case "errors and rollback" `Quick test_http_errors_and_rollback;
         ] );

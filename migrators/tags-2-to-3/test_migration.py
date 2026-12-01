@@ -39,13 +39,13 @@ def create_v2_data(directory):
           tag_id TEXT NOT NULL REFERENCES tags(id),
           PRIMARY KEY (recipe_id, tag_id)
         ) WITHOUT ROWID;
-        INSERT INTO tags VALUES ('cuisine-id', 'cuisine', 'Thai');
-        INSERT INTO tags VALUES ('diet-id', 'dietary-style', 'Vegan');
-        INSERT INTO tags VALUES ('course-id', 'course', 'Soup');
-        INSERT INTO tags VALUES ('other-id', 'other', 'General');
-        INSERT INTO assignments VALUES ('recipe/one', 'cuisine-id');
-        INSERT INTO assignments VALUES ('recipe/one', 'other-id');
-        INSERT INTO assignments VALUES ('recipe/two', 'course-id');
+        INSERT INTO tags VALUES ('cuisine-thai', 'cuisine', 'Thai');
+        INSERT INTO tags VALUES ('dietary-style-vegan', 'dietary-style', 'Vegan');
+        INSERT INTO tags VALUES ('course-soup', 'course', 'Soup');
+        INSERT INTO tags VALUES ('other-general', 'other', 'General');
+        INSERT INTO assignments VALUES ('recipe/one', 'cuisine-thai');
+        INSERT INTO assignments VALUES ('recipe/one', 'other-general');
+        INSERT INTO assignments VALUES ('recipe/two', 'course-soup');
         """
     )
     connection.close()
@@ -60,17 +60,17 @@ def verify_v3_data(directory):
         "SELECT id, name, color, position FROM categories ORDER BY position, id"
     ).fetchall() == EXPECTED_CATEGORIES
     assert connection.execute("SELECT id, category, name FROM tags ORDER BY id").fetchall() == [
-        ("course-id", "course", "Soup"),
-        ("cuisine-id", "cuisine", "Thai"),
-        ("diet-id", "dietary-style", "Vegan"),
-        ("other-id", "other", "General"),
+        ("course-soup", "course", "Soup"),
+        ("cuisine-thai", "cuisine", "Thai"),
+        ("dietary-style-vegan", "dietary-style", "Vegan"),
+        ("other-general", "other", "General"),
     ]
     assert connection.execute(
         "SELECT recipe_id, tag_id FROM assignments ORDER BY recipe_id, tag_id"
     ).fetchall() == [
-        ("recipe/one", "cuisine-id"),
-        ("recipe/one", "other-id"),
-        ("recipe/two", "course-id"),
+        ("recipe/one", "cuisine-thai"),
+        ("recipe/one", "other-general"),
+        ("recipe/two", "course-soup"),
     ]
     assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
     connection.close()
@@ -125,28 +125,49 @@ class TagsMigrationTest(unittest.TestCase):
         self.assert_rejected_unchanged()
 
     def test_invalid_tag_names_rejected_without_changes(self):
-        for name in ("!!!", "   ", "a\0b", "\u001cA", "A" * 101, "Soup Ж"):
+        for name in (
+            "!!!", "   ", "a\0b", "\u001cA", "A" * 101, "Soup Ж",
+            " Soup ", "Cafe\u0301",
+        ):
             with self.subTest(name=name):
                 connection = sqlite3.connect(self.directory / "tags.sqlite")
-                connection.execute("UPDATE tags SET name = ? WHERE id = 'course-id'", (name,))
+                connection.execute("UPDATE tags SET name = ? WHERE id = 'course-soup'", (name,))
                 connection.commit()
                 connection.close()
                 self.assert_rejected_unchanged()
 
     def test_valid_legacy_names_are_preserved_verbatim(self):
-        names = ["  Cafe\u0301  ", "Straße", "🍲 Soup", "A" * 99 + "\u1c89"]
+        rows = [
+            ("course-soup", "course-cafe", "Café"),
+            ("cuisine-thai", "cuisine-strasse", "Straße"),
+            ("dietary-style-vegan", "dietary-style-soup", "🍲 Soup"),
+            ("other-general", "other-" + "a" * 99, "A" * 99 + "\u1c89"),
+        ]
         connection = sqlite3.connect(self.directory / "tags.sqlite")
-        ids = ["course-id", "cuisine-id", "diet-id", "other-id"]
-        connection.executemany("UPDATE tags SET name = ? WHERE id = ?", zip(names, ids))
+        for old_id, new_id, name in rows:
+            connection.execute("UPDATE tags SET id = ?, name = ? WHERE id = ?", (new_id, name, old_id))
+            connection.execute("UPDATE assignments SET tag_id = ? WHERE tag_id = ?", (new_id, old_id))
         connection.commit()
         connection.close()
         migration.migrate(self.directory)
         connection = sqlite3.connect(self.directory / "tags.sqlite")
         self.assertEqual(
             connection.execute("SELECT id, name FROM tags ORDER BY id").fetchall(),
-            list(zip(ids, names)),
+            [(new_id, name) for _, new_id, name in rows],
+        )
+        self.assertEqual(
+            connection.execute("SELECT recipe_id, tag_id FROM assignments ORDER BY recipe_id, tag_id").fetchall(),
+            [("recipe/one", "cuisine-strasse"), ("recipe/one", "other-" + "a" * 99), ("recipe/two", "course-cafe")],
         )
         connection.close()
+
+    def test_mismatched_tag_id_rejected_without_changes(self):
+        connection = sqlite3.connect(self.directory / "tags.sqlite")
+        connection.execute("UPDATE tags SET id = 'course-id' WHERE id = 'course-soup'")
+        connection.execute("UPDATE assignments SET tag_id = 'course-id' WHERE tag_id = 'course-soup'")
+        connection.commit()
+        connection.close()
+        self.assert_rejected_unchanged()
 
     def test_orphan_assignment_rejected(self):
         connection = sqlite3.connect(self.directory / "tags.sqlite")
@@ -187,7 +208,21 @@ class TagsMigrationTest(unittest.TestCase):
 
         def corrupt_target(connection, target=False):
             if target:
-                connection.execute("UPDATE tags SET name = '!!!' WHERE id = 'course-id'")
+                connection.execute("UPDATE tags SET name = '!!!' WHERE id = 'course-soup'")
+            return original(connection, target)
+
+        with patch.object(migration, "_validate_database", side_effect=corrupt_target):
+            self.assert_rejected_unchanged()
+
+    def test_mismatched_result_id_rolls_back(self):
+        original = migration._validate_database
+
+        def corrupt_target(connection, target=False):
+            if target:
+                connection.execute("UPDATE tags SET id = 'course-id' WHERE id = 'course-soup'")
+                connection.execute(
+                    "UPDATE assignments SET tag_id = 'course-id' WHERE tag_id = 'course-soup'"
+                )
             return original(connection, target)
 
         with patch.object(migration, "_validate_database", side_effect=corrupt_target):
@@ -223,6 +258,12 @@ class TagsMigrationTest(unittest.TestCase):
         legacy_test = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(legacy_test)
         legacy_test.create_v1_data(self.directory)
+        connection = sqlite3.connect(self.directory / "tags.sqlite")
+        for old_id, new_id in [("legacy-course", "course-soup"), ("legacy-cuisine", "cuisine-thai")]:
+            connection.execute("UPDATE tags SET id = ? WHERE id = ?", (new_id, old_id))
+            connection.execute("UPDATE assignments SET tag_id = ? WHERE tag_id = ?", (new_id, old_id))
+        connection.commit()
+        connection.close()
         spec = importlib.util.spec_from_file_location(
             "legacy_migrate", Path(__file__).parent.parent / "tags-1-to-2" / "migrate.py"
         )
@@ -233,9 +274,18 @@ class TagsMigrationTest(unittest.TestCase):
         connection = sqlite3.connect(self.directory / "tags.sqlite")
         self.assertEqual(
             connection.execute("SELECT id, category, name FROM tags ORDER BY id").fetchall(),
-            [("legacy-course", "course", "Soup"), ("legacy-cuisine", "cuisine", "Thai")],
+            [("course-soup", "course", "Soup"), ("cuisine-thai", "cuisine", "Thai")],
         )
-        self.assertEqual(connection.execute("SELECT count(*) FROM assignments").fetchone(), (3,))
+        self.assertEqual(
+            connection.execute(
+                "SELECT recipe_id, tag_id FROM assignments ORDER BY recipe_id, tag_id"
+            ).fetchall(),
+            [
+                ("recipe/one", "course-soup"),
+                ("recipe/one", "cuisine-thai"),
+                ("recipe/two", "course-soup"),
+            ],
+        )
         self.assertEqual((self.directory / "storage-version").read_text(), "3\n")
         connection.close()
 

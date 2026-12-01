@@ -116,14 +116,14 @@ def _rows(connection, query):
     return connection.execute(query).fetchall()
 
 
-def _valid_name(name):
+def _identity_key(name):
     if not isinstance(name, str):
-        return False
+        return None
     display = unicodedata.normalize("NFC", name.strip(UNICODE_WHITE_SPACE))
-    if not 1 <= len(display) <= 100 or any(
+    if display != name or not 1 <= len(display) <= 100 or any(
         unicodedata.category(character) == "Cc" for character in display
     ):
-        return False
+        return None
     folded = unicodedata.normalize(
         "NFKD", unicodedata.normalize("NFKD", display).casefold()
     )
@@ -131,8 +131,13 @@ def _valid_name(name):
         ord(character) > 127 and unicodedata.category(character)[0] in ("L", "N")
         for character in folded
     ):
-        return False
-    return any("a" <= character <= "z" or "0" <= character <= "9" for character in folded)
+        return None
+    key = "".join(
+        character
+        for character in folded
+        if "a" <= character <= "z" or "0" <= character <= "9"
+    )
+    return key or None
 
 
 def _validate_database(connection, target=False):
@@ -146,14 +151,15 @@ def _validate_database(connection, target=False):
         raise RuntimeError("tags database foreign key check failed")
 
     tags = _rows(connection, "SELECT id, category, name FROM tags ORDER BY id")
-    if any(
-        not isinstance(tag_id, str)
-        or not tag_id
-        or category not in SOURCE_CATEGORIES
-        or not _valid_name(name)
-        for tag_id, category, name in tags
-    ):
-        raise RuntimeError("invalid tag data")
+    for tag_id, category, name in tags:
+        key = _identity_key(name)
+        if (
+            not isinstance(tag_id, str)
+            or category not in SOURCE_CATEGORIES
+            or key is None
+            or tag_id != f"{category}-{key}"
+        ):
+            raise RuntimeError("invalid tag data")
     assignments = _rows(
         connection,
         "SELECT recipe_id, tag_id FROM assignments ORDER BY recipe_id, tag_id",

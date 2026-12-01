@@ -185,8 +185,15 @@ let column_text statement index =
   | _ -> database_failure "Expected a text column in the tags database"
 
 let tag_of_statement statement =
-  { id = column_text statement 0; category = column_text statement 1;
-    name = column_text statement 2 }
+  let id = column_text statement 0 in
+  let category = column_text statement 1 in
+  let name = column_text statement 2 in
+  let valid =
+    try display_name name = name && id_for category name = id
+    with Problem _ -> false
+  in
+  if not valid then database_failure "Invalid stored tag identity or name";
+  { id; category; name }
 
 let valid_color color =
   String.length color = 7 && color.[0] = '#'
