@@ -92,7 +92,7 @@ class TagsMigrationTest(unittest.TestCase):
         connection.execute("PRAGMA foreign_keys = ON")
         connection.execute("INSERT INTO categories (id, name, color) VALUES ('z', 'Z', '#123456')")
         connection.execute("INSERT INTO categories (id, name, color) VALUES ('a', 'A', '#abcdef')")
-        connection.execute("INSERT INTO tags VALUES ('new', 'a', 'New')")
+        connection.execute("INSERT INTO tags VALUES ('a-new', 'a', 'New')")
         self.assertEqual(
             connection.execute("SELECT id FROM categories ORDER BY position, id").fetchall(),
             [(category[0],) for category in EXPECTED_CATEGORIES] + [("a",), ("z",)],
@@ -103,9 +103,53 @@ class TagsMigrationTest(unittest.TestCase):
             with self.assertRaises(sqlite3.IntegrityError):
                 connection.execute(
                     "INSERT INTO categories (id, name, color) VALUES (?, 'bad', ?)",
-                    (color, color),
+                    ("invalid-color", color),
                 )
         connection.close()
+
+    def test_category_ids_are_bounded_ascii_slugs(self):
+        migration.migrate(self.directory)
+        connection = sqlite3.connect(self.directory / "tags.sqlite")
+        for category in ("a", "0", "new-category-2", "x" * 64, "a-" + "b" * 62):
+            with self.subTest(valid_category=category):
+                connection.execute(
+                    "INSERT INTO categories (id, name, color) VALUES (?, 'Extra', '#123456')",
+                    (category,),
+                )
+                connection.execute(
+                    "INSERT INTO tags VALUES (?, ?, 'Soup')",
+                    (category + "-soup", category),
+                )
+        for category in (
+            "", "a category`with spaces", "x" * 65, "x" * 2100,
+            "-leading", "trailing-", "two--parts", "Upper", "a_b", "a/b", "a%b",
+            "é", "a\0", "a\0b", "a\nb",
+        ):
+            with self.subTest(invalid_category=category):
+                with self.assertRaises(sqlite3.IntegrityError):
+                    connection.execute(
+                        "INSERT INTO categories (id, name, color) VALUES (?, 'Extra', '#123456')",
+                        (category,),
+                    )
+        connection.close()
+
+    def test_target_schema_requires_category_id_constraint(self):
+        original = migration._validate_database
+
+        def remove_constraint(connection, target=False):
+            if target:
+                connection.execute("PRAGMA writable_schema = ON")
+                connection.execute(
+                    "UPDATE sqlite_master SET sql = replace(sql, ?, '') WHERE name = 'categories'",
+                    (f" CHECK ({migration.CATEGORY_ID_CHECK})",),
+                )
+                connection.execute("PRAGMA writable_schema = OFF")
+                with self.assertRaisesRegex(RuntimeError, "unexpected category ID constraint"):
+                    migration._check_schema(connection, target=True)
+            return original(connection, target)
+
+        with patch.object(migration, "_validate_database", side_effect=remove_constraint):
+            self.assert_rejected_unchanged()
 
     def assert_rejected_unchanged(self):
         database = self.directory / "tags.sqlite"

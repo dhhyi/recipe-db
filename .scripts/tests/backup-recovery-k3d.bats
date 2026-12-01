@@ -772,7 +772,10 @@ SH
   yq() { printf 'http://example.invalid'; }
   curl() {
     while (($#)); do
-      if [[ $1 == --output ]]; then printf image > "$2"; return; fi
+      if [[ $1 == --output ]]; then
+        printf image > "$2"
+        return
+      fi
       shift
     done
     return 1

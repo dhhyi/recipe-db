@@ -19,6 +19,12 @@ CATEGORIES = [
 ]
 SOURCE_CATEGORIES = {category[0] for category in CATEGORIES}
 COLOR_PATTERN = "#" + "[0-9a-fA-F]" * 6
+CATEGORY_ID_CHECK = (
+    "length(CAST(id AS BLOB)) BETWEEN 1 AND 64 "
+    "AND id NOT GLOB '*[^a-z0-9-]*' "
+    "AND id NOT GLOB '-*' AND id NOT GLOB '*-' "
+    "AND instr(id, '--') = 0 AND instr(id, char(0)) = 0"
+)
 UNICODE_WHITE_SPACE = (
     "\u0009\u000a\u000b\u000c\u000d\u0020\u0085\u00a0\u1680"
     "\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a"
@@ -100,6 +106,8 @@ def _check_schema(connection, target):
             "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'categories'"
         ).fetchone()
         normalized = "".join(category_sql[0].lower().split()) if category_sql else ""
+        if "check(" + "".join(CATEGORY_ID_CHECK.lower().split()) + ")" not in normalized:
+            raise RuntimeError("unexpected category ID constraint")
         if f"check(length(cast(colorasblob))=7andcolorglob'{COLOR_PATTERN.lower()}')" not in normalized:
             raise RuntimeError("unexpected category color constraint")
         if "check(categoryin(" in schema_sql:
@@ -224,7 +232,7 @@ def migrate(data_directory=Path("/data")):
         previous_tags, previous_assignments = _validate_database(connection)
         connection.execute(
             "CREATE TABLE categories ("
-            "id TEXT PRIMARY KEY NOT NULL,"
+            f"id TEXT PRIMARY KEY NOT NULL CHECK ({CATEGORY_ID_CHECK}),"
             "name TEXT NOT NULL,"
             "color TEXT NOT NULL CHECK "
             f"(length(CAST(color AS BLOB)) = 7 AND color GLOB '{COLOR_PATTERN}'),"

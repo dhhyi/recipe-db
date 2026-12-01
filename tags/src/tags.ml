@@ -184,12 +184,22 @@ let column_text statement index =
   | Sqlite3.Data.TEXT value -> value
   | _ -> database_failure "Expected a text column in the tags database"
 
+let valid_category_id id =
+  String.length id >= 1 && String.length id <= 64
+  && List.for_all
+       (fun part ->
+         part <> ""
+         && String.for_all
+              (function 'a' .. 'z' | '0' .. '9' -> true | _ -> false)
+              part)
+       (String.split_on_char '-' id)
+
 let tag_of_statement statement =
   let id = column_text statement 0 in
   let category = column_text statement 1 in
   let name = column_text statement 2 in
   let valid =
-    try display_name name = name && id_for category name = id
+    try valid_category_id category && display_name name = name && id_for category name = id
     with Problem _ -> false
   in
   if not valid then database_failure "Invalid stored tag identity or name";
@@ -214,8 +224,11 @@ let select_categories db =
           let color = column_text statement 2 in
           if not (valid_color color) then
             database_failure "Invalid category color in the tags database";
+          let id = column_text statement 0 in
+          if not (valid_category_id id) then
+            database_failure "Invalid category ID in the tags database";
           let category =
-            { id = column_text statement 0; name = column_text statement 1;
+            { id; name = column_text statement 1;
               color; position }
           in
           collect (category :: accumulated)
@@ -242,7 +255,7 @@ let sort_tags db tags =
 let validate_category db value =
   with_statement db "SELECT 1 FROM categories WHERE id = ?" (fun statement ->
       bind_text db statement 1 value;
-      if not (step db statement) then
+      if not (valid_category_id value) || not (step db statement) then
         raise
           (Problem
              (problem ~field:"category" 422 "Invalid category"
@@ -295,7 +308,11 @@ let open_database ?(mode = Production) configured_location =
       database_failure "tags database requires a storage migration";
     exec db
       "CREATE TABLE IF NOT EXISTS categories (\
-       id TEXT PRIMARY KEY NOT NULL,\
+       id TEXT PRIMARY KEY NOT NULL CHECK (\
+       length(CAST(id AS BLOB)) BETWEEN 1 AND 64 \
+       AND id NOT GLOB '*[^a-z0-9-]*' \
+       AND id NOT GLOB '-*' AND id NOT GLOB '*-' \
+       AND instr(id, '--') = 0 AND instr(id, char(0)) = 0),\
        name TEXT NOT NULL,\
        color TEXT NOT NULL CHECK (length(CAST(color AS BLOB)) = 7 AND color GLOB \
        '#[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]'),\

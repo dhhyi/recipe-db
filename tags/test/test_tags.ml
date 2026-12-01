@@ -293,7 +293,7 @@ let test_corrupt_category_colors () =
 
 let test_dynamic_category_tag_ids () =
   with_database (fun db ->
-      let categories = [ ""; "a category`with spaces"; String.make 2100 'x'; "-leading"; "é" ] in
+      let categories = [ "a"; "0"; "new-category-2"; String.make 64 'x'; "a-" ^ String.make 62 'b' ] in
       List.iter
         (fun category ->
           Tags.with_statement db
@@ -336,6 +336,46 @@ let test_dynamic_category_tag_ids () =
       check (expanded.id = "course-" ^ String.concat "" (List.init 100 (fun _ -> "rads2")))
         "legacy IDs are preserved for the largest per-character ASCII expansion";
       ())
+
+let test_invalid_category_ids () =
+  List.iter
+    (fun category ->
+      with_database (fun db ->
+          let insert () =
+            Tags.with_statement db
+              "INSERT INTO categories(id, name, color) VALUES (?, 'Extra', '#123456')"
+              (fun statement ->
+                Tags.bind_text db statement 1 category;
+                ignore (Tags.step db statement))
+          in
+          expect_database_error insert;
+          let create () =
+            request ~method_:`POST
+              ~body:(Yojson.Basic.to_string
+                       (`Assoc [ ("category", `String category); ("name", `String "Soup") ]))
+              db "/tags"
+          in
+          assert_problem 422 "invalid-category" (create ());
+          Tags.exec db "PRAGMA ignore_check_constraints = ON";
+          insert ();
+          Tags.exec db "PRAGMA ignore_check_constraints = OFF";
+          assert_problem 422 "invalid-category" (create ());
+          List.iter
+            (fun mode ->
+              List.iter
+                (fun target ->
+                  assert_problem 500 "database-error" (request ~mode db target))
+                [ "/tags/categories"; "/tags"; "/tags/recipes/recipe" ];
+              assert_status 204 (request ~mode db "/health"))
+            [ Tags.Production; Tags.Testing; Tags.Backup ]))
+    [ ""; "a category`with spaces"; String.make 65 'x'; String.make 2100 'x';
+      "-leading"; "trailing-"; "two--parts"; "Upper"; "a_b"; "a/b"; "a%b";
+      "é"; "a\000"; "a\000b"; "a\nb" ];
+  with_database (fun db ->
+      List.iter
+        (fun target -> assert_problem 422 "invalid-category" (request db target))
+        [ "/tags?category="; "/tags?category=Upper"; "/tags?category=-leading";
+          "/tags?category=two--parts" ])
 
 let test_occupied_derived_tag_id () =
   with_database (fun db ->
@@ -481,6 +521,7 @@ let () =
           Alcotest.test_case "stored categories" `Quick test_stored_categories;
           Alcotest.test_case "corrupt category colors" `Quick test_corrupt_category_colors;
           Alcotest.test_case "dynamic category tag IDs" `Quick test_dynamic_category_tag_ids;
+          Alcotest.test_case "invalid category IDs" `Quick test_invalid_category_ids;
           Alcotest.test_case "occupied derived tag ID" `Quick test_occupied_derived_tag_id;
           Alcotest.test_case "corrupt tag reads" `Quick test_corrupt_tag_reads;
           Alcotest.test_case "runtime modes and reset" `Quick test_runtime_modes_and_http_reset;

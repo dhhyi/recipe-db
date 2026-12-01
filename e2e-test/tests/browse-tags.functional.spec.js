@@ -18,7 +18,8 @@ async function findOrCreateTag(request, category, name) {
     "query { tags { id category { id } name } }",
   );
   let tag = tags.find(
-    (candidate) => candidate.category.id === category && candidate.name === name,
+    (candidate) =>
+      candidate.category.id === category && candidate.name === name,
   );
   if (!tag) {
     const { createTag } = await graphql(

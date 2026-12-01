@@ -96,15 +96,24 @@ test("category pills use service colors with readable explicit and automatic the
   page,
   graphqlMocks,
 }) => {
-  const colors = ["#93c5fd", "#86efac", "#d8b4fe", "#9ca3af", "#000000", "#ffffff"];
+  const colors = [
+    "#93c5fd",
+    "#86efac",
+    "#d8b4fe",
+    "#9ca3af",
+    "#000000",
+    "#ffffff",
+  ];
   const recipes = colors.map((color, index) => ({
     id: `recipe-${index}`,
     name: `Recipe ${index}`,
-    tags: [{
-      id: `tag-${index}`,
-      name: `Tag ${index}`,
-      category: { id: `category-${index}`, name: `Category ${index}`, color },
-    }],
+    tags: [
+      {
+        id: `tag-${index}`,
+        name: `Tag ${index}`,
+        category: { id: `category-${index}`, name: `Category ${index}`, color },
+      },
+    ],
     image: null,
     rating: null,
   }));
@@ -113,7 +122,10 @@ test("category pills use service colors with readable explicit and automatic the
   const pills = page.locator("[data-recipe-tag]");
   await expect(pills).toHaveCount(colors.length);
   for (const [index, color] of colors.entries()) {
-    await expect(pills.nth(index)).toHaveAttribute("aria-label", `Category ${index}: Tag ${index}`);
+    await expect(pills.nth(index)).toHaveAttribute(
+      "aria-label",
+      `Category ${index}: Tag ${index}`,
+    );
     await expect(pills.nth(index)).toHaveAttribute("style", new RegExp(color));
   }
 
@@ -131,40 +143,50 @@ test("category pills use service colors with readable explicit and automatic the
     const backgrounds = new Set();
     const foregrounds = new Set();
     for (let index = 0; index < colors.length; index++) {
-      const { contrast, backgroundLuminance, backgroundColor, textColor } = await pills.nth(index).evaluate((element) => {
-        function channels(value) {
-          const canvas = document.createElement("canvas");
-          canvas.width = canvas.height = 1;
-          const context = canvas.getContext("2d");
-          context.fillStyle = value;
-          context.fillRect(0, 0, 1, 1);
-          return [...context.getImageData(0, 0, 1, 1).data].slice(0, 3);
-        }
-        function luminance(value) {
-          const [r, g, b] = channels(value).map((part) => {
-            const n = part / 255;
-            return n <= 0.04045 ? n / 12.92 : ((n + 0.055) / 1.055) ** 2.4;
-          });
-          return 0.2126 * r + 0.7152 * g + 0.0722 * b;
-        }
-        const style = getComputedStyle(element);
-        const foreground = luminance(style.color);
-        const background = luminance(style.backgroundColor);
-        return {
-          contrast: (Math.max(foreground, background) + 0.05) / (Math.min(foreground, background) + 0.05),
-          backgroundLuminance: background,
-          backgroundColor: style.backgroundColor,
-          textColor: style.color,
-        };
-      });
+      const { contrast, backgroundLuminance, backgroundColor, textColor } =
+        await pills.nth(index).evaluate((element) => {
+          function channels(value) {
+            const canvas = document.createElement("canvas");
+            canvas.width = canvas.height = 1;
+            const context = canvas.getContext("2d");
+            context.fillStyle = value;
+            context.fillRect(0, 0, 1, 1);
+            return [...context.getImageData(0, 0, 1, 1).data].slice(0, 3);
+          }
+          function luminance(value) {
+            const [r, g, b] = channels(value).map((part) => {
+              const n = part / 255;
+              return n <= 0.04045 ? n / 12.92 : ((n + 0.055) / 1.055) ** 2.4;
+            });
+            return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+          }
+          const style = getComputedStyle(element);
+          const foreground = luminance(style.color);
+          const background = luminance(style.backgroundColor);
+          return {
+            contrast:
+              (Math.max(foreground, background) + 0.05) /
+              (Math.min(foreground, background) + 0.05),
+            backgroundLuminance: background,
+            backgroundColor: style.backgroundColor,
+            textColor: style.color,
+          };
+        });
       backgrounds.add(backgroundColor);
       foregrounds.add(textColor);
-      expect(contrast, `${preference}/${explicit} ${colors[index]}`).toBeGreaterThanOrEqual(4.5);
+      expect(
+        contrast,
+        `${preference}/${explicit} ${colors[index]}`,
+      ).toBeGreaterThanOrEqual(4.5);
       if (dark) expect(backgroundLuminance).toBeLessThan(0.1);
       else expect(backgroundLuminance).toBeGreaterThan(0.5);
     }
-    expect(backgrounds.size, `${preference}/${explicit} backgrounds`).toBe(colors.length);
-    expect(foregrounds.size, `${preference}/${explicit} text colors`).toBe(colors.length);
+    expect(backgrounds.size, `${preference}/${explicit} backgrounds`).toBe(
+      colors.length,
+    );
+    expect(foregrounds.size, `${preference}/${explicit} text colors`).toBe(
+      colors.length,
+    );
   }
 });
 
