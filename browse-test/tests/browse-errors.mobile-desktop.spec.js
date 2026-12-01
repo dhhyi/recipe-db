@@ -110,6 +110,11 @@ test("the shared header can recover Browse after a GraphQL search failure", asyn
   const banner = page.locator("header-component a[href='/']");
   await expect(banner).toBeVisible();
   await expect(banner).toHaveAttribute("href", "/");
+  await expect(page.locator("header-component")).toHaveAttribute(
+    "auth-role",
+    "anonymous",
+  );
+  await expect(page.locator("#browse-controls")).not.toHaveAttribute("hx-get");
 
   await graphqlMocks.add([
     browseServices(),
@@ -139,8 +144,12 @@ test("the shared header can recover Browse after a GraphQL search failure", asyn
       new URL(response.url()).pathname === "/" &&
       response.request().headers()["hx-boosted"] === "true",
   );
+  const identityResponse = page.waitForResponse("**/identity");
+  const controlsResponse = page.waitForResponse("**/controls");
   await banner.click();
   expect((await responsePromise).status()).toBe(200);
+  expect((await identityResponse).status()).toBe(200);
+  expect((await controlsResponse).status()).toBe(200);
   await expect(
     page.getByRole("heading", { name: "Alle Rezepte", exact: true }),
   ).toBeVisible();
