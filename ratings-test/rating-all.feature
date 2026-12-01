@@ -87,7 +87,7 @@ Feature: All Ratings Endpoint
     * status 200
     * match response == {rating: 5}
 
-    * url backend + '/ratings/encoding?userId=token%3Av1%3Auser+%2b%26%3D%27%3F%2F'
+    * url backend + '/ratings/encoding?userId=token%3Av1%3Auser+%2B%26%3D%27%3F%2F'
     * method get
     * status 200
     * match response == {rating: 5}
