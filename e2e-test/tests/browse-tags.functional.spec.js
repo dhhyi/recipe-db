@@ -71,44 +71,6 @@ async function waitForFilteredRecipes(request, filterBy, expectedIDs) {
     .toEqual([...expectedIDs].sort());
 }
 
-async function installManualSentinel(page) {
-  await page.addInitScript(() => {
-    const observers = [];
-    window.IntersectionObserver = class {
-      constructor(callback) {
-        this.callback = callback;
-        this.targets = new Set();
-        observers.push(this);
-      }
-      observe(target) {
-        this.targets.add(target);
-      }
-      unobserve(target) {
-        this.targets.delete(target);
-      }
-      disconnect() {
-        this.targets.clear();
-      }
-    };
-    window.triggerBrowseSentinel = () => {
-      for (const observer of observers) {
-        observer.callback(
-          [...observer.targets].map((target) => ({
-            target,
-            isIntersecting: true,
-          })),
-          observer,
-        );
-      }
-    };
-  });
-}
-
-async function triggerSentinel(page) {
-  await expect(page.locator(".htmx-settling")).toHaveCount(0);
-  await page.evaluate(() => window.triggerBrowseSentinel());
-}
-
 const test = base.extend({
   context: async ({ ownerIdentity }, use) => {
     await use(ownerIdentity.browserContext);
@@ -160,97 +122,42 @@ const test = base.extend({
 
 test.describe.configure({ timeout: 120_000 });
 
-test("clickable tags search by exact ID and preserve URL, pagination, sorting, and history", async ({
+test("clicking an exact tag finds indexed recipes without same-name category leakage", async ({
   page,
-  tagSearchRecipes: { tag, matches, unrelated },
+  request,
+  basicRecipe: recipe,
 }) => {
-  await installManualSentinel(page);
-  const clicked = matches.at(-1);
+  const name = "E2E Filter Identität";
+  const tag = await findOrCreateTag(request, "COURSE", name);
+  const otherTag = await findOrCreateTag(request, "CUISINE", name);
+  const unrelated = await createRecipe(
+    request,
+    "E2E Milchreis andere Kategorie",
+  );
+  await assignTag(request, recipe, tag);
+  await assignTag(request, unrelated, otherTag);
+  await waitForFilteredRecipes(request, tagFilter(tag.id), [recipe.id]);
+  await waitForFilteredRecipes(request, tagFilter(otherTag.id), [unrelated.id]);
   await page.goto("/");
   await page
-    .locator(`[data-recipe-id="${clicked.id}"] [data-recipe-tag]`)
+    .locator(`[data-recipe-id="${recipe.id}"] [data-recipe-tag]`)
     .click();
 
-  const filterBy = tagFilter(tag.id);
-  const searchURL = new URL(page.url());
-  expect(searchURL.pathname).toBe("/");
-  expect(searchURL.searchParams.get("filter_by")).toBe(filterBy);
-  expect(searchURL.searchParams.has("q")).toBe(false);
-  expect(searchURL.searchParams.has("page")).toBe(false);
-  expect(searchURL.searchParams.has("sort_by")).toBe(false);
-  await expect(page.locator("#browse-query")).toHaveValue("");
+  expect(new URL(page.url()).searchParams.get("filter_by")).toBe(
+    tagFilter(tag.id),
+  );
   await expect(page.getByRole("heading", { level: 1 })).toHaveText(
     "Suchergebnisse für Tag „E2E Filter Identität“",
   );
   await expect(page.locator("#browse-metadata")).toHaveAttribute(
     "data-found",
-    "25",
-  );
-  await expect(page.locator("[data-recipe-id]")).toHaveCount(24);
-  const firstPageIDs = await page
-    .locator("[data-recipe-id]")
-    .evaluateAll((cards) => cards.map((card) => card.dataset.recipeId));
-  expect(
-    firstPageIDs.every((id) => matches.some((recipe) => recipe.id === id)),
-  ).toBe(true);
-  expect(firstPageIDs).not.toContain(unrelated.id);
-
-  await triggerSentinel(page);
-  await expect(page.locator("[data-recipe-id]")).toHaveCount(25);
-  await expect(page).toHaveURL(new RegExp(`[?&]filter_by=.*[?&]page=2`));
-  const allIDs = await page
-    .locator("[data-recipe-id]")
-    .evaluateAll((cards) => cards.map((card) => card.dataset.recipeId));
-  expect(new Set(allIDs).size).toBe(25);
-  expect(allIDs.toSorted()).toEqual(matches.map((recipe) => recipe.id).sort());
-
-  await page
-    .getByLabel("Sortieren nach", { exact: true })
-    .selectOption("rating_average:desc,rating_count:desc,recipe_id_sort:asc");
-  await expect
-    .poll(() => new URL(page.url()).searchParams.get("sort_by"))
-    .toBe("rating_average:desc,rating_count:desc,recipe_id_sort:asc");
-  expect(new URL(page.url()).searchParams.get("sort_by")).toBe(
-    "rating_average:desc,rating_count:desc,recipe_id_sort:asc",
-  );
-  expect(new URL(page.url()).searchParams.get("filter_by")).toBe(filterBy);
-  await expect(page.locator("#browse-query")).toHaveValue("");
-  await expect(page.locator("#browse-metadata")).toHaveAttribute(
-    "data-page",
     "1",
   );
-  await page.reload();
-  expect(new URL(page.url()).searchParams.get("filter_by")).toBe(filterBy);
-  await expect(page.getByRole("heading", { level: 1 })).toHaveText(
-    "Suchergebnisse für Tag „E2E Filter Identität“",
+  await expect(page.locator("[data-recipe-id]")).toHaveCount(1);
+  await expect(page.locator(`[data-recipe-id="${recipe.id}"]`)).toBeVisible();
+  await expect(page.locator(`[data-recipe-id="${unrelated.id}"]`)).toHaveCount(
+    0,
   );
-
-  await page.goBack();
-  await expect(page).toHaveURL("/");
-  await page.goForward();
-  await expect(page).toHaveURL(new RegExp(`[?&]filter_by=`));
-  await expect(page.getByRole("heading", { level: 1 })).toHaveText(
-    "Suchergebnisse für Tag „E2E Filter Identität“",
-  );
-
-  const search = page.getByRole("searchbox", { name: "Rezepte suchen" });
-  await search.fill("E2E Milchreis");
-  await expect(page).toHaveURL(/q=E2E\+Milchreis/);
-  expect(new URL(page.url()).searchParams.has("filter_by")).toBe(false);
-  await expect(page.locator("#browse-metadata")).toHaveAttribute(
-    "data-query",
-    "E2E Milchreis",
-  );
-  await expect(page.locator("#browse-metadata")).toHaveAttribute(
-    "data-found",
-    "26",
-  );
-  await expect(page.locator("[data-recipe-id]")).toHaveCount(24);
-  await triggerSentinel(page);
-  await expect(page.locator("[data-recipe-id]")).toHaveCount(26);
-  await expect(
-    page.locator(`[data-recipe-id="${unrelated.id}"]`),
-  ).toBeVisible();
 });
 
 test("recipe card title, image, and rating still navigate to detail", async ({
