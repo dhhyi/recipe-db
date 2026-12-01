@@ -49,6 +49,9 @@ pub enum ApiSchema {
 
 impl ApiSchema {
     pub async fn execute(&self, request: impl Into<Request>) -> Response {
+        let request = request
+            .into()
+            .data(crate::tags::CategorySnapshot::default());
         match self {
             Self::Normal(schema) => schema.execute(request).await,
             Self::Testing(schema) => schema.execute(request).await,

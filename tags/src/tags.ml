@@ -188,6 +188,12 @@ let tag_of_statement statement =
   { id = column_text statement 0; category = column_text statement 1;
     name = column_text statement 2 }
 
+let valid_color color =
+  String.length color = 7 && color.[0] = '#'
+  && String.for_all
+       (function '0' .. '9' | 'a' .. 'f' | 'A' .. 'F' -> true | _ -> false)
+       (String.sub color 1 6)
+
 let select_categories db =
   with_statement db "SELECT id, name, color, position FROM categories ORDER BY position, id"
     (fun statement ->
@@ -198,9 +204,12 @@ let select_categories db =
             | Sqlite3.Data.INT value -> Int64.to_int value
             | _ -> database_failure "Expected a category position"
           in
+          let color = column_text statement 2 in
+          if not (valid_color color) then
+            database_failure "Invalid category color in the tags database";
           let category =
             { id = column_text statement 0; name = column_text statement 1;
-              color = column_text statement 2; position }
+              color; position }
           in
           collect (category :: accumulated)
         else List.rev accumulated

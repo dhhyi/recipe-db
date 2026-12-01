@@ -13,18 +13,28 @@ type Story = StoryObj;
 
 const pills = () => html`
   <div class="flex flex-wrap gap-1">
-    <span class="recipe-tag recipe-tag--cuisine" aria-label="Küche: Deutsch"
+    <span
+      class="recipe-tag"
+      style="--category-color: #93c5fd"
+      aria-label="Küche: Deutsch"
       >Deutsch</span
     >
     <span
-      class="recipe-tag recipe-tag--dietary-style"
+      class="recipe-tag"
+      style="--category-color: #86efac"
       aria-label="Ernährungsweise: Vegetarisch"
       >Vegetarisch</span
     >
-    <span class="recipe-tag recipe-tag--course" aria-label="Gang: Hauptgericht"
+    <span
+      class="recipe-tag"
+      style="--category-color: #d8b4fe"
+      aria-label="Gang: Hauptgericht"
       >Hauptgericht</span
     >
-    <span class="recipe-tag recipe-tag--other" aria-label="Sonstiges: Allgemein"
+    <span
+      class="recipe-tag"
+      style="--category-color: #9ca3af"
+      aria-label="Sonstiges: Allgemein"
       >Allgemein</span
     >
   </div>
@@ -33,22 +43,35 @@ const pills = () => html`
 const legend = () => html`
   <ul class="flex flex-wrap gap-2" aria-label="Tag-Kategorien">
     <li class="flex items-center gap-1">
-      <span class="recipe-tag recipe-tag--cuisine" aria-hidden="true"></span>
+      <span
+        class="recipe-tag"
+        style="--category-color: #93c5fd"
+        aria-hidden="true"
+      ></span>
       <span>Küche</span>
     </li>
     <li class="flex items-center gap-1">
       <span
-        class="recipe-tag recipe-tag--dietary-style"
+        class="recipe-tag"
+        style="--category-color: #86efac"
         aria-hidden="true"
       ></span>
       <span>Ernährungsweise</span>
     </li>
     <li class="flex items-center gap-1">
-      <span class="recipe-tag recipe-tag--course" aria-hidden="true"></span>
+      <span
+        class="recipe-tag"
+        style="--category-color: #d8b4fe"
+        aria-hidden="true"
+      ></span>
       <span>Gang</span>
     </li>
     <li class="flex items-center gap-1">
-      <span class="recipe-tag recipe-tag--other" aria-hidden="true"></span>
+      <span
+        class="recipe-tag"
+        style="--category-color: #9ca3af"
+        aria-hidden="true"
+      ></span>
       <span>Sonstiges</span>
     </li>
   </ul>
@@ -71,13 +94,15 @@ export const LongNames: Story = {
     <section class="recipe-tags-detail flex flex-col gap-2">
       <div class="flex flex-wrap gap-1">
         <span
-          class="recipe-tag recipe-tag--cuisine"
+          class="recipe-tag"
+          style="--category-color: #93c5fd"
           aria-label="Küche: Eine besonders lange Küchenbezeichnung"
           >Eine besonders lange Küchenbezeichnung für ein traditionelles
           Gericht</span
         >
         <span
-          class="recipe-tag recipe-tag--course"
+          class="recipe-tag"
+          style="--category-color: #d8b4fe"
           aria-label="Gang: Hauptgericht"
           >Hauptgericht</span
         >

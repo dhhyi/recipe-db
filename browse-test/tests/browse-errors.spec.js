@@ -128,8 +128,10 @@ test("category pills use service colors with readable explicit and automatic the
       if (theme) document.documentElement.dataset.theme = theme;
       else delete document.documentElement.dataset.theme;
     }, explicit);
+    const backgrounds = new Set();
+    const foregrounds = new Set();
     for (let index = 0; index < colors.length; index++) {
-      const { contrast, backgroundLuminance } = await pills.nth(index).evaluate((element) => {
+      const { contrast, backgroundLuminance, backgroundColor, textColor } = await pills.nth(index).evaluate((element) => {
         function channels(value) {
           const canvas = document.createElement("canvas");
           canvas.width = canvas.height = 1;
@@ -151,12 +153,18 @@ test("category pills use service colors with readable explicit and automatic the
         return {
           contrast: (Math.max(foreground, background) + 0.05) / (Math.min(foreground, background) + 0.05),
           backgroundLuminance: background,
+          backgroundColor: style.backgroundColor,
+          textColor: style.color,
         };
       });
+      backgrounds.add(backgroundColor);
+      foregrounds.add(textColor);
       expect(contrast, `${preference}/${explicit} ${colors[index]}`).toBeGreaterThanOrEqual(4.5);
       if (dark) expect(backgroundLuminance).toBeLessThan(0.1);
       else expect(backgroundLuminance).toBeGreaterThan(0.5);
     }
+    expect(backgrounds.size, `${preference}/${explicit} backgrounds`).toBe(colors.length);
+    expect(foregrounds.size, `${preference}/${explicit} text colors`).toBe(colors.length);
   }
 });
 

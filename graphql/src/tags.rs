@@ -2,6 +2,7 @@ use async_graphql::{Context, Error, ErrorExtensions, Object, SimpleObject, ID};
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use tokio::sync::OnceCell;
 
 use crate::events::{EventKind, EventPublisher};
 use crate::rest_client::{RestClient, RestError};
@@ -47,6 +48,9 @@ pub struct TagsApi {
     client: RestClient,
 }
 
+#[derive(Default)]
+pub struct CategorySnapshot(OnceCell<Result<Vec<TagCategory>, Error>>);
+
 impl TagsApi {
     pub fn new(ignored: crate::ignored_services::IgnoredServices) -> Self {
         Self {
@@ -54,19 +58,32 @@ impl TagsApi {
         }
     }
 
-    pub async fn list_categories(&self) -> Result<Vec<TagCategory>, Error> {
-        self.client
-            .get("categories")
+    pub async fn list_categories(
+        &self,
+        snapshot: &CategorySnapshot,
+    ) -> Result<Vec<TagCategory>, Error> {
+        snapshot
+            .0
+            .get_or_init(|| async {
+                self.client
+                    .get("categories")
+                    .await
+                    .map_err(RestError::into_error)
+            })
             .await
-            .map_err(RestError::into_error)
+            .clone()
     }
 
-    async fn resolve_tags(&self, tags: Vec<RestTag>) -> Result<Vec<Tag>, Error> {
+    async fn resolve_tags(
+        &self,
+        tags: Vec<RestTag>,
+        snapshot: &CategorySnapshot,
+    ) -> Result<Vec<Tag>, Error> {
         if tags.is_empty() {
             return Ok(Vec::new());
         }
         let categories: HashMap<_, _> = self
-            .list_categories()
+            .list_categories(snapshot)
             .await?
             .into_iter()
             .map(|category| (category.id.to_string(), category))
@@ -85,7 +102,11 @@ impl TagsApi {
             .collect()
     }
 
-    pub async fn list_tags(&self, category: Option<&str>) -> Result<Vec<Tag>, Error> {
+    pub async fn list_tags(
+        &self,
+        category: Option<&str>,
+        snapshot: &CategorySnapshot,
+    ) -> Result<Vec<Tag>, Error> {
         let tags: Vec<RestTag> = match category {
             Some(category) => {
                 self.client
@@ -95,26 +116,39 @@ impl TagsApi {
             None => self.client.get("").await,
         }
         .map_err(RestError::into_error)?;
-        self.resolve_tags(tags).await
+        self.resolve_tags(tags, snapshot).await
     }
 
-    pub async fn recipe_tags(&self, recipe_id: &str) -> Result<Vec<Tag>, Error> {
+    pub async fn recipe_tags(
+        &self,
+        recipe_id: &str,
+        snapshot: &CategorySnapshot,
+    ) -> Result<Vec<Tag>, Error> {
         let path = format!("recipes/{}", RestClient::encode_path_segment(recipe_id));
         let tags: Vec<RestTag> = self
             .client
             .get(&path)
             .await
             .map_err(RestError::into_error)?;
-        self.resolve_tags(tags).await
+        self.resolve_tags(tags, snapshot).await
     }
 
-    pub async fn create_tag(&self, category: &str, name: &str) -> Result<Tag, Error> {
+    pub async fn create_tag(
+        &self,
+        category: &str,
+        name: &str,
+        snapshot: &CategorySnapshot,
+    ) -> Result<Tag, Error> {
         let tag: RestTag = self
             .client
             .post("", &CreateTag { category, name })
             .await
             .map_err(RestError::into_error)?;
-        Ok(self.resolve_tags(vec![tag]).await?.remove(0))
+        Ok(self
+            .resolve_tags(vec![tag], snapshot)
+            .await
+            .map_err(committed_write_error)?
+            .remove(0))
     }
 
     pub async fn delete_tag(&self, id: &str) -> Result<bool, Error> {
@@ -179,6 +213,7 @@ impl TagsApi {
         add_tag_ids: &[String],
         remove_tag_ids: &[String],
         publisher: &EventPublisher,
+        snapshot: &CategorySnapshot,
     ) -> Result<Vec<Tag>, Error> {
         let path = format!("recipes/{}", RestClient::encode_path_segment(recipe_id));
         let tags: Vec<RestTag> = self
@@ -193,8 +228,16 @@ impl TagsApi {
             .await
             .map_err(RestError::into_error)?;
         publisher.notify(recipe_id, EventKind::TagsChanged).await;
-        self.resolve_tags(tags).await
+        self.resolve_tags(tags, snapshot)
+            .await
+            .map_err(committed_write_error)
     }
+}
+
+fn committed_write_error(error: Error) -> Error {
+    error.extend_with(|_, extensions| {
+        extensions.set("outcome", "committed");
+    })
 }
 
 fn assignment_path(recipe_id: &str, tag_id: &str) -> String {
@@ -244,7 +287,14 @@ impl TagsQuery {
         if let Err(error) = request.require(crate::auth::Capability::ReadPublic) {
             return Some(Err(error.into_graphql_error()));
         }
-        Some(async { ctx.data::<TagsApi>()?.list_categories().await }.await)
+        Some(
+            async {
+                ctx.data::<TagsApi>()?
+                    .list_categories(ctx.data::<CategorySnapshot>()?)
+                    .await
+            }
+            .await,
+        )
     }
 
     async fn tags(
@@ -262,7 +312,10 @@ impl TagsQuery {
         Some(
             async {
                 ctx.data::<TagsApi>()?
-                    .list_tags(category.as_ref().map(|id| id.as_str()))
+                    .list_tags(
+                        category.as_ref().map(|id| id.as_str()),
+                        ctx.data::<CategorySnapshot>()?,
+                    )
                     .await
             }
             .await,
@@ -291,7 +344,7 @@ impl TagsMutation {
         Some(
             async {
                 ctx.data::<TagsApi>()?
-                    .create_tag(category.as_str(), &name)
+                    .create_tag(category.as_str(), &name, ctx.data::<CategorySnapshot>()?)
                     .await
             }
             .await,
@@ -396,6 +449,7 @@ impl TagsMutation {
                         &add_tag_ids,
                         &remove_tag_ids,
                         ctx.data::<EventPublisher>()?,
+                        ctx.data::<CategorySnapshot>()?,
                     )
                     .await
             }

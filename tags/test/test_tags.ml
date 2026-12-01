@@ -274,6 +274,23 @@ let test_stored_categories () =
       Tags.exec db "PRAGMA foreign_keys = ON";
       assert_problem 500 "database-error" (request db "/tags"))
 
+let test_corrupt_category_colors () =
+  with_database (fun db ->
+      List.iter
+        (fun sql_color ->
+          Tags.exec db "PRAGMA ignore_check_constraints = ON";
+          Tags.exec db ("UPDATE categories SET color = " ^ sql_color ^ " WHERE id = 'course'");
+          Tags.exec db "PRAGMA ignore_check_constraints = OFF";
+          List.iter
+            (fun mode ->
+              assert_problem 500 "database-error" (request ~mode db "/tags/categories");
+              assert_status 204 (request ~mode db "/health"))
+            [ Tags.Production; Tags.Testing; Tags.Backup ];
+          assert_problem 500 "database-error" (request db "/tags"))
+        [ "'#12345g'"; "'1234567'"; "'#12345'"; "'#123456' || char(0) || 'bad'" ];
+      Tags.exec db "UPDATE categories SET color = '#ABCDEF' WHERE id = 'course'";
+      assert_status 200 (request db "/tags/categories"))
+
 let test_runtime_modes_and_http_reset () =
   check (Tags.mode_of_environment None = Tags.Production) "unset mode is production";
   check (Tags.mode_of_environment (Some "production") = Tags.Production)
@@ -385,6 +402,7 @@ let () =
       ( "http",
         [
           Alcotest.test_case "stored categories" `Quick test_stored_categories;
+          Alcotest.test_case "corrupt category colors" `Quick test_corrupt_category_colors;
           Alcotest.test_case "runtime modes and reset" `Quick test_runtime_modes_and_http_reset;
           Alcotest.test_case "errors and rollback" `Quick test_http_errors_and_rollback;
         ] );

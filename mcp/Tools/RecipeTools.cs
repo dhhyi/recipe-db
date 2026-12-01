@@ -5,6 +5,7 @@ using System.Text.Json.Nodes;
 using Json.Schema;
 using Mcp.GraphQL;
 using ModelContextProtocol;
+using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 using StrawberryShake;
 
@@ -330,10 +331,19 @@ public class RecipeTools(
     )]
     public async Task<string> ChangeRecipeTags(
         [Description("Recipe ID")] string recipeId,
+        RequestContext<CallToolRequestParams> context,
         [Description("Optional opaque tag IDs to add; omit or pass [] for no change, null is invalid")] string[] addTagIds = null!,
         [Description("Optional opaque tag IDs to remove; omit or pass [] for no change, null is invalid")] string[] removeTagIds = null!
     )
     {
+        foreach (var name in new[] { "addTagIds", "removeTagIds" })
+        {
+            if (context.Params?.Arguments?.TryGetValue(name, out var value) == true && value.ValueKind == JsonValueKind.Null)
+            {
+                throw new McpException($"{name} must be an array, not null");
+            }
+        }
+
         var response = await client.ChangeRecipeTags.ExecuteAsync(
             recipeId,
             addTagIds ?? [],

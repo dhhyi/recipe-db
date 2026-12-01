@@ -268,12 +268,32 @@ async def test_non_owner_cannot_create_tags():
         assert all(tag["name"] != name for tag in json.loads(listed.content[0].text))
 
 
+@pytest.mark.parametrize("field", ["addTagIds", "removeTagIds"])
+async def test_change_recipe_tags_rejects_explicit_null(field):
+    async with mcp_session() as session:
+        recipe_id = await create_recipe(session, "Null tag list")
+        result = await session.call_tool(
+            "change_recipe_tags", {"recipeId": recipe_id, field: None}
+        )
+        assert result.is_error is True
+        assert f"{field} must be an array, not null" in result.content[0].text
+        recipe = json.loads(
+            (await session.call_tool("get_recipe", {"recipeId": recipe_id})).content[0].text
+        )
+        assert recipe["tags"] == []
+
+
 async def test_change_recipe_tags_bulk_and_get_recipe_includes_tags():
     async with mcp_session() as session:
         recipe_id = await create_recipe(session, "Tagged Recipe")
         empty = await session.call_tool("change_recipe_tags", {"recipeId": recipe_id})
         assert empty.is_error is False
         assert json.loads(empty.content[0].text) == []
+        explicit_empty = await session.call_tool(
+            "change_recipe_tags", {"recipeId": recipe_id, "addTagIds": [], "removeTagIds": []}
+        )
+        assert explicit_empty.is_error is False
+        assert json.loads(explicit_empty.content[0].text) == []
         tags = []
         for category, name in [
             ("cuisine", f"Bulk A {uuid.uuid4()}"),
