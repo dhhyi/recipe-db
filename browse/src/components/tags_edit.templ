@@ -7,15 +7,6 @@ import (
 	gql "frontend/src/generated"
 )
 
-func tagCategories() []gql.TagCategory {
-	return []gql.TagCategory{
-		gql.TagCategoryCuisine,
-		gql.TagCategoryDietaryStyle,
-		gql.TagCategoryCourse,
-		gql.TagCategoryOther,
-	}
-}
-
 func recipeTagsPath(id string) string {
 	return "/recipe/" + url.PathEscape(id) + "/tags"
 }
@@ -24,9 +15,9 @@ func recipeTagRemovePath(id, tagID string) string {
 	return recipeTagsPath(id) + "/" + url.PathEscape(tagID) + "/remove"
 }
 
-templ RecipeTagsWidget(id string, tags []gql.RecipeTag, owner, edit bool, feedback string, failed bool) {
+templ RecipeTagsWidget(id string, tags []gql.RecipeTag, owner, edit bool, feedback string, failed bool, categories ...[]gql.TagCategoryFields) {
 	if edit {
-		@RecipeTagAssignments(id, tags, owner, feedback, failed)
+		@RecipeTagAssignments(id, tags, owner, feedback, failed, categories...)
 	} else {
 	<div
 		id="recipe-tags"
@@ -44,7 +35,7 @@ templ RecipeTagsWidget(id string, tags []gql.RecipeTag, owner, edit bool, feedba
 		hx-on::timeout="htmx.trigger(this, 'htmx:sendError', event.detail)"
 	>
 		if len(tags) > 0 {
-			@recipeDetailTagList(tags, false, id)
+			@recipeDetailTagList(tags, false, id, categories...)
 		}
 		if owner {
 			<button
@@ -125,10 +116,10 @@ templ RecipeTagsWidget(id string, tags []gql.RecipeTag, owner, edit bool, feedba
 	}
 }
 
-templ RecipeTagAssignments(id string, tags []gql.RecipeTag, owner bool, feedback string, failed bool) {
+templ RecipeTagAssignments(id string, tags []gql.RecipeTag, owner bool, feedback string, failed bool, categories ...[]gql.TagCategoryFields) {
 	<div id="recipe-tag-assigned" hx-get={ recipeTagsPath(id) + "?edit=1" } hx-trigger="load-editor" hx-target="this" hx-swap="outerHTML">
 		if len(tags) > 0 {
-			@recipeDetailTagList(tags, owner, id)
+			@recipeDetailTagList(tags, owner, id, categories...)
 		}
 		if feedback != "" {
 			@RecipeTagFeedback(feedback)
@@ -145,7 +136,7 @@ templ RecipeTagFeedback(message string) {
 	<p id="recipe-tag-feedback" data-tag-feedback role="alert" class="feedback error" aria-live="polite">{ message }</p>
 }
 
-templ recipeDetailTagList(tags []gql.RecipeTag, edit bool, id string) {
+templ recipeDetailTagList(tags []gql.RecipeTag, edit bool, id string, categories ...[]gql.TagCategoryFields) {
 	<section aria-label="Kategorisierte Tags" class="recipe-tags-detail flex flex-col gap-2">
 		<div class="flex flex-wrap gap-1">
 			for _, tag := range orderedTags(tags) {
@@ -160,27 +151,30 @@ templ recipeDetailTagList(tags []gql.RecipeTag, edit bool, id string) {
 						hx-swap="outerHTML transition:true"
 						hx-sync="#recipe-tag-assigned:drop"
 					>
-						<span class={ tagClass(tag.Category) } aria-label={ tagCategoryLabel(tag.Category) + ": " + tag.Name }>
+						<span class="recipe-tag" style={ categoryStyle(tag.Category.Color) } aria-label={ tag.Category.Name + ": " + tag.Name }>
 							{ tag.Name }
 							<button type="submit" class="recipe-tag-remove" data-tag-remove aria-label={ tag.Name + " entfernen" }>×</button>
 						</span>
 					</form>
 				} else {
 					<a
-						class={ tagClass(tag.Category) }
+						class="recipe-tag"
+						style={ categoryStyle(tag.Category.Color) }
 						href={ templ.SafeURL(tagSearchURL(tag.Id)) }
 						data-recipe-tag
-						aria-label={ tagCategoryLabel(tag.Category) + ": " + tag.Name }
+						aria-label={ tag.Category.Name + ": " + tag.Name }
 					>{ tag.Name }</a>
 				}
 			}
 		</div>
 		<ul class="flex flex-wrap gap-2" aria-label="Tag-Kategorien">
-			for _, category := range tagCategories() {
-				<li class="flex items-center gap-1">
-					<span class={ tagClass(category) } aria-hidden="true"></span>
-					<span>{ tagCategoryLabel(category) }</span>
-				</li>
+			if len(categories) > 0 {
+				for _, category := range categories[0] {
+					<li class="flex items-center gap-1">
+						<span class="recipe-tag" style={ categoryStyle(category.Color) } aria-hidden="true"></span>
+						<span>{ category.Name }</span>
+					</li>
+				}
 			}
 		</ul>
 	</section>
@@ -204,7 +198,7 @@ templ TagOptions(id, query string, tags []gql.RecipeTag) {
 						hx-sync="#recipe-tag-assigned:drop"
 					>
 						<input type="hidden" name="tagId" value={ tag.Id }/>
-						<button type="submit" class={ tagClass(tag.Category) }>{ tag.Name }</button>
+						<button type="submit" class="recipe-tag" style={ categoryStyle(tag.Category.Color) } aria-label={ tag.Category.Name + ": " + tag.Name }>{ tag.Name }</button>
 					</form>
 				</li>
 			}

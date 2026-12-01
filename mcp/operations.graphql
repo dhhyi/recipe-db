@@ -91,24 +91,44 @@ query GetRecipe($id: ID!) {
     }
     tags {
       id
-      category
+      category {
+        id
+        name
+        color
+      }
       name
     }
   }
 }
 
-query ListTags($category: TagCategory) {
+query ListTagCategories {
+  tagCategories {
+    id
+    name
+    color
+  }
+}
+
+query ListTags($category: ID) {
   tags(category: $category) {
     id
-    category
+    category {
+      id
+      name
+      color
+    }
     name
   }
 }
 
-mutation CreateTag($category: TagCategory!, $name: String!) {
+mutation CreateTag($category: ID!, $name: String!) {
   createTag(category: $category, name: $name) {
     id
-    category
+    category {
+      id
+      name
+      color
+    }
     name
   }
 }
@@ -128,7 +148,11 @@ mutation ChangeRecipeTags(
     removeTagIds: $removeTagIds
   ) {
     id
-    category
+    category {
+      id
+      name
+      color
+    }
     name
   }
 }

@@ -13,11 +13,11 @@ import (
 
 func TestOrderedTagsUsesCategoryFoldedNameAndID(t *testing.T) {
 	tags := orderedTags([]gql.RecipeTag{
-		{Id: "course", Category: gql.TagCategoryCourse, Name: "Dessert"},
-		{Id: "z", Category: gql.TagCategoryCuisine, Name: "ÉCLAIR"},
-		{Id: "dietary", Category: gql.TagCategoryDietaryStyle, Name: "Vegan"},
-		{Id: "a", Category: gql.TagCategoryCuisine, Name: "e\u0301clair"},
-		{Id: "other", Category: gql.TagCategoryOther, Name: "General"},
+		{Id: "z", Category: cuisineCategory, Name: "ÉCLAIR"},
+		{Id: "dietary", Category: dietaryCategory, Name: "Vegan"},
+		{Id: "a", Category: cuisineCategory, Name: "e\u0301clair"},
+		{Id: "course", Category: courseCategory, Name: "Dessert"},
+		{Id: "other", Category: otherCategory, Name: "General"},
 	})
 	ids := make([]string, len(tags))
 	for i, tag := range tags {
@@ -28,27 +28,31 @@ func TestOrderedTagsUsesCategoryFoldedNameAndID(t *testing.T) {
 	}
 }
 
-func TestOtherTagUsesGrayClassAndAppearsInRecipeTagViews(t *testing.T) {
-	tag := gql.RecipeTag{Id: "other", Category: gql.TagCategoryOther, Name: "General"}
-	if got := tagClass(tag.Category); got != "recipe-tag recipe-tag--other" {
-		t.Fatalf("OTHER tag must use its gray class, got %q", got)
-	}
-	if got := tagCategoryLabel(tag.Category); got != "Sonstiges" {
-		t.Fatalf("unexpected OTHER category label: %q", got)
-	}
+var (
+	cuisineCategory = gql.TagCategoryFields{Id: "cuisine", Name: "Küche", Color: "#93c5fd"}
+	dietaryCategory = gql.TagCategoryFields{Id: "dietary-style", Name: "Ernährungsweise", Color: "#86efac"}
+	courseCategory = gql.TagCategoryFields{Id: "course", Name: "Gang", Color: "#d8b4fe"}
+	otherCategory = gql.TagCategoryFields{Id: "other", Name: "Sonstiges", Color: "#9ca3af"}
+)
 
-	widget := renderTagComponent(t, RecipeTagsWidget("42", []gql.RecipeTag{tag}, true, true, "", false))
-	if !strings.Contains(widget, `class="recipe-tag recipe-tag--other"`) ||
-		!strings.Contains(widget, `aria-label="Sonstiges: General"`) {
-		t.Fatalf("OTHER tag is not displayed accessibly in the recipe editor: %s", widget)
+func TestDynamicCategoryAppearsInAllTagViews(t *testing.T) {
+	category := gql.TagCategoryFields{Id: "new", Name: "Neue Kategorie", Color: "#123456"}
+	empty := gql.TagCategoryFields{Id: "empty", Name: "Leere Kategorie", Color: "#abcdef"}
+	tag := gql.RecipeTag{Id: "new-tag", Category: category, Name: "Example"}
+	widget := renderTagComponent(t, RecipeTagsWidget("42", []gql.RecipeTag{tag}, true, true, "", false, []gql.TagCategoryFields{category, empty}))
+	for _, text := range []string{`--category-color: #123456`, `aria-label="Neue Kategorie: Example"`, "Leere Kategorie", "--category-color: #abcdef"} {
+		if !strings.Contains(widget, text) {
+			t.Fatalf("dynamic category missing %q: %s", text, widget)
+		}
 	}
-	if !strings.Contains(widget, "Sonstiges") {
-		t.Fatalf("OTHER category is missing from the recipe-tag legend: %s", widget)
-	}
-
 	options := renderTagComponent(t, TagOptions("42", "", []gql.RecipeTag{tag}))
-	if !strings.Contains(options, `class="recipe-tag recipe-tag--other"`) {
-		t.Fatalf("OTHER tag is not selectable in recipe-tag options: %s", options)
+	if !strings.Contains(options, `--category-color: #123456`) || !strings.Contains(options, `aria-label="Neue Kategorie: Example"`) {
+		t.Fatalf("dynamic category is not selectable: %s", options)
+	}
+	for _, bad := range []string{"red", "#123456; color:red", "#12345g", "#fff"} {
+		if got := categoryStyle(bad); got != "" {
+			t.Fatalf("unsafe color %q accepted: %q", bad, got)
+		}
 	}
 }
 
@@ -86,7 +90,7 @@ func renderTagComponent(t *testing.T, component templ.Component) string {
 }
 
 func TestRecipeTagsWidgetPermissionAndKeyboardMarkup(t *testing.T) {
-	tags := []gql.RecipeTag{{Id: "vegan", Category: gql.TagCategoryDietaryStyle, Name: "Vegan"}}
+	tags := []gql.RecipeTag{{Id: "vegan", Category: dietaryCategory, Name: "Vegan"}}
 	for _, testCase := range []struct {
 		name               string
 		owner, edit, empty bool
@@ -140,7 +144,7 @@ func TestRecipeTagsWidgetPermissionAndKeyboardMarkup(t *testing.T) {
 }
 
 func TestMaintenanceTagOutagePreservesSnapshotAndShowsSeparateFeedback(t *testing.T) {
-	tags := []gql.RecipeTag{{Id: "cuisine", Category: gql.TagCategoryCuisine, Name: "Apfelkuchen"}}
+	tags := []gql.RecipeTag{{Id: "cuisine", Category: cuisineCategory, Name: "Apfelkuchen"}}
 	initial := renderTagComponent(t, recipeDetailTags("42", tags))
 	for _, text := range []string{
 		"Apfelkuchen",
@@ -191,14 +195,13 @@ func TestRecipeTagFeedbackUsesSemanticFeedbackClasses(t *testing.T) {
 
 func TestTagOptionsUseOneContinuousListAndEmptyInventoryIsExplicit(t *testing.T) {
 	tags := []gql.RecipeTag{
-		{Id: "course", Category: gql.TagCategoryCourse, Name: "Suppe"},
-		{Id: "cuisine", Category: gql.TagCategoryCuisine, Name: "Ägyptisch"},
-		{Id: "dietary", Category: gql.TagCategoryDietaryStyle, Name: "Vegan"},
+		{Id: "cuisine", Category: cuisineCategory, Name: "Ägyptisch"},
+		{Id: "dietary", Category: dietaryCategory, Name: "Vegan"},
+		{Id: "course", Category: courseCategory, Name: "Suppe"},
 	}
 	body := renderTagComponent(t, TagOptions("42", "", tags))
 	if strings.Count(body, "<ul") != 1 || strings.Count(body, "<li") != len(tags) ||
-		strings.Contains(body, "<fieldset") || strings.Contains(body, "<legend") ||
-		strings.Contains(body, "Küche") || strings.Contains(body, "Ernährungsweise") || strings.Contains(body, "Gang") {
+		strings.Contains(body, "<fieldset") || strings.Contains(body, "<legend") {
 		t.Fatalf("options must use one continuous list without category headings: %s", body)
 	}
 	if cuisine, dietary, course := strings.Index(body, "Ägyptisch"), strings.Index(body, "Vegan"), strings.Index(body, "Suppe"); !(cuisine < dietary && dietary < course) {
@@ -212,8 +215,8 @@ func TestTagOptionsUseOneContinuousListAndEmptyInventoryIsExplicit(t *testing.T)
 
 func TestTagEditTransitionsUseSafeDistinctNames(t *testing.T) {
 	tags := []gql.RecipeTag{
-		{Id: "a", Category: gql.TagCategoryCuisine, Name: "A"},
-		{Id: `a"; color: red`, Category: gql.TagCategoryCuisine, Name: "B"},
+		{Id: "a", Category: cuisineCategory, Name: "A"},
+		{Id: `a"; color: red`, Category: cuisineCategory, Name: "B"},
 	}
 	edit := renderTagComponent(t, RecipeTagsWidget("42", tags, true, true, "", false))
 	if !strings.Contains(edit, "--tag-transition-name: recipe-tag-61") ||
@@ -301,7 +304,7 @@ func TestTagDialogHandlesUnmarkedAuthorizationFailuresWithoutSwapping(t *testing
 
 func TestTagOptionsPreserveAndEscapeSearchForEnterGuard(t *testing.T) {
 	body := renderTagComponent(t, TagOptions("42", ` Vegan "& `, []gql.RecipeTag{
-		{Id: "vegan", Category: gql.TagCategoryDietaryStyle, Name: "Vegan"},
+		{Id: "vegan", Category: dietaryCategory, Name: "Vegan"},
 	}))
 	if !strings.Contains(body, `data-query=" Vegan &#34;&amp; "`) {
 		t.Fatalf("the Enter guard must receive the escaped, untrimmed search: %s", body)
@@ -310,7 +313,7 @@ func TestTagOptionsPreserveAndEscapeSearchForEnterGuard(t *testing.T) {
 
 func TestRecipeDetailTagsStayReadOnlyAndLoadPermissionAwareFragment(t *testing.T) {
 	body := renderTagComponent(t, recipeDetailTags("42", []gql.RecipeTag{
-		{Id: "vegan", Category: gql.TagCategoryDietaryStyle, Name: "Vegan"},
+		{Id: "vegan", Category: dietaryCategory, Name: "Vegan"},
 	}))
 	if !strings.Contains(body, `hx-get="/recipe/42/tags"`) ||
 		!strings.Contains(body, `aria-label="Ernährungsweise: Vegan"`) ||

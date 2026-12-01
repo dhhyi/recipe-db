@@ -361,7 +361,7 @@ async fn ignored_services_writes_are_not_dispatched_and_publish_no_events() {
         r#"mutation { deleteImage(recipeId: "42", imageId: "a") }"#,
         r#"mutation { rate(id: "42", rating: 5) { count } }"#,
         r#"mutation { updateRecipe(id: "42", value: {inspirations: ["https://example.com"]}) { id } }"#,
-        r#"mutation { createTag(category: CUISINE, name: "Ignored") { id } }"#,
+        r#"mutation { createTag(category: "cuisine", name: "Ignored") { id } }"#,
         r#"mutation { deleteTag(id: "42") }"#,
     ] {
         let response = schema

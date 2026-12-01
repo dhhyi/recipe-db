@@ -1,8 +1,8 @@
 open Lwt.Infix
 
-type category = Cuisine | Dietary_style | Course | Other
+type category = { id : string; name : string; color : string; position : int }
 
-type tag = { id : string; category : category; name : string }
+type tag = { id : string; category : string; name : string }
 
 type problem = {
   status : int;
@@ -29,25 +29,6 @@ let database_file = function
     when Filename.check_suffix path ".sqlite" || Filename.check_suffix path ".db" ->
       path
   | Some directory -> Filename.concat directory "tags.sqlite"
-
-let category_slug = function
-  | Cuisine -> "cuisine"
-  | Dietary_style -> "dietary-style"
-  | Course -> "course"
-  | Other -> "other"
-
-let category_of_string = function
-  | "cuisine" -> Some Cuisine
-  | "dietary-style" -> Some Dietary_style
-  | "course" -> Some Course
-  | "other" -> Some Other
-  | _ -> None
-
-let category_order = function
-  | Cuisine -> 0
-  | Dietary_style -> 1
-  | Course -> 2
-  | Other -> 3
 
 let problem ?field status title detail code =
   { status; title; detail; code; field }
@@ -150,28 +131,25 @@ let identity_key name =
   value
 
 let id_for category name =
-  category_slug category ^ "-" ^ identity_key name
+  category ^ "-" ^ identity_key name
 
-let sort_key tag =
-  (category_order tag.category, fold_utf8 (Uunf_string.normalize_utf_8 `NFC tag.name), tag.id)
-
-let sort_tags tags = List.sort (fun left right -> compare (sort_key left) (sort_key right)) tags
-
-let category_json = function
-  | Cuisine -> `String "cuisine"
-  | Dietary_style -> `String "dietary-style"
-  | Course -> `String "course"
-  | Other -> `String "other"
-
-let tag_json tag =
+let tag_json (tag : tag) =
   `Assoc
     [
       ("id", `String tag.id);
-      ("category", category_json tag.category);
+      ("category", `String tag.category);
       ("name", `String tag.name);
     ]
 
-let tags_json tags = `List (List.map tag_json (sort_tags tags))
+let tags_json tags = `List (List.map tag_json tags)
+
+let category_json (category : category) =
+  `Assoc
+    [
+      ("id", `String category.id);
+      ("name", `String category.name);
+      ("color", `String category.color);
+    ]
 
 let database_failure detail =
   raise (Database_error detail)
@@ -207,13 +185,50 @@ let column_text statement index =
   | _ -> database_failure "Expected a text column in the tags database"
 
 let tag_of_statement statement =
-  let id = column_text statement 0 in
-  let category =
-    match category_of_string (column_text statement 1) with
-    | Some category -> category
-    | None -> failwith "Invalid category stored in tags database"
+  { id = column_text statement 0; category = column_text statement 1;
+    name = column_text statement 2 }
+
+let select_categories db =
+  with_statement db "SELECT id, name, color, position FROM categories ORDER BY position, id"
+    (fun statement ->
+      let rec collect accumulated =
+        if step db statement then
+          let position =
+            match Sqlite3.column statement 3 with
+            | Sqlite3.Data.INT value -> Int64.to_int value
+            | _ -> database_failure "Expected a category position"
+          in
+          let category =
+            { id = column_text statement 0; name = column_text statement 1;
+              color = column_text statement 2; position }
+          in
+          collect (category :: accumulated)
+        else List.rev accumulated
+      in
+      collect [])
+
+let sort_tags db tags =
+  let categories = select_categories db in
+  let sort_key (tag : tag) =
+    let category =
+      match List.find_opt (fun (category : category) -> category.id = tag.category) categories with
+      | Some category -> category
+      | None -> database_failure "Tag references a missing category"
+    in
+    (category.position, category.id,
+     fold_utf8 (Uunf_string.normalize_utf_8 `NFC tag.name), tag.id)
   in
-  { id; category; name = column_text statement 2 }
+  List.sort (fun left right -> compare (sort_key left) (sort_key right)) tags
+
+let validate_category db value =
+  with_statement db "SELECT 1 FROM categories WHERE id = ?" (fun statement ->
+      bind_text db statement 1 value;
+      if not (step db statement) then
+        raise
+          (Problem
+             (problem ~field:"category" 422 "Invalid category"
+                "The category does not exist." "invalid-category")));
+  value
 
 let rec ensure_directory path =
   if path <> "" && path <> "." && not (Sys.file_exists path) then (
@@ -248,16 +263,46 @@ let open_database ?(mode = Production) configured_location =
   exec db "PRAGMA foreign_keys = ON";
   if mode <> Backup then exec db "PRAGMA journal_mode = WAL";
   if mode <> Backup then (
+    let has_table name =
+      with_statement db
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?" (fun statement ->
+          bind_text db statement 1 name;
+          step db statement)
+    in
+    let fresh = not (has_table "categories") in
+    if fresh && has_table "tags" then (
+      ignore (Sqlite3.db_close db);
+      database_failure "tags database requires a storage migration");
+    exec db "BEGIN IMMEDIATE";
+    (try
+    exec db
+      "CREATE TABLE IF NOT EXISTS categories (\
+       id TEXT PRIMARY KEY NOT NULL,\
+       name TEXT NOT NULL,\
+       color TEXT NOT NULL CHECK (length(color) = 7 AND color GLOB \
+       '#[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]'),\
+       position INTEGER NOT NULL DEFAULT 4)";
+    if fresh then exec db
+      "INSERT INTO categories(id, name, color, position) VALUES \
+       ('cuisine', 'Küche', '#93c5fd', 0),\
+       ('dietary-style', 'Ernährungsweise', '#86efac', 1),\
+       ('course', 'Gang', '#d8b4fe', 2),\
+       ('other', 'Sonstiges', '#9ca3af', 3)";
     exec db
       "CREATE TABLE IF NOT EXISTS tags (\
        id TEXT PRIMARY KEY NOT NULL,\
-       category TEXT NOT NULL CHECK (category IN ('cuisine', 'dietary-style', 'course', 'other')),\
+       category TEXT NOT NULL REFERENCES categories(id),\
        name TEXT NOT NULL)";
     exec db
       "CREATE TABLE IF NOT EXISTS assignments (\
        recipe_id TEXT NOT NULL,\
        tag_id TEXT NOT NULL REFERENCES tags(id),\
-       PRIMARY KEY (recipe_id, tag_id)) WITHOUT ROWID");
+       PRIMARY KEY (recipe_id, tag_id)) WITHOUT ROWID";
+    exec db "COMMIT"
+    with error ->
+      ignore (Sqlite3.exec db "ROLLBACK");
+      ignore (Sqlite3.db_close db);
+      raise error));
   db
 
 let close_database db = ignore (Sqlite3.db_close db)
@@ -290,7 +335,7 @@ let create_tag db category name =
          ON CONFLICT(id) DO NOTHING"
         (fun statement ->
           bind_text db statement 1 id;
-          bind_text db statement 2 (category_slug category);
+          bind_text db statement 2 category;
           bind_text db statement 3 display;
           ignore (step db statement));
       if Sqlite3.changes db = 0 then raise_collision name;
@@ -303,14 +348,14 @@ let select_tags db ?category () =
         ("SELECT id, category, name FROM tags", fun _ -> ())
     | Some category ->
         ( "SELECT id, category, name FROM tags WHERE category = ?",
-          fun statement -> bind_text db statement 1 (category_slug category) )
+          fun statement -> bind_text db statement 1 category )
   in
   with_statement db query (fun statement ->
       bind statement;
       let rec collect accumulated =
         if step db statement then
           collect (tag_of_statement statement :: accumulated)
-        else sort_tags (List.rev accumulated)
+        else sort_tags db (List.rev accumulated)
       in
       collect [])
 
@@ -329,7 +374,7 @@ let assigned_tags db recipe_id =
       let rec collect accumulated =
         if step db statement then
           collect (tag_of_statement statement :: accumulated)
-        else sort_tags (List.rev accumulated)
+        else sort_tags db (List.rev accumulated)
       in
       collect [])
 
@@ -462,18 +507,10 @@ let reset_database db =
       exec db "DELETE FROM assignments";
       exec db "DELETE FROM tags")
 
-let category_parameter request =
+let category_parameter db request =
   match Dream.query request "category" with
   | None -> None
-  | Some value -> (
-      match category_of_string value with
-      | Some category -> Some category
-      | None ->
-          raise
-            (Problem
-               (problem ~field:"category" 422 "Invalid category"
-                  "The category must be cuisine, dietary-style, course, or other."
-                  "invalid-category")))
+  | Some value -> Some (validate_category db value)
 
 let json_response ?(status = 200) json =
   Dream.response ~status:(Dream.int_to_status status)
@@ -701,23 +738,14 @@ let handle mode db request =
       | "GET" ->
           respond (fun () ->
               json_response
-                (tags_json (select_tags db ?category:(category_parameter request) ()))
+                (tags_json (select_tags db ?category:(category_parameter db request) ()))
               |> Lwt.return)
       | "POST" ->
           with_json request (fun json ->
               let fields = object_fields json in
               reject_unknown_fields fields [ "category"; "name" ];
               let category_string = string_field "category" fields in
-              let category =
-                match category_of_string category_string with
-                | Some category -> category
-                | None ->
-                    raise
-                      (Problem
-                         (problem ~field:"category" 422 "Invalid category"
-                            "The category must be cuisine, dietary-style, course, or other."
-                            "invalid-category"))
-              in
+              let category = validate_category db category_string in
               let name = string_field "name" fields in
               let tag = create_tag db category name in
                json_response ~status:201 (tag_json tag) |> Lwt.return)
@@ -728,6 +756,11 @@ let handle mode db request =
              Lwt.return (not_found ())
           else respond (fun () -> reset_database db; empty ())
        | _ -> Lwt.return (method_not_allowed [ "GET"; "POST"; "DELETE" ]))
+  | [ "tags"; "categories" ] ->
+      if method_ <> "GET" then Lwt.return (method_not_allowed [ "GET" ])
+      else respond (fun () ->
+          json_response (`List (List.map category_json (select_categories db)))
+          |> Lwt.return)
   | [ "tags"; "recipes"; recipe_id ] -> (
       match method_ with
       | "GET" ->

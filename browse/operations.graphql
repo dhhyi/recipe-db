@@ -21,8 +21,16 @@ fragment RecipeStub on Recipe {
 
 fragment RecipeTag on Tag {
   id
-  category
+  category {
+    ...TagCategoryFields
+  }
   name
+}
+
+fragment TagCategoryFields on TagCategory {
+  id
+  name
+  color
 }
 
 query Overview {
@@ -105,6 +113,9 @@ fragment RecipeDetail on Recipe {
 }
 
 query RecipeById($id: ID!) {
+  tagCategories {
+    ...TagCategoryFields
+  }
   recipe(id: $id) {
     ...RecipeDetail
   }
@@ -112,6 +123,9 @@ query RecipeById($id: ID!) {
 
 query RecipeTags($id: ID!) {
   maintenance
+  tagCategories {
+    ...TagCategoryFields
+  }
   myCapabilities {
     role
     canManageRecipes

@@ -164,6 +164,12 @@ async fn start(fixture: Arc<Mutex<Fixture>>) -> Server {
     let app = Router::new()
         .route("/recipes/{id}", get(recipe))
         .route("/tags/recipes/{id}", get(tags))
+        .route("/tags/categories", get(|| async {
+            Json(json!([
+                {"id": "cuisine", "name": "Küche", "color": "#93c5fd"},
+                {"id": "course", "name": "Gang", "color": "#d8b4fe"}
+            ]))
+        }))
         .route("/search", post(search))
         .with_state(fixture);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

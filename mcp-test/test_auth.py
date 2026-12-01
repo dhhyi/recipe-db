@@ -221,6 +221,23 @@ async def test_each_post_initialize_request_uses_current_bearer(accounts, raw_cl
         assert raw_payload(await call(client, "add_recipe", arguments, bearer(accounts["owner"])))["id"]
 
 
+async def test_tag_tools_forward_credentials_per_request(accounts, raw_client):
+    async with raw_client as client:
+        await initialize(client, bearer(accounts["owner"]))
+        categories = raw_payload(await call(client, "list_tag_categories", {}))
+        assert any(category["id"] == "cuisine" for category in categories)
+        arguments = {"category": "cuisine", "name": f"Auth tag {uuid.uuid4()}"}
+        for headers, code in (
+            (None, "authentication-required"),
+            (bearer(accounts["memberOne"]), "forbidden"),
+            (bearer("not-a-valid-token"), "invalid-credentials"),
+        ):
+            raw_denied(await call(client, "create_tag", arguments, headers), code)
+        created = raw_payload(await call(client, "create_tag", arguments, bearer(accounts["owner"])))
+        assert created["category"] == next(category for category in categories if category["id"] == "cuisine")
+        raw_payload(await call(client, "delete_tag", {"tagId": created["id"]}, bearer(accounts["owner"])))
+
+
 @pytest.mark.parametrize(
     "authorization",
     [
@@ -235,7 +252,7 @@ async def test_each_post_initialize_request_uses_current_bearer(accounts, raw_cl
 async def test_explicit_invalid_credentials_never_become_anonymous(authorization, raw_client):
     async with raw_client as client:
         await initialize(client)
-        for name in ("list_recipes", "get_recipe_schema"):
+        for name in ("list_recipes", "get_recipe_schema", "list_tag_categories", "list_tags"):
             result = await call(client, name, {}, {"Authorization": authorization})
             raw_denied(result, "invalid-credentials")
 

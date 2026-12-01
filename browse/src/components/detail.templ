@@ -169,7 +169,7 @@ templ Detail(resp *gql.RecipeByIdResponse, publicURL string) {
 				} else if recipe.Images == nil && recipe.Image != nil {
 					@image(recipe, recipe.Image.Url, "")
 				}
-				@recipeDetailTags(recipe.Id, recipe.Tags)
+				@recipeDetailTags(recipe.Id, recipe.Tags, resp.TagCategories)
 			</div>
 			if len(recipe.Ingredients) > 0 {
 				@ingredients(recipe, publicURL)

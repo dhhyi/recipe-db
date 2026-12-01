@@ -68,6 +68,7 @@ func (state *tagHandlerState) graphqlHandler(w http.ResponseWriter, r *http.Requ
 				"data": map[string]any{
 					"maintenance":    state.maintenance,
 					"myCapabilities": capabilities,
+					"tagCategories":  testCategoriesJSON(),
 					"recipe":         map[string]any{"id": "42", "tags": nil},
 				},
 				"errors": []any{map[string]any{
@@ -79,6 +80,7 @@ func (state *tagHandlerState) graphqlHandler(w http.ResponseWriter, r *http.Requ
 			data = map[string]any{
 				"maintenance":    state.maintenance,
 				"myCapabilities": capabilities,
+				"tagCategories":  testCategoriesJSON(),
 				"recipe":         map[string]any{"id": "42", "tags": testTagsJSON(state.assigned)},
 			}
 		}
@@ -167,10 +169,26 @@ func (state *tagHandlerState) graphqlHandler(w http.ResponseWriter, r *http.Requ
 	_ = json.NewEncoder(w).Encode(response)
 }
 
+func testCategoriesJSON() []any {
+	return []any{
+		map[string]any{"id": "CUISINE", "name": "Küche", "color": "#93c5fd"},
+		map[string]any{"id": "DIETARY_STYLE", "name": "Ernährungsweise", "color": "#86efac"},
+		map[string]any{"id": "COURSE", "name": "Gang", "color": "#d8b4fe"},
+		map[string]any{"id": "OTHER", "name": "Sonstiges", "color": "#9ca3af"},
+		map[string]any{"id": "new", "name": "Neue Kategorie", "color": "#123456"},
+	}
+}
+
 func testTagsJSON(tags []testTag) []any {
 	result := make([]any, len(tags))
 	for index, tag := range tags {
-		result[index] = map[string]any{"id": tag.id, "category": tag.category, "name": tag.name}
+		for _, raw := range testCategoriesJSON() {
+			category := raw.(map[string]any)
+			if category["id"] == tag.category {
+				result[index] = map[string]any{"id": tag.id, "category": category, "name": tag.name}
+				break
+			}
+		}
 	}
 	return result
 }
@@ -195,6 +213,17 @@ func tagRequest(handler http.Handler, method, path, body string, owner bool) *ht
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	return response
+}
+
+func TestRecipeTagLegendIncludesDiscoveredEmptyCategories(t *testing.T) {
+	state := &tagHandlerState{assigned: []testTag{{id: "assigned", category: "CUISINE", name: "Apfelkuchen"}}}
+	handler, _ := newTagHandlerTest(t, state, nil)
+	response := tagRequest(handler, http.MethodGet, "/recipe/42/tags", "", false)
+	if response.Code != http.StatusOK ||
+		!strings.Contains(response.Body.String(), "Neue Kategorie") ||
+		!strings.Contains(response.Body.String(), "--category-color: #123456") {
+		t.Fatalf("discovered empty category missing: %d %s", response.Code, response.Body.String())
+	}
 }
 
 func TestRecipeTagFragmentsEnforceOwnerCapabilityAndSearchInventory(t *testing.T) {

@@ -40,7 +40,7 @@ func maintenanceModeError(err error) bool {
 }
 
 func tagErrorsOnly(err error) bool {
-	return serviceUnavailableOnly(err, map[string]string{"tags": "tags"})
+	return serviceUnavailableOnly(err, map[string]string{"tags": "tags,tagCategories"})
 }
 
 func invalidSearchOptions(err error) bool {
@@ -65,7 +65,7 @@ func optionalServiceErrors(err error) bool {
 		"ratings":      "rating,myRating",
 		"images":       "image,images",
 		"inspirations": "inspirations",
-		"tags":         "tags",
+		"tags":         "tags,tagCategories",
 		"link-extract": "extracted",
 		"image-inline": "inlinedFavicon",
 	})

@@ -15,15 +15,15 @@ function tagFilter(id) {
 async function findOrCreateTag(request, category, name) {
   const { tags } = await graphql(
     request,
-    "query { tags { id category name } }",
+    "query { tags { id category { id } name } }",
   );
   let tag = tags.find(
-    (candidate) => candidate.category === category && candidate.name === name,
+    (candidate) => candidate.category.id === category && candidate.name === name,
   );
   if (!tag) {
     const { createTag } = await graphql(
       request,
-      "mutation($category: TagCategory!, $name: String!) { createTag(category: $category, name: $name) { id category name } }",
+      "mutation($category: ID!, $name: String!) { createTag(category: $category, name: $name) { id category { id } name } }",
       { category, name },
     );
     tag = createTag;
@@ -127,10 +127,10 @@ const test = base.extend({
       { id: basicRecipe.id, rating: 5 },
     );
     const name = "E2E Filter Identität";
-    const tag = await findOrCreateTag(request, "COURSE", name);
+    const tag = await findOrCreateTag(request, "course", name);
     const sameNameOtherCategory = await findOrCreateTag(
       request,
-      "CUISINE",
+      "cuisine",
       name,
     );
     const matches = [basicRecipe];
@@ -358,7 +358,7 @@ test("dialog closes refresh detail tags and reopening loads fresh data with an e
   request,
   basicRecipe: recipe,
 }) => {
-  const tag = await findOrCreateTag(request, "COURSE", "E2E Frisch");
+  const tag = await findOrCreateTag(request, "course", "E2E Frisch");
   await page.goto(`/recipe/${recipe.id}`);
   const dialog = await openTagDialog(page);
   const search = dialog.getByRole("searchbox", { name: "Tag suchen" });
@@ -415,7 +415,7 @@ test("closing during a delayed editor load prevents stale data on reopen", async
   request,
   basicRecipe: recipe,
 }) => {
-  const tag = await findOrCreateTag(request, "COURSE", "E2E Verspätet");
+  const tag = await findOrCreateTag(request, "course", "E2E Verspätet");
   await page.goto(`/recipe/${recipe.id}`);
   let releaseEditor;
   let editorStarted;
@@ -494,7 +494,7 @@ test("single-result click and Enter clear search; multi-result click preserves i
   basicRecipe: recipe,
 }) => {
   for (const name of ["E2E Einzig", "E2E Paar Eins", "E2E Paar Zwei"]) {
-    await findOrCreateTag(request, "COURSE", name);
+    await findOrCreateTag(request, "course", name);
   }
   await page.goto(`/recipe/${recipe.id}`);
   const dialog = await openTagDialog(page);
@@ -557,7 +557,7 @@ test("failed detail refresh after close can be retried", async ({
   request,
   basicRecipe: recipe,
 }) => {
-  const tag = await findOrCreateTag(request, "COURSE", "E2E Erneut");
+  const tag = await findOrCreateTag(request, "course", "E2E Erneut");
   await assignTag(request, recipe, tag);
   await page.goto(`/recipe/${recipe.id}`);
   const dialog = await openTagDialog(page);
@@ -584,8 +584,8 @@ test("reopening after a failed detail refresh fetches fresh assignments and clea
   request,
   basicRecipe: recipe,
 }) => {
-  const original = await findOrCreateTag(request, "COURSE", "E2E Vorher");
-  const added = await findOrCreateTag(request, "COURSE", "E2E Danach");
+  const original = await findOrCreateTag(request, "course", "E2E Vorher");
+  const added = await findOrCreateTag(request, "course", "E2E Danach");
   await assignTag(request, recipe, original);
   await page.goto(`/recipe/${recipe.id}`);
   const dialog = await openTagDialog(page);
@@ -643,8 +643,8 @@ test("failed assignment reload after an uncertain save retains confirmed tags an
   request,
   basicRecipe: recipe,
 }) => {
-  const confirmed = await findOrCreateTag(request, "COURSE", "E2E Bestätigt");
-  await findOrCreateTag(request, "COURSE", "E2E Ungewiss");
+  const confirmed = await findOrCreateTag(request, "course", "E2E Bestätigt");
+  await findOrCreateTag(request, "course", "E2E Ungewiss");
   await assignTag(request, recipe, confirmed);
   await page.goto(`/recipe/${recipe.id}`);
   const dialog = await openTagDialog(page);
@@ -753,8 +753,8 @@ for (const status of [401, 403]) {
       request,
       basicRecipe: recipe,
     }) => {
-      const confirmed = await findOrCreateTag(request, "COURSE", "E2E Bekannt");
-      await findOrCreateTag(request, "COURSE", "E2E Auswahl");
+      const confirmed = await findOrCreateTag(request, "course", "E2E Bekannt");
+      await findOrCreateTag(request, "course", "E2E Auswahl");
       await assignTag(request, recipe, confirmed);
       await page.goto(`/recipe/${recipe.id}`);
       const dialog = await openTagDialog(page);
@@ -814,7 +814,7 @@ test("options loading failure is distinct from an empty search and can be retrie
   request,
   basicRecipe: recipe,
 }) => {
-  await findOrCreateTag(request, "COURSE", "E2E Auswahl");
+  await findOrCreateTag(request, "course", "E2E Auswahl");
   await page.goto(`/recipe/${recipe.id}`);
   const dialog = await openTagDialog(page);
   const search = dialog.getByRole("searchbox", { name: "Tag suchen" });
@@ -850,7 +850,7 @@ test("saving blocks dismissal and competing changes without changing the backdro
   request,
   basicRecipe: recipe,
 }) => {
-  await findOrCreateTag(request, "COURSE", "E2E Langsam");
+  await findOrCreateTag(request, "course", "E2E Langsam");
   await page.goto(`/recipe/${recipe.id}`);
   const dialog = await openTagDialog(page);
   const search = dialog.getByRole("searchbox", { name: "Tag suchen" });
@@ -922,8 +922,8 @@ test("uncertain save failure keeps search and confirmed tags, permits retry and 
   request,
   basicRecipe: recipe,
 }) => {
-  const existing = await findOrCreateTag(request, "COURSE", "E2E Vorhanden");
-  await findOrCreateTag(request, "COURSE", "E2E Fehler");
+  const existing = await findOrCreateTag(request, "course", "E2E Vorhanden");
+  await findOrCreateTag(request, "course", "E2E Fehler");
   await assignTag(request, recipe, existing);
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto(`/recipe/${recipe.id}`);
@@ -964,7 +964,7 @@ const transitionTest = test.extend({ viewTransitions: true });
 transitionTest(
   "tag changes animate without lifting recipe images or ratings",
   async ({ page, request, relatedDemoRecipes: { source, matches } }) => {
-    const tag = await findOrCreateTag(request, "CUISINE", "E2E Animation");
+    const tag = await findOrCreateTag(request, "cuisine", "E2E Animation");
     await graphql(
       request,
       "mutation($id: ID!, $rating: Int!) { rate(id: $id, rating: $rating) { average count } }",

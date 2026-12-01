@@ -188,8 +188,9 @@ mod tests {
     fn categorized_tags_are_exposed_without_changing_recipe_inputs() {
         let sdl = build_schema(RuntimeMode::Testing, None).sdl();
         for field in [
-            "tags(category: TagCategory): [Tag!]",
-            "createTag(category: TagCategory!, name: String!): Tag",
+            "tagCategories: [TagCategory!]",
+            "tags(category: ID): [Tag!]",
+            "createTag(category: ID!, name: String!): Tag",
             "deleteTag(id: ID!): Boolean",
             "addRecipeTag(recipeId: ID!, tagId: ID!): Boolean",
             "removeRecipeTag(recipeId: ID!, tagId: ID!): Boolean",
@@ -198,7 +199,7 @@ mod tests {
         ] {
             assert!(sdl.contains(field), "schema is missing {field}");
         }
-        assert!(sdl.contains("enum TagCategory {\n\tCUISINE\n\tDIETARY_STYLE\n\tCOURSE\n\tOTHER"));
+        assert!(sdl.contains("type TagCategory {\n\tid: ID!\n\tname: String!\n\tcolor: String!"));
         let recipe_input = sdl
             .split("input RecipeInput {")
             .nth(1)

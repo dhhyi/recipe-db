@@ -59,7 +59,7 @@ traefik:
 category: backend
 startupGroup: backend
 backupRole: cleanup-participant
-storageVersion: 2
+storageVersion: 3
 docker:
   ignore:
     - test/

@@ -54,10 +54,10 @@ func TestRecipeCardTagsAreOrderedAndCappedInServerHTML(t *testing.T) {
 			Id:   "recipe",
 			Name: "Eintopf",
 			Tags: []gql.RecipeTag{
-				{Id: "course", Category: gql.TagCategoryCourse, Name: "Hauptgericht"},
-				{Id: "dietary", Category: gql.TagCategoryDietaryStyle, Name: "Vegan"},
-				{Id: "cuisine", Category: gql.TagCategoryCuisine, Name: "Deutsch"},
-				{Id: "dessert", Category: gql.TagCategoryCourse, Name: "Dessert"},
+				{Id: "cuisine", Category: gql.TagCategoryFields{Id: "cuisine", Name: "Küche", Color: "#93c5fd"}, Name: "Deutsch"},
+				{Id: "dietary", Category: gql.TagCategoryFields{Id: "dietary-style", Name: "Ernährungsweise", Color: "#86efac"}, Name: "Vegan"},
+				{Id: "course", Category: gql.TagCategoryFields{Id: "course", Name: "Gang", Color: "#d8b4fe"}, Name: "Hauptgericht"},
+				{Id: "dessert", Category: gql.TagCategoryFields{Id: "course", Name: "Gang", Color: "#d8b4fe"}, Name: "Dessert"},
 			},
 		}},
 	}
@@ -314,7 +314,7 @@ func TestBrowseTagFilterReachesSearchAndSurvivesPageRestoration(t *testing.T) {
 		case "BrowseServices":
 		case "TagInventory":
 			data = map[string]any{"tags": []any{
-				map[string]any{"id": tagID, "category": "COURSE", "name": "E2E Tag"},
+				map[string]any{"id": tagID, "category": map[string]any{"id": "course", "name": "Gang", "color": "#d8b4fe"}, "name": "E2E Tag"},
 			}}
 		case "BrowseSearch":
 			var options browseOptions

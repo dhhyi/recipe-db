@@ -314,7 +314,7 @@ func TestDetailHTTPAndLiveWidgets(t *testing.T) {
 					recipe.(map[string]any)["tags"] = nil
 				}
 			}
-			data = map[string]any{"recipe": recipe}
+			data = map[string]any{"recipe": recipe, "tagCategories": []any{}}
 		case "RecipeControls":
 			data = map[string]any{
 				"maintenance":      maintenance.Load(),

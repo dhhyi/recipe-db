@@ -25,8 +25,8 @@ let with_database action =
 
 let test_assignment_atomic_rollback () =
   with_database (fun database ->
-      let first = Tags.create_tag database Tags.Course "Starter" in
-      let second = Tags.create_tag database Tags.Course "Main" in
+      let first = Tags.create_tag database "course" "Starter" in
+      let second = Tags.create_tag database "course" "Main" in
       Tags.assign_one database "opaque/recipe id" first.id;
       ignore
         (Sqlite3.exec database
@@ -49,7 +49,7 @@ let test_restart_persistence () =
         [ ""; "-wal"; "-shm" ])
     (fun () ->
       let first = Tags.open_database (Some path) in
-      let tag = Tags.create_tag first Tags.Cuisine "Thai" in
+      let tag = Tags.create_tag first "cuisine" "Thai" in
       Tags.assign_one first "recipe" tag.id;
       Tags.close_database first;
       let restarted = Tags.open_database (Some path) in
@@ -75,7 +75,7 @@ let test_restart_persistence () =
 
 let test_reset_is_complete_and_transactional () =
   with_database (fun database ->
-      let tag = Tags.create_tag database Tags.Course "Assigned" in
+      let tag = Tags.create_tag database "course" "Assigned" in
       Tags.assign_one database "recipe" tag.id;
       ignore
         (Sqlite3.exec database
@@ -205,6 +205,52 @@ let assert_problem status code response =
   check (json |> member "status" |> to_int = status) "problem status";
   check (json |> member "code" |> to_string = code) "problem code"
 
+let test_stored_categories () =
+  with_database (fun db ->
+      let categories () = request db "/tags/categories" in
+      let initial = categories () in
+      assert_status 200 initial;
+      let initial_json = Lwt_main.run (Dream.body initial) |> Yojson.Basic.from_string in
+      check
+        (initial_json =
+         `List
+           [ `Assoc [ ("id", `String "cuisine"); ("name", `String "Küche"); ("color", `String "#93c5fd") ];
+             `Assoc [ ("id", `String "dietary-style"); ("name", `String "Ernährungsweise"); ("color", `String "#86efac") ];
+             `Assoc [ ("id", `String "course"); ("name", `String "Gang"); ("color", `String "#d8b4fe") ];
+             `Assoc [ ("id", `String "other"); ("name", `String "Sonstiges"); ("color", `String "#9ca3af") ] ])
+        "all seeded categories are returned in order even when empty";
+      expect_database_error (fun () ->
+          Tags.exec db "INSERT INTO categories(id, name, color) VALUES ('invalid', 'Invalid', '#12345z')");
+      expect_database_error (fun () ->
+          Tags.exec db "INSERT INTO tags(id, category, name) VALUES ('orphan', 'missing', 'Orphan')");
+      Tags.exec db
+        "INSERT INTO categories(id, name, color) VALUES \
+         ('z-extra', 'Z', '#ABCDEF'), ('a-extra', 'A', '#123456')";
+      List.iter
+        (fun category ->
+          assert_status 201
+            (request ~method_:`POST
+               ~body:(Printf.sprintf {|{"category":"%s","name":"Example"}|} category)
+               db "/tags"))
+        [ "z-extra"; "course"; "a-extra" ];
+      let json target = Lwt_main.run (Dream.body (request db target)) |> Yojson.Basic.from_string in
+      let open Yojson.Basic.Util in
+      check
+        (json "/tags/categories" |> to_list |> List.map (fun entry -> entry |> member "id" |> to_string)
+         = [ "cuisine"; "dietary-style"; "course"; "other"; "a-extra"; "z-extra" ])
+        "additional categories sort deterministically";
+      check
+        (json "/tags" |> to_list |> List.map (fun entry -> entry |> member "category" |> to_string)
+         = [ "course"; "a-extra"; "z-extra" ])
+        "tags follow stored category order";
+      assert_status 200 (request db "/tags?category=a-extra");
+      assert_problem 422 "invalid-category" (request db "/tags?category=missing");
+      assert_problem 422 "invalid-category"
+        (request ~method_:`POST ~body:{|{"category":"missing","name":"Example"}|} db "/tags");
+      assert_status 204 (request ~method_:`DELETE db "/tags");
+      check (List.length (Tags.select_categories db) = 6) "reset preserves all categories";
+      check (Tags.select_tags db () = []) "reset removes tags")
+
 let test_runtime_modes_and_http_reset () =
   check (Tags.mode_of_environment None = Tags.Production) "unset mode is production";
   check (Tags.mode_of_environment (Some "production") = Tags.Production)
@@ -218,7 +264,7 @@ let test_runtime_modes_and_http_reset () =
       | exception Invalid_argument _ -> ())
     [ ""; "unknown"; "Testing" ];
   with_database (fun db ->
-      let tag = Tags.create_tag db Tags.Course "Protected" in
+      let tag = Tags.create_tag db "course" "Protected" in
       Tags.assign_one db "recipe" tag.id;
       Tags.assign_one db "opaque/recipe id" tag.id;
       List.iter
@@ -281,7 +327,7 @@ let test_runtime_modes_and_http_reset () =
 
 let test_http_errors_and_rollback () =
   with_database (fun db ->
-      let tag = Tags.create_tag db Tags.Course "Retained" in
+      let tag = Tags.create_tag db "course" "Retained" in
       Tags.assign_one db "recipe" tag.id;
       Tags.exec db
         "CREATE TRIGGER reject_reset BEFORE DELETE ON tags \
@@ -291,7 +337,7 @@ let test_http_errors_and_rollback () =
       check (List.length (Tags.assigned_tags db "recipe") = 1)
         "failed HTTP reset retains assignments";
       Tags.exec db "DROP TRIGGER reject_reset";
-      let second = Tags.create_tag db Tags.Course "Second" in
+      let second = Tags.create_tag db "course" "Second" in
       Tags.exec db
         "CREATE TRIGGER reject_assignment BEFORE INSERT ON assignments \
          BEGIN SELECT RAISE(ABORT, 'forced failure'); END";
@@ -315,6 +361,7 @@ let () =
         ] );
       ( "http",
         [
+          Alcotest.test_case "stored categories" `Quick test_stored_categories;
           Alcotest.test_case "runtime modes and reset" `Quick test_runtime_modes_and_http_reset;
           Alcotest.test_case "errors and rollback" `Quick test_http_errors_and_rollback;
         ] );

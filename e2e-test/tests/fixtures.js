@@ -233,14 +233,14 @@ export async function uploadImage(
 }
 
 const visualTagCatalog = [
-  { category: "CUISINE", name: "Deutsch" },
-  { category: "CUISINE", name: "Italienisch" },
-  { category: "CUISINE", name: "Mediterran" },
-  { category: "DIETARY_STYLE", name: "Vegetarisch" },
-  { category: "DIETARY_STYLE", name: "Vegan" },
-  { category: "COURSE", name: "Dessert" },
-  { category: "COURSE", name: "Suppe" },
-  { category: "COURSE", name: "Hauptgericht" },
+  { category: "cuisine", name: "Deutsch" },
+  { category: "cuisine", name: "Italienisch" },
+  { category: "cuisine", name: "Mediterran" },
+  { category: "dietary-style", name: "Vegetarisch" },
+  { category: "dietary-style", name: "Vegan" },
+  { category: "course", name: "Dessert" },
+  { category: "course", name: "Suppe" },
+  { category: "course", name: "Hauptgericht" },
 ];
 
 const visualTagSeed = 0x5eed1234;
@@ -259,12 +259,12 @@ function seededRandom(seed) {
 async function seedRandomRecipeTags(request, recipes) {
   const { tags: inventory } = await graphql(
     request,
-    "query { tags { id category name } }",
+    "query { tags { id category { id } name } }",
     {},
     "Load visual tag inventory",
   );
   const knownTags = new Map(
-    inventory.map((tag) => [JSON.stringify([tag.category, tag.name]), tag]),
+    inventory.map((tag) => [JSON.stringify([tag.category.id, tag.name]), tag]),
   );
   const tags = [];
   for (const { category, name } of visualTagCatalog) {
@@ -273,13 +273,13 @@ async function seedRandomRecipeTags(request, recipes) {
     if (!tag) {
       const { createTag } = await graphql(
         request,
-        "mutation($category: TagCategory!, $name: String!) { createTag(category: $category, name: $name) { id category name } }",
+        "mutation($category: ID!, $name: String!) { createTag(category: $category, name: $name) { id category { id } name } }",
         { category, name },
         `Create visual tag "${name}"`,
       );
       expect(createTag).toMatchObject({
         id: expect.any(String),
-        category,
+        category: { id: category },
         name,
       });
       tag = createTag;

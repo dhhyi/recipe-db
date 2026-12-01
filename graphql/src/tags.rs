@@ -1,38 +1,16 @@
-use async_graphql::{Context, Enum, Error, ErrorExtensions, Object, SimpleObject, ID};
+use async_graphql::{Context, Error, ErrorExtensions, Object, SimpleObject, ID};
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 use crate::events::{EventKind, EventPublisher};
 use crate::rest_client::{RestClient, RestError};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Enum)]
-pub enum TagCategory {
-    Cuisine,
-    #[graphql(name = "DIETARY_STYLE")]
-    DietaryStyle,
-    Course,
-    Other,
-}
-
-impl TagCategory {
-    fn slug(self) -> &'static str {
-        match self {
-            Self::Cuisine => "cuisine",
-            Self::DietaryStyle => "dietary-style",
-            Self::Course => "course",
-            Self::Other => "other",
-        }
-    }
-
-    fn from_slug(value: &str) -> Option<Self> {
-        match value {
-            "cuisine" => Some(Self::Cuisine),
-            "dietary-style" => Some(Self::DietaryStyle),
-            "course" => Some(Self::Course),
-            "other" => Some(Self::Other),
-            _ => None,
-        }
-    }
+#[derive(Clone, Debug, Deserialize, SimpleObject)]
+pub struct TagCategory {
+    pub id: ID,
+    pub name: String,
+    pub color: String,
 }
 
 #[derive(Clone, Debug, SimpleObject)]
@@ -49,23 +27,9 @@ struct RestTag {
     name: String,
 }
 
-impl TryFrom<RestTag> for Tag {
-    type Error = Error;
-
-    fn try_from(value: RestTag) -> Result<Self, Self::Error> {
-        let category = TagCategory::from_slug(&value.category)
-            .ok_or_else(|| Error::new("Tags backend returned an unknown category"))?;
-        Ok(Self {
-            id: ID(value.id),
-            category,
-            name: value.name,
-        })
-    }
-}
-
 #[derive(Serialize)]
 struct CreateTag<'a> {
-    category: &'static str,
+    category: &'a str,
     name: &'a str,
 }
 
@@ -90,17 +54,45 @@ impl TagsApi {
         }
     }
 
-    pub async fn list_tags(&self, category: Option<TagCategory>) -> Result<Vec<Tag>, Error> {
+    pub async fn list_categories(&self) -> Result<Vec<TagCategory>, Error> {
+        self.client.get("categories").await.map_err(RestError::into_error)
+    }
+
+    async fn resolve_tags(&self, tags: Vec<RestTag>) -> Result<Vec<Tag>, Error> {
+        if tags.is_empty() {
+            return Ok(Vec::new());
+        }
+        let categories: HashMap<_, _> = self
+            .list_categories()
+            .await?
+            .into_iter()
+            .map(|category| (category.id.to_string(), category))
+            .collect();
+        tags.into_iter()
+            .map(|tag| {
+                let category = categories.get(&tag.category).cloned().ok_or_else(|| {
+                    Error::new("Tags backend returned a tag with a missing category")
+                })?;
+                Ok(Tag {
+                    id: ID(tag.id),
+                    category,
+                    name: tag.name,
+                })
+            })
+            .collect()
+    }
+
+    pub async fn list_tags(&self, category: Option<&str>) -> Result<Vec<Tag>, Error> {
         let tags: Vec<RestTag> = match category {
             Some(category) => {
                 self.client
-                    .get_with_query("", &[("category", category.slug())])
+                    .get_with_query("", &[("category", category)])
                     .await
             }
             None => self.client.get("").await,
         }
         .map_err(RestError::into_error)?;
-        tags.into_iter().map(Tag::try_from).collect()
+        self.resolve_tags(tags).await
     }
 
     pub async fn recipe_tags(&self, recipe_id: &str) -> Result<Vec<Tag>, Error> {
@@ -110,22 +102,22 @@ impl TagsApi {
             .get(&path)
             .await
             .map_err(RestError::into_error)?;
-        tags.into_iter().map(Tag::try_from).collect()
+        self.resolve_tags(tags).await
     }
 
-    pub async fn create_tag(&self, category: TagCategory, name: &str) -> Result<Tag, Error> {
+    pub async fn create_tag(&self, category: &str, name: &str) -> Result<Tag, Error> {
         let tag: RestTag = self
             .client
             .post(
                 "",
                 &CreateTag {
-                    category: category.slug(),
+                    category,
                     name,
                 },
             )
             .await
             .map_err(RestError::into_error)?;
-        Tag::try_from(tag)
+        Ok(self.resolve_tags(vec![tag]).await?.remove(0))
     }
 
     pub async fn delete_tag(&self, id: &str) -> Result<bool, Error> {
@@ -204,7 +196,7 @@ impl TagsApi {
             .await
             .map_err(RestError::into_error)?;
         publisher.notify(recipe_id, EventKind::TagsChanged).await;
-        tags.into_iter().map(Tag::try_from).collect()
+        self.resolve_tags(tags).await
     }
 }
 
@@ -247,10 +239,21 @@ pub struct TagsQuery;
 
 #[Object]
 impl TagsQuery {
+    async fn tag_categories(&self, ctx: &Context<'_>) -> Option<Result<Vec<TagCategory>, Error>> {
+        let request = match ctx.data::<crate::auth::RequestContext>() {
+            Ok(request) => request,
+            Err(error) => return Some(Err(error)),
+        };
+        if let Err(error) = request.require(crate::auth::Capability::ReadPublic) {
+            return Some(Err(error.into_graphql_error()));
+        }
+        Some(async { ctx.data::<TagsApi>()?.list_categories().await }.await)
+    }
+
     async fn tags(
         &self,
         ctx: &Context<'_>,
-        category: Option<TagCategory>,
+        category: Option<ID>,
     ) -> Option<Result<Vec<Tag>, Error>> {
         let request = match ctx.data::<crate::auth::RequestContext>() {
             Ok(request) => request,
@@ -259,7 +262,7 @@ impl TagsQuery {
         if let Err(error) = request.require(crate::auth::Capability::ReadPublic) {
             return Some(Err(error.into_graphql_error()));
         }
-        Some(async { ctx.data::<TagsApi>()?.list_tags(category).await }.await)
+        Some(async { ctx.data::<TagsApi>()?.list_tags(category.as_ref().map(ID::as_str)).await }.await)
     }
 }
 
@@ -271,7 +274,7 @@ impl TagsMutation {
     async fn create_tag(
         &self,
         ctx: &Context<'_>,
-        category: TagCategory,
+        category: ID,
         name: String,
     ) -> Option<Result<Tag, Error>> {
         let request = match ctx.data::<crate::auth::RequestContext>() {
@@ -281,7 +284,7 @@ impl TagsMutation {
         if let Err(error) = request.require(crate::auth::Capability::ManageRecipes) {
             return Some(Err(error.into_graphql_error()));
         }
-        Some(async { ctx.data::<TagsApi>()?.create_tag(category, &name).await }.await)
+        Some(async { ctx.data::<TagsApi>()?.create_tag(category.as_str(), &name).await }.await)
     }
 
     async fn delete_tag(&self, ctx: &Context<'_>, id: ID) -> Option<Result<bool, Error>> {
@@ -397,18 +400,13 @@ impl TagsMutation {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{assignment_path, nullable_list, TagCategory};
-    use async_graphql::{MaybeUndefined, ID};
+#[path = "tags_test.rs"]
+mod contract_tests;
 
-    #[test]
-    fn category_values_map_to_backend_slugs() {
-        assert_eq!(TagCategory::Cuisine.slug(), "cuisine");
-        assert_eq!(TagCategory::DietaryStyle.slug(), "dietary-style");
-        assert_eq!(TagCategory::Course.slug(), "course");
-        assert_eq!(TagCategory::Other.slug(), "other");
-        assert_eq!(TagCategory::from_slug("other"), Some(TagCategory::Other));
-    }
+#[cfg(test)]
+mod tests {
+    use super::{assignment_path, nullable_list};
+    use async_graphql::{MaybeUndefined, ID};
 
     #[test]
     fn assignment_path_encodes_each_opaque_segment() {

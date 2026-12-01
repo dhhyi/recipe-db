@@ -68,7 +68,7 @@ const test = base.extend({
       if (!tag) {
         const { createTag } = await graphql(
           request,
-          "mutation($name: String!) { createTag(category: COURSE, name: $name) { id name } }",
+          'mutation($name: String!) { createTag(category: "course", name: $name) { id name } }',
           { name },
         );
         tag = createTag;
@@ -421,7 +421,7 @@ test("successful empty similarity hides the section for untagged and unmatched r
       if (!tag) {
         const { createTag } = await graphql(
           request,
-          'mutation { createTag(category: COURSE, name: "E2E Ohne Treffer") { id } }',
+          'mutation { createTag(category: "course", name: "E2E Ohne Treffer") { id } }',
         );
         tag = createTag;
       }
