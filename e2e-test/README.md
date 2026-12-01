@@ -6,7 +6,7 @@ Start the testing stack, then run tests through the devcontainer:
 
 ```sh
 mise run dev-up
-mise run --raw in-devcontainer e2e-test test
+mise run --raw in-devcontainer e2e-test integration
 ```
 
 For browser history checks after a full-page link, wait for the destination URL to load and its main content to appear before calling `page.goBack()`. A completed click alone can precede the new document loading and race Chromium's navigation-history session.

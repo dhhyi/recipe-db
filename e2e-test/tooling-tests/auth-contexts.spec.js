@@ -1,5 +1,5 @@
 import { createServer } from "node:http";
-import { test, expect } from "./fixtures.js";
+import { test, expect } from "../tests/fixtures.js";
 
 test.use({ trace: "off", resetApplicationData: false });
 

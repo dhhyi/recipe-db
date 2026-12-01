@@ -54,6 +54,8 @@ category: test
 check: |
   pnpm check
   pnpm exec playwright test --list --reporter=list
+  pnpm exec playwright test --config playwright.tooling.config.js --list --reporter=list
+test: pnpm test:tooling
 integration: pnpm test
 integrationDependencies:
   - browse
