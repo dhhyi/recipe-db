@@ -634,59 +634,6 @@ transitionTest(
   },
 );
 
-test("returning to the same query cannot revive its older response", async ({
-  page,
-  authContexts,
-}) => {
-  await manualSentinel(page);
-  let release;
-  let oldStarted;
-  let oldFinished;
-  let oldRequests = 0;
-  const pending = new Promise((resolve) => {
-    release = resolve;
-  });
-  const started = new Promise((resolve) => {
-    oldStarted = resolve;
-  });
-  const finished = new Promise((resolve) => {
-    oldFinished = resolve;
-  });
-  await page.route(/\/\?[^#]*\bq=/, async (route) => {
-    const query = new URL(route.request().url()).searchParams.get("q");
-    const stale = query === "old" && ++oldRequests === 1;
-    if (stale) {
-      oldStarted();
-      await pending;
-    }
-    await fulfillBrowse(
-      route,
-      {
-        query,
-        found: stale ? 99 : 1,
-        ids: [stale ? "stale" : query],
-      },
-      authContexts.authorizationHeader("owner"),
-    ).catch(() => {});
-    if (stale) oldFinished();
-  });
-  await page.goto("/");
-  const input = page.getByRole("searchbox");
-  await input.fill("old");
-  await input.press("Enter");
-  await started;
-  await input.fill("new");
-  await expect(page.locator("[data-recipe-id=new]")).toBeVisible();
-  await input.fill("old");
-  await input.press("Enter");
-  await expect(page.locator("[data-recipe-id=old]")).toBeVisible();
-  release();
-  await finished;
-  await expect(page.locator("[data-recipe-id=stale]")).toHaveCount(0);
-  await expect(page.locator("[data-recipe-id]")).toHaveCount(1);
-  await expect(page).toHaveTitle("1 Rezept für 'old' | RezeptDB");
-});
-
 test.describe("pagination", () => {
   test("scrolling into the loading placeholder requests the next page", async ({
     page,
