@@ -428,7 +428,8 @@ func TestBrowseFilterFailureNeverFallsBackToUnfilteredRecipes(t *testing.T) {
 
 func TestBrowseInvalidNativeSortReachesSearchAndIsReported(t *testing.T) {
 	const sortBy = "unknown_sort_field:desc"
-	for _, fragment := range []bool{false, true} {
+	for _, mode := range []string{"native", "fragment", "history"} {
+		fragment := mode == "fragment"
 		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			var request struct {
 				OperationName string
@@ -464,6 +465,9 @@ func TestBrowseInvalidNativeSortReachesSearchAndIsReported(t *testing.T) {
 		if fragment {
 			request.Header.Set("HX-Request", "true")
 		}
+		if mode == "history" {
+			request.Header.Set("HX-History-Restore-Request", "true")
+		}
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, request)
 		upstream.Close()
@@ -480,6 +484,9 @@ func TestBrowseInvalidNativeSortReachesSearchAndIsReported(t *testing.T) {
 		if fragment && (!strings.Contains(body, `data-kind="error"`) ||
 			!strings.Contains(body, `data-browse-status`)) {
 			t.Fatalf("HTMX error did not replace successful results with an error state: %s", body)
+		}
+		if !fragment && !strings.Contains(body, "<title>Sortierung konnte nicht angewendet werden | RezeptDB</title>") {
+			t.Fatalf("%s error lost the sort-specific title: %s", mode, body)
 		}
 	}
 }
@@ -640,11 +647,11 @@ func TestBrowseHTTP(t *testing.T) {
 				handler.ServeHTTP(recorder, request)
 				body := html.UnescapeString(recorder.Body.String())
 				wantCode := tc.code
-				if fragment {
+				if fragment || mode == "history" {
 					wantCode = 200
 				}
 				pageError := fragment && tc.kind == "error" && tc.page > 1
-				fullPageError := !fragment && tc.kind == "error"
+				fullPageError := !fragment && mode != "history" && tc.kind == "error"
 				if recorder.Code != wantCode || (!pageError && !fullPageError && !strings.Contains(body, `data-kind="`+tc.kind+`"`)) ||
 					recorder.Header().Get("Cache-Control") != "no-store" || recorder.Header().Get("ETag") != "" {
 					t.Fatalf("incorrect browse response: %d %s", recorder.Code, body)

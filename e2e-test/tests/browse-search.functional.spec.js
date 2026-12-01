@@ -4,7 +4,6 @@ import {
   graphql,
   waitForRecipeIndexed,
 } from "./fixtures.js";
-import { allowDesignAssets } from "./browse-error.helpers.js";
 
 const test = base.extend({
   context: async ({ ownerIdentity }, use) => {
@@ -719,55 +718,4 @@ test.describe("pagination", () => {
       await identity.close();
     }
   });
-});
-
-test("a failed history cache miss renders a truthful error page", async ({
-  page,
-  demoRecipe,
-  request,
-  authContexts,
-}) => {
-  await waitForRecipeIndexed(request, demoRecipe.id);
-  await allowDesignAssets(page);
-  await manualSentinel(page);
-  let restoring = false;
-  await page.route(/\/\?[^#]*\bq=/, async (route) => {
-    await fulfillBrowse(
-      route,
-      {
-        kind: restoring ? "error" : "search",
-        found: restoring ? 0 : 2,
-        ids: restoring ? [] : [demoRecipe.id, "stale-snapshot"],
-      },
-      authContexts.authorizationHeader("owner"),
-    );
-  });
-  await page.goto("/?q=boundary");
-  await expect(page.locator("[data-recipe-id]")).toHaveCount(2);
-  await page.evaluate(() => {
-    window.htmx.config.historyCacheSize = 0;
-  });
-  await page.route(`**/recipe/${demoRecipe.id}`, (route) =>
-    route.fulfill({
-      status: 200,
-      contentType: "text/html; charset=utf-8",
-      body: '<!doctype html><html lang="de"><head><title>Rezept | RezeptDB</title></head><body><header-component></header-component><main><h1>Rezept</h1></main></body></html>',
-    }),
-  );
-  await page.locator(`[data-recipe-id="${demoRecipe.id}"]`).click();
-  await expect(page).toHaveURL(`/recipe/${demoRecipe.id}`);
-  restoring = true;
-  await page.goBack();
-  await expect(
-    page.getByText("Rezepte konnten nicht geladen werden.", { exact: true }),
-  ).toBeVisible();
-  await expect(page.locator("[data-recipe-id]")).toHaveCount(0);
-  await expect(page.locator("#browse-metadata")).toHaveAttribute(
-    "data-kind",
-    "error",
-  );
-  await expect(page.locator("[data-add-recipe]")).toHaveCount(1);
-  await expect(page).toHaveTitle(
-    "Rezepte konnten nicht geladen werden | RezeptDB",
-  );
 });
