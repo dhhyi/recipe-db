@@ -423,9 +423,6 @@ export const test = base.extend({
     const newer = await uploadImage(request, basicRecipe, "image-b.png");
     await use({ ...basicRecipe, images: [newer, older] });
   },
-  recipeWithoutImage: async ({ basicRecipe }, use) => {
-    await use(basicRecipe);
-  },
   overviewRecipes: async ({ request }, use) => {
     const recipes = [];
     for (let index = 1; index <= 12; index++) {
