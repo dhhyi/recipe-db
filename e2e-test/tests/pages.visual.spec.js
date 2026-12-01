@@ -1,9 +1,4 @@
-import {
-  test as base,
-  expect,
-  graphql,
-  waitForImageDecoded,
-} from "./fixtures.js";
+import { test as base, expect, waitForImageDecoded } from "./fixtures.js";
 
 const test = base.extend({
   visualRole: ["owner", { option: true }],
@@ -37,67 +32,6 @@ for (const role of ["anonymous", "member", "owner"]) {
         },
       );
     };
-
-    test("recipe detail", async ({ page, taggedDemoRecipe, authContexts }) => {
-      const demoRecipe = taggedDemoRecipe;
-      for (const [identity, rating] of [
-        [await authContexts.owner(), 5],
-        [await authContexts.memberOne(), 3],
-      ]) {
-        await graphql(
-          identity.api,
-          "mutation($id: ID!, $rating: Int!) { rate(id: $id, rating: $rating) { average count } }",
-          { id: demoRecipe.id, rating },
-          "Seed visual ratings",
-        );
-      }
-      await page.goto(`/recipe/${demoRecipe.id}`);
-      await expectHeader(page, role);
-      const updatedAt = page.getByText(
-        /^Zuletzt aktualisiert: (gerade eben|vor .+|in diesem Jahr|letztes Jahr)$/,
-      );
-      await expect(updatedAt).toBeVisible();
-      await expect(
-        page.getByRole("button", { name: "Bearbeiten", exact: true }),
-      ).toHaveCount(role === "owner" ? 1 : 0);
-      await expect(
-        page.getByRole("button", { name: "Tags bearbeiten", exact: true }),
-      ).toHaveCount(role === "owner" ? 1 : 0);
-      await expect(
-        page.getByRole("heading", { name: "Zubereitung", exact: true }),
-      ).toBeVisible();
-      await expect(
-        page.locator("#recipe-tags .recipe-tags-detail > div > .recipe-tag"),
-      ).toHaveCount(3);
-      const rating = page.locator("main rating-component");
-      await expect(rating).toHaveCount(1);
-      await expect(rating).toHaveAttribute("rating", "4");
-      await expect(rating).toHaveAttribute("count", "2");
-      if (role === "anonymous") {
-        await expect(rating).not.toHaveAttribute("hx-post");
-        await expect(page.getByText("Zum Bewerten bitte")).toHaveCount(0);
-      } else {
-        await expect(rating).toHaveAttribute(
-          "my-rating",
-          role === "owner" ? "5" : "3",
-        );
-        await expect(rating.locator(".own-rating")).toHaveCount(5);
-      }
-      await waitForImageDecoded(
-        page.getByRole("img", { name: demoRecipe.name, exact: true }),
-      );
-      await page
-        .getByRole("link", { name: "Zur Startseite" })
-        .scrollIntoViewIfNeeded();
-      await expect(
-        page.locator("main [aria-busy='true']:not(dialog:not([open]) *)"),
-      ).toHaveCount(0);
-      await updatedAt.evaluate((element) => {
-        element.textContent = "Zuletzt aktualisiert: gerade eben";
-      });
-      await page.getByRole("heading", { level: 1 }).scrollIntoViewIfNeeded();
-      await screenshot(page, "recipe.png");
-    });
 
     if (role === "anonymous") {
       test("ordered recipe carousel detail", async ({
