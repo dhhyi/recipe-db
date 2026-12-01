@@ -634,66 +634,6 @@ transitionTest(
   },
 );
 
-for (const action of ["sort", "query"]) {
-  test(`a ${action} change cancels an older append generation`, async ({
-    page,
-    authContexts,
-  }) => {
-    await manualSentinel(page);
-    let release;
-    let appendStarted;
-    let appendFinished;
-    const pending = new Promise((resolve) => {
-      release = resolve;
-    });
-    const started = new Promise((resolve) => {
-      appendStarted = resolve;
-    });
-    const finished = new Promise((resolve) => {
-      appendFinished = resolve;
-    });
-    await page.route(/\/\?[^#]*\bq=/, async (route) => {
-      const url = new URL(route.request().url());
-      const number = Number(url.searchParams.get("page") || 1);
-      if (number === 2) {
-        appendStarted();
-        await pending;
-      }
-      const id =
-        url.searchParams.get("sort_by") === sortByValues.updated ||
-        url.searchParams.get("q") === "new"
-          ? "new-state"
-          : `old-${number}`;
-      await fulfillBrowse(
-        route,
-        { page: number, found: 48, ids: [id] },
-        authContexts.authorizationHeader("owner"),
-      ).catch(() => {});
-      if (number === 2) appendFinished();
-    });
-    await page.goto("/");
-    await page.getByRole("searchbox").fill("boundary");
-    await page.getByRole("searchbox").press("Enter");
-    await expect(page.locator("[data-recipe-id=old-1]")).toBeVisible();
-    await triggerSentinel(page);
-    await started;
-    if (action === "sort")
-      await page
-        .getByLabel("Sortieren nach", { exact: true })
-        .selectOption(sortByValues.updated);
-    else await page.getByRole("searchbox").fill("new");
-    release();
-    await finished;
-    await expect(page.locator("[data-recipe-id=old-2]")).toHaveCount(0);
-    await expect(page.locator("[data-recipe-id=new-state]")).toBeVisible();
-    await expect(page.locator("[data-recipe-id]")).toHaveCount(1);
-    await expect(page.locator("#browse-metadata")).toHaveAttribute(
-      "data-page",
-      "1",
-    );
-  });
-}
-
 test("returning to the same query cannot revive its older response", async ({
   page,
   authContexts,

@@ -6,6 +6,60 @@ import {
   searchResults,
 } from "./browse-search.helpers.js";
 
+async function observeSearch(page, query, number) {
+  let aborted = false;
+  page.on("requestfailed", (request) => {
+    const url = new URL(request.url());
+    if (
+      url.searchParams.get("q") === query &&
+      Number(url.searchParams.get("page") || 1) === number
+    ) {
+      aborted = true;
+    }
+  });
+  await page.addInitScript(
+    ({ query, number }) => {
+      window.oldSearchCompleted = false;
+      window.oldSearchSwapEvent = null;
+      window.oldSearchSettled = false;
+      const isOldSearch = (event) => {
+        const parameters = event.detail.requestConfig?.parameters;
+        return (
+          parameters?.q === query && Number(parameters.page || 1) === number
+        );
+      };
+      document.addEventListener("htmx:beforeSwap", (event) => {
+        if (isOldSearch(event)) window.oldSearchSwapEvent = event;
+      });
+      document.addEventListener("htmx:afterRequest", (event) => {
+        if (isOldSearch(event)) window.oldSearchCompleted = true;
+      });
+      document.addEventListener("htmx:afterSettle", (event) => {
+        if (isOldSearch(event)) window.oldSearchSettled = true;
+      });
+    },
+    { query, number },
+  );
+  return async () => {
+    await expect
+      .poll(
+        async () =>
+          aborted ||
+          (await page.evaluate(() => {
+            const swap = window.oldSearchSwapEvent;
+            return (
+              window.oldSearchCompleted &&
+              (!swap ||
+                swap.defaultPrevented ||
+                !swap.detail.shouldSwap ||
+                window.oldSearchSettled)
+            );
+          })),
+      )
+      .toBe(true);
+  };
+}
+
 test("a superseded first-page response cannot replace a newer query", async ({
   page,
   graphqlMocks,
@@ -30,28 +84,7 @@ test("a superseded first-page response cannot replace a newer query", async ({
   const pending = new Promise((resolve) => {
     release = resolve;
   });
-  let oldAborted = false;
-  page.on("requestfailed", (request) => {
-    if (new URL(request.url()).searchParams.get("q") === "old") {
-      oldAborted = true;
-    }
-  });
-  await page.addInitScript(() => {
-    window.oldSearchCompleted = false;
-    window.oldSearchSwapEvent = null;
-    window.oldSearchSettled = false;
-    const isOldSearch = (event) =>
-      event.detail.requestConfig?.parameters.q === "old";
-    document.addEventListener("htmx:beforeSwap", (event) => {
-      if (isOldSearch(event)) window.oldSearchSwapEvent = event;
-    });
-    document.addEventListener("htmx:afterRequest", (event) => {
-      if (isOldSearch(event)) window.oldSearchCompleted = true;
-    });
-    document.addEventListener("htmx:afterSettle", (event) => {
-      if (isOldSearch(event)) window.oldSearchSettled = true;
-    });
-  });
+  const waitForOldSearch = await observeSearch(page, "old", 1);
   await page.route(/\/\?[^#]*\bq=/, async (route) => {
     if (new URL(route.request().url()).searchParams.get("q") !== "old") {
       return route.fallback();
@@ -76,24 +109,87 @@ test("a superseded first-page response cannot replace a newer query", async ({
     release();
   }
   await finished;
-  await expect
-    .poll(
-      async () =>
-        oldAborted ||
-        (await page.evaluate(() => {
-          const swap = window.oldSearchSwapEvent;
-          return (
-            window.oldSearchCompleted &&
-            (!swap ||
-              swap.defaultPrevented ||
-              !swap.detail.shouldSwap ||
-              window.oldSearchSettled)
-          );
-        })),
-    )
-    .toBe(true);
+  await waitForOldSearch();
   await expect(page.locator("[data-recipe-id=old]")).toHaveCount(0);
   await expect(page.locator("[data-recipe-id=new]")).toBeVisible();
   await expect(page.locator("[data-recipe-id]")).toHaveCount(1);
   await expect(search).toBeFocused();
 });
+
+for (const action of ["sort", "query"]) {
+  test(`a ${action} change cancels an older append generation`, async ({
+    page,
+    graphqlMocks,
+  }) => {
+    const updatedSort = "updated_at:desc,recipe_id_sort:asc";
+    await manualSentinel(page);
+    await graphqlMocks.add([
+      ...initialBrowse(),
+      browseServices(),
+      searchResults("boundary", 1, 48, ["old-1"]),
+      browseServices(),
+      searchResults("boundary", 2, 48, ["old-2"]),
+      browseServices(),
+      searchResults(
+        action === "query" ? "new" : "boundary",
+        1,
+        48,
+        ["new-state"],
+        action === "sort" ? updatedSort : "",
+      ),
+    ]);
+    const waitForOldSearch = await observeSearch(page, "boundary", 2);
+    let release;
+    let appendStarted;
+    let appendFinished;
+    const pending = new Promise((resolve) => {
+      release = resolve;
+    });
+    const started = new Promise((resolve) => {
+      appendStarted = resolve;
+    });
+    const finished = new Promise((resolve) => {
+      appendFinished = resolve;
+    });
+    await page.route(/\/\?[^#]*\bq=/, async (route) => {
+      if (new URL(route.request().url()).searchParams.get("page") !== "2") {
+        return route.fallback();
+      }
+      const response = await route.fetch();
+      expect(response.status()).toBe(200);
+      expect(await response.text()).toContain('data-recipe-id="old-2"');
+      appendStarted();
+      await pending;
+      await route.fulfill({ response });
+      appendFinished();
+    });
+    await page.goto("/");
+    await page.getByRole("searchbox").fill("boundary");
+    await page.getByRole("searchbox").press("Enter");
+    await expect(page.locator("[data-recipe-id=old-1]")).toBeVisible();
+    await expect(page.locator(".htmx-settling")).toHaveCount(0);
+    await page.evaluate(() => window.triggerBrowseSentinel());
+    await started;
+    try {
+      if (action === "sort") {
+        await page
+          .getByLabel("Sortieren nach", { exact: true })
+          .selectOption(updatedSort);
+      } else {
+        await page.getByRole("searchbox").fill("new");
+      }
+      await expect(page.locator("[data-recipe-id=new-state]")).toBeVisible();
+    } finally {
+      release();
+    }
+    await finished;
+    await waitForOldSearch();
+    await expect(page.locator("[data-recipe-id=old-2]")).toHaveCount(0);
+    await expect(page.locator("[data-recipe-id=new-state]")).toBeVisible();
+    await expect(page.locator("[data-recipe-id]")).toHaveCount(1);
+    await expect(page.locator("#browse-metadata")).toHaveAttribute(
+      "data-page",
+      "1",
+    );
+  });
+}
