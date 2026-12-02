@@ -13,21 +13,20 @@ export async function graphql(
   const response = await request.post("/graphql", {
     data: { query, variables },
   });
+  const body = await response.text();
   expect(
     response.ok(),
-    `${context} failed with HTTP ${response.status()}`,
+    `${context} failed with HTTP ${response.status()}: ${body}`,
   ).toBeTruthy();
-  const result = await response.json();
-  expect(
-    result.errors === undefined,
-    `${context} returned GraphQL errors`,
-  ).toBe(true);
+  const result = JSON.parse(body);
+  expect(result.errors, `${context} returned GraphQL errors`).toBeUndefined();
   return result.data;
 }
 
 async function resetRestService(request, service) {
   const response = await request.delete(`${process.env.REST_API}/${service}`);
-  expect(response.status(), `Reset ${service} failed`).toBe(204);
+  const body = await response.text();
+  expect(response.status(), `Reset ${service} failed: ${body}`).toBe(204);
 }
 
 async function resetApplicationData(request) {
@@ -193,15 +192,16 @@ export async function uploadImage(
       },
     },
   });
+  const body = await response.text();
   expect(
     response.ok(),
-    `Image seed for ${recipe.name} failed: HTTP ${response.status()}`,
+    `Image seed for ${recipe.name} failed: ${body}`,
   ).toBeTruthy();
-  const result = await response.json();
+  const result = JSON.parse(body);
   expect(
-    result.errors === undefined,
+    result.errors,
     `Image seed for ${recipe.name} returned GraphQL errors`,
-  ).toBe(true);
+  ).toBeUndefined();
   expect(
     result.data?.addImage,
     `Image seed for ${recipe.name} returned no metadata`,

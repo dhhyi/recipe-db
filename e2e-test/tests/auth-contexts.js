@@ -1,4 +1,6 @@
-import { createPrivateApi } from "./private-api.js";
+import { request as apiRequest } from "@playwright/test";
+
+const API_METHODS = ["delete", "fetch", "get", "head", "patch", "post", "put"];
 
 export async function createAuthIdentity(
   browser,
@@ -24,21 +26,41 @@ export async function createAuthIdentity(
 
   let apiContext;
   try {
-    apiContext = await createPrivateApi(origin, token);
+    apiContext = await apiRequest.newContext({
+      baseURL: origin,
+      maxRedirects: 0,
+    });
   } catch (error) {
     await browserContext.close();
     throw error;
   }
   let closed = false;
+  const api = Object.fromEntries(
+    API_METHODS.map((method) => [
+      method,
+      (url, options = {}) => {
+        const headers = new Headers(options.headers);
+        headers.delete("authorization");
+        if (new URL(url, origin).origin === origin && token) {
+          headers.set("authorization", "Bearer " + token);
+        }
+        return apiContext[method](url, {
+          ...options,
+          headers: Object.fromEntries(headers),
+          maxRedirects: 0,
+        });
+      },
+    ]),
+  );
 
   return {
     identity,
-    api: apiContext.api,
+    api,
     browserContext,
     async close() {
       if (closed) return;
       closed = true;
-      await Promise.all([apiContext.close(), browserContext.close()]);
+      await Promise.all([apiContext.dispose(), browserContext.close()]);
     },
   };
 }

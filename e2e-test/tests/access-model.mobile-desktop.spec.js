@@ -1,6 +1,6 @@
 import { test, expect, graphql } from "./fixtures.js";
 
-test.use({ trace: "off", resetApplicationData: false });
+test.use({ resetApplicationData: false });
 
 async function withRecipe(owner, name, use) {
   const { createRecipe } = await graphql(

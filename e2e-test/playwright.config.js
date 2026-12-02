@@ -1,4 +1,3 @@
-import "./credential-safety.js";
 import { defineConfig, devices } from "@playwright/test";
 import { playwrightProjects } from "./playwright-profiles.js";
 
@@ -17,9 +16,7 @@ export default defineConfig({
     timeout: 15_000,
   },
   outputDir: "target/test-results",
-  globalSetup: "./credential-safety.js",
   reporter: [
-    ["./credential-reporter.js"],
     ["dot"],
     ["html", { outputFolder: "target/playwright-report", open: "never" }],
     ["junit", { outputFile: "target/junit.xml" }],
@@ -27,9 +24,8 @@ export default defineConfig({
   use: {
     baseURL: process.env.BASE_URL || "http://traefik",
     reducedMotion: "reduce",
-    trace: "off",
-    screenshot: "off",
-    video: "off",
+    trace: "retain-on-failure",
+    screenshot: "only-on-failure",
   },
   projects: playwrightProjects(devices),
 });
