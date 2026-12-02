@@ -31,7 +31,7 @@ class RatingsRuntimeTest(unittest.TestCase):
             self.port = listener.getsockname()[1]
         environment = dict(
             os.environ, DATA_LOCATION=str(self.data), LISTEN=f"127.0.0.1:{self.port}",
-            TMPDIR=self.directory.name,
+            TMPDIR=self.directory.name, PATH="/nonexistent",
         )
         if mode is None:
             environment.pop("MODE", None)
@@ -40,7 +40,7 @@ class RatingsRuntimeTest(unittest.TestCase):
         self.log = (Path(self.directory.name) / f"spin-{time.time_ns()}.log").open("w+")
         self.addCleanup(self.log.close)
         self.spin = subprocess.Popen(
-            ["sh", str(ROOT / "start.sh")], cwd=ROOT, env=environment,
+            ["/bin/busybox", "sh", str(ROOT / "start.sh")], cwd=ROOT, env=environment,
             stdout=self.log, stderr=subprocess.STDOUT,
         )
         self.addCleanup(self.stop, self.spin)
@@ -212,14 +212,14 @@ class RatingsRuntimeTest(unittest.TestCase):
 
     def test_startup_rejects_invalid_modes_and_unmigrated_storage(self):
         for mode in ("", "invalid"):
-            result = subprocess.run(["sh", str(ROOT / "start.sh")],
+            result = subprocess.run(["/bin/busybox", "sh", str(ROOT / "start.sh")],
                                     env=dict(os.environ, MODE=mode, DATA_LOCATION=str(self.data)),
                                     capture_output=True, timeout=10)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn(b"Invalid MODE", result.stderr)
         database = self.data / "db.sqlite"
         database.write_bytes(b"existing database")
-        result = subprocess.run(["sh", str(ROOT / "start.sh")],
+        result = subprocess.run(["/bin/busybox", "sh", str(ROOT / "start.sh")],
                                 env=dict(os.environ, MODE="production", DATA_LOCATION=str(self.data)),
                                 capture_output=True, timeout=10)
         self.assertNotEqual(result.returncode, 0)
