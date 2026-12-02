@@ -229,6 +229,13 @@ def migrate(data_directory=Path("/data")):
     try:
         connection.execute("PRAGMA foreign_keys = OFF")
         connection.execute("BEGIN IMMEDIATE")
+        if connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'categories'"
+        ).fetchone():
+            _validate_database(connection, target=True)
+            connection.execute("COMMIT")
+            _publish_version(version_path)
+            return
         previous_tags, previous_assignments = _validate_database(connection)
         connection.execute(
             "CREATE TABLE categories ("

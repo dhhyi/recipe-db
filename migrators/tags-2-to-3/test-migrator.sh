@@ -2,7 +2,7 @@
 set -eu
 export PYTHONDONTWRITEBYTECODE=1
 
-project_root=$(cd "$(dirname "$0")/../.." && pwd -P)
+project_root=$(cd "$(dirname "$(realpath "$0")")/../.." && pwd -P)
 migrator="$project_root/migrators/tags-2-to-3"
 test_id="recipe-db-tags-migrator-$$"
 image="$test_id"

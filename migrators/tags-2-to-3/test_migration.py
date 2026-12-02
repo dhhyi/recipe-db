@@ -290,7 +290,18 @@ class TagsMigrationTest(unittest.TestCase):
         connection = sqlite3.connect(self.directory / "tags.sqlite")
         migration._validate_database(connection, target=True)
         connection.close()
-        with self.assertRaisesRegex(RuntimeError, "unexpected tags database tables"):
+        migration.migrate(self.directory)
+        verify_v3_data(self.directory)
+
+    def test_incomplete_target_is_not_published_on_retry(self):
+        with patch.object(migration, "_publish_version", side_effect=OSError("publication failed")):
+            with self.assertRaises(OSError):
+                migration.migrate(self.directory)
+        connection = sqlite3.connect(self.directory / "tags.sqlite")
+        connection.execute("DELETE FROM categories WHERE id = 'other'")
+        connection.commit()
+        connection.close()
+        with self.assertRaises(RuntimeError):
             migration.migrate(self.directory)
         self.assertEqual((self.directory / "storage-version").read_text(), "2\n")
 

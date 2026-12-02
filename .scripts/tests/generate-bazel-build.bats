@@ -530,8 +530,11 @@ EOF
   done
   grep -Fx '    cmd = "sh .scripts/run-bazel-validation.sh test-message-bus && touch $@",' message-bus-rule
   grep -Fx '    cmd = "sh .scripts/run-bazel-validation.sh test-migrator-packaging && touch $@",' migrator-rule
-  grep -Fx '        ".scripts/run-migrator-tests.sh",' migrator-tests-rule
-  grep -Fx '        "migrators/tags-1-to-2/test-migrator.sh",' migrator-tests-rule
+  for file in .scripts/run-migrator-tests.sh .scripts/lib/project-metadata.sh \
+    .scripts/migrator-manifest.schema.json mise.toml .mise/config.toml \
+    example/.project.yaml graphql/.project.yaml migrators/tags-1-to-2/test-migrator.sh; do
+    grep -Fx "        \"$file\"," migrator-tests-rule
+  done
   grep -Fx '    cmd = "bash .scripts/run-migrator-tests.sh && touch $@",' migrator-tests-rule
   run -1 grep -F 'README.md' message-bus-rule migrator-rule
 

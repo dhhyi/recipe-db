@@ -741,9 +741,9 @@ SH
       jq -n '{data:{createRecipe:{id:"recipe"}}}' > "$response"
     elif [[ $query == *'createTag'* ]]; then
       if [[ $values == source ]]; then
-        [[ $query == *'$category: TagCategory!'* ]] && jq -e '.category == "CUISINE"' <<< "$variables" > /dev/null || return 1
+        [[ $query == *"\$category: TagCategory!"* ]] && jq -e '.category == "CUISINE"' <<< "$variables" > /dev/null || return 1
       else
-        [[ $query == *'$category: ID!'* ]] && jq -e '.category == "cuisine"' <<< "$variables" > /dev/null || return 1
+        [[ $query == *"\$category: ID!"* ]] && jq -e '.category == "cuisine"' <<< "$variables" > /dev/null || return 1
       fi
       jq -n '{data:{createTag:{id:"tag"}}}' > "$response"
     elif [[ $query == *'addRecipeTag'* ]]; then
@@ -784,6 +784,8 @@ SH
   create_fixture_recipe source Fixture https://backup-e2e.invalid/fixture
   [ "$recipe_id" = recipe ] && [ "$tag_id" = tag ]
   verify_fixture_recipe source Fixture
+  [ "$image_url" = "/public/x-$digest.png" ]
+  [ "$thumb_url" = "/public/x-$digest-thumb.png" ]
   verify_fixture_recipe candidate Fixture
   create_fixture_recipe candidate Fixture https://backup-e2e.invalid/fixture
   wrong_category=true
@@ -813,6 +815,8 @@ SH
   [ "$status" -ne 0 ]
   [ "$(wc -l < "$calls")" -eq 2 ]
   graphql_at() {
+    # Read by the dynamically sourced tag_category_shape function.
+    # shellcheck disable=SC2034
     graphql_http_status=503
     jq -n '{data:null,errors:[{message:"Field \"category\" of type \"TagCategory\" must have a selection of subfields"}]}' > "$response"
     return 1
