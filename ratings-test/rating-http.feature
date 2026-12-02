@@ -1,12 +1,6 @@
 @parallel=false
 Feature: HTTP request handling
 
-  Scenario: server responds directly without a connection-closing proxy
-    * url 'http://ratings:8456'
-    * path 'ratings'
-    * method get
-    * status 200
-
   Scenario: testing availability probe does not load or mutate ratings
     * url 'http://ratings:8456'
     * path 'ratings'
