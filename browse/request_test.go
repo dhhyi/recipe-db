@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -98,6 +99,11 @@ func TestRequestTransportForwardsOnlyTrustedIdentityAndRelaysCookies(t *testing.
 				next: roundTripFunc(func(request *http.Request) (*http.Response, error) {
 					if got := request.Header.Get("Authorization"); got != testCase.wantAuth {
 						t.Errorf("forwarded Authorization = %q, want %q", got, testCase.wantAuth)
+					}
+					gotValues, gotPresent := request.Header[http.CanonicalHeaderKey("Authorization")]
+					wantValues, wantPresent := testCase.headers[http.CanonicalHeaderKey("Authorization")]
+					if gotPresent != wantPresent || !reflect.DeepEqual(gotValues, wantValues) {
+						t.Errorf("forwarded Authorization presence/values = %t %q, want %t %q", gotPresent, gotValues, wantPresent, wantValues)
 					}
 					if got := request.Header.Get("Cookie"); got != testCase.wantCookie {
 						t.Errorf("forwarded Cookie = %q, want %q", got, testCase.wantCookie)

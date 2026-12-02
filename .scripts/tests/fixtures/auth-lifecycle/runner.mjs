@@ -213,6 +213,13 @@ async function basic() {
     if (user === "owner") {
       owner = jar;
     }
+    if (user === "member") {
+      jar.cookies.recipe_db_test_auth = bearer;
+      role(await gql(jar), "member");
+      const combinedIdentity = await http("/identity", { jar });
+      assert(combinedIdentity.text.includes('auth-role="member"'));
+      delete jar.cookies.recipe_db_test_auth;
+    }
   }
   const { jar, callback } = await login("unverified");
   assert(
@@ -236,6 +243,13 @@ async function basic() {
     "GraphQL clearing cookie not relayed",
   );
   role(await gql(malformed), "anonymous");
+  const malformedWithTesting = new Jar({
+    _oauth2_proxy: "malformed",
+    recipe_db_test_auth: bearer,
+  });
+  deniedCookie(await gql(malformedWithTesting));
+  assert(!malformedWithTesting.cookies._oauth2_proxy);
+  role(await gql(malformedWithTesting), "owner");
   const ssr = new Jar({ _oauth2_proxy: "malformed" });
   await http("/identity", { jar: ssr });
   assert(!ssr.cookies._oauth2_proxy, "browse did not relay clearing cookie");
