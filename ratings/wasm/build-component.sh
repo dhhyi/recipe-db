@@ -22,14 +22,10 @@ import pathlib
 import sys
 
 root = pathlib.Path(sys.argv[1])
-api = (root / "lib/api.io").read_text()
-prefix, marker, _ = api.partition("RESTAPI parseRequest :=")
-if not marker or not prefix.startswith("Regex clone\n"):
-    raise SystemExit("Cannot extract Ratings routing logic")
 source = "\n".join((
     "sqlFailed := false",
     (root / "lib/request.io").read_text(),
-    prefix.removeprefix("Regex clone\n"),
+    (root / "lib/routes.io").read_text(),
     (root / "lib/spin_db.io").read_text(),
     (root / "lib/spin_http.io").read_text(),
 ))
