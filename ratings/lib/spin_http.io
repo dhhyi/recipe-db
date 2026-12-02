@@ -45,6 +45,14 @@ handle := method(
     if (requestContentType != nil, headers atPut("content-type", requestContentType))
     request setHeaders(headers)
     request setPayload(requestBody)
+    if (requestMethod == "POST" and requestPath == "/__ratings_startup",
+        failure := try(DB initialize(RESTAPI runtimeMode))
+        if (failure,
+            writeln("Rating storage initialization failed: ", failure error)
+            return request errorStorage
+        )
+        return request sendNoContent
+    )
     response := nil
     failure := try(response = RESTAPI routeRequest(request))
     if (failure,
