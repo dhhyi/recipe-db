@@ -72,7 +72,25 @@ test("public shells and personal HTMX fragments remain isolated between users", 
 
       const page = await identity.browserContext.newPage();
       try {
+        const controlsResponse = page.waitForResponse(
+          (response) =>
+            new URL(response.url()).pathname === `/recipe/${id}/controls` &&
+            response.request().method() === "GET",
+        );
         await page.goto(`${baseURL}/recipe/${id}`);
+        expect((await controlsResponse).ok()).toBe(true);
+        await expect(
+          page.locator(`[hx-get="/recipe/${id}/controls"]`),
+        ).toHaveCount(0);
+        if (canEdit) {
+          await expect(
+            page.getByRole("button", { name: "Bearbeiten", exact: true }),
+          ).toBeVisible();
+        } else {
+          await expect(
+            page.getByRole("button", { name: "Bearbeiten", exact: true }),
+          ).toHaveCount(0);
+        }
         const widget = page.locator(`#recipe-rating-${id} rating-component`);
         await expect(widget).toHaveAttribute("rating", "3");
         if (vote === null)

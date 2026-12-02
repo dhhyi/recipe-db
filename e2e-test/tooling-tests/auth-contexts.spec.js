@@ -3,12 +3,12 @@ import { test, expect } from "../tests/fixtures.js";
 
 test.use({ trace: "off", resetApplicationData: false });
 
-async function listen(handler) {
+async function listen(handler, host = "127.0.0.1") {
   const server = createServer(handler);
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  await new Promise((resolve) => server.listen(0, host, resolve));
   const { port } = server.address();
   return {
-    origin: `http://127.0.0.1:${port}`,
+    origin: `http://${host}:${port}`,
     close: () =>
       new Promise((resolve, reject) => {
         server.close((error) => (error ? reject(error) : resolve()));
@@ -16,17 +16,36 @@ async function listen(handler) {
   };
 }
 
-test("auth contexts isolate identities and keep bearer tokens on the app origin", async ({
+test("auth contexts isolate browser cookies and keep API bearer tokens on the app origin", async ({
   authContexts,
   viewport,
   colorScheme,
 }) => {
+  const summarize = (request) => {
+    const cookie = (request.headers.cookie ?? "")
+      .split("; ")
+      .find((part) => part.startsWith("recipe_db_test_auth="));
+    return {
+      bearer: authContexts.identifyAuthorization(request.headers.authorization),
+      cookie: cookie
+        ? authContexts.identifyAuthorization(
+            "Bearer " + cookie.slice("recipe_db_test_auth=".length),
+          )
+        : null,
+      serverSession: (request.headers.cookie ?? "").includes(
+        "server-session=isolated",
+      ),
+    };
+  };
   const externalRequests = [];
   const external = await listen((request, response) => {
-    externalRequests.push(
-      authContexts.identifyAuthorization(request.headers.authorization),
-    );
+    externalRequests.push(summarize(request));
     response.end("external");
+  }, "127.0.0.2");
+  const sameHostRequests = [];
+  const sameHost = await listen((request, response) => {
+    sameHostRequests.push(summarize(request));
+    response.end("same host");
   });
   const appRequests = [];
   const app = await listen((request, response) => {
@@ -35,12 +54,7 @@ test("auth contexts isolate identities and keep bearer tokens on the app origin"
       response.end();
       return;
     }
-    appRequests.push({
-      identity: authContexts.identifyAuthorization(
-        request.headers.authorization,
-      ),
-      cookie: request.headers.cookie ?? "",
-    });
+    appRequests.push(summarize(request));
     if (request.url === "/set-cookie") {
       response.setHeader("set-cookie", "server-session=isolated; Path=/");
     }
@@ -62,47 +76,102 @@ test("auth contexts isolate identities and keep bearer tokens on the app origin"
     ]) {
       const response = await context.api.get(`${app.origin}/capture`);
       expect(response.ok()).toBe(true);
-      expect(appRequests.at(-1).identity).toBe(identity);
+      expect(appRequests.at(-1)).toMatchObject({
+        bearer: identity,
+        cookie: null,
+      });
+      const page = await context.browserContext.newPage();
+      await page.goto(`${app.origin}/capture`);
+      expect(appRequests.at(-1)).toMatchObject({
+        bearer: null,
+        cookie: identity,
+      });
+      expect(
+        await page.evaluate(() =>
+          document.cookie.includes("recipe_db_test_auth="),
+        ),
+      ).toBe(false);
+      await page.close();
     }
     await memberOne.api.get(`${app.origin}/set-cookie`);
     await memberOne.api.get(`${app.origin}/capture`);
-    expect(appRequests.at(-1).cookie).toContain("server-session=isolated");
+    expect(appRequests.at(-1).serverSession).toBe(true);
     await memberTwo.api.get(`${app.origin}/capture`);
-    expect(appRequests.at(-1).cookie).toBe("");
+    expect(appRequests.at(-1).serverSession).toBe(false);
 
     const redirected = await memberOne.api.get(`${app.origin}/redirect`);
     expect(redirected.status()).toBe(302);
     await memberOne.api.get(`${external.origin}/capture`);
-    expect(externalRequests).toEqual([null]);
+    expect(externalRequests.at(-1)).toMatchObject({
+      bearer: null,
+      cookie: null,
+    });
 
-    await memberOne.browserContext.addCookies([
-      { name: "identity", value: "member-one", url: app.origin },
+    const cookieProperties = (cookie) => ({
+      name: cookie.name,
+      domain: cookie.domain,
+      path: cookie.path,
+      expires: cookie.expires,
+      httpOnly: cookie.httpOnly,
+      secure: cookie.secure,
+      sameSite: cookie.sameSite,
+    });
+    const cookies = await memberOne.browserContext.cookies();
+    expect(cookies.map(cookieProperties)).toEqual([
+      {
+        name: "recipe_db_test_auth",
+        domain: "127.0.0.1",
+        path: "/",
+        expires: -1,
+        httpOnly: true,
+        secure: false,
+        sameSite: "Lax",
+      },
     ]);
-    const anonymousPage = await anonymous.browserContext.newPage();
-    await anonymousPage.goto(`${app.origin}/capture`);
-    expect(appRequests.at(-1).identity).toBe(null);
+    expect((await anonymous.browserContext.cookies()).length).toBe(0);
 
     const memberOnePage = await memberOne.browserContext.newPage();
-    await memberOnePage.goto(`${app.origin}/capture`);
-    expect(appRequests.at(-1).identity).toBe("memberOne");
+    await memberOnePage.goto(`${sameHost.origin}/capture`);
+    expect(sameHostRequests.at(-1)).toMatchObject({
+      bearer: null,
+      cookie: "memberOne",
+    });
     await memberOnePage.goto(`${app.origin}/redirect`);
-    expect(externalRequests).toEqual([null, null]);
-
-    const memberTwoPage = await memberTwo.browserContext.newPage();
-    await memberTwoPage.goto(`${app.origin}/capture`);
-    expect(appRequests.at(-1).identity).toBe("memberTwo");
-    expect(await memberTwoPage.evaluate(() => document.cookie)).toBe("");
+    expect(externalRequests.at(-1)).toMatchObject({
+      bearer: null,
+      cookie: null,
+    });
 
     const ownerPage = await owner.browserContext.newPage();
     await ownerPage.goto(`${app.origin}/capture`);
-    expect(appRequests.at(-1).identity).toBe("owner");
     expect(ownerPage.viewportSize()).toEqual(viewport);
     expect(
       await ownerPage.evaluate(
         () => matchMedia("(prefers-color-scheme: dark)").matches,
       ),
     ).toBe(colorScheme === "dark");
+
+    const httpsOwner = await authContexts.owner("https://example.test");
+    const httpsCookies = await httpsOwner.browserContext.cookies();
+    expect(httpsCookies.map(cookieProperties)).toEqual([
+      {
+        name: "recipe_db_test_auth",
+        domain: "example.test",
+        path: "/",
+        expires: -1,
+        httpOnly: true,
+        secure: true,
+        sameSite: "Lax",
+      },
+    ]);
+    expect(
+      (await httpsOwner.browserContext.cookies("http://example.test")).length,
+    ).toBe(0);
+    expect(
+      (await httpsOwner.browserContext.cookies("https://sub.example.test"))
+        .length,
+    ).toBe(0);
   } finally {
-    await Promise.all([app.close(), external.close()]);
+    await Promise.all([app.close(), sameHost.close(), external.close()]);
   }
 });

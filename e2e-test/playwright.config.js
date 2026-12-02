@@ -24,7 +24,7 @@ export default defineConfig({
   use: {
     baseURL: process.env.BASE_URL || "http://traefik",
     reducedMotion: "reduce",
-    trace: "retain-on-failure",
+    trace: "off",
     screenshot: "only-on-failure",
   },
   projects: playwrightProjects(devices),

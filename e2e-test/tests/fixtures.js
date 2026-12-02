@@ -261,10 +261,12 @@ export const test = base.extend({
       );
     }
     if (
+      !tokens ||
       !["owner", "memberOne", "memberTwo"].every(
         (identity) =>
           typeof tokens[identity] === "string" && tokens[identity].length > 0,
-      )
+      ) ||
+      new Set([tokens.owner, tokens.memberOne, tokens.memberTwo]).size !== 3
     ) {
       throw new Error(
         "E2E auth tokens are missing or invalid; run mise run create-auth-test-fixture.",
@@ -284,20 +286,26 @@ export const test = base.extend({
       origin = baseURL,
       contextOverrides = {},
     ) =>
-      createAuthIdentity(browser, identity, tokens[identity], origin, {
-        ...contextOptions,
-        viewport,
-        userAgent,
-        deviceScaleFactor,
-        isMobile,
-        hasTouch,
-        locale,
-        timezoneId,
-        colorScheme,
-        reducedMotion,
-        ...contextOverrides,
-        baseURL: origin,
-      }).then(async (context) => {
+      createAuthIdentity(
+        browser,
+        identity,
+        identity === "anonymous" ? undefined : tokens[identity],
+        origin,
+        {
+          ...contextOptions,
+          viewport,
+          userAgent,
+          deviceScaleFactor,
+          isMobile,
+          hasTouch,
+          locale,
+          timezoneId,
+          colorScheme,
+          reducedMotion,
+          ...contextOverrides,
+          baseURL: origin,
+        },
+      ).then(async (context) => {
         contexts.push(context);
         if (!viewTransitions) {
           await context.browserContext.addInitScript(disableViewTransitions);

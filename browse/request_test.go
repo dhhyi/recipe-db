@@ -56,17 +56,31 @@ func TestRequestTransportForwardsOnlyTrustedIdentityAndRelaysCookies(t *testing.
 		{
 			name: "session cookie allowlist",
 			headers: http.Header{
-				"Cookie": []string{"other=secret; _oauth2_proxy=session; _oauth2_proxy_0=chunk"},
+				"Cookie": []string{"other=secret; _oauth2_proxy=session; _oauth2_proxy_0=chunk; recipe_db_test_auth=token"},
 			},
-			wantCookie: "_oauth2_proxy=session; _oauth2_proxy_0=chunk",
+			wantCookie: "_oauth2_proxy=session; _oauth2_proxy_0=chunk; recipe_db_test_auth=token",
+		},
+		{
+			name: "testing cookie duplicates and malformed values are retained",
+			headers: http.Header{
+				"Cookie": []string{"recipe_db_test_auth=; recipe_db_test_auth=first", "recipe_db_test_auth; recipe_db_test_auth=second; recipe_db_test_auth_extra=ignored"},
+			},
+			wantCookie: "recipe_db_test_auth=; recipe_db_test_auth=first; recipe_db_test_auth; recipe_db_test_auth=second",
 		},
 		{
 			name: "bearer takes precedence",
 			headers: http.Header{
 				"Authorization": []string{"token-id"},
-				"Cookie":        []string{"_oauth2_proxy=session"},
+				"Cookie":        []string{"_oauth2_proxy=session; recipe_db_test_auth=token"},
 			},
 			wantAuth: "token-id",
+		},
+		{
+			name: "empty authorization still takes precedence",
+			headers: http.Header{
+				"Authorization": []string{""},
+				"Cookie":        []string{"recipe_db_test_auth=token"},
+			},
 		},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -119,7 +133,8 @@ func TestConcurrentRequestTransportsIsolateCookiesAndCredentials(t *testing.T) {
 				"X-Auth-Request-Email":     []string{"spoof@example.test"},
 				"X-Internal-Ingress-Token": []string{"spoof"},
 			}
-			wantAuth, wantCookie := "", "_oauth2_proxy="+value
+			headers.Add("Cookie", "recipe_db_test_auth="+value)
+			wantAuth, wantCookie := "", "_oauth2_proxy="+value+"; recipe_db_test_auth="+value
 			if index%3 == 0 {
 				wantAuth, wantCookie = "Bearer "+value, ""
 				headers.Set("Authorization", wantAuth)

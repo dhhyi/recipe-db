@@ -43,7 +43,7 @@ func TestIdentityLookup(t *testing.T) {
 			}
 			t.Setenv("GOOGLE_OAUTH_CLIENT_ID", enabled)
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if got := r.Header.Get("Cookie"); got != "_oauth2_proxy=session" {
+				if got := r.Header.Get("Cookie"); got != "_oauth2_proxy=session; recipe_db_test_auth=token" {
 					t.Errorf("unexpected forwarded cookies: %q", got)
 				}
 				w.Header().Add("Set-Cookie", "_oauth2_proxy=; Max-Age=0")
@@ -61,7 +61,7 @@ func TestIdentityLookup(t *testing.T) {
 
 			handler := newHandlerWithEndpoint(nil, nil, upstream.URL)
 			request := httptest.NewRequest("GET", "/identity", nil)
-			request.Header.Set("Cookie", "_oauth2_proxy=session; unrelated=ignored")
+			request.Header.Set("Cookie", "_oauth2_proxy=session; unrelated=ignored; recipe_db_test_auth=token")
 			response := httptest.NewRecorder()
 			handler.ServeHTTP(response, request)
 			if response.Code != http.StatusOK || response.Header().Get("Cache-Control") != "no-store" ||

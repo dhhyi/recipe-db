@@ -96,9 +96,10 @@ func (transport requestTransport) RoundTrip(request *http.Request) (*http.Respon
 		cookies := make([]string, 0)
 		for _, cookie := range transport.headers.Values("Cookie") {
 			for _, part := range strings.Split(cookie, ";") {
-				name, value, found := strings.Cut(strings.TrimSpace(part), "=")
-				if found && oauthCookie(name) {
-					cookies = append(cookies, name+"="+value)
+				part = strings.TrimSpace(part)
+				name, _, found := strings.Cut(part, "=")
+				if name == "recipe_db_test_auth" || found && oauthCookie(name) {
+					cookies = append(cookies, part)
 				}
 			}
 		}
