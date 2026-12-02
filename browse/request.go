@@ -3,7 +3,7 @@ package main
 import (
 	"net/http"
 	"net/url"
-	"strconv"
+	"regexp"
 	"strings"
 	"time"
 
@@ -66,17 +66,8 @@ func defaultPort(scheme string) string {
 	return ""
 }
 
-func oauthCookie(name string) bool {
-	if name == "_oauth2_proxy" {
-		return true
-	}
-	const prefix = "_oauth2_proxy_"
-	if !strings.HasPrefix(name, prefix) {
-		return false
-	}
-	_, err := strconv.Atoi(strings.TrimPrefix(name, prefix))
-	return err == nil
-}
+// Match the ingress OAuth selector, including malformed cookies that must not fall back.
+var oauthCookieSelector = regexp.MustCompile(`^_oauth2_proxy(_[^=;\s]*)?(=|;|\s|$)`)
 
 type requestTransport struct {
 	next    http.RoundTripper
@@ -97,8 +88,8 @@ func (transport requestTransport) RoundTrip(request *http.Request) (*http.Respon
 		for _, cookie := range transport.headers.Values("Cookie") {
 			for _, part := range strings.Split(cookie, ";") {
 				part = strings.TrimSpace(part)
-				name, _, found := strings.Cut(part, "=")
-				if strings.TrimSpace(name) == "recipe_db_test_auth" || found && oauthCookie(name) {
+				name, _, _ := strings.Cut(part, "=")
+				if strings.TrimSpace(name) == "recipe_db_test_auth" || oauthCookieSelector.MatchString(part) {
 					cookies = append(cookies, part)
 				}
 			}

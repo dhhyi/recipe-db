@@ -676,7 +676,7 @@ fn selected_test_cookie(headers: &HeaderMap) -> Result<Option<&str>, AuthContext
             }
         }
     }
-    if oauth_present {
+    if oauth_present && selected.is_some() {
         // A successful OAuth ForwardAuth request must supply trusted identity headers.
         return Err(AuthContextError::invalid());
     }
@@ -1290,14 +1290,28 @@ mod tests {
         );
 
         for oauth in ["_oauth2_proxy", "_oauth2_proxy_1"] {
-            let cookie = format!("{oauth}=invalid; recipe_db_test_auth=secret-two");
-            assert_eq!(
-                policy
-                    .request_context_for_mode(&headers(&[("cookie", &cookie)]), testing)
-                    .unwrap_err()
-                    .code,
-                "invalid-auth-context"
-            );
+            let oauth_only = format!("{oauth}=invalid");
+            let context = policy
+                .request_context_for_mode(&headers(&[("cookie", &oauth_only)]), testing)
+                .unwrap();
+            assert_eq!(context.principal().source(), PrincipalSource::CredentialFree);
+            assert_eq!(context.principal().role(), Role::Anonymous);
+
+            for test_cookie in [
+                "recipe_db_test_auth=secret-two",
+                "recipe_db_test_auth=",
+                "recipe_db_test_auth",
+                "recipe_db_test_auth=secret-two; recipe_db_test_auth=secret-two",
+            ] {
+                let cookie = format!("{oauth}=invalid; {test_cookie}");
+                assert_eq!(
+                    policy
+                        .request_context_for_mode(&headers(&[("cookie", &cookie)]), testing)
+                        .unwrap_err()
+                        .code,
+                    "invalid-auth-context"
+                );
+            }
         }
     }
 

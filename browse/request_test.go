@@ -76,6 +76,13 @@ func TestRequestTransportForwardsOnlyTrustedIdentityAndRelaysCookies(t *testing.
 			wantCookie: "recipe_db_test_auth =value",
 		},
 		{
+			name: "malformed oauth selectors do not fall back to testing cookie",
+			headers: http.Header{
+				"Cookie": []string{"recipe_db_test_auth=token; _oauth2_proxy; _oauth2_proxy_bad=invalid; _oauth2_proxy_=invalid; _oauth2_proxy_broken suffix=value; _oauth2_proxyX=private; _oauth2_proxy-other=private; unrelated=private"},
+			},
+			wantCookie: "recipe_db_test_auth=token; _oauth2_proxy; _oauth2_proxy_bad=invalid; _oauth2_proxy_=invalid; _oauth2_proxy_broken suffix=value",
+		},
+		{
 			name: "bearer takes precedence",
 			headers: http.Header{
 				"Authorization": []string{"token-id"},
@@ -133,6 +140,33 @@ func TestRequestTransportForwardsOnlyTrustedIdentityAndRelaysCookies(t *testing.
 }
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func TestMalformedOAuthSelectorCannotFallBackToTestingCookie(t *testing.T) {
+	for _, selector := range []string{"_oauth2_proxy", "_oauth2_proxy_bad=invalid", "_oauth2_proxy_=invalid", "_oauth2_proxy_bad trailing=value"} {
+		t.Run(selector, func(t *testing.T) {
+			writer := httptest.NewRecorder()
+			transport := requestTransport{
+				headers: http.Header{"Cookie": []string{selector + "; recipe_db_test_auth=valid"}},
+				writer:  writer,
+				next: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+					status := http.StatusOK // Simulate testing-cookie fallback if the selector was lost.
+					if request.Header.Get("Cookie") == selector+"; recipe_db_test_auth=valid" {
+						status = http.StatusUnauthorized
+					}
+					return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(""))}, nil
+				}),
+			}
+			response, err := transport.RoundTrip(httptest.NewRequest(http.MethodPost, "http://traefik/graphql", nil))
+			if err != nil {
+				t.Fatal(err)
+			}
+			response.Body.Close()
+			if response.StatusCode != http.StatusUnauthorized {
+				t.Fatal("lost OAuth selector allowed testing-cookie fallback")
+			}
+		})
+	}
+}
 
 func TestConcurrentRequestTransportsIsolateCookiesAndCredentials(t *testing.T) {
 	var workers sync.WaitGroup
