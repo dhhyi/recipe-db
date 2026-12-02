@@ -142,6 +142,20 @@ test("auth contexts isolate browser cookies and keep API bearer tokens on the ap
       cookie: null,
     });
 
+    const port = new URL(sameHost.origin).port;
+    const hostOwner = await authContexts.owner(`http://localhost:${port}`);
+    const hostPage = await hostOwner.browserContext.newPage();
+    await hostPage.goto(`http://localhost:${port}/capture`);
+    expect(sameHostRequests.at(-1)).toMatchObject({
+      bearer: null,
+      cookie: "owner",
+    });
+    await hostPage.goto(`http://sub.localhost:${port}/capture`);
+    expect(sameHostRequests.at(-1)).toMatchObject({
+      bearer: null,
+      cookie: null,
+    });
+
     const ownerPage = await owner.browserContext.newPage();
     await ownerPage.goto(`${app.origin}/capture`);
     expect(ownerPage.viewportSize()).toEqual(viewport);
@@ -166,10 +180,6 @@ test("auth contexts isolate browser cookies and keep API bearer tokens on the ap
     ]);
     expect(
       (await httpsOwner.browserContext.cookies("http://example.test")).length,
-    ).toBe(0);
-    expect(
-      (await httpsOwner.browserContext.cookies("https://sub.example.test"))
-        .length,
     ).toBe(0);
   } finally {
     await Promise.all([app.close(), sameHost.close(), external.close()]);

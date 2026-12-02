@@ -1,0 +1,33 @@
+
+    ARG _DEV_CONTAINERS_BASE_IMAGE=scratch
+FROM ghcr.io/dhhyi/dcc-devcontainer-debian AS dev_container_auto_added_stage_label
+
+USER root
+
+RUN apt-get update && export DEBIAN_FRONTEND=noninteractive && apt-get -y install --no-install-recommends build-essential pkg-config libssl-dev musl-tools && apt-get clean && rm -rf /var/lib/apt/lists/*
+
+USER vscode
+
+RUN mise use -g watchexec
+RUN mise use -g rust@1.98.0
+RUN rustup target add x86_64-unknown-linux-musl
+
+EXPOSE 4000
+
+LABEL "org.opencontainers.image.source"="https://github.com/dhhyi/recipe-db"
+
+
+FROM $_DEV_CONTAINERS_BASE_IMAGE AS dev_containers_target_stage
+LABEL devcontainer.metadata="[ \
+{\"id\":\"ghcr.io/devcontainers-extra/features/mise:1\"}, \
+{\"id\":\"ghcr.io/devcontainers/features/common-utils:2\"}, \
+{\"id\":\"ghcr.io/devcontainers/features/common-utils:2\"}, \
+{\"id\":\"ghcr.io/georgofenbeck/features/lazygit-linuxbinary:1\"}, \
+{\"id\":\"ghcr.io/braun-daniel/devcontainer-features/fzf:1\"}, \
+{\"id\":\"ghcr.io/devcontainers/features/git:1\",\"customizations\":{\"vscode\":{\"settings\":{\"github.copilot.chat.codeGeneration.instructions\":[{\"text\":\"This dev container includes an up-to-date version of Git, built from source as needed, pre-installed and available on the `PATH`.\"}]}}}}, \
+{\"id\":\"ghcr.io/meaningful-ooo/devcontainer-features/fish:2\",\"customizations\":{\"vscode\":{\"settings\":{\"terminal.integrated.defaultProfile.linux\":\"fish\"}}}}, \
+{\"id\":\"ghcr.io/dhhyi/devcontainer-creator/dcc-helpers:latest\",\"customizations\":{\"vscode\":{\"extensions\":[\"GitHub.copilot\",\"redhat.vscode-yaml\"],\"settings\":{\"terminal.integrated.profiles.linux\":{\"fish\":{\"path\":\"fish\",\"args\":[\"-l\"]}},\"terminal.integrated.defaultProfile.linux\":\"fish\",\"editor.formatOnSave\":true,\"files.insertFinalNewline\":true,\"files.trimFinalNewlines\":true,\"files.trimTrailingWhitespace\":true,\"[jsonc]\":{\"editor.defaultFormatter\":\"vscode.json-language-features\"},\"task.autoDetect\":\"off\"}}}}, \
+{\"postCreateCommand\":{\"helpers\":[\"sudo\",\"-E\",\"/home/dcc/install-helpers.sh\"]},\"postAttachCommand\":[\"/home/dcc/disclaimer.fish\",\"\${containerWorkspaceFolder}\"],\"remoteUser\":\"vscode\"}, \
+{\"customizations\":{\"vscode\":{\"settings\":{\"files.exclude\":{\".devcontainer\":true,\".update_devcontainer.sh\":true,\".vscode\":true}}}}}, \
+{\"postCreateCommand\":\"sudo install -d -o vscode -g vscode /home/vscode /home/vscode/.cargo /home/vscode/.cargo/registry /home/vscode /home/vscode/.cargo /home/vscode/.cargo/git target\",\"postStartCommand\":\"cargo fetch\",\"customizations\":{\"vscode\":{\"settings\":{\"[rust]\":{\"editor.defaultFormatter\":\"rust-lang.rust-analyzer\"},\"files.exclude\":{\".devcontainer\":true,\".update_devcontainer.sh\":true,\".vscode\":true},\"peacock.remoteColor\":\"#dbdb94\",\"window.title\":\"\${dirty}\${rootName}\${separator}\${profileName}\${separator}\"},\"extensions\":[\"johnpapa.vscode-peacock\",\"rust-lang.rust-analyzer\",\"GraphQL.vscode-graphql\"]}},\"mounts\":[\"type=volume,target=/home/vscode/.cargo/registry,source=recipe-db-graphql-cargo-registry\",\"type=volume,target=/home/vscode/.cargo/git,source=recipe-db-graphql-cargo-git\",\"type=volume,target=\${containerWorkspaceFolder}/target,source=recipe-db-graphql-target\"],\"containerEnv\":{\"AUTH_TRUSTED_ISSUER\":\"https://accounts.google.com\",\"MISE_IGNORED_CONFIG_PATHS\":\"/workspaces/*/mise.toml\",\"MODE\":\"testing\",\"NATS_URL\":\"nats://nats:4222\",\"REST_ENDPOINT\":\"http://traefik:3000\",\"TRAEFIK_ENTRYPOINTS\":\"web,rest-internal\"},\"forwardPorts\":[4000]} \
+]"

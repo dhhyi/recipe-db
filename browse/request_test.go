@@ -68,6 +68,13 @@ func TestRequestTransportForwardsOnlyTrustedIdentityAndRelaysCookies(t *testing.
 			wantCookie: "recipe_db_test_auth=; recipe_db_test_auth=first; recipe_db_test_auth; recipe_db_test_auth=second",
 		},
 		{
+			name: "malformed testing cookie name is retained",
+			headers: http.Header{
+				"Cookie": []string{"recipe_db_test_auth =value; unrelated=ignored"},
+			},
+			wantCookie: "recipe_db_test_auth =value",
+		},
+		{
 			name: "bearer takes precedence",
 			headers: http.Header{
 				"Authorization": []string{"token-id"},
