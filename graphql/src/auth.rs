@@ -1235,7 +1235,10 @@ mod tests {
                 let context = policy
                     .request_context_for_mode(&headers(&[("cookie", cookie)]), mode)
                     .unwrap();
-                assert_eq!(context.principal().source(), PrincipalSource::CredentialFree);
+                assert_eq!(
+                    context.principal().source(),
+                    PrincipalSource::CredentialFree
+                );
                 assert_eq!(context.principal().role(), Role::Anonymous);
             }
         }
@@ -1301,7 +1304,10 @@ mod tests {
             let context = policy
                 .request_context_for_mode(&headers(&[("cookie", &oauth_only)]), testing)
                 .unwrap();
-            assert_eq!(context.principal().source(), PrincipalSource::CredentialFree);
+            assert_eq!(
+                context.principal().source(),
+                PrincipalSource::CredentialFree
+            );
             assert_eq!(context.principal().role(), Role::Anonymous);
 
             for test_cookie in [

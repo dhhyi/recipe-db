@@ -894,7 +894,10 @@ mod ingress_tests {
                 .json::<serde_json::Value>()
                 .await
                 .unwrap();
-            assert_eq!(response["errors"][0]["extensions"]["code"], "csrf-forbidden");
+            assert_eq!(
+                response["errors"][0]["extensions"]["code"],
+                "csrf-forbidden"
+            );
         }
         let response = client
             .post(&url)
