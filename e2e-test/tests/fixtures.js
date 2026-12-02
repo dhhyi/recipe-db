@@ -261,10 +261,12 @@ export const test = base.extend({
       );
     }
     if (
+      !tokens ||
       !["owner", "memberOne", "memberTwo"].every(
         (identity) =>
           typeof tokens[identity] === "string" && tokens[identity].length > 0,
-      )
+      ) ||
+      new Set([tokens.owner, tokens.memberOne, tokens.memberTwo]).size !== 3
     ) {
       throw new Error(
         "E2E auth tokens are missing or invalid; run mise run create-auth-test-fixture.",
@@ -273,31 +275,26 @@ export const test = base.extend({
 
     const contexts = [];
     const baseURL = process.env.BASE_URL || "http://traefik";
-    const identitiesByAuthorization = new Map(
-      Object.entries(tokens).map(([identity, token]) => [
-        "Bearer " + token,
+    const createIdentity = (identity) =>
+      createAuthIdentity(
+        browser,
         identity,
-      ]),
-    );
-    const createIdentity = (
-      identity,
-      origin = baseURL,
-      contextOverrides = {},
-    ) =>
-      createAuthIdentity(browser, identity, tokens[identity], origin, {
-        ...contextOptions,
-        viewport,
-        userAgent,
-        deviceScaleFactor,
-        isMobile,
-        hasTouch,
-        locale,
-        timezoneId,
-        colorScheme,
-        reducedMotion,
-        ...contextOverrides,
-        baseURL: origin,
-      }).then(async (context) => {
+        identity === "anonymous" ? undefined : tokens[identity],
+        baseURL,
+        {
+          ...contextOptions,
+          viewport,
+          userAgent,
+          deviceScaleFactor,
+          isMobile,
+          hasTouch,
+          locale,
+          timezoneId,
+          colorScheme,
+          reducedMotion,
+          baseURL,
+        },
+      ).then(async (context) => {
         contexts.push(context);
         if (!viewTransitions) {
           await context.browserContext.addInitScript(disableViewTransitions);
@@ -305,20 +302,10 @@ export const test = base.extend({
         return context;
       });
     await use({
-      anonymous: (origin = baseURL, contextOverrides = {}) =>
-        createIdentity("anonymous", origin, contextOverrides),
-      memberOne: (origin = baseURL, contextOverrides = {}) =>
-        createIdentity("memberOne", origin, contextOverrides),
-      memberTwo: (origin = baseURL, contextOverrides = {}) =>
-        createIdentity("memberTwo", origin, contextOverrides),
-      owner: (origin = baseURL, contextOverrides = {}) =>
-        createIdentity("owner", origin, contextOverrides),
-      authorizationHeader: (identity) =>
-        tokens[identity] ? "Bearer " + tokens[identity] : undefined,
-      identifyAuthorization: (authorization) =>
-        authorization == null
-          ? null
-          : (identitiesByAuthorization.get(authorization) ?? "unknown"),
+      anonymous: () => createIdentity("anonymous"),
+      memberOne: () => createIdentity("memberOne"),
+      memberTwo: () => createIdentity("memberTwo"),
+      owner: () => createIdentity("owner"),
     });
     await Promise.all(contexts.map((context) => context.close()));
   },

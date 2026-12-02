@@ -399,7 +399,10 @@ async fn execute_graphql(
     if state.mode == mode::RuntimeMode::Maintenance && request_selects_mutation(&request) {
         return async_graphql::Response::from_errors(vec![maintenance_mode_error()]).into();
     }
-    let context = match state.auth_policy.request_context(&headers) {
+    let context = match state
+        .auth_policy
+        .request_context_for_mode(&headers, state.mode)
+    {
         Ok(context) => context,
         Err(error) => {
             let error = error.into_graphql_error();
@@ -830,6 +833,87 @@ mod ingress_tests {
                 .get("code"),
             Some(&async_graphql::value!("mutation-over-get"))
         );
+    }
+
+    #[tokio::test]
+    async fn testing_cookie_authentication_and_multipart_mutations_enforce_csrf() {
+        let mode = crate::mode::RuntimeMode::Testing;
+        let state = GraphQLState {
+            schema: crate::schema::build_schema(mode, None),
+            auth_policy: crate::auth::AuthPolicy::from_json(
+                r#"{"anonymous":{"role":"anonymous"},"tokens":[{"id":"owner","secret":"test-owner","role":"owner"}],"googleAccounts":{}}"#,
+                "https://accounts.example.test",
+            )
+            .unwrap(),
+            mode,
+        };
+        let app = super::graphql_router(axum::routing::post(super::graphql), mode, state, None);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = reqwest::Client::new();
+        let url = format!("http://{address}/graphql");
+        let cookie = "recipe_db_test_auth=test-owner";
+        let query = client
+            .post(&url)
+            .header("cookie", cookie)
+            .json(&json!({"query":"{ myCapabilities { role canManageImages } }"}))
+            .send()
+            .await
+            .unwrap()
+            .json::<serde_json::Value>()
+            .await
+            .unwrap();
+        assert_eq!(query["data"]["myCapabilities"]["role"], "owner");
+        assert_eq!(query["data"]["myCapabilities"]["canManageImages"], true);
+
+        let multipart = concat!(
+            "--boundary\r\n",
+            "Content-Disposition: form-data; name=\"operations\"\r\n",
+            "Content-Type: application/json\r\n\r\n",
+            "{\"query\":\"mutation { __typename }\"}\r\n",
+            "--boundary\r\n",
+            "Content-Disposition: form-data; name=\"map\"\r\n",
+            "Content-Type: application/json\r\n\r\n",
+            "{}\r\n",
+            "--boundary--\r\n"
+        );
+        for origin in [None, Some("http://attacker.example"), Some("null")] {
+            let mut request = client
+                .post(&url)
+                .header("cookie", cookie)
+                .header("content-type", "multipart/form-data; boundary=boundary")
+                .body(multipart);
+            if let Some(origin) = origin {
+                request = request.header("origin", origin);
+            }
+            let response = request
+                .send()
+                .await
+                .unwrap()
+                .json::<serde_json::Value>()
+                .await
+                .unwrap();
+            assert_eq!(
+                response["errors"][0]["extensions"]["code"],
+                "csrf-forbidden"
+            );
+        }
+        let response = client
+            .post(&url)
+            .header("cookie", cookie)
+            .header("origin", format!("http://{address}"))
+            .header("content-type", "multipart/form-data; boundary=boundary")
+            .body(multipart)
+            .send()
+            .await
+            .unwrap()
+            .json::<serde_json::Value>()
+            .await
+            .unwrap();
+        assert!(response.get("errors").is_none());
+        assert!(response["data"]["__typename"].is_string());
+        server.abort();
     }
 
     #[tokio::test]

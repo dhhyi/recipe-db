@@ -211,8 +211,13 @@ test("carousel survives swaps, reinsertion, and history restoration", async ({
       },
     },
   ]);
+  const overviewIdentity = page.waitForResponse("**/identity");
+  const overviewControls = page.waitForResponse("**/controls");
   await page.getByRole("link", { name: "Zur Startseite" }).click();
   await expect(page).toHaveURL("/");
+  expect((await overviewIdentity).status()).toBe(200);
+  expect((await overviewControls).status()).toBe(200);
+  await expect(page.locator("#browse-controls")).not.toHaveAttribute("hx-get");
   await graphqlMocks.add([
     browseIdentity(),
     ...detailFragments(id),

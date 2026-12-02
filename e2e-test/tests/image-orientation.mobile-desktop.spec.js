@@ -152,22 +152,72 @@ test("a new recipe's first rotated photo saves the browser crop and appears in B
         .headers()
         ["content-type"]?.includes("multipart/form-data"),
   );
-  let uploadPostData;
-  const captureUpload = (request) => {
+  let uploadRequests = 0;
+  const countUpload = (request) => {
     if (
       request.method() === "POST" &&
       new URL(request.url()).pathname === "/graphql" &&
       request.headers()["content-type"]?.includes("multipart/form-data")
     ) {
-      uploadPostData = request.postDataBuffer();
+      uploadRequests++;
     }
   };
-  page.on("request", captureUpload);
+  page.on("request", countUpload);
+  // Chromium omits multipart file bytes from Playwright's request postData.
+  // Observe the FormData passed to XHR without replaying or changing the request.
+  await page.evaluate(() => {
+    const uploads = new WeakSet();
+    const open = XMLHttpRequest.prototype.open;
+    const send = XMLHttpRequest.prototype.send;
+    XMLHttpRequest.prototype.open = function (method, url, ...args) {
+      if (
+        method.toUpperCase() === "POST" &&
+        new URL(url, location.href).pathname === "/graphql"
+      ) {
+        uploads.add(this);
+      }
+      return open.call(this, method, url, ...args);
+    };
+    XMLHttpRequest.prototype.send = function (body) {
+      if (
+        uploads.has(this) &&
+        body instanceof FormData &&
+        body.get("0") instanceof File
+      ) {
+        window.__e2eUpload = body;
+        XMLHttpRequest.prototype.open = open;
+        XMLHttpRequest.prototype.send = send;
+      }
+      return send.call(this, body);
+    };
+  });
   await page.getByRole("button", { name: "Speichern", exact: true }).click();
   const uploadResponse = await uploadResponsePromise;
-  await expect.poll(() => uploadPostData).toBeTruthy();
-  expect(uploadPostData.includes(file)).toBeTruthy();
-  page.off("request", captureUpload);
+  expect(uploadRequests).toBe(1);
+  page.off("request", countUpload);
+  const uploaded = await page.evaluate(async (expectedBase64) => {
+    const body = window.__e2eUpload;
+    if (!body) return null;
+    const image = body.get("0");
+    const actual = new Uint8Array(await image.arrayBuffer());
+    const expected = atob(expectedBase64);
+    return {
+      original:
+        actual.length === expected.length &&
+        actual.every((byte, index) => byte === expected.charCodeAt(index)),
+      name: image.name,
+      type: image.type,
+      crop: JSON.parse(body.get("operations")).variables.crop,
+      map: JSON.parse(body.get("map")),
+    };
+  }, file.toString("base64"));
+  expect(uploaded).toEqual({
+    original: true,
+    name: "phone.jpg",
+    type: "image/jpeg",
+    crop,
+    map: { 0: ["variables.file"] },
+  });
   expect(uploadResponse.ok()).toBeTruthy();
   const uploadResult = await uploadResponse.json();
   expect(uploadResult.errors).toBeUndefined();

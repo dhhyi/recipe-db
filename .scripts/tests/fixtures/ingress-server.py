@@ -12,7 +12,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         token = self.headers.get_all(HEADER) or []
         if self.path == "/oauth2/auth":
-            if token or self.headers.get("Cookie") != "_oauth2_proxy=valid":
+            cookies = (self.headers.get("Cookie") or "").split("; ")
+            if token or "_oauth2_proxy=valid" not in cookies:
                 self.send_response(401)
                 self.end_headers()
                 return

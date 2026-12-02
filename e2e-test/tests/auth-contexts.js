@@ -11,58 +11,29 @@ export async function createAuthIdentity(
 ) {
   const origin = new URL(appOrigin).origin;
   const browserContext = await browser.newContext(contextOptions);
-  await browserContext.route("**/*", async (route) => {
-    const requestUrl = new URL(route.request().url());
-    if (
-      requestUrl.origin === origin &&
-      requestUrl.pathname.startsWith("/design/")
-    ) {
-      const headers = Object.fromEntries(
-        Object.entries(route.request().headers()).filter(
-          ([name]) =>
-            name.toLowerCase() !== "authorization" &&
-            name.toLowerCase() !== "cookie",
-        ),
-      );
-      let assetUrl = requestUrl;
-      let response = await route.fetch({ headers, maxRedirects: 0 });
-      for (
-        let redirects = 0;
-        redirects < 5 && [301, 302, 303, 307, 308].includes(response.status());
-        redirects++
-      ) {
-        const location = response.headers()["location"];
-        if (!location) break;
-        const nextUrl = new URL(location, assetUrl);
-        if (nextUrl.origin !== origin) break;
-        assetUrl = nextUrl;
-        response = await route.fetch({
-          url: assetUrl.href,
-          headers,
-          maxRedirects: 0,
-        });
-      }
-      await route.fulfill({ response });
-      return;
-    }
+  if (token) {
+    await browserContext.addCookies([
+      {
+        name: "recipe_db_test_auth",
+        value: token,
+        url: origin,
+        httpOnly: true,
+        secure: new URL(origin).protocol === "https:",
+        sameSite: "Lax",
+      },
+    ]);
+  }
 
-    const headers = Object.fromEntries(
-      Object.entries(route.request().headers()).filter(
-        ([name]) => name.toLowerCase() !== "authorization",
-      ),
-    );
-    headers.authorization = undefined;
-    if (requestUrl.origin === origin && token) {
-      headers.authorization = "Bearer " + token;
-    }
-    const response = await route.fetch({ headers, maxRedirects: 0 });
-    await route.fulfill({ response });
-  });
-
-  const apiContext = await apiRequest.newContext({
-    baseURL: origin,
-    maxRedirects: 0,
-  });
+  let apiContext;
+  try {
+    apiContext = await apiRequest.newContext({
+      baseURL: origin,
+      maxRedirects: 0,
+    });
+  } catch (error) {
+    await browserContext.close();
+    throw error;
+  }
   let closed = false;
   const api = Object.fromEntries(
     API_METHODS.map((method) => [
@@ -84,13 +55,11 @@ export async function createAuthIdentity(
 
   return {
     identity,
-    authorizationHeader: token ? "Bearer " + token : undefined,
     api,
     browserContext,
     async close() {
       if (closed) return;
       closed = true;
-      await browserContext.unrouteAll({ behavior: "ignoreErrors" });
       await Promise.all([apiContext.dispose(), browserContext.close()]);
     },
   };

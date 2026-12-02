@@ -43,7 +43,29 @@ test("Escape, close button, and light dismiss refresh tags; reopening clears sea
     ...reopened,
     assignments(id, [tag]),
   ]);
-  const dialog = await openTagDialog(page);
+  const openLoadedDialog = async (allAssigned = false) => {
+    const options = page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return (
+        url.pathname === `/recipe/${id}/tags/options` &&
+        !url.searchParams.get("q") &&
+        response.request().method() === "GET"
+      );
+    });
+    const dialog = await openTagDialog(page);
+    expect((await options).status()).toBe(200);
+    if (allAssigned) {
+      await expect(
+        dialog
+          .locator("#recipe-tag-options")
+          .getByText("Keine passenden Tags gefunden."),
+      ).toBeVisible();
+    } else {
+      await expectTagQuery(dialog, "");
+    }
+    return dialog;
+  };
+  const dialog = await openLoadedDialog();
   const search = dialog.getByRole("searchbox", { name: "Tag suchen" });
   await search.fill("Frisch");
   await expectTagQuery(dialog, "Frisch");
@@ -62,7 +84,7 @@ test("Escape, close button, and light dismiss refresh tags; reopening clears sea
   await expect(page.locator("#recipe-tags [data-recipe-tag]")).toHaveText(
     tag.name,
   );
-  await openTagDialog(page);
+  await openLoadedDialog(true);
   await expect(search).toHaveValue("");
   await expect(
     dialog.getByRole("button", { name: `${tag.name} entfernen` }),
@@ -75,7 +97,7 @@ test("Escape, close button, and light dismiss refresh tags; reopening clears sea
   await expect
     .poll(() => beforeClose.evaluate((element) => element.isConnected))
     .toBe(false);
-  await openTagDialog(page);
+  await openLoadedDialog(true);
   const dismissed = refresh();
   await page.mouse.click(1, 1);
   await expect(dialog).toBeHidden();

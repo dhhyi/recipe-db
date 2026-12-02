@@ -3,7 +3,7 @@ package main
 import (
 	"net/http"
 	"net/url"
-	"strconv"
+	"regexp"
 	"strings"
 	"time"
 
@@ -66,17 +66,8 @@ func defaultPort(scheme string) string {
 	return ""
 }
 
-func oauthCookie(name string) bool {
-	if name == "_oauth2_proxy" {
-		return true
-	}
-	const prefix = "_oauth2_proxy_"
-	if !strings.HasPrefix(name, prefix) {
-		return false
-	}
-	_, err := strconv.Atoi(strings.TrimPrefix(name, prefix))
-	return err == nil
-}
+// Match the ingress OAuth selector, including malformed cookies that must not fall back.
+var oauthCookieSelector = regexp.MustCompile(`^_oauth2_proxy(_[^=;\s]*)?(=|;|\s|$)`)
 
 type requestTransport struct {
 	next    http.RoundTripper
@@ -96,14 +87,20 @@ func (transport requestTransport) RoundTrip(request *http.Request) (*http.Respon
 		cookies := make([]string, 0)
 		for _, cookie := range transport.headers.Values("Cookie") {
 			for _, part := range strings.Split(cookie, ";") {
-				name, value, found := strings.Cut(strings.TrimSpace(part), "=")
-				if found && oauthCookie(name) {
-					cookies = append(cookies, name+"="+value)
+				part = strings.TrimLeft(part, " \t")
+				name, _, _ := strings.Cut(part, "=")
+				if strings.TrimSpace(name) == "recipe_db_test_auth" || oauthCookieSelector.MatchString(part) {
+					cookies = append(cookies, part)
 				}
 			}
 		}
 		if len(cookies) > 0 {
-			request.Header.Set("Cookie", strings.Join(cookies, "; "))
+			value := strings.Join(cookies, "; ")
+			// net/http trims trailing header whitespace when writing the request.
+			if strings.HasSuffix(value, " ") || strings.HasSuffix(value, "\t") {
+				value += ";"
+			}
+			request.Header.Set("Cookie", value)
 		}
 	}
 	request.Header.Set("Origin", "http://traefik")

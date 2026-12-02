@@ -124,6 +124,12 @@ teardown() {
   curl -fsS "$web/graphql" -H 'Cookie: _oauth2_proxy=valid' \
     -H 'X-Internal-Ingress-Token: forged' -o response.json
   jq -e '.ingress == true and .user == "test-user"' response.json
+  curl -fsS "$web/graphql" -H 'Cookie: recipe_db_test_auth=fixture; _oauth2_proxy=valid' -o response.json
+  jq -e '.ingress == true and .user == "test-user"' response.json
+  [ "$(curl -sS -o response.json -w '%{http_code}' "$web/graphql" \
+    -H 'Cookie: recipe_db_test_auth=fixture; _oauth2_proxy=invalid')" = 401 ]
+  curl -fsS "$web/graphql" -H 'Cookie: recipe_db_test_auth=fixture' -o response.json
+  jq -e '.ingress == true and .user == null' response.json
   curl -fsS "$web/graphql" -H 'Cookie: _oauth2_proxy=invalid' \
     -H 'Authorization: Bearer test' -o response.json
   jq -e '.ingress == true and .user == null and .authorization == "Bearer test"' response.json

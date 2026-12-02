@@ -301,6 +301,41 @@ func TestRatingRouteRejectsCrossOriginBeforeGraphQL(t *testing.T) {
 	}
 }
 
+func TestRatingWithTestingCookieRequiresSameOrigin(t *testing.T) {
+	var calls atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.Header.Get("Cookie") != "recipe_db_test_auth=member" ||
+			r.Header.Get("Authorization") != "" || r.Header.Get("Origin") != "http://traefik" ||
+			r.Header.Get("X-Auth-Request-Email") != "" {
+			t.Error("rating mutation received unexpected credentials or identity")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"data":{"rate":{"recipeId":"42","average":5,"count":1,"myRating":5}}}`)
+	}))
+	defer upstream.Close()
+	cache := testCache(t, nil)
+	handler := newHandlerWithEndpoint(nil, cache, upstream.URL)
+	for _, origin := range []string{"", "http://attacker.example", "http://example.com"} {
+		request := httptest.NewRequest(http.MethodPost, "/recipe/42/rate", strings.NewReader("rating=5"))
+		request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		request.Header.Set("Cookie", "recipe_db_test_auth=member; unrelated=ignored")
+		request.Header.Set("X-Auth-Request-Email", "spoof@example.test")
+		if origin != "" {
+			request.Header.Set("Origin", origin)
+		}
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		if origin != "http://example.com" {
+			if response.Code != http.StatusForbidden || calls.Load() != 0 {
+				t.Fatalf("cross-origin cookie rating reached GraphQL: status=%d calls=%d", response.Code, calls.Load())
+			}
+		} else if response.Code != http.StatusOK || calls.Load() != 1 {
+			t.Fatalf("same-origin cookie rating failed: status=%d calls=%d", response.Code, calls.Load())
+		}
+	}
+}
+
 func TestDetailHTTPAndLiveWidgets(t *testing.T) {
 	const imageURL = "https://cdn.example.test/opaque/full-token.png?signature=abc&version=two"
 	const thumbURL = "/assets/unrelated/thumb-token.png?rev=opaque&size=small"
@@ -344,6 +379,10 @@ func TestDetailHTTPAndLiveWidgets(t *testing.T) {
 			}
 		case "RecipeById":
 			recipeCalls.Add(1)
+			if r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" ||
+				r.Header.Get("X-Auth-Request-Email") != "" {
+				t.Error("public cache fill forwarded request credentials or identity")
+			}
 			var recipe any
 			if !deleted.Load() {
 				var rating any = map[string]any{"recipeId": "42", "average": 4, "count": 2}
@@ -488,6 +527,13 @@ func TestDetailHTTPAndLiveWidgets(t *testing.T) {
 		}
 		if strings.Contains(path, "variant=2") {
 			r.Header.Set("HX-Request", "true")
+		}
+		if strings.Contains(path, "variant=1") {
+			r.Header.Set("Cookie", "recipe_db_test_auth=owner; _oauth2_proxy=session")
+			r.Header.Set("Authorization", "******")
+			r.Header.Set("X-Auth-Request-Email", "spoof@example.test")
+		} else if strings.Contains(path, "variant=2") {
+			r.Header.Set("Cookie", "recipe_db_test_auth=member")
 		}
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, r)

@@ -73,6 +73,28 @@ mod tests {
     }
 
     #[test]
+    fn unset_mode_does_not_authenticate_testing_cookies() {
+        let policy = crate::auth::AuthPolicy::from_json(
+            r#"{"anonymous":{"role":"anonymous"},"tokens":[{"id":"owner","secret":"test-owner","role":"owner"}],"googleAccounts":{}}"#,
+            "https://accounts.example.test",
+        )
+        .unwrap();
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(
+            "cookie",
+            axum::http::HeaderValue::from_static("recipe_db_test_auth=test-owner"),
+        );
+        let context = policy
+            .request_context_for_mode(&headers, RuntimeMode::parse(None).unwrap())
+            .unwrap();
+        assert_eq!(
+            context.principal().source(),
+            crate::auth::PrincipalSource::CredentialFree
+        );
+        assert_eq!(context.principal().role(), crate::auth::Role::Anonymous);
+    }
+
+    #[test]
     fn rejects_empty_unknown_and_non_normalized_modes() {
         for value in ["", "Production", " production", "testing "] {
             assert!(RuntimeMode::parse(Some(value)).is_err(), "{value:?}");

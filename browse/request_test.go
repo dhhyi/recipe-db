@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -56,17 +57,52 @@ func TestRequestTransportForwardsOnlyTrustedIdentityAndRelaysCookies(t *testing.
 		{
 			name: "session cookie allowlist",
 			headers: http.Header{
-				"Cookie": []string{"other=secret; _oauth2_proxy=session; _oauth2_proxy_0=chunk"},
+				"Cookie": []string{"other=secret; _oauth2_proxy=session; _oauth2_proxy_0=chunk; recipe_db_test_auth=token"},
 			},
-			wantCookie: "_oauth2_proxy=session; _oauth2_proxy_0=chunk",
+			wantCookie: "_oauth2_proxy=session; _oauth2_proxy_0=chunk; recipe_db_test_auth=token",
+		},
+		{
+			name: "testing cookie duplicates and malformed values are retained",
+			headers: http.Header{
+				"Cookie": []string{"recipe_db_test_auth=; recipe_db_test_auth=first", "recipe_db_test_auth; recipe_db_test_auth=second; recipe_db_test_auth_extra=ignored"},
+			},
+			wantCookie: "recipe_db_test_auth=; recipe_db_test_auth=first; recipe_db_test_auth; recipe_db_test_auth=second",
+		},
+		{
+			name: "malformed testing cookie name is retained",
+			headers: http.Header{
+				"Cookie": []string{"recipe_db_test_auth =value; unrelated=ignored"},
+			},
+			wantCookie: "recipe_db_test_auth =value",
+		},
+		{
+			name: "testing cookie value whitespace is retained",
+			headers: http.Header{
+				"Cookie": []string{"ignored=private; recipe_db_test_auth=token \t; unrelated=private", "recipe_db_test_auth=second "},
+			},
+			wantCookie: "recipe_db_test_auth=token \t; recipe_db_test_auth=second ;",
+		},
+		{
+			name: "malformed oauth selectors do not fall back to testing cookie",
+			headers: http.Header{
+				"Cookie": []string{"recipe_db_test_auth=token; _oauth2_proxy; _oauth2_proxy_bad=invalid; _oauth2_proxy_=invalid; _oauth2_proxy_broken suffix=value; _oauth2_proxyX=private; _oauth2_proxy-other=private; unrelated=private"},
+			},
+			wantCookie: "recipe_db_test_auth=token; _oauth2_proxy; _oauth2_proxy_bad=invalid; _oauth2_proxy_=invalid; _oauth2_proxy_broken suffix=value",
 		},
 		{
 			name: "bearer takes precedence",
 			headers: http.Header{
 				"Authorization": []string{"token-id"},
-				"Cookie":        []string{"_oauth2_proxy=session"},
+				"Cookie":        []string{"_oauth2_proxy=session; recipe_db_test_auth=token"},
 			},
 			wantAuth: "token-id",
+		},
+		{
+			name: "empty authorization still takes precedence",
+			headers: http.Header{
+				"Authorization": []string{""},
+				"Cookie":        []string{"recipe_db_test_auth=token"},
+			},
 		},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -77,6 +113,11 @@ func TestRequestTransportForwardsOnlyTrustedIdentityAndRelaysCookies(t *testing.
 				next: roundTripFunc(func(request *http.Request) (*http.Response, error) {
 					if got := request.Header.Get("Authorization"); got != testCase.wantAuth {
 						t.Errorf("forwarded Authorization = %q, want %q", got, testCase.wantAuth)
+					}
+					gotValues, gotPresent := request.Header[http.CanonicalHeaderKey("Authorization")]
+					wantValues, wantPresent := testCase.headers[http.CanonicalHeaderKey("Authorization")]
+					if gotPresent != wantPresent || !reflect.DeepEqual(gotValues, wantValues) {
+						t.Errorf("forwarded Authorization presence/values = %t %q, want %t %q", gotPresent, gotValues, wantPresent, wantValues)
 					}
 					if got := request.Header.Get("Cookie"); got != testCase.wantCookie {
 						t.Errorf("forwarded Cookie = %q, want %q", got, testCase.wantCookie)
@@ -107,6 +148,55 @@ func TestRequestTransportForwardsOnlyTrustedIdentityAndRelaysCookies(t *testing.
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
+func TestRequestTransportPreservesTrailingCookieWhitespaceOnWire(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("Cookie"); got != "recipe_db_test_auth=token ;" {
+			t.Errorf("cookie on wire = %q, want trailing value whitespace preserved", got)
+		}
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer upstream.Close()
+	transport := requestTransport{
+		headers: http.Header{"Cookie": []string{"recipe_db_test_auth=token "}},
+		writer:  httptest.NewRecorder(),
+	}
+	response, err := transport.RoundTrip(httptest.NewRequest(http.MethodPost, upstream.URL, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unexpected upstream status %d", response.StatusCode)
+	}
+}
+
+func TestMalformedOAuthSelectorCannotFallBackToTestingCookie(t *testing.T) {
+	for _, selector := range []string{"_oauth2_proxy", "_oauth2_proxy_bad=invalid", "_oauth2_proxy_=invalid", "_oauth2_proxy_bad trailing=value"} {
+		t.Run(selector, func(t *testing.T) {
+			writer := httptest.NewRecorder()
+			transport := requestTransport{
+				headers: http.Header{"Cookie": []string{selector + "; recipe_db_test_auth=valid"}},
+				writer:  writer,
+				next: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+					status := http.StatusOK // Simulate testing-cookie fallback if the selector was lost.
+					if request.Header.Get("Cookie") == selector+"; recipe_db_test_auth=valid" {
+						status = http.StatusUnauthorized
+					}
+					return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(""))}, nil
+				}),
+			}
+			response, err := transport.RoundTrip(httptest.NewRequest(http.MethodPost, "http://traefik/graphql", nil))
+			if err != nil {
+				t.Fatal(err)
+			}
+			response.Body.Close()
+			if response.StatusCode != http.StatusUnauthorized {
+				t.Fatal("lost OAuth selector allowed testing-cookie fallback")
+			}
+		})
+	}
+}
+
 func TestConcurrentRequestTransportsIsolateCookiesAndCredentials(t *testing.T) {
 	var workers sync.WaitGroup
 	for index := range 32 {
@@ -119,7 +209,8 @@ func TestConcurrentRequestTransportsIsolateCookiesAndCredentials(t *testing.T) {
 				"X-Auth-Request-Email":     []string{"spoof@example.test"},
 				"X-Internal-Ingress-Token": []string{"spoof"},
 			}
-			wantAuth, wantCookie := "", "_oauth2_proxy="+value
+			headers.Add("Cookie", "recipe_db_test_auth="+value)
+			wantAuth, wantCookie := "", "_oauth2_proxy="+value+"; recipe_db_test_auth="+value
 			if index%3 == 0 {
 				wantAuth, wantCookie = "Bearer "+value, ""
 				headers.Set("Authorization", wantAuth)

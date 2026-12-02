@@ -16,6 +16,8 @@ Related reading: [Project checks, tests, and formatting](../CONTRIBUTING.md#proj
   - [Checking and updating mocks](#checking-and-updating-mocks)
   - [Revisiting existing tests](#revisiting-existing-tests)
 - [Script testing](#script-testing)
+- [Test infrastructure](#test-infrastructure)
+- [Test credentials](#test-credentials)
 
 ## Backend testing
 
@@ -215,3 +217,11 @@ Measure each affected suite's wall-clock time with a complete, uncached run usin
 ```
 
 Use the reported `real` time, not a cached Bazel result or a subset of tests. Record the command, elapsed time, result, and skipped or opt-in tests in the validation evidence. A failed run or missing timing does not establish compliance. Report over-limit or unverified suites as unresolved; do not claim the limit is met.
+
+## Test infrastructure
+
+Keep fixtures and test tooling simple. Prefer application tests that exercise them over separate tests of test infrastructure. Add focused infrastructure tests only when they protect a meaningful risk not already covered by application tests; avoid exhaustive meta-testing.
+
+## Test credentials
+
+Use generated credentials dedicated to isolated test clusters, never production credentials. Test credentials may appear in local and CI logs or artifacts; do not add redaction machinery or disable useful diagnostics solely to hide them. This does not apply to production or shared-environment credentials.

@@ -17,6 +17,8 @@ const ISSUER_HEADER: &str = "x-auth-request-issuer";
 const EMAIL_HEADER: &str = "x-auth-request-email";
 const EMAIL_VERIFIED_HEADER: &str = "x-auth-request-email-verified";
 const AUTHORIZATION_HEADER: &str = "authorization";
+const TEST_AUTH_COOKIE: &str = "recipe_db_test_auth";
+const OAUTH_COOKIE: &str = "_oauth2_proxy";
 const ANONYMOUS_ID: &str = "credential-free:v1";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -476,38 +478,34 @@ impl AuthPolicy {
         })
     }
 
+    #[cfg(test)]
     pub fn request_context(&self, headers: &HeaderMap) -> Result<RequestContext, AuthContextError> {
+        self.request_context_for_mode(headers, crate::mode::RuntimeMode::Production)
+    }
+
+    pub(crate) fn request_context_for_mode(
+        &self,
+        headers: &HeaderMap,
+        mode: crate::mode::RuntimeMode,
+    ) -> Result<RequestContext, AuthContextError> {
         let authorization = single_header(headers, AUTHORIZATION_HEADER)?;
         let google_headers = google_context_headers(headers)?;
         if let Some(authorization) = authorization {
             if google_headers.any_present() {
                 return Err(AuthContextError::mixed_credentials());
             }
-            let secret = bearer_secret(authorization)?;
-            let mut matched_index = 0_usize;
-            let mut match_count = 0_u8;
-            for (index, token) in self.tokens.iter().enumerate() {
-                let equal = secret.as_bytes().ct_eq(token.secret.as_bytes()).unwrap_u8();
-                match_count = match_count.saturating_add(equal);
-                let mask = 0_usize.wrapping_sub(usize::from(equal));
-                matched_index = (matched_index & !mask) | (index & mask);
-            }
-            if match_count != 1 {
-                return Err(AuthContextError::invalid_credentials());
-            }
-            let token = &self.tokens[matched_index];
-            return Ok(RequestContext {
-                principal: Principal {
-                    id: StablePrincipalId::token(&token.id),
-                    role: token.role,
-                    display_name: token.display_name.clone(),
-                    source: PrincipalSource::Token,
-                },
-                verified_email: None,
-            });
+            return self.token_context(bearer_secret(authorization)?);
         }
 
         if !google_headers.any_present() {
+            let cookie = if mode == crate::mode::RuntimeMode::Testing {
+                selected_test_cookie(headers)?
+            } else {
+                None
+            };
+            if let Some(secret) = cookie {
+                return self.token_context(secret);
+            }
             return Ok(RequestContext {
                 principal: Principal {
                     id: StablePrincipalId::credential_free(),
@@ -536,6 +534,30 @@ impl AuthPolicy {
                 source: PrincipalSource::Google,
             },
             verified_email: email_verified.then(|| email.to_owned()),
+        })
+    }
+
+    fn token_context(&self, secret: &str) -> Result<RequestContext, AuthContextError> {
+        let mut matched_index = 0_usize;
+        let mut match_count = 0_u8;
+        for (index, token) in self.tokens.iter().enumerate() {
+            let equal = secret.as_bytes().ct_eq(token.secret.as_bytes()).unwrap_u8();
+            match_count = match_count.saturating_add(equal);
+            let mask = 0_usize.wrapping_sub(usize::from(equal));
+            matched_index = (matched_index & !mask) | (index & mask);
+        }
+        if match_count != 1 {
+            return Err(AuthContextError::invalid_credentials());
+        }
+        let token = &self.tokens[matched_index];
+        Ok(RequestContext {
+            principal: Principal {
+                id: StablePrincipalId::token(&token.id),
+                role: token.role,
+                display_name: token.display_name.clone(),
+                source: PrincipalSource::Token,
+            },
+            verified_email: None,
         })
     }
 }
@@ -618,6 +640,50 @@ fn bearer_secret(header: &HeaderValue) -> Result<&str, AuthContextError> {
         return Err(AuthContextError::invalid_credentials());
     }
     Ok(secret)
+}
+
+fn selected_test_cookie(headers: &HeaderMap) -> Result<Option<&str>, AuthContextError> {
+    let mut selected = None;
+    let mut invalid = false;
+    let mut oauth_present = false;
+    for header in headers.get_all("cookie").iter() {
+        let value = header
+            .to_str()
+            .map_err(|_| AuthContextError::invalid_credentials())?;
+        for part in value.split(';') {
+            let part = part.trim_start_matches([' ', '\t']);
+            let (name, value) = match part.split_once('=') {
+                Some((name, value)) => (name, Some(value)),
+                None => (part, None),
+            };
+            let trimmed_name = name.trim();
+            if trimmed_name == OAUTH_COOKIE || trimmed_name.starts_with("_oauth2_proxy_") {
+                oauth_present = true;
+            } else if trimmed_name == TEST_AUTH_COOKIE {
+                if selected.is_some() || name != trimmed_name {
+                    invalid = true;
+                }
+                let secret = value.unwrap_or("");
+                let unpadded = secret.trim_end_matches('=');
+                if unpadded.is_empty()
+                    || !unpadded
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || b"-._~+/".contains(&byte))
+                {
+                    invalid = true;
+                }
+                selected = Some(secret);
+            }
+        }
+    }
+    if oauth_present && selected.is_some() {
+        // A successful OAuth ForwardAuth request must supply trusted identity headers.
+        return Err(AuthContextError::invalid());
+    }
+    if invalid {
+        return Err(AuthContextError::invalid_credentials());
+    }
+    Ok(selected)
 }
 
 struct GoogleHeaders<'a> {
@@ -1085,6 +1151,181 @@ mod tests {
                 .role(),
             Role::Member
         );
+    }
+
+    #[test]
+    fn testing_cookie_uses_the_same_token_identity_and_permissions_as_bearer() {
+        let policy = policy(FULL_CONFIG);
+        for (cookie, secret) in [
+            ("other=value; recipe_db_test_auth=secret-one", "secret-one"),
+            (
+                "other=value; \trecipe_db_test_auth=secret-one; other=value",
+                "secret-one",
+            ),
+            ("recipe_db_test_auth=secret-two; other=value", "secret-two"),
+        ] {
+            let from_cookie = policy
+                .request_context_for_mode(
+                    &headers(&[("cookie", cookie)]),
+                    crate::mode::RuntimeMode::Testing,
+                )
+                .unwrap();
+            let from_bearer = policy.request_context(&bearer(secret)).unwrap();
+            assert_eq!(from_cookie, from_bearer);
+            for capability in [
+                Capability::ReadPublic,
+                Capability::WriteRatings,
+                Capability::ManageImages,
+            ] {
+                assert_eq!(
+                    from_cookie.require(capability).is_ok(),
+                    from_bearer.require(capability).is_ok()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn selected_testing_cookie_rejects_invalid_or_duplicate_credentials() {
+        let policy = policy(
+            r#"{"anonymous":{"role":"owner"},"tokens":[{"id":"known","secret":"correct","role":"member"}],"googleAccounts":{}}"#,
+        );
+        for values in [
+            vec!["recipe_db_test_auth"],
+            vec!["recipe_db_test_auth="],
+            vec!["recipe_db_test_auth=unknown"],
+            vec!["recipe_db_test_auth=\"correct\""],
+            vec!["recipe_db_test_auth=cor%72ect"],
+            vec!["recipe_db_test_auth=correct,other"],
+            vec!["recipe_db_test_auth=cor=rect"],
+            vec!["recipe_db_test_auth=correct ; other=value"],
+            vec!["recipe_db_test_auth=correct\t; other=value"],
+            vec!["recipe_db_test_auth=correct "],
+            vec!["recipe_db_test_auth =correct"],
+            vec!["recipe_db_test_auth=correct; recipe_db_test_auth=correct"],
+            vec!["recipe_db_test_auth=correct", "recipe_db_test_auth=correct"],
+            vec!["recipe_db_test_auth; recipe_db_test_auth=correct"],
+        ] {
+            let mut headers = HeaderMap::new();
+            for value in values {
+                headers.append("cookie", HeaderValue::from_str(value).unwrap());
+            }
+            assert_eq!(
+                policy
+                    .request_context_for_mode(&headers, crate::mode::RuntimeMode::Testing)
+                    .unwrap_err()
+                    .code,
+                "invalid-credentials"
+            );
+        }
+    }
+
+    #[test]
+    fn testing_cookie_is_ignored_in_every_non_testing_mode() {
+        let policy = policy(FULL_CONFIG);
+        for mode in [
+            crate::mode::RuntimeMode::Production,
+            crate::mode::RuntimeMode::Backup,
+            crate::mode::RuntimeMode::Maintenance,
+        ] {
+            for cookie in [
+                "recipe_db_test_auth=secret-two",
+                "recipe_db_test_auth=; recipe_db_test_auth=secret-two",
+            ] {
+                let context = policy
+                    .request_context_for_mode(&headers(&[("cookie", cookie)]), mode)
+                    .unwrap();
+                assert_eq!(
+                    context.principal().source(),
+                    PrincipalSource::CredentialFree
+                );
+                assert_eq!(context.principal().role(), Role::Anonymous);
+            }
+        }
+    }
+
+    #[test]
+    fn testing_cookie_respects_authorization_and_forwarded_oauth_precedence() {
+        let policy = policy(FULL_CONFIG);
+        let testing = crate::mode::RuntimeMode::Testing;
+        let mut request = bearer("secret-one");
+        request.insert(
+            "cookie",
+            HeaderValue::from_static("_oauth2_proxy=session; recipe_db_test_auth=invalid"),
+        );
+        assert_eq!(
+            policy
+                .request_context_for_mode(&request, testing)
+                .unwrap()
+                .principal()
+                .role(),
+            Role::Member
+        );
+        request.insert(AUTHORIZATION_HEADER, HeaderValue::from_static("invalid"));
+        assert_eq!(
+            policy
+                .request_context_for_mode(&request, testing)
+                .unwrap_err()
+                .code,
+            "invalid-credentials"
+        );
+
+        let mut request = google_headers("owner@example.com", Some("true"));
+        request.insert(
+            "cookie",
+            HeaderValue::from_static("_oauth2_proxy=session; recipe_db_test_auth=invalid"),
+        );
+        let google = policy.request_context_for_mode(&request, testing).unwrap();
+        assert_eq!(google.principal().source(), PrincipalSource::Google);
+        assert_eq!(google.principal().role(), Role::Owner);
+        request.insert(
+            "cookie",
+            HeaderValue::from_static("recipe_db_test_auth=invalid"),
+        );
+        assert_eq!(
+            policy
+                .request_context_for_mode(&request, testing)
+                .unwrap()
+                .principal()
+                .source(),
+            PrincipalSource::Google
+        );
+        request.remove(ISSUER_HEADER);
+        assert_eq!(
+            policy
+                .request_context_for_mode(&request, testing)
+                .unwrap_err()
+                .code,
+            "invalid-auth-context"
+        );
+
+        for oauth in ["_oauth2_proxy", "_oauth2_proxy_1"] {
+            let oauth_only = format!("{oauth}=invalid");
+            let context = policy
+                .request_context_for_mode(&headers(&[("cookie", &oauth_only)]), testing)
+                .unwrap();
+            assert_eq!(
+                context.principal().source(),
+                PrincipalSource::CredentialFree
+            );
+            assert_eq!(context.principal().role(), Role::Anonymous);
+
+            for test_cookie in [
+                "recipe_db_test_auth=secret-two",
+                "recipe_db_test_auth=",
+                "recipe_db_test_auth",
+                "recipe_db_test_auth=secret-two; recipe_db_test_auth=secret-two",
+            ] {
+                let cookie = format!("{oauth}=invalid; {test_cookie}");
+                assert_eq!(
+                    policy
+                        .request_context_for_mode(&headers(&[("cookie", &cookie)]), testing)
+                        .unwrap_err()
+                        .code,
+                    "invalid-auth-context"
+                );
+            }
+        }
     }
 
     #[test]
