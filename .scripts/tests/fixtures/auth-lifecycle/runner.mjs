@@ -254,6 +254,26 @@ async function basic() {
   await http("/identity", { jar: ssr });
   assert(!ssr.cookies._oauth2_proxy, "browse did not relay clearing cookie");
   role(await gql(ssr), "anonymous");
+  const testingOnly = new Jar({ recipe_db_test_auth: bearer });
+  const testingIdentity = await http("/identity", { jar: testingOnly });
+  assert(
+    testingIdentity.text.includes('auth-role="owner"'),
+    "testing cookie did not select owner for browse",
+  );
+  for (const selector of [
+    "_oauth2_proxy=malformed",
+    "_oauth2_proxy_bad=invalid",
+    "_oauth2_proxy",
+  ]) {
+    const identity = await http("/identity", {
+      headers: { Cookie: `${selector}; recipe_db_test_auth=${bearer}` },
+    });
+    assert.equal(identity.headers["cache-control"], "no-store");
+    assert(
+      !identity.text.includes('auth-role="owner"'),
+      "invalid OAuth selector fell back to testing-cookie owner",
+    );
+  }
   console.log(
     "PASS integrated callback, roles, unverified denial, bearer precedence and cookie clearing",
   );

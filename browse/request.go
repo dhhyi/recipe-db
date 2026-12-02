@@ -87,7 +87,7 @@ func (transport requestTransport) RoundTrip(request *http.Request) (*http.Respon
 		cookies := make([]string, 0)
 		for _, cookie := range transport.headers.Values("Cookie") {
 			for _, part := range strings.Split(cookie, ";") {
-				part = strings.TrimSpace(part)
+				part = strings.TrimLeft(part, " \t")
 				name, _, _ := strings.Cut(part, "=")
 				if strings.TrimSpace(name) == "recipe_db_test_auth" || oauthCookieSelector.MatchString(part) {
 					cookies = append(cookies, part)
@@ -95,7 +95,12 @@ func (transport requestTransport) RoundTrip(request *http.Request) (*http.Respon
 			}
 		}
 		if len(cookies) > 0 {
-			request.Header.Set("Cookie", strings.Join(cookies, "; "))
+			value := strings.Join(cookies, "; ")
+			// net/http trims trailing header whitespace when writing the request.
+			if strings.HasSuffix(value, " ") || strings.HasSuffix(value, "\t") {
+				value += ";"
+			}
+			request.Header.Set("Cookie", value)
 		}
 	}
 	request.Header.Set("Origin", "http://traefik")

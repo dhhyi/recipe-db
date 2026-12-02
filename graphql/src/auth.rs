@@ -651,7 +651,7 @@ fn selected_test_cookie(headers: &HeaderMap) -> Result<Option<&str>, AuthContext
             .to_str()
             .map_err(|_| AuthContextError::invalid_credentials())?;
         for part in value.split(';') {
-            let part = part.trim();
+            let part = part.trim_start_matches([' ', '\t']);
             let (name, value) = match part.split_once('=') {
                 Some((name, value)) => (name, Some(value)),
                 None => (part, None),
@@ -1158,6 +1158,10 @@ mod tests {
         let policy = policy(FULL_CONFIG);
         for (cookie, secret) in [
             ("other=value; recipe_db_test_auth=secret-one", "secret-one"),
+            (
+                "other=value; \trecipe_db_test_auth=secret-one; other=value",
+                "secret-one",
+            ),
             ("recipe_db_test_auth=secret-two; other=value", "secret-two"),
         ] {
             let from_cookie = policy
@@ -1194,6 +1198,9 @@ mod tests {
             vec!["recipe_db_test_auth=cor%72ect"],
             vec!["recipe_db_test_auth=correct,other"],
             vec!["recipe_db_test_auth=cor=rect"],
+            vec!["recipe_db_test_auth=correct ; other=value"],
+            vec!["recipe_db_test_auth=correct\t; other=value"],
+            vec!["recipe_db_test_auth=correct "],
             vec!["recipe_db_test_auth =correct"],
             vec!["recipe_db_test_auth=correct; recipe_db_test_auth=correct"],
             vec!["recipe_db_test_auth=correct", "recipe_db_test_auth=correct"],

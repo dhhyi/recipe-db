@@ -76,6 +76,13 @@ func TestRequestTransportForwardsOnlyTrustedIdentityAndRelaysCookies(t *testing.
 			wantCookie: "recipe_db_test_auth =value",
 		},
 		{
+			name: "testing cookie value whitespace is retained",
+			headers: http.Header{
+				"Cookie": []string{"ignored=private; recipe_db_test_auth=token \t; unrelated=private", "recipe_db_test_auth=second "},
+			},
+			wantCookie: "recipe_db_test_auth=token \t; recipe_db_test_auth=second ;",
+		},
+		{
 			name: "malformed oauth selectors do not fall back to testing cookie",
 			headers: http.Header{
 				"Cookie": []string{"recipe_db_test_auth=token; _oauth2_proxy; _oauth2_proxy_bad=invalid; _oauth2_proxy_=invalid; _oauth2_proxy_broken suffix=value; _oauth2_proxyX=private; _oauth2_proxy-other=private; unrelated=private"},
@@ -140,6 +147,28 @@ func TestRequestTransportForwardsOnlyTrustedIdentityAndRelaysCookies(t *testing.
 }
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func TestRequestTransportPreservesTrailingCookieWhitespaceOnWire(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("Cookie"); got != "recipe_db_test_auth=token ;" {
+			t.Errorf("cookie on wire = %q, want trailing value whitespace preserved", got)
+		}
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer upstream.Close()
+	transport := requestTransport{
+		headers: http.Header{"Cookie": []string{"recipe_db_test_auth=token "}},
+		writer:  httptest.NewRecorder(),
+	}
+	response, err := transport.RoundTrip(httptest.NewRequest(http.MethodPost, upstream.URL, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unexpected upstream status %d", response.StatusCode)
+	}
+}
 
 func TestMalformedOAuthSelectorCannotFallBackToTestingCookie(t *testing.T) {
 	for _, selector := range []string{"_oauth2_proxy", "_oauth2_proxy_bad=invalid", "_oauth2_proxy_=invalid", "_oauth2_proxy_bad trailing=value"} {
