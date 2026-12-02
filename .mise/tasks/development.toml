@@ -1,5 +1,6 @@
 [integration-tests]
 description = "Run destructive integration tests against the development stack"
+depends = ["sync-playwright-profiles"]
 file = ".scripts/run-integration-tests.sh"
 
 [update-docker-image-digests]

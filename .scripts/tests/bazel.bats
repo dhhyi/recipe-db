@@ -29,6 +29,12 @@ case "$*" in
     ;;
   'exec -- bazelisk '*)
     printf '%s\n' bazel >> "$MOCK_LOG"
+    if [[ ${CHECK_AUTH_LOCK:-false} == true ]]; then
+      if flock -n .generated/integration-identities/auth-lifecycle.lock -c true; then
+        echo "Lifecycle lock was not held during Bazel" >&2
+        exit 23
+      fi
+    fi
     printf '%s\n' "$PATH" "$@"
     for arg in "$@"; do
       if [[ "$arg" == --explain=* ]]; then
@@ -44,15 +50,14 @@ EOF
 }
 
 @test "Bazel tests pass an explicit stable PATH and opt-in environments" {
-  run env TEST_AUTH_INGRESS=true TEST_AUTH_LIFECYCLE=true PATH="$FIXTURE_ROOT/bin:/usr/bin:/bin" \
-    /bin/bash .scripts/bazel.sh test --test_output=errors //:test_scripts_suite_auth-lifecycle
+  run env TEST_AUTH_INGRESS=true PATH="$FIXTURE_ROOT/bin:/usr/bin:/bin" \
+    /bin/bash .scripts/bazel.sh test --test_output=errors //:test_scripts_suite_traefik-ingress
   [ "$status" -eq 0 ]
   [[ "$output" == *"--test_env=PATH"* ]]
   [[ "$output" == *"--action_env=PATH"* ]]
   [[ "$output" == *"TEST_AUTH_INGRESS=true"* ]]
-  [[ "$output" == *"TEST_AUTH_LIFECYCLE=true"* ]]
   [[ "$output" == *"--test_output=errors"* ]]
-  [[ "$output" == *"//:test_scripts_suite_auth-lifecycle"* ]]
+  [[ "$output" == *"//:test_scripts_suite_traefik-ingress"* ]]
 }
 
 @test "Bazel uses the same canonical PATH in direct and hook environments" {
@@ -163,4 +168,31 @@ EOF
   run env FAIL_PATHS=true /bin/bash .scripts/bazel.sh build //:all
   [ "$status" -eq 19 ]
   [ "$output" = "Cannot resolve tool paths" ]
+}
+
+@test "authentication lifecycle targets refresh and lock image identity before consulting Bazel" {
+  cat > .scripts/prepare-auth-lifecycle-identity.sh << 'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "identity $1" >> "$MOCK_LOG"
+exit "${IDENTITY_STATUS:-0}"
+EOF
+  run env CHECK_AUTH_LOCK=true /bin/bash .scripts/bazel.sh --batch build --action_env=PATH //:auth_lifecycle_validation
+  [ "$status" -eq 0 ]
+  [ "$(cat "$MOCK_LOG")" = $'identity .generated/integration-identities/auth-lifecycle.json\nbazel' ]
+
+  : > "$MOCK_LOG"
+  run env CHECK_AUTH_LOCK=true /bin/bash .scripts/bazel.sh build //:auth_lifecycle_validation.ok
+  [ "$status" -eq 0 ]
+  [ "$(cat "$MOCK_LOG")" = $'identity .generated/integration-identities/auth-lifecycle.json\nbazel' ]
+
+  : > "$MOCK_LOG"
+  run env CHECK_AUTH_LOCK=true /bin/bash .scripts/bazel.sh test //:test_scripts_suite_bazel //:auth_lifecycle_validation
+  [ "$status" -eq 0 ]
+  [ "$(cat "$MOCK_LOG")" = $'identity .generated/integration-identities/auth-lifecycle.json\nbazel' ]
+
+  : > "$MOCK_LOG"
+  run env IDENTITY_STATUS=23 /bin/bash .scripts/bazel.sh build :auth_lifecycle_validation
+  [ "$status" -eq 23 ]
+  [ "$(cat "$MOCK_LOG")" = 'identity .generated/integration-identities/auth-lifecycle.json' ]
 }

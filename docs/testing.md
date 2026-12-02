@@ -120,6 +120,29 @@ Within those boundaries:
 
 E2E fixtures disable View Transitions by default, and the Playwright configuration requests reduced motion. Tests specifically covering View Transitions opt in with `test.extend({ viewTransitions: true })`; tests covering CSS motion also select `reducedMotion: "no-preference"`.
 
+Browse, image-editor, recipe-editor and E2E Playwright suites select profiles through explicit filename suffixes:
+
+- `*.mobile-desktop.spec.js`: browser interaction journeys on mobile and desktop, including search, history, tags, and native intersection loading.
+- `*.desktop.spec.js`: desktop-specific mouse interactions, device-independent browser/HTTP checks, and single-run shared-layout or Storybook smoke coverage.
+- `*.mobile.spec.js`: touch-specific interaction coverage.
+- `*.nojs.desktop.spec.js`: no-JavaScript coverage once, with JavaScript explicitly disabled. A focused layout check may set a narrower viewport.
+- `*.visual.spec.js`: mocked-browser appearance coverage across mobile, landscape, tablet, and desktop, preserving each scenario's roles.
+
+Let projects supply device settings rather than repeating device loops inside a suite. Shared-layout checks may cover explicit breakpoint widths within their single desktop run.
+
+The root [`playwright-profiles.js`](../playwright-profiles.js) is the source for shared device settings and project selection. `mise run sync-playwright-profiles` copies it beside every project-root `playwright.config.js`, with a generated-file warning. `mise run sync` includes this task. Edit only the root source: project copies are Git-ignored and keep Docker build contexts project-local.
+
+Import `playwrightProjects` from `./playwright-profiles.js`. Call `playwrightProjects(devices, { visuals: true })` for the four-profile visual matrix, or `playwrightProjects(devices)` for mobile/desktop journeys. Pass `devices` from the consuming project's `@playwright/test`; the shared source has no separate Playwright dependency.
+
+| Profile | Viewport (CSS px) | Emulation | Theme |
+| --- | --- | --- | --- |
+| `mobile` | 390 x 844 | Pixel 7, mobile and touch | Light |
+| `mobile-landscape` | 844 x 390 | Pixel 7 landscape, mobile and touch | Light |
+| `tablet` | 768 x 1024 | Desktop Chrome with touch, not iPad emulation | Dark |
+| `desktop` | 1280 x 900 | Desktop Chrome | Light |
+
+These are Chromium profiles, not cross-browser or physical-device coverage. All use `de-DE` and `Europe/Berlin`. Roles, JavaScript disabling, motion settings, backend isolation, concurrency and screenshot styles remain explicit suite/project responsibilities. Local tooling may use `playwrightProfiles(devices)` directly to retain intentional overrides without filename filtering.
+
 ### Screenshots and explicit assertions
 
 Screenshots are an assertion method, not another testing bucket. Both mocked browser tests and real-stack E2E tests may use them.
@@ -152,7 +175,9 @@ Keep exhaustive logic cases in unit tests, browser-specific cases in mocked brow
 
 #### Checking GraphQL mocks
 
-Declare `graphqlSchema` in the mocked browser project's metadata. Its `check` script must use a GraphQL parser and schema-aware validator to validate mock queries and mutations against the distributed GraphQL schema. Mock response data must also be validated against the operation's selected fields and their schema types. Checking JSON syntax or matching field names alone is not sufficient. See the [schema distribution](../CONTRIBUTING.md#generated-source-synchronization) and [project script contract](../CONTRIBUTING.md#project-checks-tests-and-formatting).
+The shared GraphQL mock server validates actual operations and mock responses against its distributed schema during browser tests. Projects using it may rely on this runtime validation rather than duplicating it in `check`. Run all mocked browser tests in CI so their mocks are validated.
+
+Other mocked browser projects must declare `graphqlSchema` in their metadata and use a GraphQL parser and schema-aware validator in `check` to validate mock queries, mutations and response data against the distributed schema, including selected fields and their types. Checking JSON syntax or matching field names alone is not sufficient. See the [schema distribution](../CONTRIBUTING.md#generated-source-synchronization) and [project script contract](../CONTRIBUTING.md#project-checks-tests-and-formatting).
 
 A GraphQL response can contain both data and errors. Compose mocks to reflect real backend responses, including scenarios where some data is available despite an error.
 
@@ -160,7 +185,7 @@ Write mock responses for the scenario being tested. There is no need to record r
 
 #### Updating mocks when the backend changes
 
-Passing the schema check does not prove that a mock matches the backend's behavior. For example, a mock can use the right field types but return an error code that the backend no longer uses.
+Passing schema validation does not prove that a mock matches the backend's behavior. For example, a mock can use the right field types but return an error code that the backend no longer uses.
 
 When backend behavior changes, check the mocks for that behavior and update them too. This includes changed error codes, returned fields and which data remains available after an error.
 

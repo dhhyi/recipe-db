@@ -53,10 +53,14 @@ traefik:
 category: frontend
 startupGroup: gateway
 graphqlSchema: "."
+test: dotnet test Tests/Mcp.Tests.csproj
 format:
   - check: dotnet format --verify-no-changes --include $argv
     apply: dotnet format --include $argv
-    files: ["**/*.cs"]
+    files: ["*.cs", "Tools/**/*.cs"]
+  - check: dotnet format Tests/Mcp.Tests.csproj --verify-no-changes --include $argv
+    apply: dotnet format Tests/Mcp.Tests.csproj --include $argv
+    files: ["Tests/**/*.cs"]
 check: |
   dotnet --version
   dotnet build

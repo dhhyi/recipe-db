@@ -15,6 +15,12 @@ quote() {
   jq -Rn --arg value "$1" '$value'
 }
 
+for config in */playwright.config.js; do
+  [[ -f "$config" ]] || continue
+  sh .scripts/sync-playwright-profiles.sh
+  break
+done
+
 for project_file in */.project.yaml; do
   project=${project_file%/.project.yaml}
   yq eval-all -o=json 'select(documentIndex == 1)' "$project_file" \
@@ -95,6 +101,15 @@ for project_file in */.project.yaml; do
       included_files["$file"]=1
     fi
   done
+
+  if [[ -f "$project/playwright.config.js" ]]; then
+    for file in playwright-profiles.js .scripts/sync-playwright-profiles.sh "$project/playwright-profiles.js"; do
+      if [[ -z ${included_files["$file"]+x} ]]; then
+        files+=("$file")
+        included_files["$file"]=1
+      fi
+    done
+  fi
 
   graphql_schema=$(yq eval-all -r 'select(documentIndex == 1) | .graphqlSchema // ""' "$project_file")
   if [[ -n "$graphql_schema" ]]; then
@@ -363,6 +378,33 @@ done
   printf ')\n'
 } >> "$output"
 
+auth_lifecycle_inputs=(
+  .generated/integration-identities/auth-lifecycle.json
+  .scripts/auth-lifecycle.bats .scripts/tests/test_helper.bash
+  .scripts/traefik-ingress-entrypoint.sh .scripts/lib/project-metadata.sh
+  .scripts/templates/traefik-template.yml .scripts/templates/service-template.lib.yml
+  .scripts/templates/browse-maintenance-template.lib.yml .scripts/templates/oauth2-proxy-alpha-template.yml
+  .scripts/run-bazel-validation.sh .scripts/prepare-auth-lifecycle-identity.sh
+  .mise/tasks/validation.toml .mise/config.toml mise.toml
+  graphql/.project.yaml browse/.project.yaml
+)
+while IFS= read -r -d '' file; do
+  [[ -f "$file" ]] && auth_lifecycle_inputs+=("$file")
+done < <(git ls-files --cached --others --exclude-standard -z -- '.scripts/tests/fixtures/auth-lifecycle/**' | sort -zu)
+{
+  printf '\ngenrule(\n'
+  printf '    name = "auth_lifecycle_validation",\n'
+  printf '    srcs = [\n'
+  for file in "${auth_lifecycle_inputs[@]}"; do
+    printf '        %s,\n' "$(quote "$file")"
+  done
+  printf '    ],\n'
+  printf '    outs = ["auth_lifecycle_validation.ok"],\n'
+  printf '    cmd = "AUTH_LIFECYCLE_IDENTITY=.generated/integration-identities/auth-lifecycle.json sh .scripts/run-bazel-validation.sh test-auth-lifecycle && touch $@",\n'
+  printf '    tags = ["manual", "no-sandbox", "no-remote"],\n'
+  printf ')\n'
+} >> "$output"
+
 integration_shared_inputs=(
   .scripts/generate-bazel-build.sh
   .scripts/bazel.sh
@@ -440,6 +482,9 @@ for project_file in */.project.yaml; do
     integration_rule_files+=("$dependency/.project.yaml")
   done <<< "$dependency_projects"
   integration_rule_files+=("${integration_shared_inputs[@]}")
+  if [[ -f "$project/playwright.config.js" ]]; then
+    integration_rule_files+=(playwright-profiles.js .scripts/sync-playwright-profiles.sh "$project/playwright-profiles.js")
+  fi
   if grep -Fxq graphql <<< "$dependency_projects"; then
     for file in .scripts/create-auth-accounts.sh .scripts/create-auth-test-fixture.sh; do
       if [[ ! -f "$file" ]]; then

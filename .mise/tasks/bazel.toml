@@ -1,5 +1,6 @@
 [bazel]
 description = "Run Bazel with a stable Mise and system tool PATH"
+depends = ["sync-playwright-profiles"]
 run = "bash .scripts/bazel.sh"
 raw_args = true
 

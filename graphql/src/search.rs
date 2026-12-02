@@ -117,9 +117,9 @@ fn similar_options(recipe_id: &str, tag_ids: &[&str]) -> Result<Value, Error> {
 }
 
 impl SearchApi {
-    pub fn new(ignored: crate::ignored_services::IgnoredServices) -> Self {
+    pub fn new() -> Self {
         Self {
-            client: RestClient::new("search").with_ignored_services(ignored),
+            client: RestClient::new("search"),
         }
     }
 

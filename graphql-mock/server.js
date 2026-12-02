@@ -136,7 +136,7 @@ function createServer(schema) {
   const expectations = [];
   const unexpected = [];
 
-  return createHttpServer(async (request, response) => {
+  const server = createHttpServer(async (request, response) => {
     const path = new URL(request.url, "http://localhost").pathname;
     if (request.method === "GET" && path === "/health") {
       sendJson(response, 200, { status: "ok" });
@@ -225,6 +225,11 @@ function createServer(schema) {
 
     sendJson(response, 404, { error: "Not found" });
   });
+
+  // Keep idle sockets alive longer than Go's default 90-second pool timeout.
+  server.keepAliveTimeout = 120_000;
+  server.headersTimeout = 121_000;
+  return server;
 }
 
 function loadSchema() {

@@ -508,6 +508,7 @@ async fn ordinary_search_preserves_caller_options_and_hydrates_recipes() {
     let schema = crate::schema::build_schema(crate::mode::RuntimeMode::Testing, None);
     let options = json!({
         "q": "pasta", "query_by": "name,ingredients",
+        "filter_by": "(tag_ids:=\"course\" || tag_ids:=\"cuisine\") && id:=match-0000",
         "sort_by": "updated_at:desc,recipe_id_sort:asc", "page": 1,
         "per_page": 17, "prefix": true
     });

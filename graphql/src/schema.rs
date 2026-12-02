@@ -1,7 +1,11 @@
-use async_graphql::{EmptySubscription, MergedObject, ObjectType, Request, Response, Schema};
+use std::{future::Future, pin::Pin, sync::Arc};
+
+use async_graphql::{
+    extensions::{Extension, ExtensionContext, ExtensionFactory, NextPrepareRequest},
+    EmptySubscription, MergedObject, Request, Schema, ServerResult,
+};
 
 use crate::events::EventPublisher;
-use crate::ignored_services::{IgnoredServices, TestingMutation};
 use crate::image_inline::ImageInlineApi;
 use crate::images::{ImagesApi, ImagesMutation};
 use crate::inspirations::InspirationsApi;
@@ -31,76 +35,53 @@ pub struct MutationRoot(
     TagsMutation,
 );
 
-#[derive(MergedObject, Default)]
-#[graphql(name = "MutationRoot")]
-pub struct TestingMutationRoot(
-    RecipesMutation,
-    RatingsMutation,
-    ImagesMutation,
-    TagsMutation,
-    TestingMutation,
-);
+pub type ApiSchema = Schema<QueryRoot, MutationRoot, EmptySubscription>;
 
-#[derive(Clone)]
-pub enum ApiSchema {
-    Normal(Schema<QueryRoot, MutationRoot, EmptySubscription>),
-    Testing(Schema<QueryRoot, TestingMutationRoot, EmptySubscription>),
+struct CategorySnapshotExtension;
+
+impl ExtensionFactory for CategorySnapshotExtension {
+    fn create(&self) -> Arc<dyn Extension> {
+        Arc::new(Self)
+    }
 }
 
-impl ApiSchema {
-    pub async fn execute(&self, request: impl Into<Request>) -> Response {
-        let request = request
-            .into()
-            .data(crate::tags::CategorySnapshot::default());
-        match self {
-            Self::Normal(schema) => schema.execute(request).await,
-            Self::Testing(schema) => schema.execute(request).await,
-        }
-    }
-
-    pub fn sdl(&self) -> String {
-        match self {
-            Self::Normal(schema) => schema.sdl(),
-            Self::Testing(schema) => schema.sdl(),
-        }
+impl Extension for CategorySnapshotExtension {
+    fn prepare_request<'life0, 'life1, 'life2, 'life3, 'async_trait>(
+        &'life0 self,
+        ctx: &'life1 ExtensionContext<'life2>,
+        request: Request,
+        next: NextPrepareRequest<'life3>,
+    ) -> Pin<Box<dyn Future<Output = ServerResult<Request>> + Send + 'async_trait>>
+    where
+        Self: 'async_trait,
+        'life0: 'async_trait,
+        'life1: 'async_trait,
+        'life2: 'async_trait,
+        'life3: 'async_trait,
+    {
+        Box::pin(async move {
+            next.run(ctx, request.data(crate::tags::CategorySnapshot::default()))
+                .await
+        })
     }
 }
 
 pub fn build_schema(mode: RuntimeMode, publisher: Option<EventPublisher>) -> ApiSchema {
-    if mode == RuntimeMode::Testing {
-        ApiSchema::Testing(build_with_mutation(
-            TestingMutationRoot::default(),
-            mode,
-            publisher,
-        ))
-    } else {
-        ApiSchema::Normal(build_with_mutation(
-            MutationRoot::default(),
-            mode,
-            publisher,
-        ))
-    }
-}
-
-fn build_with_mutation<M: ObjectType + 'static>(
-    mutation: M,
-    mode: RuntimeMode,
-    publisher: Option<EventPublisher>,
-) -> Schema<QueryRoot, M, EmptySubscription> {
-    let ignored = IgnoredServices::default();
-    let mut builder = Schema::build(QueryRoot::default(), mutation, EmptySubscription)
-        .data(RecipesApi::new(ignored.clone()))
-        .data(SearchApi::new(ignored.clone()))
-        .data(RatingsApi::new(ignored.clone()))
-        .data(ImagesApi::new(ignored.clone()))
-        .data(InspirationsApi::new(ignored.clone()))
-        .data(LinkExtractApi::new(ignored.clone()))
-        .data(ImageInlineApi::new(ignored.clone()))
-        .data(TraefikApi::new(ignored.clone()))
-        .data(TagsApi::new(ignored.clone()));
-    if mode == RuntimeMode::Testing {
-        builder = builder.data(ignored);
-    }
+    let mut builder = Schema::build(
+        QueryRoot::default(),
+        MutationRoot::default(),
+        EmptySubscription,
+    )
+    .data(RecipesApi::new())
+    .data(SearchApi::new())
+    .data(RatingsApi::new())
+    .data(ImagesApi::new())
+    .data(InspirationsApi::new())
+    .data(LinkExtractApi::new())
+    .data(ImageInlineApi::new())
+    .data(TraefikApi::new())
+    .data(TagsApi::new())
+    .extension(CategorySnapshotExtension);
 
     if let Some(publisher) = publisher {
         builder = builder.data(publisher);
@@ -154,6 +135,23 @@ mod tests {
             "deleteTagsForTesting",
         ] {
             assert!(!schema.sdl().contains(operation));
+        }
+    }
+
+    #[tokio::test]
+    async fn service_override_is_not_exposed_in_any_mode() {
+        for mode in [
+            RuntimeMode::Production,
+            RuntimeMode::Testing,
+            RuntimeMode::Backup,
+            RuntimeMode::Maintenance,
+        ] {
+            let schema = build_schema(mode, None);
+            assert!(!schema.sdl().contains("setIgnoredServices"));
+            let response = schema
+                .execute("mutation { setIgnoredServices(names: []) }")
+                .await;
+            assert!(!response.errors.is_empty());
         }
     }
 

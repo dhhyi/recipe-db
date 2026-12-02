@@ -256,6 +256,66 @@ EOF
     -lt "$(jq -r 'map(.name) | index("prepare selected-platform integration identities")' <<< "$steps")" ]
 }
 
+@test "authentication lifecycle CI uses prepared image identities and a cacheable target" {
+  workflow="$BATS_TEST_DIRNAME/../../.github/workflows/publish.yaml"
+  steps=$(yq -o=json '.jobs.arm64-validation.steps' "$workflow")
+  identity=$(jq -r 'map(.name) | index("prepare selected-platform integration identities")' <<< "$steps")
+  validation=$(jq -r 'map(.name) | index("verify authentication lifecycle")' <<< "$steps")
+  [ "$identity" -lt "$validation" ]
+  run_script=$(yq '.jobs.arm64-validation.steps[] | select(.name == "verify authentication lifecycle") | .run' "$workflow")
+  [[ "$run_script" == *'//:auth_lifecycle_validation'* ]]
+  [[ "$run_script" == *'--disk_cache='* ]]
+  [[ "$run_script" != *'--nocache'* ]]
+  [ "$(jq '[.[] | select(.name == "verify authentication lifecycle")] | length' <<< "$steps")" -eq 1 ]
+  install_script=$(yq '.jobs.arm64-validation.steps[] | select(.name == "install Compose generation tools") | .run' "$workflow")
+  [[ "$install_script" == *'aqua:bats-core/bats-core'* ]]
+}
+
+@test "authentication lifecycle identity tracks the local application images and platform" {
+  script="$BATS_TEST_DIRNAME/../prepare-auth-lifecycle-identity.sh"
+  digest_a="sha256:$(printf 'a%.0s' {1..64})"
+  digest_b="sha256:$(printf 'b%.0s' {1..64})"
+  printf '%s\n' "$digest_a" > browse-id
+  printf '%s\n' "$digest_b" > graphql-id
+  cat > bin/docker << 'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ "$1" == info ]]; then
+  echo "linux/${MOCK_ARCH:-arm64}"
+else
+  case "$3" in
+    ghcr.io/dhhyi/recipe-db-browse:latest) image=browse ;;
+    ghcr.io/dhhyi/recipe-db-graphql:latest) image=graphql ;;
+    *) exit 1 ;;
+  esac
+  jq -n --arg id "$(cat "$image-id")" --arg arch "${MOCK_ARCH:-arm64}" \
+    '{Id:$id,Os:"linux",Architecture:$arch}'
+fi
+EOF
+  chmod +x bin/docker
+  run bash "$script" lifecycle.json
+  [ "$status" -eq 0 ]
+  jq -e --arg a "$digest_a" --arg b "$digest_b" \
+    '.platform == "linux/arm64" and .images == [{name:"browse",digest:$a},{name:"graphql",digest:$b}]' lifecycle.json
+  cp lifecycle.json original.json
+  for image in browse graphql; do
+    cp "$image-id" saved-id
+    printf '%s\n' 'sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc' > "$image-id"
+    run bash "$script" lifecycle.json
+    [ "$status" -eq 0 ]
+    run ! cmp original.json lifecycle.json
+    mv saved-id "$image-id"
+  done
+  run env MOCK_ARCH=amd64 bash "$script" lifecycle.json
+  [ "$status" -eq 0 ]
+  run ! cmp original.json lifecycle.json
+  cp lifecycle.json platform.json
+  printf '%s\n' invalid > browse-id
+  run bash "$script" lifecycle.json
+  [ "$status" -ne 0 ]
+  cmp platform.json lifecycle.json
+}
+
 @test "image cache credentials and PR identity are available before image setup" {
   workflow="$BATS_TEST_DIRNAME/../../.github/workflows/publish.yaml"
 

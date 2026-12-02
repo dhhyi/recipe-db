@@ -52,9 +52,9 @@ pub struct TagsApi {
 pub struct CategorySnapshot(OnceCell<Result<Vec<TagCategory>, Error>>);
 
 impl TagsApi {
-    pub fn new(ignored: crate::ignored_services::IgnoredServices) -> Self {
+    pub fn new() -> Self {
         Self {
-            client: RestClient::new("tags").with_ignored_services(ignored),
+            client: RestClient::new("tags"),
         }
     }
 

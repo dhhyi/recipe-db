@@ -1,15 +1,17 @@
 use super::*;
 use async_graphql::{Request, UploadValue, Variables};
 use axum::{
-    extract::Path,
+    extract::{Path, Request as HttpRequest, State},
     http::StatusCode,
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
     routing::{delete, get, post, put},
     Json, Router,
 };
 use futures::StreamExt;
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 fn test_settings() -> ConnectionSettings {
     let url = std::env::var("NATS_TEST_URL")
@@ -100,7 +102,48 @@ async fn inspirations(Path(id): Path<String>) -> StatusCode {
     }
 }
 
-async fn mock_backend() -> tokio::task::JoinHandle<()> {
+#[derive(Default)]
+struct BackendState {
+    offline: String,
+    requests: Vec<(String, String)>,
+}
+
+async fn simulate_outage(
+    State(state): State<Arc<Mutex<BackendState>>>,
+    request: HttpRequest,
+    next: Next,
+) -> Response {
+    let path = request.uri().path().to_owned();
+    let offline = {
+        let mut state = state.lock().unwrap();
+        state
+            .requests
+            .push((request.method().to_string(), path.clone()));
+        path.split('/').nth(1) == Some(state.offline.as_str())
+    };
+    if offline {
+        StatusCode::SERVICE_UNAVAILABLE.into_response()
+    } else {
+        next.run(request).await
+    }
+}
+
+struct Backend {
+    task: tokio::task::JoinHandle<()>,
+    previous_endpoint: Option<std::ffi::OsString>,
+}
+
+impl Drop for Backend {
+    fn drop(&mut self) {
+        self.task.abort();
+        match &self.previous_endpoint {
+            Some(endpoint) => std::env::set_var("REST_ENDPOINT", endpoint),
+            None => std::env::remove_var("REST_ENDPOINT"),
+        }
+    }
+}
+
+async fn mock_backend(state: Arc<Mutex<BackendState>>) -> Backend {
     let app = Router::new()
         .route(
             "/recipes",
@@ -223,13 +266,26 @@ async fn mock_backend() -> tokio::task::JoinHandle<()> {
             put(inspirations)
                 .get(|| async { Json(json!(["https://example.com"])) })
                 .delete(inspirations),
-        );
+        )
+        .route("/tags", post(|| async { StatusCode::NO_CONTENT }))
+        .route("/tags/{id}", delete(|| async { StatusCode::NO_CONTENT }))
+        .route(
+            "/tags/recipes/{id}/assignments/{tag}",
+            put(|| async { StatusCode::NO_CONTENT })
+                .delete(|| async { StatusCode::NO_CONTENT }),
+        )
+        .layer(middleware::from_fn_with_state(state, simulate_outage));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let previous_endpoint = std::env::var_os("REST_ENDPOINT");
     std::env::set_var(
         "REST_ENDPOINT",
         format!("http://{}", listener.local_addr().unwrap()),
     );
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() })
+    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    Backend {
+        task,
+        previous_endpoint,
+    }
 }
 
 async fn execute(schema: &crate::schema::ApiSchema, query: &str, succeeds: bool) {
@@ -256,11 +312,6 @@ async fn denied_mutations_have_no_backend_side_effects() {
     );
     let backend = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let schema = crate::schema::build_schema(crate::mode::RuntimeMode::Testing, None);
-    let response = schema
-        .execute(r#"mutation { setIgnoredServices(names: ["recipes", "ratings", "images", "inspirations"]) }"#)
-        .await;
-    assert!(response.errors.is_empty(), "{response:?}");
-
     for (role, query, expected_status) in [
         (
             "member",
@@ -341,29 +392,90 @@ async fn denied_mutations_have_no_backend_side_effects() {
 }
 
 #[tokio::test]
-async fn ignored_services_writes_are_not_dispatched_and_publish_no_events() {
+async fn unavailable_writes_have_unknown_outcomes_and_publish_no_events() {
     let _lock = crate::REST_ENDPOINT_TEST_MUTEX.lock().await;
-    let previous_endpoint = std::env::var_os("REST_ENDPOINT");
-    let backend = mock_backend().await;
+    let state = Arc::new(Mutex::new(BackendState::default()));
+    let _backend = mock_backend(state.clone()).await;
     let publisher = EventPublisher::new(ConnectionSettings {
         url: "nats://127.0.0.1:1".into(),
     });
-    let schema =
-        crate::schema::build_schema(crate::mode::RuntimeMode::Testing, Some(publisher.clone()));
-    let response = schema
-        .execute(r#"mutation { setIgnoredServices(names: ["recipes", "ratings", "images", "inspirations", "tags"]) }"#)
-        .await;
-    assert!(response.errors.is_empty());
-    for query in [
-        r#"mutation { createRecipe(value: {name: "Ignored"}) { id } }"#,
-        r#"mutation { updateRecipe(id: "42", value: {name: "Ignored"}) { id } }"#,
-        r#"mutation { deleteRecipe(id: "42") }"#,
-        r#"mutation { deleteImage(recipeId: "42", imageId: "a") }"#,
-        r#"mutation { rate(id: "42", rating: 5) { count } }"#,
-        r#"mutation { updateRecipe(id: "42", value: {inspirations: ["https://example.com"]}) { id } }"#,
-        r#"mutation { createTag(category: "cuisine", name: "Ignored") { id } }"#,
-        r#"mutation { deleteTag(id: "42") }"#,
+    let schema = crate::schema::build_schema(
+        crate::mode::RuntimeMode::Production,
+        Some(publisher.clone()),
+    );
+    for (service, query, expected_requests) in [
+        (
+            "recipes",
+            r#"mutation { createRecipe(value: {name: "Recipe"}) { id } }"#,
+            vec![("POST", "/recipes")],
+        ),
+        (
+            "recipes",
+            r#"mutation { updateRecipe(id: "42", value: {name: "Recipe"}) { id } }"#,
+            vec![("PATCH", "/recipes/42")],
+        ),
+        (
+            "recipes",
+            r#"mutation { deleteRecipe(id: "42") }"#,
+            vec![("DELETE", "/recipes/42")],
+        ),
+        (
+            "images",
+            r#"mutation { deleteImage(recipeId: "42", imageId: "a") }"#,
+            vec![("DELETE", "/images/42/a")],
+        ),
+        (
+            "images",
+            r#"mutation { reorderImages(recipeId: "42", imageIds: ["a", "b"]) { id } }"#,
+            vec![("PUT", "/images/42/order")],
+        ),
+        (
+            "ratings",
+            r#"mutation { rate(id: "42", rating: 5) { count } }"#,
+            vec![("PUT", "/ratings/42")],
+        ),
+        (
+            "inspirations",
+            r#"mutation { updateRecipe(id: "42", value: {inspirations: ["https://example.com"]}) { id } }"#,
+            vec![("PUT", "/inspirations/42")],
+        ),
+        (
+            "inspirations",
+            r#"mutation { updateRecipe(id: "42", value: {name: "Recipe", inspirations: ["https://example.com"]}) { id } }"#,
+            vec![("PUT", "/inspirations/42")],
+        ),
+        (
+            "tags",
+            r#"mutation { createTag(category: "cuisine", name: "Tag") { id } }"#,
+            vec![("POST", "/tags")],
+        ),
+        (
+            "tags",
+            r#"mutation { deleteTag(id: "42") }"#,
+            vec![("DELETE", "/tags/42")],
+        ),
+        (
+            "tags",
+            r#"mutation { addRecipeTag(recipeId: "42", tagId: "42") }"#,
+            vec![
+                ("GET", "/recipes/42"),
+                ("PUT", "/tags/recipes/42/assignments/42"),
+            ],
+        ),
+        (
+            "tags",
+            r#"mutation { removeRecipeTag(recipeId: "42", tagId: "42") }"#,
+            vec![
+                ("GET", "/recipes/42"),
+                ("DELETE", "/tags/recipes/42/assignments/42"),
+            ],
+        ),
     ] {
+        {
+            let mut state = state.lock().unwrap();
+            state.offline = service.into();
+            state.requests.clear();
+        }
         let response = schema
             .execute(Request::new(query).data(crate::test_context("owner")))
             .await;
@@ -375,48 +487,128 @@ async fn ignored_services_writes_are_not_dispatched_and_publish_no_events() {
         );
         assert_eq!(
             extensions.get("outcome"),
-            Some(&async_graphql::value!("not-dispatched"))
+            Some(&async_graphql::value!("unknown"))
         );
+        assert_eq!(extensions.get("service"), Some(&service.into()));
+        assert_eq!(extensions.get("dispatched"), None);
         assert_eq!(
-            extensions.get("dispatched"),
-            Some(&async_graphql::value!(false))
+            state.lock().unwrap().requests,
+            expected_requests
+                .into_iter()
+                .map(|(method, path)| (method.to_owned(), path.to_owned()))
+                .collect::<Vec<_>>(),
+            "{query}"
         );
     }
     assert_eq!(publisher.status().published, 0);
     assert_eq!(publisher.status().failed, 0);
     assert!(!publisher.status().connected);
-    assert!(schema
-        .execute(r#"mutation { setIgnoredServices(names: ["tags"]) }"#)
-        .await
-        .errors
-        .is_empty());
+
+    // A failed prerequisite read is different: the tag write is never dispatched.
     for query in [
         r#"mutation { addRecipeTag(recipeId: "42", tagId: "42") }"#,
         r#"mutation { removeRecipeTag(recipeId: "42", tagId: "42") }"#,
     ] {
+        {
+            let mut state = state.lock().unwrap();
+            state.offline = "recipes".into();
+            state.requests.clear();
+        }
         let response = schema
             .execute(Request::new(query).data(crate::test_context("owner")))
             .await;
+        assert_eq!(response.errors.len(), 1, "{response:?}");
         let extensions = response.errors[0].extensions.as_ref().unwrap();
         assert_eq!(
             extensions.get("code"),
             Some(&async_graphql::value!("service-unavailable"))
         );
         assert_eq!(
-            extensions.get("outcome"),
-            Some(&async_graphql::value!("not-dispatched"))
+            extensions.get("service"),
+            Some(&async_graphql::value!("recipes"))
+        );
+        assert_eq!(extensions.get("outcome"), None);
+        assert_eq!(extensions.get("dispatched"), None);
+        assert_eq!(
+            state.lock().unwrap().requests,
+            [("GET".into(), "/recipes/42".into())]
         );
     }
-    backend.abort();
-    match previous_endpoint {
-        Some(value) => std::env::set_var("REST_ENDPOINT", value),
-        None => std::env::remove_var("REST_ENDPOINT"),
+    assert_eq!(publisher.status().published, 0);
+    assert_eq!(publisher.status().failed, 0);
+}
+
+#[tokio::test]
+async fn partial_writes_report_confirmed_steps_and_publish_only_confirmed_events() {
+    let _lock = crate::REST_ENDPOINT_TEST_MUTEX.lock().await;
+    let state = Arc::new(Mutex::new(BackendState::default()));
+    let _backend = mock_backend(state.clone()).await;
+    let publisher = EventPublisher::new(ConnectionSettings {
+        url: "nats://127.0.0.1:1".into(),
+    });
+    let schema = crate::schema::build_schema(
+        crate::mode::RuntimeMode::Production,
+        Some(publisher.clone()),
+    );
+
+    for (index, (offline, query, service, outcome, step, requests)) in [
+        (
+            "inspirations",
+            r#"mutation { createRecipe(value: {name: "Partial", inspirations: ["https://example.com"]}) { id } }"#,
+            "inspirations",
+            "unknown",
+            "recipe-created",
+            vec![("POST", "/recipes"), ("PUT", "/inspirations/42")],
+        ),
+        (
+            "recipes",
+            r#"mutation { updateRecipe(id: "42", value: {name: "Partial", inspirations: ["https://example.com"]}) { id } }"#,
+            "recipes",
+            "unknown",
+            "inspirations-updated",
+            vec![("PUT", "/inspirations/42"), ("PATCH", "/recipes/42")],
+        ),
+        (
+            "",
+            r#"mutation { updateRecipe(id: "42", value: {name: "invalid", inspirations: ["https://example.com"]}) { id } }"#,
+            "recipes",
+            "partial",
+            "inspirations-updated",
+            vec![("PUT", "/inspirations/42"), ("PATCH", "/recipes/42")],
+        ),
+    ].into_iter().enumerate() {
+        {
+            let mut state = state.lock().unwrap();
+            state.offline = offline.into();
+            state.requests.clear();
+        }
+        let response = schema
+            .execute(Request::new(query).data(crate::test_context("owner")))
+            .await;
+        assert_eq!(response.errors.len(), 1, "{response:?}");
+        let extensions = response.errors[0].extensions.as_ref().unwrap();
+        if outcome == "unknown" {
+            assert_eq!(extensions.get("code"), Some(&"service-unavailable".into()));
+            assert_eq!(extensions.get("service"), Some(&service.into()));
+        }
+        assert_eq!(extensions.get("outcome"), Some(&outcome.into()));
+        assert_eq!(extensions.get("dispatched"), None);
+        assert_eq!(extensions.get("recipeId"), Some(&"42".into()));
+        assert_eq!(extensions.get("completedSteps"), Some(&async_graphql::value!([step])));
+        assert_eq!(
+            state.lock().unwrap().requests,
+            requests.into_iter().map(|(method, path)| (method.to_owned(), path.to_owned())).collect::<Vec<_>>(),
+            "{query}"
+        );
+        assert_eq!(publisher.status().published, 0);
+        assert_eq!(publisher.status().failed, (index + 1) as u64);
     }
 }
 
 #[tokio::test]
 #[ignore = "Requires an isolated JetStream broker; run mise run test-message-bus"]
 async fn bus_contract() {
+    let _lock = crate::REST_ENDPOINT_TEST_MUTEX.lock().await;
     let settings = test_settings();
     provision_with_settings(test_settings()).await.unwrap();
     provision_with_settings(test_settings()).await.unwrap();
@@ -431,7 +623,8 @@ async fn bus_contract() {
     let publisher = EventPublisher::new(test_settings());
     publisher.connect().await.unwrap();
     assert!(publisher.status().connected);
-    let backend = mock_backend().await;
+    let state = Arc::new(Mutex::new(BackendState::default()));
+    let _backend = mock_backend(state.clone()).await;
     let schema =
         crate::schema::build_schema(crate::mode::RuntimeMode::Testing, Some(publisher.clone()));
     let started = tokio::time::Instant::now();
@@ -601,26 +794,19 @@ async fn bus_contract() {
     execute(&schema, r#"mutation { deleteRecipe(id: "missing") }"#, true).await;
     execute(&schema, "{ recipes { id } }", true).await;
     publisher.notify("42", EventKind::TagsChanged).await;
-    for (ignored, query, completed_step, service) in [
+    for (service, query, completed_step) in [
         (
             "inspirations",
-            r#"mutation { createRecipe(value: {name: "Ignored partial", inspirations: ["https://example.com"]}) { id } }"#,
+            r#"mutation { createRecipe(value: {name: "Partial", inspirations: ["https://example.com"]}) { id } }"#,
             "recipe-created",
-            "inspirations",
         ),
         (
             "recipes",
-            r#"mutation { updateRecipe(id: "42", value: {name: "Ignored partial", inspirations: ["https://example.com"]}) { id } }"#,
+            r#"mutation { updateRecipe(id: "42", value: {name: "Partial", inspirations: ["https://example.com"]}) { id } }"#,
             "inspirations-updated",
-            "recipes",
         ),
     ] {
-        execute(
-            &schema,
-            &format!(r#"mutation {{ setIgnoredServices(names: ["{ignored}"]) }}"#),
-            true,
-        )
-        .await;
+        state.lock().unwrap().offline = service.into();
         let response = schema
             .execute(Request::new(query).data(crate::test_context("owner")))
             .await;
@@ -634,13 +820,10 @@ async fn bus_contract() {
             extensions.get("service"),
             Some(&async_graphql::value!(service))
         );
-        assert_eq!(
-            extensions.get("dispatched"),
-            Some(&async_graphql::value!(false))
-        );
+        assert_eq!(extensions.get("dispatched"), None);
         assert_eq!(
             extensions.get("outcome"),
-            Some(&async_graphql::value!("partial"))
+            Some(&async_graphql::value!("unknown"))
         );
         assert_eq!(
             extensions.get("recipeId"),
@@ -651,12 +834,7 @@ async fn bus_contract() {
             Some(&async_graphql::value!([completed_step]))
         );
     }
-    execute(
-        &schema,
-        r#"mutation { setIgnoredServices(names: []) }"#,
-        true,
-    )
-    .await;
+    state.lock().unwrap().offline.clear();
 
     let expected = [
         ("42", EventKind::RecipeChanged),
@@ -751,7 +929,6 @@ async fn bus_contract() {
     let unacknowledged = next_message(&search).await;
     let event: RecipeEvent = serde_json::from_slice(&unacknowledged.payload).unwrap();
     assert_eq!(event.recipe_id, "restart-marker");
-    backend.abort();
 }
 
 #[tokio::test]
@@ -777,9 +954,10 @@ async fn bus_restart_recovery() {
 #[tokio::test]
 #[ignore = "Run while broker is stopped using mise run test-message-bus"]
 async fn bus_outage_preserves_mutation_results() {
+    let _lock = crate::REST_ENDPOINT_TEST_MUTEX.lock().await;
     let publisher = EventPublisher::new(test_settings());
     assert!(publisher.connect().await.is_err());
-    let backend = mock_backend().await;
+    let _backend = mock_backend(Arc::new(Mutex::new(BackendState::default()))).await;
     let schema =
         crate::schema::build_schema(crate::mode::RuntimeMode::Testing, Some(publisher.clone()));
     let started = tokio::time::Instant::now();
@@ -796,5 +974,4 @@ async fn bus_outage_preserves_mutation_results() {
     assert_eq!(publisher.status().published, 0);
     assert_eq!(publisher.status().failed, 1);
     assert!(!publisher.status().connected);
-    backend.abort();
 }

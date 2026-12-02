@@ -1,4 +1,6 @@
 import { defineConfig, devices } from "@playwright/test";
+import { fileURLToPath } from "node:url";
+import { playwrightProjects } from "./playwright-profiles.js";
 
 export default defineConfig({
   testDir: "./tests",
@@ -9,7 +11,15 @@ export default defineConfig({
   timeout: 45_000,
   expect: {
     timeout: 15_000,
+    toHaveScreenshot: {
+      animations: "disabled",
+      stylePath: fileURLToPath(
+        new URL("./tests/screenshot.css", import.meta.url),
+      ),
+    },
   },
+  snapshotPathTemplate:
+    "{testDir}/__screenshots__/{projectName}/{testFilePath}/{arg}{ext}",
   outputDir: "target/test-results",
   reporter: [
     ["dot"],
@@ -17,11 +27,9 @@ export default defineConfig({
     ["junit", { outputFile: "target/junit.xml" }],
   ],
   use: {
-    ...devices["Desktop Chrome"],
     baseURL: process.env.BASE_URL || "http://traefik",
-    locale: "de-DE",
-    timezoneId: "Europe/Berlin",
     trace: "retain-on-failure",
     screenshot: "only-on-failure",
   },
+  projects: playwrightProjects(devices, { visuals: true }),
 });
