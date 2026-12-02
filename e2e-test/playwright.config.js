@@ -19,6 +19,7 @@ export default defineConfig({
   outputDir: "target/test-results",
   globalSetup: "./credential-safety.js",
   reporter: [
+    ["./credential-reporter.js"],
     ["dot"],
     ["html", { outputFolder: "target/playwright-report", open: "never" }],
     ["junit", { outputFile: "target/junit.xml" }],

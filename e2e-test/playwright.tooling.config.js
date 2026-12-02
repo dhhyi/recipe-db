@@ -18,7 +18,11 @@ export default defineConfig({
   timeout: 30_000,
   outputDir: "target/tooling/test-results",
   globalSetup: "./credential-safety.js",
-  reporter: [["dot"], ["junit", { outputFile: "target/tooling/junit.xml" }]],
+  reporter: [
+    ["./credential-reporter.js"],
+    ["dot"],
+    ["junit", { outputFile: "target/tooling/junit.xml" }],
+  ],
   use: {
     reducedMotion: "reduce",
     trace: "off",
@@ -29,6 +33,7 @@ export default defineConfig({
     {
       name: "mobile",
       use: profiles.mobile,
+      testIgnore: "**/credential-failure.spec.js",
     },
     {
       name: "desktop",

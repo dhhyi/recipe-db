@@ -49,3 +49,55 @@ test("failed browser navigation", async ({ authContexts }) => {
     console.log("BROWSER_CREDENTIAL_REACHED_SERVER");
   }
 });
+
+test("failed assertion on echoed API response", async ({ authContexts }) => {
+  const token = JSON.parse(process.env.E2E_AUTH_TOKENS).owner;
+  const server = await serverFor((request, response) => {
+    response.setHeader("x-echoed-credential", token);
+    response.end(`response prefix ${token} response suffix`);
+  });
+  try {
+    const identity = await authContexts.owner(server.origin);
+    const response = await identity.api.get("/echo");
+    const body = await response.text();
+    expect(body.includes(token)).toBe(true);
+    expect(response.headers()["x-echoed-credential"] === token).toBe(true);
+    expect(body).toBe("different response");
+  } finally {
+    await server.close();
+  }
+});
+
+test("failed assertion on echoed API header", async ({ authContexts }) => {
+  const token = JSON.parse(process.env.E2E_AUTH_TOKENS).owner;
+  const server = await serverFor((request, response) => {
+    response.setHeader("x-echoed-credential", token);
+    response.end("response");
+  });
+  try {
+    const identity = await authContexts.owner(server.origin);
+    const response = await identity.api.get("/echo");
+    expect(response.headers()["x-echoed-credential"] === token).toBe(true);
+    expect(response.headers()["x-echoed-credential"]).toBe("different header");
+  } finally {
+    await server.close();
+  }
+});
+
+test("failed assertion with echoed response as expected value", async ({
+  authContexts,
+}) => {
+  const token = JSON.parse(process.env.E2E_AUTH_TOKENS).owner;
+  const server = await serverFor((request, response) => {
+    response.end(`response prefix ${token} response suffix`);
+  });
+  try {
+    const identity = await authContexts.owner(server.origin);
+    const response = await identity.api.get("/echo");
+    const body = await response.text();
+    expect(body.includes(token)).toBe(true);
+    expect("different response").toBe(body);
+  } finally {
+    await server.close();
+  }
+});

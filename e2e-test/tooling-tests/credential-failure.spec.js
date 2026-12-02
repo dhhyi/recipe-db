@@ -21,6 +21,8 @@ test("failed authenticated requests do not expose credentials in reports", async
         "test",
         "--config",
         "playwright.credential.config.js",
+        "--project",
+        "desktop",
       ],
       {
         env: {
@@ -38,8 +40,9 @@ test("failed authenticated requests do not expose credentials in reports", async
     expect(error.code).toBe(1);
     output = `${error.stdout ?? ""}\n${error.stderr ?? ""}`;
   }
-  expect(output).toContain("2 failed");
+  expect(output).toContain("5 failed");
   expect(output).toContain("Private API request failed");
+  expect(output).toContain("[REDACTED]");
   expect(output).toContain("API_CREDENTIAL_REACHED_SERVER");
   expect(output).toContain("BROWSER_CREDENTIAL_REACHED_SERVER");
   for (const token of Object.values(tokens)) {
