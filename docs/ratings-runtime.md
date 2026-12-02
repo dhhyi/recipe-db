@@ -10,8 +10,12 @@ The image build pins Io, the WASI SDK, bindings and Spin. It applies the Io tail
 
 The Ratings project test builds and runs the component in Spin, rather than exercising the obsolete native Io server and addons. Spin handles concurrent requests; the application does not use Io coroutines.
 
+Form and query values that decode to invalid UTF-8 receive a `400` Problem Details response.
+
 ## Storage and startup
 
 Spin opens the existing `Ratings(key, userId, value)` SQLite schema directly; the storage version remains 1. `DATA_LOCATION` selects the SQLite file when it ends in `.sqlite`; otherwise it selects a directory containing `db.sqlite`. When unset, the default is `data/db.sqlite`.
 
 The image validates the runtime mode and initializes storage before starting the public listener. Backup mode requires an existing database and Ratings table and never creates either. The service does not manage `storage-version` markers. Initialization failures stop the container instead of reporting readiness. The initialization endpoint is reachable only through loopback and is blocked by the proxy.
+
+Health checks read the Ratings table without changing it, including in backup mode; an unavailable table reports a storage error rather than readiness.

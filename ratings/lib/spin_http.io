@@ -49,7 +49,10 @@ handle := method(
     headers := Map clone
     if (requestContentType != nil, headers atPut("content-type", requestContentType))
     request setHeaders(headers)
-    request setPayload(requestBody)
+    if (requestMethod == "POST",
+        request atPut("rawPayload", requestBody),
+        request setPayload(requestBody)
+    )
     if (invalidInput, return invalidEncoding)
     if (requestMethod == "POST" and requestPath == "/__ratings_startup",
         failure := try(DB initialize(RESTAPI runtimeMode))

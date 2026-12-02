@@ -148,6 +148,11 @@ class RatingsRuntimeTest(unittest.TestCase):
         status, body = self.request("GET", "/ratings/test?userId=%C3%A9")
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(body), {"rating": 5})
+        user = "%E2%9C%93%F0%9F%98%80"
+        self.assertEqual(self.request("PUT", "/ratings/test", f"userId={user}&rating=4")[0], 200)
+        status, body = self.request("GET", f"/ratings/test?userId={user}")
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), {"rating": 4})
 
     def test_backup_maintenance_and_denied_mutations(self):
         self.prepare(rows=[("preserve", "one", 5), ("purge", "two", 2)])
@@ -181,6 +186,36 @@ class RatingsRuntimeTest(unittest.TestCase):
         with sqlite3.connect(self.database) as database:
             self.assertEqual(database.execute("SELECT key FROM Ratings").fetchall(), [("preserve",)])
 
+    def test_backup_purge_accepts_opaque_id_with_form_like_text(self):
+        self.prepare(rows=[("foo=%FF", "user", 5)])
+        self.start("backup")
+        self.assertEqual(self.initialize()[0], 204)
+        status, _ = self.request(
+            "POST", "/maintenance/recipes/purge", '{"recipeId":"foo=%FF"}',
+            {"Content-Type": "application/json"},
+        )
+        self.assertEqual(status, 204)
+        with sqlite3.connect(self.database) as database:
+            self.assertEqual(database.execute("SELECT * FROM Ratings").fetchall(), [])
+
+    def test_health_fails_and_recovers_with_storage_in_every_mode(self):
+        self.prepare()
+        for mode in ("production", "testing", "backup"):
+            with self.subTest(mode=mode):
+                self.start(mode)
+                self.assertEqual(self.initialize()[0], 204)
+                self.assertEqual(self.request("GET", "/health")[0], 204)
+                with sqlite3.connect(self.database) as database:
+                    database.execute("DROP TABLE Ratings")
+                status, body = self.request("GET", "/health")
+                self.assertEqual(status, 500)
+                self.assertEqual(json.loads(body)["code"], "storage-error")
+                with sqlite3.connect(self.database) as database:
+                    database.execute(SCHEMA)
+                self.assertEqual(self.request("GET", "/health")[0], 204)
+                self.spin.terminate()
+                self.spin.wait(timeout=10)
+
     def test_fresh_database_and_concurrent_writes_survive_restart(self):
         self.start("production")
         self.assertEqual(self.initialize()[0], 204)
@@ -213,7 +248,7 @@ class RatingsRuntimeTest(unittest.TestCase):
             database.execute("CREATE TABLE unrelated (value TEXT)")
             database.execute("INSERT INTO unrelated VALUES ('preserve')")
         self.start("backup")
-        self.assertNotEqual(self.initialize()[0], 204)
+        self.assertEqual(self.initialize()[0], 500)
         with sqlite3.connect(self.database) as database:
             self.assertEqual(database.execute("SELECT value FROM unrelated").fetchall(), [("preserve",)])
             self.assertEqual(
@@ -225,7 +260,7 @@ class RatingsRuntimeTest(unittest.TestCase):
             database.execute("CREATE TABLE Ratings (key TEXT, value INTEGER)")
             database.execute("INSERT INTO Ratings VALUES ('preserve', 5)")
         self.start("production")
-        self.assertNotEqual(self.initialize()[0], 204)
+        self.assertEqual(self.initialize()[0], 500)
         with sqlite3.connect(self.database) as database:
             self.assertEqual(database.execute("SELECT * FROM Ratings").fetchall(), [("preserve", 5)])
 
@@ -234,7 +269,7 @@ class RatingsRuntimeTest(unittest.TestCase):
             database.execute("CREATE TABLE Ratings (key TEXT, userId TEXT, PRIMARY KEY (key, userId))")
             database.execute("INSERT INTO Ratings VALUES ('preserve', 'user')")
         self.start("production")
-        self.assertNotEqual(self.initialize()[0], 204)
+        self.assertEqual(self.initialize()[0], 500)
         with sqlite3.connect(self.database) as database:
             self.assertEqual(database.execute("SELECT * FROM Ratings").fetchall(), [("preserve", "user")])
 
@@ -243,14 +278,54 @@ class RatingsRuntimeTest(unittest.TestCase):
             database.execute("CREATE TABLE Ratings (key TEXT, userId TEXT, value INTEGER)")
             database.execute("INSERT INTO Ratings VALUES ('preserve', 'user', 5)")
         self.start("backup")
-        self.assertNotEqual(self.initialize()[0], 204)
+        self.assertEqual(self.initialize()[0], 500)
         with sqlite3.connect(self.database) as database:
             self.assertEqual(database.execute("SELECT * FROM Ratings").fetchall(), [("preserve", "user", 5)])
+
+    def test_incompatible_extra_constraints_fail_without_modifying_rows(self):
+        with sqlite3.connect(self.database) as database:
+            database.execute(
+                "CREATE TABLE Ratings (key TEXT, userId TEXT, value INTEGER, extra TEXT NOT NULL, "
+                "PRIMARY KEY (key, userId))"
+            )
+            database.execute("INSERT INTO Ratings VALUES ('preserve', 'user', 5, 'extra')")
+        self.start("production")
+        self.assertEqual(self.initialize()[0], 500)
+        with sqlite3.connect(self.database) as database:
+            self.assertEqual(
+                database.execute("SELECT * FROM Ratings").fetchall(), [("preserve", "user", 5, "extra")]
+            )
+
+    def test_extra_column_with_default_remains_usable(self):
+        with sqlite3.connect(self.database) as database:
+            database.execute(
+                "CREATE TABLE Ratings (key TEXT, userId TEXT, value INTEGER, "
+                "extra TEXT NOT NULL DEFAULT 'default', PRIMARY KEY (key, userId))"
+            )
+        self.start("production")
+        self.assertEqual(self.initialize()[0], 204)
+        self.assertEqual(self.request("PUT", "/ratings/test", "userId=user&rating=5")[0], 200)
+        with sqlite3.connect(self.database) as database:
+            self.assertEqual(database.execute("SELECT extra FROM Ratings").fetchall(), [("default",)])
+
+    def test_extra_primary_key_column_fails_without_modifying_rows(self):
+        with sqlite3.connect(self.database) as database:
+            database.execute(
+                "CREATE TABLE Ratings (key TEXT, userId TEXT, value INTEGER, extra TEXT, "
+                "PRIMARY KEY (key, userId, extra))"
+            )
+            database.execute("INSERT INTO Ratings VALUES ('preserve', 'user', 5, 'extra')")
+        self.start("production")
+        self.assertEqual(self.initialize()[0], 500)
+        with sqlite3.connect(self.database) as database:
+            self.assertEqual(
+                database.execute("SELECT * FROM Ratings").fetchall(), [("preserve", "user", 5, "extra")]
+            )
 
     def test_corrupt_database_fails_without_modifying_file(self):
         self.database.write_bytes(b"not a sqlite database")
         self.start("production")
-        self.assertNotEqual(self.initialize()[0], 204)
+        self.assertEqual(self.initialize()[0], 500)
         self.assertEqual(self.database.read_bytes(), b"not a sqlite database")
 
     def test_storage_errors_do_not_become_successful_empty_results(self):

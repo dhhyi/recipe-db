@@ -26,6 +26,7 @@ DB initialize := method(mode,
         hasUserId := false
         hasValue := false
         keyColumns := 0
+        requiredExtra := false
         columns foreach(column,
             name := column at("name")
             primaryKey := column at("pk") asNumber > 0
@@ -33,11 +34,21 @@ DB initialize := method(mode,
             if (name == "key" and primaryKey, hasKey = true)
             if (name == "userId" and primaryKey, hasUserId = true)
             if (name == "value", hasValue = true)
+            if (name != "key" and name != "userId" and name != "value" and
+                column at("notnull") asNumber == 1 and
+                (column at("dflt_value") == nil or column at("dflt_value") asString asUppercase == "NULL"),
+                requiredExtra = true
+            )
         )
-        if (hasKey == false or hasUserId == false or hasValue == false or keyColumns != 2,
+        if (hasKey == false or hasUserId == false or hasValue == false or keyColumns != 2 or requiredExtra,
             Exception raise("Incompatible Ratings schema")
         )
     )
+)
+
+DB checkReady := method(
+    execute("SELECT 1 FROM Ratings LIMIT 1;", list())
+    return nil
 )
 
 DB formatSingle := method(id, rating, count,

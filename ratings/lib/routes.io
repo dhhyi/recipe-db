@@ -8,6 +8,7 @@ RESTAPI get := method(request,
     path := request at("path")
 
     if (path at(0) == "health",
+        db checkReady
         return request sendNoContent
     )
 
