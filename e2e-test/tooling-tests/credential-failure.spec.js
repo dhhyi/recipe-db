@@ -250,7 +250,10 @@ test("failed authenticated requests do not expose credentials in reports", async
       const size = zip.readUInt32LE(position + 20);
       const local = zip.readUInt32LE(position + 42);
       const start =
-        local + 30 + zip.readUInt16LE(local + 26) + zip.readUInt16LE(local + 28);
+        local +
+        30 +
+        zip.readUInt16LE(local + 26) +
+        zip.readUInt16LE(local + 28);
       const compressed = zip.subarray(start, start + size);
       expect([0, 8]).toContain(method);
       checkBytes(method === 8 ? inflateRawSync(compressed) : compressed);

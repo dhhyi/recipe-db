@@ -76,7 +76,8 @@ export async function createPrivateApi(origin, token) {
           body,
           text: async () => (await body()).toString("utf8"),
           json: () => call("json", { responseId: data.responseId }),
-          dispose: () => call("disposeResponse", { responseId: data.responseId }),
+          dispose: () =>
+            call("disposeResponse", { responseId: data.responseId }),
         };
       },
     ]),

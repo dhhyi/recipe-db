@@ -18,9 +18,10 @@ export async function graphql(
     `${context} failed with HTTP ${response.status()}`,
   ).toBeTruthy();
   const result = await response.json();
-  expect(result.errors === undefined, `${context} returned GraphQL errors`).toBe(
-    true,
-  );
+  expect(
+    result.errors === undefined,
+    `${context} returned GraphQL errors`,
+  ).toBe(true);
   return result.data;
 }
 
