@@ -22,10 +22,18 @@ function protectStream(stream) {
         ? chunk
         : decoder.write(Buffer.from(chunk));
     const tokens = credentials();
-    const longest = Math.max(1, ...tokens.map((token) => token.length));
-    let end = pending.lastIndexOf("\n") + 1;
-    if (!end && pending.length > 65536) {
-      end = Math.max(0, pending.length - longest + 1);
+    let end = pending.length;
+    for (const token of tokens) {
+      for (
+        let length = Math.min(token.length - 1, pending.length);
+        length > 0;
+        length--
+      ) {
+        if (pending.endsWith(token.slice(0, length))) {
+          end = Math.min(end, pending.length - length);
+          break;
+        }
+      }
     }
     let previous;
     do {
@@ -33,7 +41,7 @@ function protectStream(stream) {
       for (const token of tokens) {
         let index = pending.indexOf(token);
         while (index !== -1 && index < end) {
-          end = Math.max(end, index + token.length);
+          if (index + token.length > end) end = index;
           index = pending.indexOf(token, index + 1);
         }
       }

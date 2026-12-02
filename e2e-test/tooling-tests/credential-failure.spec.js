@@ -1,10 +1,82 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { readFile, readdir } from "node:fs/promises";
 import { promisify } from "node:util";
 import { inflateRawSync } from "node:zlib";
 import { test, expect } from "@playwright/test";
 
 const execFileAsync = promisify(execFile);
+
+test("stream redaction releases safe progress and handles overlapping tokens", async () => {
+  const child = spawn(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `
+        import "./credential-safety.js";
+        process.stdout.write(".");
+        process.stdin.once("data", () => {
+          process.stdout.write("ab", () => {
+            process.stdout.write("cx");
+            process.stdout.write("y stdout done\\n");
+            process.stderr.write("ab", () => {
+              process.stderr.write("cd stderr done\\n");
+            });
+          });
+        });
+      `,
+    ],
+    {
+      env: {
+        ...process.env,
+        E2E_AUTH_TOKENS: JSON.stringify({
+          owner: "abc",
+          memberOne: "bcxy",
+          memberTwo: "abcd",
+        }),
+      },
+      stdio: ["pipe", "pipe", "pipe"],
+    },
+  );
+  let stdout = "";
+  let stderr = "";
+  let receivedLive = false;
+  child.stdout.on("data", (chunk) => {
+    if (!receivedLive && chunk.toString().includes(".")) {
+      receivedLive = true;
+      child.stdin.end("continue\n");
+    }
+    stdout += chunk;
+  });
+  child.stderr.on("data", (chunk) => {
+    stderr += chunk;
+  });
+  const code = await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      child.kill();
+      reject(new Error("Safe progress was not emitted promptly"));
+    }, 5000);
+    child.once("error", (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    child.once("close", (status) => {
+      clearTimeout(timer);
+      resolve(status);
+    });
+  });
+  expect(code).toBe(0);
+  expect(receivedLive).toBe(true);
+  expect(stdout).toContain(".");
+  expect(stdout).toContain("[REDACTED]");
+  expect(stdout).toContain("stdout done");
+  expect(stderr).toContain("[REDACTED]");
+  expect(stderr).toContain("stderr done");
+  for (const token of ["abc", "bcxy", "abcd"]) {
+    expect(stdout.includes(token)).toBe(false);
+    expect(stderr.includes(token)).toBe(false);
+  }
+});
 
 test("failed authenticated requests do not expose credentials in reports", async () => {
   const tokens = {
