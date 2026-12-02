@@ -9,6 +9,7 @@ import {
   openTagDialog,
   closeTagDialog,
 } from "./tag-editor.helpers.js";
+import { tagCategory } from "./tag-category-mocks.js";
 
 test.use({ reducedMotion: "reduce" });
 
@@ -19,10 +20,13 @@ test("detail tags navigate by exact ID while edit mode has only removal controls
   const id = randomUUID();
   const tag = {
     id: "detail-course",
-    category: "COURSE",
+    category: tagCategory("course"),
     name: "E2E Filter Identität",
   };
-  const tags = [tag, { ...tag, id: "detail-cuisine", category: "CUISINE" }];
+  const tags = [
+    tag,
+    { ...tag, id: "detail-cuisine", category: tagCategory("cuisine") },
+  ];
   const filterBy = `tag_ids:="${tag.id}"`;
   const filtered = searchResults("*", 1, 1, [id]);
   filtered.variables.options.filter_by = filterBy;

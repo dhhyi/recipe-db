@@ -9,7 +9,6 @@ import httpx
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 from graphql_client import Client
 from graphql_client.base_model import Upload
-from graphql_client.enums import TagCategory
 from graphql_client.exceptions import GraphQLClientHttpError
 
 authorization = os.getenv("DEMO_DATA_AUTH_TOKEN")
@@ -145,15 +144,14 @@ async def import_demo_tags(graphql_client=None):
     if result.tags is None:
         raise Exception("Failed to load tag inventory")
 
-    inventory = {(tag.category, tag.name) for tag in result.tags}
-    for category_name, names in initial_tags.items():
-        category = TagCategory(category_name)
+    inventory = {(tag.category.id, tag.name) for tag in result.tags}
+    for category, names in initial_tags.items():
         for name in names:
             if (category, name) in inventory:
                 continue
             created = await graphql_client.demo_create_tag(category, name)
             if created.create_tag is None:
-                raise Exception(f"Failed to import {category_name} tag {name}")
+                raise Exception(f"Failed to import {category} tag {name}")
             inventory.add((category, name))
 
 

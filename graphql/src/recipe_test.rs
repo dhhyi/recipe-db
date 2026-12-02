@@ -170,6 +170,9 @@ async fn outage_preserves_unaffected_recipe_fields() {
                     "/tags/recipes/42" => {
                         json!([{"id": "tag-1", "name": "Tag", "category": "other"}])
                     }
+                    "/tags/categories" => {
+                        json!([{"id": "other", "name": "Sonstiges", "color": "#9ca3af"}])
+                    }
                     "/inspirations/42" => json!(["https://example.test/recipe"]),
                     "/link-extract" => json!({
                         "title": "Link", "favicon": "https://example.test/favicon.png"

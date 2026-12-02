@@ -5,6 +5,7 @@ import {
   searchResults,
 } from "./browse-search.helpers.js";
 import { controls, identity } from "./degraded.helpers.js";
+import { tagCategory } from "./tag-category-mocks.js";
 
 test.use({ reducedMotion: "reduce" });
 
@@ -14,10 +15,14 @@ test("exact-tag search preserves pagination, sorting, history, and text replacem
 }) => {
   const tag = {
     id: "exact-tag",
-    category: "COURSE",
+    category: tagCategory("course"),
     name: "E2E Filter Identität",
   };
-  const otherTag = { ...tag, id: "other-category", category: "CUISINE" };
+  const otherTag = {
+    ...tag,
+    id: "other-category",
+    category: tagCategory("cuisine"),
+  };
   const filterBy = `tag_ids:="${tag.id}"`;
   const sortBy = "rating_average:desc,rating_count:desc,recipe_id_sort:asc";
   const matches = Array.from({ length: 25 }, (_, index) => `exact-${index}`);

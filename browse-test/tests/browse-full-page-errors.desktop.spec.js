@@ -1,4 +1,5 @@
 import { expect, test } from "./graphql-mocks.js";
+import { tagCategories } from "./tag-category-mocks.js";
 
 function browseIdentity() {
   return {
@@ -117,7 +118,7 @@ test("a missing recipe keeps its status, shared layout, and message", async ({
     {
       operationName: "RecipeById",
       variables: { id: "missing-recipe" },
-      response: { data: { recipe: null } },
+      response: { data: { tagCategories, recipe: null } },
     },
     browseIdentity(),
   ]);

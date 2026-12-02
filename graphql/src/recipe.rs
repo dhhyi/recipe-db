@@ -196,7 +196,10 @@ impl Recipe {
         Some(
             async {
                 ctx.data::<crate::tags::TagsApi>()?
-                    .recipe_tags(self.id.as_str())
+                    .recipe_tags(
+                        self.id.as_str(),
+                        ctx.data::<crate::tags::CategorySnapshot>()?,
+                    )
                     .await
             }
             .await,

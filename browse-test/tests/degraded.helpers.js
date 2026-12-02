@@ -84,6 +84,7 @@ export function detail(id, role) {
       variables: { id },
       response: {
         data: {
+          tagCategories: null,
           recipe: {
             id,
             name: recipes[0].name,
@@ -103,6 +104,7 @@ export function detail(id, role) {
           },
         },
         errors: [
+          error("tags", ["tagCategories"]),
           error("tags", ["recipe", "tags"]),
           error("images", ["recipe", "image"]),
           error("images", ["recipe", "images"]),
@@ -116,10 +118,14 @@ export function detail(id, role) {
       response: {
         data: {
           maintenance: false,
+          tagCategories: null,
           myCapabilities: { role, canManageRecipes: role === "owner" },
           recipe: { id, tags: null },
         },
-        errors: [error("tags", ["recipe", "tags"])],
+        errors: [
+          error("tags", ["tagCategories"]),
+          error("tags", ["recipe", "tags"]),
+        ],
       },
     },
     {

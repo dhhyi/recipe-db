@@ -10,6 +10,27 @@ class TagInventorySpec extends TagsApiSpec {
 		waitForStatus("${fixtureApi}/tags.json", 200)
 	}
 
+	def 'category discovery includes empty categories and reset preserves them'() {
+		when:
+		def categories = http('GET', "${api}/tags/categories")
+		def trailing = http('GET', "${api}/tags/categories/")
+		assert create('course', 'Starter').statusCode() == 201
+		assert http('DELETE', "${api}/tags").statusCode() == 204
+		def afterReset = http('GET', "${api}/tags/categories")
+
+		then:
+		categories.statusCode() == 200
+		categories.contentType().startsWith('application/json')
+		categories.jsonPath().getList('') == [
+			[id: 'cuisine', name: 'Küche', color: '#93c5fd'],
+			[id: 'dietary-style', name: 'Ernährungsweise', color: '#86efac'],
+			[id: 'course', name: 'Gang', color: '#d8b4fe'],
+			[id: 'other', name: 'Sonstiges', color: '#9ca3af']
+		]
+		trailing.jsonPath().getList('') == categories.jsonPath().getList('')
+		afterReset.jsonPath().getList('') == categories.jsonPath().getList('')
+	}
+
 	def 'inventory responses use the documented shape and category order'() {
 		given:
 		def fixtureResponse = http('GET', "${fixtureApi}/tags.json")

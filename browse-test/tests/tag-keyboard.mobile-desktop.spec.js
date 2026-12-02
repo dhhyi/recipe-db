@@ -10,6 +10,7 @@ import {
   tagOptions,
   expectTagQuery,
 } from "./tag-editor.helpers.js";
+import { tagCategory } from "./tag-category-mocks.js";
 
 test.use({ reducedMotion: "reduce" });
 
@@ -19,7 +20,11 @@ test("tag search guards Enter and preserves click, query, focus, and dialog stat
 }) => {
   const id = randomUUID();
   const tags = ["E2E Einzig", "E2E Paar Eins", "E2E Paar Zwei"].map(
-    (name, index) => ({ id: `keyboard-${index}`, category: "COURSE", name }),
+    (name, index) => ({
+      id: `keyboard-${index}`,
+      category: tagCategory("course"),
+      name,
+    }),
   );
   const optionsFor = (assigned) => [assignments(id, assigned), inventory(tags)];
   await page.addInitScript(() => {
@@ -86,7 +91,7 @@ test("tag search guards Enter and preserves click, query, focus, and dialog stat
   await expect(search).toHaveValue("");
   await expect(search).toBeFocused();
   await expect(
-    dialog.getByRole("button", { name: "E2E Einzig", exact: true }),
+    dialog.getByRole("button", { name: "Gang: E2E Einzig", exact: true }),
   ).toHaveCount(0);
   await expectTagQuery(dialog, "");
   expect(writes).toHaveLength(1);
@@ -105,7 +110,7 @@ test("tag search guards Enter and preserves click, query, focus, and dialog stat
     ...optionsFor(tags.slice(0, 2)),
   ]);
   await dialog
-    .getByRole("button", { name: "E2E Paar Eins", exact: true })
+    .getByRole("button", { name: "Gang: E2E Paar Eins", exact: true })
     .click();
   await expect(
     dialog.getByRole("button", { name: "E2E Paar Eins entfernen" }),

@@ -137,6 +137,7 @@ async def test_lists_exactly_the_expected_tools():
             "add_recipe_image",
             "delete_recipe_image",
             "reorder_recipe_images",
+            "list_tag_categories",
             "list_tags",
             "create_tag",
             "delete_tag",
@@ -188,35 +189,52 @@ async def test_image_collection_tools_and_import_guidance_are_discoverable():
 async def test_tag_tools_describe_categories_and_optional_bulk_lists():
     async with mcp_session() as session:
         tools = {tool.name: tool for tool in (await session.list_tools()).tools}
-        category_schema = tools["list_tags"].input_schema["properties"]["category"]
-        assert {value for value in category_schema["enum"] if value is not None} == {
-            "CUISINE",
-            "DIETARY_STYLE",
-            "COURSE",
-            "OTHER",
-        }
+        for name in ("list_tags", "create_tag"):
+            category_schema = tools[name].input_schema["properties"]["category"]
+            assert "enum" not in category_schema
+            assert "string" in category_schema["type"]
+            assert "list_tag_categories" in tools[name].description
+            assert "list_tag_categories" in category_schema["description"]
+        assert "category" not in tools["list_tags"].input_schema.get("required", [])
+        assert "category" in tools["create_tag"].input_schema["required"]
         change_schema = tools["change_recipe_tags"].input_schema
         assert "addTagIds" not in change_schema.get("required", [])
         assert "removeTagIds" not in change_schema.get("required", [])
         assert "collision" in tools["create_tag"].description.lower()
         assert "null" in tools["change_recipe_tags"].description.lower()
+        assert "duplicates within an array are deduplicated" in tools["change_recipe_tags"].description.lower()
 
 
-async def test_tag_inventory_create_collision_and_delete():
+async def test_tag_category_discovery_and_inventory_create_collision_and_delete():
     async with mcp_session() as session:
+        categories_result = await session.call_tool("list_tag_categories", {})
+        assert categories_result.is_error is False
+        categories = json.loads(categories_result.content[0].text)
+        expected = [
+            {"id": "cuisine", "name": "Küche", "color": "#93c5fd"},
+            {"id": "dietary-style", "name": "Ernährungsweise", "color": "#86efac"},
+            {"id": "course", "name": "Gang", "color": "#d8b4fe"},
+            {"id": "other", "name": "Sonstiges", "color": "#9ca3af"},
+        ]
+        assert [category for category in categories if category["id"] in {c["id"] for c in expected}] == expected
+
         name = f"Tag {uuid.uuid4()}"
         created = await session.call_tool(
-            "create_tag", {"category": "CUISINE", "name": name}
+            "create_tag", {"category": "cuisine", "name": name}
         )
         tag = json.loads(created.content[0].text)
-        assert tag["category"] == "CUISINE"
+        assert tag["category"] == expected[0]
         assert tag["name"] == name
 
-        listed = await session.call_tool("list_tags", {"category": "CUISINE"})
+        listed = await session.call_tool("list_tags", {"category": "cuisine"})
         assert tag in json.loads(listed.content[0].text)
+        listed_all = await session.call_tool("list_tags", {})
+        assert tag in json.loads(listed_all.content[0].text)
+        other_tags = await session.call_tool("list_tags", {"category": "other"})
+        assert tag not in json.loads(other_tags.content[0].text)
 
         collision = await session.call_tool(
-            "create_tag", {"category": "CUISINE", "name": name}
+            "create_tag", {"category": "cuisine", "name": name}
         )
         assert collision.is_error is True
         assert "tag-collision" in collision.content[0].text
@@ -225,28 +243,64 @@ async def test_tag_inventory_create_collision_and_delete():
         assert json.loads(deleted.content[0].text) == {"deleted": True}
 
 
+async def test_invalid_category_errors_are_forwarded():
+    async with mcp_session() as session:
+        for tool, arguments in (
+            ("list_tags", {"category": "not-a-category"}),
+            ("create_tag", {"category": "not-a-category", "name": "Invalid category"}),
+        ):
+            result = await session.call_tool(tool, arguments)
+            assert result.is_error is True
+            assert "invalid-category" in result.content[0].text
+
+
 async def test_non_owner_cannot_create_tags():
     name = f"Denied Tag {uuid.uuid4()}"
     async with mcp_session(account="memberOne") as session:
         denied = await session.call_tool(
-            "create_tag", {"category": "CUISINE", "name": name}
+            "create_tag", {"category": "cuisine", "name": name}
         )
         assert denied.is_error is True
         assert "forbidden" in denied.content[0].text
 
     async with mcp_session() as session:
-        listed = await session.call_tool("list_tags", {"category": "CUISINE"})
+        listed = await session.call_tool("list_tags", {"category": "cuisine"})
         assert all(tag["name"] != name for tag in json.loads(listed.content[0].text))
+
+
+@pytest.mark.parametrize("field", ["addTagIds", "removeTagIds"])
+async def test_change_recipe_tags_rejects_explicit_null(field):
+    async with mcp_session() as session:
+        recipe_id = await create_recipe(session, "Null tag list")
+        result = await session.call_tool(
+            "change_recipe_tags", {"recipeId": recipe_id, field: None}
+        )
+        assert result.is_error is True
+        assert "invalid-tag-id-list" in result.content[0].text
+        assert f"(field: {field})" in result.content[0].text
+        assert "(status: 400)" in result.content[0].text
+        recipe = json.loads(
+            (await session.call_tool("get_recipe", {"recipeId": recipe_id})).content[0].text
+        )
+        assert recipe["tags"] == []
 
 
 async def test_change_recipe_tags_bulk_and_get_recipe_includes_tags():
     async with mcp_session() as session:
         recipe_id = await create_recipe(session, "Tagged Recipe")
+        empty = await session.call_tool("change_recipe_tags", {"recipeId": recipe_id})
+        assert empty.is_error is False
+        assert json.loads(empty.content[0].text) == []
+        explicit_empty = await session.call_tool(
+            "change_recipe_tags", {"recipeId": recipe_id, "addTagIds": [], "removeTagIds": []}
+        )
+        assert explicit_empty.is_error is False
+        assert json.loads(explicit_empty.content[0].text) == []
         tags = []
         for category, name in [
-            ("CUISINE", f"Bulk A {uuid.uuid4()}"),
-            ("COURSE", f"Bulk B {uuid.uuid4()}"),
-            ("OTHER", f"Bulk C {uuid.uuid4()}"),
+            ("cuisine", f"Bulk A {uuid.uuid4()}"),
+            ("course", f"Bulk B {uuid.uuid4()}"),
+            ("other", f"Bulk C {uuid.uuid4()}"),
         ]:
             result = await session.call_tool(
                 "create_tag", {"category": category, "name": name}
@@ -257,17 +311,19 @@ async def test_change_recipe_tags_bulk_and_get_recipe_includes_tags():
             "change_recipe_tags",
             {
                 "recipeId": recipe_id,
-                "addTagIds": [tag["id"] for tag in tags],
+                "addTagIds": [tag["id"] for tag in tags] + [tags[0]["id"]],
             },
         )
-        assert {tag["id"] for tag in json.loads(changed.content[0].text)} == {
-            tag["id"] for tag in tags
+        assert {tag["id"]: tag for tag in json.loads(changed.content[0].text)} == {
+            tag["id"]: tag for tag in tags
         }
 
         recipe = json.loads(
             (await session.call_tool("get_recipe", {"recipeId": recipe_id})).content[0].text
         )
-        assert {tag["id"] for tag in recipe["tags"]} == {tag["id"] for tag in tags}
+        assert {tag["id"]: tag for tag in recipe["tags"]} == {
+            tag["id"]: tag for tag in tags
+        }
 
         removed = await session.call_tool(
             "change_recipe_tags",

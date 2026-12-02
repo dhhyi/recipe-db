@@ -2,6 +2,7 @@ import { expect } from "./graphql-mocks.js";
 import { recipeById } from "./bring-link.helpers.js";
 import { controls, identity } from "./degraded.helpers.js";
 import { detailFragments, detailLazy } from "./detail-mocks.js";
+import { tagCategories } from "./tag-category-mocks.js";
 
 export function assignments(id, tags = []) {
   return {
@@ -10,6 +11,7 @@ export function assignments(id, tags = []) {
     response: {
       data: {
         maintenance: false,
+        tagCategories,
         myCapabilities: { role: "owner", canManageRecipes: true },
         recipe: { id, tags },
       },

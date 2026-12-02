@@ -1,6 +1,8 @@
 package components
 
 import (
+	"fmt"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -12,10 +14,17 @@ import (
 )
 
 func orderedTags(tags []gql.RecipeTag) []gql.RecipeTag {
-	sort.Slice(tags, func(i, j int) bool {
+	order := make(map[string]int)
+	for _, tag := range tags {
+		if _, ok := order[tag.Category.Id]; !ok {
+			order[tag.Category.Id] = len(order)
+		}
+	}
+	tags = append([]gql.RecipeTag(nil), tags...)
+	sort.SliceStable(tags, func(i, j int) bool {
 		left, right := tags[i], tags[j]
-		if left.Category != right.Category {
-			return tagCategoryOrder(left.Category) < tagCategoryOrder(right.Category)
+		if left.Category.Id != right.Category.Id {
+			return order[left.Category.Id] < order[right.Category.Id]
 		}
 		leftName := cases.Fold().String(norm.NFC.String(left.Name))
 		rightName := cases.Fold().String(norm.NFC.String(right.Name))
@@ -27,55 +36,19 @@ func orderedTags(tags []gql.RecipeTag) []gql.RecipeTag {
 	return tags
 }
 
-func tagCategoryOrder(category gql.TagCategory) int {
-	switch category {
-	case gql.TagCategoryCuisine:
-		return 0
-	case gql.TagCategoryDietaryStyle:
-		return 1
-	case gql.TagCategoryCourse:
-		return 2
-	case gql.TagCategoryOther:
-		return 3
-	default:
-		return 4
-	}
-}
+var categoryColorPattern = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
 
-func tagCategoryLabel(category gql.TagCategory) string {
-	switch category {
-	case gql.TagCategoryCuisine:
-		return "Küche"
-	case gql.TagCategoryDietaryStyle:
-		return "Ernährungsweise"
-	case gql.TagCategoryCourse:
-		return "Gang"
-	case gql.TagCategoryOther:
-		return "Sonstiges"
-	default:
-		return "Tag"
+func categoryStyle(color string) string {
+	if !categoryColorPattern.MatchString(color) {
+		return ""
 	}
-}
-
-func tagClass(category gql.TagCategory) string {
-	switch category {
-	case gql.TagCategoryCuisine:
-		return "recipe-tag recipe-tag--cuisine"
-	case gql.TagCategoryDietaryStyle:
-		return "recipe-tag recipe-tag--dietary-style"
-	case gql.TagCategoryCourse:
-		return "recipe-tag recipe-tag--course"
-	case gql.TagCategoryOther:
-		return "recipe-tag recipe-tag--other"
-	default:
-		return "recipe-tag"
-	}
+	return fmt.Sprintf("--category-color: %s", color)
 }
 
 func recipeAccessibleLabel(recipe gql.RecipeStub) string {
 	labels := []string{"Rezept " + recipe.Name}
 	for _, tag := range orderedTags(recipe.Tags) {
-		labels = append(labels, tagCategoryLabel(tag.Category)+": "+tag.Name)
+		labels = append(labels, tag.Category.Name+": "+tag.Name)
 	}
 	return strings.Join(labels, ". ")
 }
@@ -89,10 +62,11 @@ templ recipeCardTags(id string, tags []gql.RecipeTag) {
 		for index, tag := range ordered {
 			<a
 				slot="tags"
-				class={ tagClass(tag.Category) }
+				class="recipe-tag"
+				style={ categoryStyle(tag.Category.Color) }
 				href={ templ.SafeURL(tagSearchURL(tag.Id)) }
 				data-recipe-tag
-				aria-label={ tagCategoryLabel(tag.Category) + ": " + tag.Name }
+				aria-label={ tag.Category.Name + ": " + tag.Name }
 				hidden?={ index >= 3 }
 			>{ tag.Name }</a>
 		}
@@ -108,7 +82,7 @@ templ recipeCardTags(id string, tags []gql.RecipeTag) {
 	}
 }
 
-templ recipeDetailTags(id string, tags []gql.RecipeTag) {
+templ recipeDetailTags(id string, tags []gql.RecipeTag, categories ...[]gql.TagCategoryFields) {
 	<div
 		id="recipe-tags"
 		class="flex flex-col"
@@ -122,7 +96,7 @@ templ recipeDetailTags(id string, tags []gql.RecipeTag) {
 		hx-on::timeout="htmx.trigger(this, 'htmx:sendError', event.detail)"
 	>
 		if len(tags) > 0 {
-			@recipeDetailTagList(orderedTags(tags), false, id)
+			@recipeDetailTagList(orderedTags(tags), false, id, categories...)
 		}
 		<p data-tag-feedback role="status" aria-live="polite"></p>
 		<button

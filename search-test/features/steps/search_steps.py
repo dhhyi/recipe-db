@@ -243,7 +243,7 @@ def add_tag(context, recipe):
 @when("same-named tags in distinct categories overlap on scoped recipes")
 def overlapping_tags(context):
     context.native_filter_tags = [
-        context.client.create_tag(category) for category in ("COURSE", "CUISINE")
+        context.client.create_tag(category) for category in ("course", "cuisine")
     ]
     assert len(set(context.native_filter_tags)) == 2, context.native_filter_tags
     for recipe, tags in (

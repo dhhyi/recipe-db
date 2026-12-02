@@ -223,7 +223,7 @@ test("boosted recipe errors replace previous Browse pages", async ({
     {
       operationName: "RecipeById",
       variables: { id: recipe.id },
-      response: { data: { recipe: null } },
+      response: { data: { tagCategories: [], recipe: null } },
     },
   ]);
   responsePromise = page.waitForResponse(

@@ -29,6 +29,7 @@ type tagHandlerState struct {
 	inventoryDenied      bool
 	mutationFailed       bool
 	failNextTags         bool
+	categoriesFailed     bool
 	failConfirm          bool
 	tagsHTTPStatus       int
 	maintenance          bool
@@ -62,12 +63,24 @@ func (state *tagHandlerState) graphqlHandler(w http.ResponseWriter, r *http.Requ
 			_, _ = w.Write([]byte(`{"errors":[{"message":"access denied"}]}`))
 			return
 		}
-		if state.failNextTags {
+		if state.categoriesFailed {
+			response = map[string]any{
+				"data": map[string]any{
+					"maintenance": state.maintenance, "myCapabilities": capabilities,
+					"tagCategories": nil, "recipe": map[string]any{"id": "42", "tags": testTagsJSON(state.assigned)},
+				},
+				"errors": []any{map[string]any{
+					"message": "categories unavailable", "path": []any{"tagCategories"},
+					"extensions": map[string]any{"code": "service-unavailable", "status": 503, "service": "tags"},
+				}},
+			}
+		} else if state.failNextTags {
 			state.failNextTags = false
 			response = map[string]any{
 				"data": map[string]any{
 					"maintenance":    state.maintenance,
 					"myCapabilities": capabilities,
+					"tagCategories":  testCategoriesJSON(),
 					"recipe":         map[string]any{"id": "42", "tags": nil},
 				},
 				"errors": []any{map[string]any{
@@ -79,6 +92,7 @@ func (state *tagHandlerState) graphqlHandler(w http.ResponseWriter, r *http.Requ
 			data = map[string]any{
 				"maintenance":    state.maintenance,
 				"myCapabilities": capabilities,
+				"tagCategories":  testCategoriesJSON(),
 				"recipe":         map[string]any{"id": "42", "tags": testTagsJSON(state.assigned)},
 			}
 		}
@@ -167,10 +181,27 @@ func (state *tagHandlerState) graphqlHandler(w http.ResponseWriter, r *http.Requ
 	_ = json.NewEncoder(w).Encode(response)
 }
 
+func testCategoriesJSON() []any {
+	return []any{
+		map[string]any{"id": "cuisine", "name": "Küche", "color": "#93c5fd"},
+		map[string]any{"id": "dietary-style", "name": "Ernährungsweise", "color": "#86efac"},
+		map[string]any{"id": "course", "name": "Gang", "color": "#d8b4fe"},
+		map[string]any{"id": "other", "name": "Sonstiges", "color": "#9ca3af"},
+		map[string]any{"id": "new", "name": "Neue Kategorie", "color": "#123456"},
+	}
+}
+
 func testTagsJSON(tags []testTag) []any {
 	result := make([]any, len(tags))
 	for index, tag := range tags {
-		result[index] = map[string]any{"id": tag.id, "category": tag.category, "name": tag.name}
+		categoryID := strings.ToLower(strings.ReplaceAll(tag.category, "_", "-"))
+		for _, raw := range testCategoriesJSON() {
+			category := raw.(map[string]any)
+			if category["id"] == categoryID {
+				result[index] = map[string]any{"id": tag.id, "category": category, "name": tag.name}
+				break
+			}
+		}
 	}
 	return result
 }
@@ -195,6 +226,29 @@ func tagRequest(handler http.Handler, method, path, body string, owner bool) *ht
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	return response
+}
+
+func TestRecipeTagLegendIncludesDiscoveredEmptyCategories(t *testing.T) {
+	state := &tagHandlerState{assigned: []testTag{{id: "assigned", category: "CUISINE", name: "Apfelkuchen"}}}
+	handler, _ := newTagHandlerTest(t, state, nil)
+	response := tagRequest(handler, http.MethodGet, "/recipe/42/tags", "", false)
+	if response.Code != http.StatusOK ||
+		!strings.Contains(response.Body.String(), "Neue Kategorie") ||
+		!strings.Contains(response.Body.String(), "--category-color: #123456") {
+		t.Fatalf("discovered empty category missing: %d %s", response.Code, response.Body.String())
+	}
+}
+
+func TestRecipeTagLegendDiscoveryFailureIsExplicit(t *testing.T) {
+	state := &tagHandlerState{
+		assigned:         []testTag{{id: "assigned", category: "CUISINE", name: "Apfelkuchen"}},
+		categoriesFailed: true,
+	}
+	handler, _ := newTagHandlerTest(t, state, nil)
+	response := tagRequest(handler, http.MethodGet, "/recipe/42/tags", "", false)
+	if response.Code != http.StatusBadGateway || !strings.Contains(response.Body.String(), "Tags konnten nicht geladen werden.") {
+		t.Fatalf("category outage was not reported: %d %s", response.Code, response.Body.String())
+	}
 }
 
 func TestRecipeTagFragmentsEnforceOwnerCapabilityAndSearchInventory(t *testing.T) {
@@ -381,6 +435,71 @@ func TestRecipeTagMutationsUseDedicatedGraphQLAndRefreshCache(t *testing.T) {
 	}
 }
 
+func TestRecipeTagMutationAcceptsLegacyLongIDsAndBoundsRequests(t *testing.T) {
+	legacyID := "cuisine-" + strings.Repeat("a", 300)
+	largeID := strings.Repeat("z", 3000)
+	limitID := strings.Repeat("l", (4<<10)-len("tagId="))
+	escapedID := strings.Repeat("a", 300) + "/%?"
+	removeOnlyID := strings.Repeat("r", 4200)
+	state := &tagHandlerState{
+		assigned: []testTag{{id: removeOnlyID, category: "OTHER", name: "Long removal"}},
+		inventory: []testTag{
+			{id: legacyID, category: "CUISINE", name: "Legacy"},
+			{id: largeID, category: "COURSE", name: "Large"},
+			{id: limitID, category: "COURSE", name: "Limit"},
+			{id: escapedID, category: "OTHER", name: "Escaped"},
+		},
+	}
+	handler, _ := newTagHandlerTest(t, state, nil)
+	for _, id := range []string{legacyID, largeID, limitID, escapedID} {
+		add := tagRequest(handler, http.MethodPost, "/recipe/42/tags", url.Values{"tagId": {id}}.Encode(), true)
+		if add.Code != http.StatusOK {
+			t.Fatalf("adding %d-byte ID failed: %d %s", len(id), add.Code, add.Body.String())
+		}
+		remove := tagRequest(handler, http.MethodPost, "/recipe/42/tags/"+url.PathEscape(id)+"/remove", "", true)
+		if remove.Code != http.StatusOK {
+			t.Fatalf("removing %d-byte ID failed: %d %s", len(id), remove.Code, remove.Body.String())
+		}
+	}
+	remove := tagRequest(handler, http.MethodPost, "/recipe/42/tags/"+url.PathEscape(removeOnlyID)+"/remove", "", true)
+	if remove.Code != http.StatusOK {
+		t.Fatalf("removing %d-byte ID failed: %d %s", len(removeOnlyID), remove.Code, remove.Body.String())
+	}
+
+	state.mu.Lock()
+	mutationsBefore := 0
+	for _, operation := range state.operations {
+		if operation == "AddRecipeTag" || operation == "RemoveRecipeTag" {
+			mutationsBefore++
+		}
+	}
+	state.mu.Unlock()
+	for _, body := range []string{
+		"tagId=" + strings.Repeat("x", 4<<10),
+		"tagId=%FF",
+		"tagId=+++",
+	} {
+		response := tagRequest(handler, http.MethodPost, "/recipe/42/tags", body, true)
+		if response.Code != http.StatusBadRequest {
+			t.Fatalf("oversized or malformed form accepted: %d", response.Code)
+		}
+	}
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if len(state.assigned) != 0 {
+		t.Fatalf("oversized requests changed assignments: %v", state.assigned)
+	}
+	mutationsAfter := 0
+	for _, operation := range state.operations {
+		if operation == "AddRecipeTag" || operation == "RemoveRecipeTag" {
+			mutationsAfter++
+		}
+	}
+	if mutationsAfter != mutationsBefore {
+		t.Fatal("oversized requests reached a GraphQL mutation")
+	}
+}
+
 func TestRecipeTagMutationFailuresRetainConfirmedAssignments(t *testing.T) {
 	state := &tagHandlerState{
 		assigned:       []testTag{{id: "assigned", category: "CUISINE", name: "Apfelkuchen"}},
@@ -473,6 +592,7 @@ func TestMaintenanceHidesTagEditorAndReportsInterruptedWrites(t *testing.T) {
 		response := tagRequest(handler, http.MethodGet, path, "", true)
 		if response.Code != http.StatusServiceUnavailable || response.Header().Get("X-Tag-Replace") != "true" ||
 			!strings.Contains(response.Body.String(), maintenanceMessage) ||
+			!strings.Contains(response.Body.String(), "Sonstiges") ||
 			strings.Contains(response.Body.String(), "Tag hinzufügen") ||
 			strings.Contains(response.Body.String(), "Tags bearbeiten") ||
 			strings.Contains(response.Body.String(), "hx-post") {
@@ -528,7 +648,7 @@ func TestMaintenanceDuringTagConfirmationKeepsLastSnapshotReadOnly(t *testing.T)
 	response := tagRequest(handler, http.MethodPost, "/recipe/42/tags", url.Values{"tagId": {"new"}}.Encode(), true)
 	body := response.Body.String()
 	if response.Code != http.StatusServiceUnavailable || !strings.Contains(body, maintenanceMessage) ||
-		!strings.Contains(body, "Apfelkuchen") ||
+		!strings.Contains(body, "Apfelkuchen") || !strings.Contains(body, "Sonstiges") ||
 		strings.Contains(body, "Tags bearbeiten") || strings.Contains(body, "Apfelkuchen entfernen") ||
 		strings.Contains(body, "hx-post") {
 		t.Fatalf("maintenance during confirmation must preserve the last tags without restoring controls: %d %v %s", response.Code, response.Header(), body)
@@ -546,6 +666,7 @@ func TestMaintenanceModeMutationErrorReplacesTagControls(t *testing.T) {
 	body := response.Body.String()
 	if response.Code != http.StatusServiceUnavailable || response.Header().Get("HX-Retarget") != "#recipe-tags" ||
 		!strings.Contains(body, maintenanceMessage) || !strings.Contains(body, "Apfelkuchen") ||
+		!strings.Contains(body, "Sonstiges") ||
 		strings.Contains(body, "Tags bearbeiten") || strings.Contains(body, "Apfelkuchen entfernen") ||
 		strings.Contains(body, "hx-post") {
 		t.Fatalf("maintenance-mode write error did not replace editor with read-only state: %d %v %s", response.Code, response.Header(), body)

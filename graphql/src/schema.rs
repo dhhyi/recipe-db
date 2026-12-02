@@ -1,4 +1,9 @@
-use async_graphql::{EmptySubscription, MergedObject, Schema};
+use std::{future::Future, pin::Pin, sync::Arc};
+
+use async_graphql::{
+    extensions::{Extension, ExtensionContext, ExtensionFactory, NextPrepareRequest},
+    EmptySubscription, MergedObject, Request, Schema, ServerResult,
+};
 
 use crate::events::EventPublisher;
 use crate::image_inline::ImageInlineApi;
@@ -32,6 +37,35 @@ pub struct MutationRoot(
 
 pub type ApiSchema = Schema<QueryRoot, MutationRoot, EmptySubscription>;
 
+struct CategorySnapshotExtension;
+
+impl ExtensionFactory for CategorySnapshotExtension {
+    fn create(&self) -> Arc<dyn Extension> {
+        Arc::new(Self)
+    }
+}
+
+impl Extension for CategorySnapshotExtension {
+    fn prepare_request<'life0, 'life1, 'life2, 'life3, 'async_trait>(
+        &'life0 self,
+        ctx: &'life1 ExtensionContext<'life2>,
+        request: Request,
+        next: NextPrepareRequest<'life3>,
+    ) -> Pin<Box<dyn Future<Output = ServerResult<Request>> + Send + 'async_trait>>
+    where
+        Self: 'async_trait,
+        'life0: 'async_trait,
+        'life1: 'async_trait,
+        'life2: 'async_trait,
+        'life3: 'async_trait,
+    {
+        Box::pin(async move {
+            next.run(ctx, request.data(crate::tags::CategorySnapshot::default()))
+                .await
+        })
+    }
+}
+
 pub fn build_schema(mode: RuntimeMode, publisher: Option<EventPublisher>) -> ApiSchema {
     let mut builder = Schema::build(
         QueryRoot::default(),
@@ -46,7 +80,8 @@ pub fn build_schema(mode: RuntimeMode, publisher: Option<EventPublisher>) -> Api
     .data(LinkExtractApi::new())
     .data(ImageInlineApi::new())
     .data(TraefikApi::new())
-    .data(TagsApi::new());
+    .data(TagsApi::new())
+    .extension(CategorySnapshotExtension);
 
     if let Some(publisher) = publisher {
         builder = builder.data(publisher);
@@ -154,8 +189,9 @@ mod tests {
     fn categorized_tags_are_exposed_without_changing_recipe_inputs() {
         let sdl = build_schema(RuntimeMode::Testing, None).sdl();
         for field in [
-            "tags(category: TagCategory): [Tag!]",
-            "createTag(category: TagCategory!, name: String!): Tag",
+            "tagCategories: [TagCategory!]",
+            "tags(category: ID): [Tag!]",
+            "createTag(category: ID!, name: String!): Tag",
             "deleteTag(id: ID!): Boolean",
             "addRecipeTag(recipeId: ID!, tagId: ID!): Boolean",
             "removeRecipeTag(recipeId: ID!, tagId: ID!): Boolean",
@@ -164,7 +200,7 @@ mod tests {
         ] {
             assert!(sdl.contains(field), "schema is missing {field}");
         }
-        assert!(sdl.contains("enum TagCategory {\n\tCUISINE\n\tDIETARY_STYLE\n\tCOURSE\n\tOTHER"));
+        assert!(sdl.contains("type TagCategory {\n\tid: ID!\n\tname: String!\n\tcolor: String!"));
         let recipe_input = sdl
             .split("input RecipeInput {")
             .nth(1)

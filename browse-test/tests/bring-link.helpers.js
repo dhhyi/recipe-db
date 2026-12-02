@@ -1,4 +1,5 @@
 import { expect } from "@playwright/test";
+import { tagCategories } from "./tag-category-mocks.js";
 
 export function browseIdentity() {
   return {
@@ -20,6 +21,7 @@ export function recipeById(id, ingredients) {
     variables: { id },
     response: {
       data: {
+        tagCategories,
         recipe: {
           id,
           name: `Mock ${id}`,

@@ -12,7 +12,7 @@ test("exact-tag similarity matches real indexed recipes", async ({
   if (!tag) {
     const { createTag } = await graphql(
       request,
-      'mutation { createTag(category: COURSE, name: "E2E Similarity") { id name } }',
+      'mutation { createTag(category: "course", name: "E2E Similarity") { id name } }',
     );
     tag = createTag;
   }
@@ -20,7 +20,7 @@ test("exact-tag similarity matches real indexed recipes", async ({
   if (!similarTag) {
     const { createTag } = await graphql(
       request,
-      'mutation { createTag(category: COURSE, name: "E2E Similarity extra") { id name } }',
+      'mutation { createTag(category: "course", name: "E2E Similarity extra") { id name } }',
     );
     similarTag = createTag;
   }

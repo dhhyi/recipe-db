@@ -554,10 +554,13 @@ done
   printf ')\n'
 } >> "$output"
 
-migrator_tests_files=(.scripts/run-migrator-tests.sh)
+migrator_tests_files=(
+  .scripts/run-migrator-tests.sh .scripts/lib/project-metadata.sh
+  .scripts/migrator-manifest.schema.json mise.toml .mise/config.toml
+)
 while IFS= read -r -d '' file; do
   migrator_tests_files+=("$file")
-done < <(git ls-files --cached --others --exclude-standard -z -- 'migrators/**')
+done < <(git ls-files --cached --others --exclude-standard -z -- 'migrators/**' '*/.project.yaml')
 {
   printf '\ngenrule(\n'
   printf '    name = "migrator_tests_validation",\n'

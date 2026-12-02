@@ -1,5 +1,6 @@
 import { expect } from "./graphql-mocks.js";
 import { detailFragments, detailLazy } from "./detail-mocks.js";
+import { tagCategories } from "./tag-category-mocks.js";
 
 export function browseIdentity() {
   return {
@@ -21,6 +22,7 @@ export function recipeById(id, images) {
     variables: { id },
     response: {
       data: {
+        tagCategories,
         recipe: {
           id,
           name: "Mock carousel recipe",

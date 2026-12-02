@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { expect, test } from "./graphql-mocks.js";
+import { tagCategory } from "./tag-category-mocks.js";
 import {
   assignments,
   inventory,
@@ -26,7 +27,11 @@ test("closing during a delayed editor load prevents stale data on reopen", async
   graphqlMocks,
 }) => {
   const id = randomUUID();
-  const tag = { id: "late", category: "COURSE", name: "E2E Verspätet" };
+  const tag = {
+    id: "late",
+    category: tagCategory("course"),
+    name: "E2E Verspätet",
+  };
   await setupTagRecipe(page, graphqlMocks, id);
   await graphqlMocks.add([
     assignments(id),
@@ -117,7 +122,11 @@ test("saving blocks dismissal and competing changes without changing the backdro
   graphqlMocks,
 }) => {
   const id = randomUUID();
-  const tag = { id: "slow", category: "COURSE", name: "E2E Langsam" };
+  const tag = {
+    id: "slow",
+    category: tagCategory("course"),
+    name: "E2E Langsam",
+  };
   await setupTagRecipe(page, graphqlMocks, id);
   await graphqlMocks.add([
     assignments(id),
@@ -210,10 +219,14 @@ test("uncertain save failure keeps search and confirmed tags, permits retry and 
   const id = randomUUID();
   const existing = {
     id: "existing",
-    category: "COURSE",
+    category: tagCategory("course"),
     name: "E2E Vorhanden",
   };
-  const added = { id: "added", category: "COURSE", name: "E2E Fehler" };
+  const added = {
+    id: "added",
+    category: tagCategory("course"),
+    name: "E2E Fehler",
+  };
   const tags = [existing, added];
   await page.emulateMedia({ reducedMotion: "reduce" });
   await setupTagRecipe(page, graphqlMocks, id, [existing]);

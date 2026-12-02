@@ -8,6 +8,7 @@ import {
   tagOptions,
   expectTagQuery,
 } from "./tag-editor.helpers.js";
+import { tagCategory } from "./tag-category-mocks.js";
 
 test.use({ reducedMotion: "reduce" });
 
@@ -16,7 +17,11 @@ test("Escape, close button, and light dismiss refresh tags; reopening clears sea
   graphqlMocks,
 }) => {
   const id = randomUUID();
-  const tag = { id: "fresh", category: "COURSE", name: "E2E Frisch" };
+  const tag = {
+    id: "fresh",
+    category: tagCategory("course"),
+    name: "E2E Frisch",
+  };
   await page.addInitScript(() => {
     document.startViewTransition = undefined;
   });

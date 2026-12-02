@@ -446,7 +446,7 @@ async fn unavailable_writes_have_unknown_outcomes_and_publish_no_events() {
         ),
         (
             "tags",
-            r#"mutation { createTag(category: CUISINE, name: "Tag") { id } }"#,
+            r#"mutation { createTag(category: "cuisine", name: "Tag") { id } }"#,
             vec![("POST", "/tags")],
         ),
         (

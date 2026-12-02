@@ -1,3 +1,5 @@
+import { tagCategories } from "./tag-category-mocks.js";
+
 export function recipeControls() {
   return {
     operationName: "RecipeControls",
@@ -26,6 +28,7 @@ export function detailFragments(id) {
       response: {
         data: {
           maintenance: false,
+          tagCategories,
           myCapabilities: { role: "anonymous", canManageRecipes: false },
           recipe: { id, tags: [] },
         },

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { expect, test } from "./graphql-mocks.js";
 import { controls, detail, identity } from "./degraded.helpers.js";
+import { tagCategory, tagCategories } from "./tag-category-mocks.js";
 
 test("an unavailable search never displays unfiltered recipes for a tag filter", async ({
   page,
@@ -35,18 +36,20 @@ test("failed tag reload retains the last confirmed assignment and uncertainty", 
   const confirmed = {
     id: "confirmed",
     name: "E2E Bestätigt",
-    category: "COURSE",
+    category: tagCategory("course"),
   };
   const uncertain = {
     id: "uncertain",
     name: "E2E Ungewiss",
-    category: "COURSE",
+    category: tagCategory("course"),
   };
   const initial = detail(id, "owner");
+  initial[0].response.data.tagCategories = tagCategories;
   initial[0].response.data.recipe.tags = [confirmed];
   initial[0].response.errors = initial[0].response.errors.filter(
-    (error) => error.path[1] !== "tags",
+    (error) => error.path[0] !== "tagCategories" && error.path[1] !== "tags",
   );
+  initial[1].response.data.tagCategories = tagCategories;
   initial[1].response.data.recipe.tags = [confirmed];
   delete initial[1].response.errors;
   const assignments = () => ({
@@ -55,6 +58,7 @@ test("failed tag reload retains the last confirmed assignment and uncertainty", 
     response: {
       data: {
         maintenance: false,
+        tagCategories,
         myCapabilities: { role: "owner", canManageRecipes: true },
         recipe: { id, tags: [confirmed] },
       },
@@ -113,10 +117,20 @@ test("failed tag reload retains the last confirmed assignment and uncertainty", 
       response: {
         data: {
           maintenance: false,
+          tagCategories: null,
           myCapabilities: { role: "owner", canManageRecipes: true },
           recipe: { id, tags: null },
         },
         errors: [
+          {
+            message: "tags service is unavailable",
+            path: ["tagCategories"],
+            extensions: {
+              code: "service-unavailable",
+              status: 503,
+              service: "tags",
+            },
+          },
           {
             message: "tags service is unavailable",
             path: ["recipe", "tags"],

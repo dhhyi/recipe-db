@@ -1,0 +1,6 @@
+{
+  "service": "tags",
+  "fromVersion": 2,
+  "toVersion": 3,
+  "timeoutSeconds": 300
+}

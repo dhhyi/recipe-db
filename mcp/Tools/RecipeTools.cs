@@ -5,18 +5,11 @@ using System.Text.Json.Nodes;
 using Json.Schema;
 using Mcp.GraphQL;
 using ModelContextProtocol;
+using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 using StrawberryShake;
 
 namespace Mcp.Tools;
-
-public enum TagCategoryChoice
-{
-    CUISINE,
-    DIETARY_STYLE,
-    COURSE,
-    OTHER,
-}
 
 [McpServerToolType]
 public class RecipeTools(
@@ -281,30 +274,43 @@ public class RecipeTools(
         })));
     }
 
+    [McpServerTool(Name = "list_tag_categories")]
+    [Description("Lists all available tag categories, including those without tags, with their IDs, names, and colors.")]
+    public async Task<string> ListTagCategories()
+    {
+        var response = await client.ListTagCategories.ExecuteAsync();
+        if (response.Errors.Count > 0) throw GraphQLError(response.Errors);
+        var categories = response.Data?.TagCategories
+            ?? throw new McpException("Failed to list tag categories: no categories returned");
+        return JsonSerializer.Serialize(categories, JsonOptions);
+    }
+
     [McpServerTool(Name = "list_tags")]
-    [Description("Lists the fresh tag inventory. Optional category is exactly one of CUISINE, DIETARY_STYLE, COURSE, or OTHER; omit it to list every category.")]
+    [Description("Lists the fresh tag inventory. Optionally filter by category ID; use 'list_tag_categories' to discover categories, or omit it to list all tags.")]
     public async Task<string> ListTags(
-        [Description("Optional category: CUISINE, DIETARY_STYLE, COURSE, or OTHER")] TagCategoryChoice? category = null
+        [Description("Optional category ID; discover IDs with 'list_tag_categories'")] string? category = null
     )
     {
-        var response = await client.ListTags.ExecuteAsync(category is null ? null : ToGraphQlCategory(category.Value));
+        var response = await client.ListTags.ExecuteAsync(category);
         if (response.Errors.Count > 0) throw GraphQLError(response.Errors);
-        return JsonSerializer.Serialize(response.Data?.Tags ?? [], JsonOptions);
+        var tags = response.Data?.Tags ?? throw new McpException("Failed to list tags: no tag list returned");
+        return JsonSerializer.Serialize(tags, JsonOptions);
     }
 
     [McpServerTool(Name = "create_tag")]
     [Description(
-        "Creates a tag in CUISINE, DIETARY_STYLE, COURSE, or OTHER. The first creation fixes display spelling. " +
+        "Creates a tag in a category identified by ID; use 'list_tag_categories' to discover categories. The first creation fixes display spelling. " +
         "Any later creation producing the same normalized ID, including identical spelling or punctuation/accent variants, fails with tag-collision (409); it never reuses or selects an existing tag."
     )]
     public async Task<string> CreateTag(
-        [Description("Category: CUISINE, DIETARY_STYLE, COURSE, or OTHER")] TagCategoryChoice category,
+        [Description("Category ID; discover IDs with 'list_tag_categories'")] string category,
         [Description("Tag display name")] string name
     )
     {
-        var response = await client.CreateTag.ExecuteAsync(ToGraphQlCategory(category), name);
+        var response = await client.CreateTag.ExecuteAsync(category, name);
         if (response.Errors.Count > 0) throw GraphQLError(response.Errors);
-        return JsonSerializer.Serialize(response.Data?.CreateTag, JsonOptions);
+        var tag = response.Data?.CreateTag ?? throw new McpException("Failed to create tag: no tag returned");
+        return JsonSerializer.Serialize(tag, JsonOptions);
     }
 
     [McpServerTool(Name = "delete_tag")]
@@ -321,31 +327,25 @@ public class RecipeTools(
     [McpServerTool(Name = "change_recipe_tags")]
     [Description(
         "Atomically adds and/or removes tag IDs from a recipe in one bulk operation. Omit either array or pass an empty array for no change; explicit null is invalid. " +
-        "Each optional array must contain unique opaque IDs; unknown IDs, duplicates, overlaps, or any invalid change reject the entire operation."
+        "Each optional array contains opaque IDs; duplicates within an array are deduplicated. Unknown IDs, overlaps between arrays, or any invalid change reject the entire operation."
     )]
     public async Task<string> ChangeRecipeTags(
         [Description("Recipe ID")] string recipeId,
+        RequestContext<CallToolRequestParams> context,
         [Description("Optional opaque tag IDs to add; omit or pass [] for no change, null is invalid")] string[] addTagIds = null!,
         [Description("Optional opaque tag IDs to remove; omit or pass [] for no change, null is invalid")] string[] removeTagIds = null!
     )
     {
         var response = await client.ChangeRecipeTags.ExecuteAsync(
             recipeId,
-            addTagIds ?? [],
-            removeTagIds ?? []
+            context.Params?.Arguments?.ContainsKey("addTagIds") == true ? addTagIds : [],
+            context.Params?.Arguments?.ContainsKey("removeTagIds") == true ? removeTagIds : []
         );
         if (response.Errors.Count > 0) throw GraphQLError(response.Errors);
-        return JsonSerializer.Serialize(response.Data?.ChangeRecipeTags ?? [], JsonOptions);
+        var tags = response.Data?.ChangeRecipeTags
+            ?? throw new McpException("Failed to change recipe tags: no tag list returned");
+        return JsonSerializer.Serialize(tags, JsonOptions);
     }
-
-    private static Mcp.GraphQL.TagCategory ToGraphQlCategory(TagCategoryChoice category) => category switch
-    {
-        TagCategoryChoice.CUISINE => Mcp.GraphQL.TagCategory.Cuisine,
-        TagCategoryChoice.DIETARY_STYLE => Mcp.GraphQL.TagCategory.DietaryStyle,
-        TagCategoryChoice.COURSE => Mcp.GraphQL.TagCategory.Course,
-        TagCategoryChoice.OTHER => Mcp.GraphQL.TagCategory.Other,
-        _ => throw new ArgumentOutOfRangeException(nameof(category)),
-    };
 
     private static RecipeInput BuildRecipeInput(JsonObject recipe)
     {

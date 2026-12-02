@@ -2,16 +2,17 @@ import { readFile } from "node:fs/promises";
 import { recipeById } from "./bring-link.helpers.js";
 import { controls, identity } from "./degraded.helpers.js";
 import { detailFragments } from "./detail-mocks.js";
+import { tagCategory } from "./tag-category-mocks.js";
 
 export const visualTags = [
-  { category: "CUISINE", name: "Deutsch" },
-  { category: "CUISINE", name: "Italienisch" },
-  { category: "CUISINE", name: "Mediterran" },
-  { category: "DIETARY_STYLE", name: "Vegetarisch" },
-  { category: "DIETARY_STYLE", name: "Vegan" },
-  { category: "COURSE", name: "Dessert" },
-  { category: "COURSE", name: "Suppe" },
-  { category: "COURSE", name: "Hauptgericht" },
+  { category: tagCategory("cuisine"), name: "Deutsch" },
+  { category: tagCategory("cuisine"), name: "Italienisch" },
+  { category: tagCategory("cuisine"), name: "Mediterran" },
+  { category: tagCategory("dietary-style"), name: "Vegetarisch" },
+  { category: tagCategory("dietary-style"), name: "Vegan" },
+  { category: tagCategory("course"), name: "Dessert" },
+  { category: tagCategory("course"), name: "Suppe" },
+  { category: tagCategory("course"), name: "Hauptgericht" },
 ].map((tag, index) => ({ id: `visual-tag-${index}`, ...tag }));
 
 // Preserve the seeded E2E fixtures and processed image pixels.

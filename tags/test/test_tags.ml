@@ -25,8 +25,8 @@ let with_database action =
 
 let test_assignment_atomic_rollback () =
   with_database (fun database ->
-      let first = Tags.create_tag database Tags.Course "Starter" in
-      let second = Tags.create_tag database Tags.Course "Main" in
+      let first = Tags.create_tag database "course" "Starter" in
+      let second = Tags.create_tag database "course" "Main" in
       Tags.assign_one database "opaque/recipe id" first.id;
       ignore
         (Sqlite3.exec database
@@ -49,7 +49,7 @@ let test_restart_persistence () =
         [ ""; "-wal"; "-shm" ])
     (fun () ->
       let first = Tags.open_database (Some path) in
-      let tag = Tags.create_tag first Tags.Cuisine "Thai" in
+      let tag = Tags.create_tag first "cuisine" "Thai" in
       Tags.assign_one first "recipe" tag.id;
       Tags.close_database first;
       let restarted = Tags.open_database (Some path) in
@@ -75,7 +75,7 @@ let test_restart_persistence () =
 
 let test_reset_is_complete_and_transactional () =
   with_database (fun database ->
-      let tag = Tags.create_tag database Tags.Course "Assigned" in
+      let tag = Tags.create_tag database "course" "Assigned" in
       Tags.assign_one database "recipe" tag.id;
       ignore
         (Sqlite3.exec database
@@ -117,7 +117,7 @@ let test_backup_rejects_missing_tables () =
       check (In_channel.with_open_bin path In_channel.input_all = original)
         "backup rejection leaves the database unchanged";
       Sys.remove path)
-    [ "tags"; "assignments" ]
+    [ "categories"; "tags"; "assignments" ]
 
 let test_backup_rejects_missing_database_paths () =
   let root = Filename.temp_file "tags-backup-startup" "" in
@@ -205,6 +205,209 @@ let assert_problem status code response =
   check (json |> member "status" |> to_int = status) "problem status";
   check (json |> member "code" |> to_string = code) "problem code"
 
+let test_stored_categories () =
+  with_database (fun db ->
+      let categories () = request db "/tags/categories" in
+      let initial = categories () in
+      assert_status 200 initial;
+      let initial_json = Lwt_main.run (Dream.body initial) |> Yojson.Basic.from_string in
+      check
+        (initial_json =
+         `List
+           [ `Assoc [ ("id", `String "cuisine"); ("name", `String "Küche"); ("color", `String "#93c5fd") ];
+             `Assoc [ ("id", `String "dietary-style"); ("name", `String "Ernährungsweise"); ("color", `String "#86efac") ];
+             `Assoc [ ("id", `String "course"); ("name", `String "Gang"); ("color", `String "#d8b4fe") ];
+             `Assoc [ ("id", `String "other"); ("name", `String "Sonstiges"); ("color", `String "#9ca3af") ] ])
+        "all seeded categories are returned in order even when empty";
+      expect_database_error (fun () ->
+          Tags.exec db "INSERT INTO categories(id, name, color) VALUES ('invalid', 'Invalid', '#12345z')");
+      expect_database_error (fun () ->
+          Tags.exec db "INSERT INTO categories(id, name, color) VALUES ('invalid', 'Invalid', '#123456' || char(0) || 'bad')");
+      expect_database_error (fun () ->
+          Tags.exec db "INSERT INTO tags(id, category, name) VALUES ('orphan', 'missing', 'Orphan')");
+      Tags.exec db
+        "INSERT INTO categories(id, name, color) VALUES \
+         ('z-extra', 'Z', '#ABCDEF'), ('a-extra', 'A', '#123456')";
+      List.iter
+        (fun category ->
+          assert_status 201
+            (request ~method_:`POST
+               ~body:(Printf.sprintf {|{"category":"%s","name":"Example"}|} category)
+               db "/tags"))
+        [ "z-extra"; "course"; "a-extra" ];
+      let json target = Lwt_main.run (Dream.body (request db target)) |> Yojson.Basic.from_string in
+      let open Yojson.Basic.Util in
+      check
+        (json "/tags/categories" |> to_list |> List.map (fun entry -> entry |> member "id" |> to_string)
+         = [ "cuisine"; "dietary-style"; "course"; "other"; "a-extra"; "z-extra" ])
+        "additional categories sort deterministically";
+      check
+        (json "/tags" |> to_list |> List.map (fun entry -> entry |> member "category" |> to_string)
+         = [ "course"; "a-extra"; "z-extra" ])
+        "tags follow stored category order";
+      assert_status 204
+        (request ~method_:`PUT db "/tags/recipes/recipe/assignments/a-extra-example");
+      check
+        (json "/tags/recipes/recipe" |> to_list
+         |> List.map (fun entry -> entry |> member "category" |> to_string)
+         = [ "a-extra" ])
+        "additional categories work in assignments";
+      assert_status 200 (request db "/tags?category=a-extra");
+      List.iter
+        (fun mode ->
+          let response = request ~mode db "/tags/categories" in
+          assert_status 200 response;
+          check
+            (Lwt_main.run (Dream.body response) |> Yojson.Basic.from_string
+             |> to_list |> List.length = 6)
+            "category discovery is available in all runtime modes")
+        [ Tags.Production; Tags.Testing; Tags.Backup ];
+      assert_problem 422 "invalid-category" (request db "/tags?category=missing");
+      assert_problem 422 "invalid-category"
+        (request ~method_:`POST ~body:{|{"category":"missing","name":"Example"}|} db "/tags");
+      assert_status 204 (request ~method_:`DELETE db "/tags");
+      check (List.length (Tags.select_categories db) = 6) "reset preserves all categories";
+      check (Tags.select_tags db () = []) "reset removes tags";
+      check (Tags.assigned_tags db "recipe" = []) "reset removes assignments";
+      Tags.exec db "PRAGMA foreign_keys = OFF";
+      Tags.exec db "INSERT INTO tags(id, category, name) VALUES ('orphan', 'missing', 'Orphan')";
+      Tags.exec db "PRAGMA foreign_keys = ON";
+      assert_problem 500 "database-error" (request db "/tags"))
+
+let test_corrupt_category_colors () =
+  with_database (fun db ->
+      List.iter
+        (fun sql_color ->
+          Tags.exec db "PRAGMA ignore_check_constraints = ON";
+          Tags.exec db ("UPDATE categories SET color = " ^ sql_color ^ " WHERE id = 'course'");
+          Tags.exec db "PRAGMA ignore_check_constraints = OFF";
+          List.iter
+            (fun mode ->
+              assert_problem 500 "database-error" (request ~mode db "/tags/categories");
+              assert_status 204 (request ~mode db "/health"))
+            [ Tags.Production; Tags.Testing; Tags.Backup ];
+          assert_problem 500 "database-error" (request db "/tags"))
+        [ "'#12345g'"; "'1234567'"; "'#12345'"; "'#123456' || char(0) || 'bad'" ];
+      Tags.exec db "UPDATE categories SET color = '#ABCDEF' WHERE id = 'course'";
+      assert_status 200 (request db "/tags/categories"))
+
+let test_dynamic_category_tag_ids () =
+  with_database (fun db ->
+      let categories = [ "a"; "0"; "new-category-2"; String.make 64 'x'; "a-" ^ String.make 62 'b' ] in
+      List.iter
+        (fun category ->
+          Tags.with_statement db
+            "INSERT INTO categories(id, name, color) VALUES (?, 'Extra', '#123456')"
+            (fun statement ->
+              Tags.bind_text db statement 1 category;
+              ignore (Tags.step db statement));
+          let create name =
+            request ~method_:`POST
+              ~body:(Yojson.Basic.to_string
+                       (`Assoc [ ("category", `String category); ("name", `String name) ]))
+              db "/tags"
+          in
+          let created = create "Soup!" in
+          assert_status 201 created;
+          let open Yojson.Basic.Util in
+          let id = Lwt_main.run (Dream.body created) |> Yojson.Basic.from_string
+                   |> member "id" |> to_string in
+          check (id = category ^ "-soup")
+            "dynamic category IDs use the exact legacy identity algorithm";
+          assert_problem 409 "tag-collision" (create "soup");
+          Tags.assign_one db "recipe" id;
+          check (List.exists (fun (tag : Tags.tag) -> tag.id = id) (Tags.assigned_tags db "recipe"))
+            "dynamic category tags can be assigned";
+          Tags.remove_one db "recipe" id;
+          Tags.delete_tag db id;
+          let recreated = create "soup" in
+          assert_status 201 recreated;
+          check
+            (Lwt_main.run (Dream.body recreated) |> Yojson.Basic.from_string
+             |> member "id" |> to_string = id)
+            "IDs are deterministic across deletion and normalized spelling")
+        categories;
+      let long_name = String.concat "" (List.init 100 (fun _ -> "ﬃ")) in
+      let tag = Tags.create_tag db "course" long_name in
+      check (tag.id = "course-" ^ String.concat "" (List.init 100 (fun _ -> "ffi")))
+        "legacy IDs are preserved for 300-character normalized names";
+      let maximum_expansion = String.concat "" (List.init 100 (fun _ -> "㎯")) in
+      let expanded = Tags.create_tag db "course" maximum_expansion in
+      check (expanded.id = "course-" ^ String.concat "" (List.init 100 (fun _ -> "rads2")))
+        "legacy IDs are preserved for the largest per-character ASCII expansion";
+      ())
+
+let test_invalid_category_ids () =
+  List.iter
+    (fun category ->
+      with_database (fun db ->
+          let insert () =
+            Tags.with_statement db
+              "INSERT INTO categories(id, name, color) VALUES (?, 'Extra', '#123456')"
+              (fun statement ->
+                Tags.bind_text db statement 1 category;
+                ignore (Tags.step db statement))
+          in
+          expect_database_error insert;
+          let create () =
+            request ~method_:`POST
+              ~body:(Yojson.Basic.to_string
+                       (`Assoc [ ("category", `String category); ("name", `String "Soup") ]))
+              db "/tags"
+          in
+          assert_problem 422 "invalid-category" (create ());
+          Tags.exec db "PRAGMA ignore_check_constraints = ON";
+          insert ();
+          Tags.exec db "PRAGMA ignore_check_constraints = OFF";
+          assert_problem 422 "invalid-category" (create ());
+          List.iter
+            (fun mode ->
+              List.iter
+                (fun target ->
+                  assert_problem 500 "database-error" (request ~mode db target))
+                [ "/tags/categories"; "/tags"; "/tags/recipes/recipe" ];
+              assert_status 204 (request ~mode db "/health"))
+            [ Tags.Production; Tags.Testing; Tags.Backup ]))
+    [ ""; "a category`with spaces"; String.make 65 'x'; String.make 2100 'x';
+      "-leading"; "trailing-"; "two--parts"; "Upper"; "a_b"; "a/b"; "a%b";
+      "é"; "a\000"; "a\000b"; "a\nb" ];
+  with_database (fun db ->
+      List.iter
+        (fun target -> assert_problem 422 "invalid-category" (request db target))
+        [ "/tags?category="; "/tags?category=Upper"; "/tags?category=-leading";
+          "/tags?category=two--parts" ])
+
+let test_occupied_derived_tag_id () =
+  with_database (fun db ->
+      Tags.exec db "INSERT INTO tags(id, category, name) VALUES ('cuisine-soup', 'course', 'Other')";
+      assert_problem 409 "tag-collision"
+        (request ~method_:`POST ~body:{|{"category":"cuisine","name":"Soup"}|} db "/tags");
+      check (Tags.tag_exists db "cuisine-soup" && Tags.select_tags db ~category:"cuisine" () = [])
+        "an occupied derived ID does not create another tag")
+
+let test_corrupt_tag_reads () =
+  List.iter
+    (fun (id, name) ->
+      with_database (fun db ->
+          Tags.with_statement db
+            "INSERT INTO tags(id, category, name) VALUES (?, 'course', ?)"
+            (fun statement ->
+              Tags.bind_text db statement 1 id;
+              Tags.bind_text db statement 2 name;
+              ignore (Tags.step db statement));
+          Tags.assign_one db "recipe" id;
+          List.iter
+            (fun mode ->
+              assert_problem 500 "database-error" (request ~mode db "/tags");
+              assert_problem 500 "database-error" (request ~mode db "/tags/recipes/recipe");
+              assert_status 200 (request ~mode db "/tags/categories");
+              assert_status 204 (request ~mode db "/health"))
+            [ Tags.Production; Tags.Testing; Tags.Backup ];
+          check (Tags.tag_exists db id) "failed reads preserve corrupt data";
+          check (Tags.assigned_recipe_ids db = [ "recipe" ])
+            "failed reads preserve assignments"))
+    [ ("course-invalid", "!!!"); ("course-other", "Soup"); ("course-soup", " Soup ") ]
+
 let test_runtime_modes_and_http_reset () =
   check (Tags.mode_of_environment None = Tags.Production) "unset mode is production";
   check (Tags.mode_of_environment (Some "production") = Tags.Production)
@@ -218,7 +421,7 @@ let test_runtime_modes_and_http_reset () =
       | exception Invalid_argument _ -> ())
     [ ""; "unknown"; "Testing" ];
   with_database (fun db ->
-      let tag = Tags.create_tag db Tags.Course "Protected" in
+      let tag = Tags.create_tag db "course" "Protected" in
       Tags.assign_one db "recipe" tag.id;
       Tags.assign_one db "opaque/recipe id" tag.id;
       List.iter
@@ -281,7 +484,7 @@ let test_runtime_modes_and_http_reset () =
 
 let test_http_errors_and_rollback () =
   with_database (fun db ->
-      let tag = Tags.create_tag db Tags.Course "Retained" in
+      let tag = Tags.create_tag db "course" "Retained" in
       Tags.assign_one db "recipe" tag.id;
       Tags.exec db
         "CREATE TRIGGER reject_reset BEFORE DELETE ON tags \
@@ -291,7 +494,7 @@ let test_http_errors_and_rollback () =
       check (List.length (Tags.assigned_tags db "recipe") = 1)
         "failed HTTP reset retains assignments";
       Tags.exec db "DROP TRIGGER reject_reset";
-      let second = Tags.create_tag db Tags.Course "Second" in
+      let second = Tags.create_tag db "course" "Second" in
       Tags.exec db
         "CREATE TRIGGER reject_assignment BEFORE INSERT ON assignments \
          BEGIN SELECT RAISE(ABORT, 'forced failure'); END";
@@ -315,6 +518,12 @@ let () =
         ] );
       ( "http",
         [
+          Alcotest.test_case "stored categories" `Quick test_stored_categories;
+          Alcotest.test_case "corrupt category colors" `Quick test_corrupt_category_colors;
+          Alcotest.test_case "dynamic category tag IDs" `Quick test_dynamic_category_tag_ids;
+          Alcotest.test_case "invalid category IDs" `Quick test_invalid_category_ids;
+          Alcotest.test_case "occupied derived tag ID" `Quick test_occupied_derived_tag_id;
+          Alcotest.test_case "corrupt tag reads" `Quick test_corrupt_tag_reads;
           Alcotest.test_case "runtime modes and reset" `Quick test_runtime_modes_and_http_reset;
           Alcotest.test_case "errors and rollback" `Quick test_http_errors_and_rollback;
         ] );

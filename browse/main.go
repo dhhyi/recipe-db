@@ -55,9 +55,10 @@ func renderRecipe(ctx context.Context, client graphql.Client, id string) ([]byte
 	if err := components.Layout().Render(ctx, &html); err != nil {
 		return nil, err
 	}
-	if resp.Recipe.Tags == nil {
-		if !serviceUnavailableField(err, "tags", "tags") {
-			return nil, errors.New("recipe tags were null without a tags outage error")
+	if resp.Recipe.Tags == nil || resp.TagCategories == nil {
+		if resp.Recipe.Tags == nil && !serviceUnavailableField(err, "tags", "tags") ||
+			resp.TagCategories == nil && !serviceUnavailableField(err, "tags", "tagCategories") {
+			return nil, errors.New("recipe tags or categories were null without a tags outage error")
 		}
 		log.Printf("recipe %s tags are unavailable: %v", id, err)
 		return html.Bytes(), errTagsUnavailable

@@ -23,12 +23,13 @@ const meta = {
 export default meta;
 type Story = StoryObj;
 
-const tags = (entries: [string, string][]) =>
+const tags = (entries: [string, string, string][]) =>
   entries.map(
-    ([category, name]) =>
+    ([category, color, name]) =>
       html`<span
         slot="tags"
-        class="recipe-tag recipe-tag--${category}"
+        class="recipe-tag"
+        style="--category-color: ${color}"
         data-recipe-tag
         aria-label="${category}: ${name}"
         >${name}</span
@@ -62,9 +63,9 @@ export const PopulatedTags: Story = {
         <img slot="image" src=${carbonaraThumb} alt="Spaghetti carbonara" />
         <h2 slot="title">${title}</h2>
         ${tags([
-          ["cuisine", "Italienisch"],
-          ["dietary-style", "Vegetarisch"],
-          ["course", "Hauptgericht"],
+          ["Küche", "#93c5fd", "Italienisch"],
+          ["Ernährungsweise", "#86efac", "Vegetarisch"],
+          ["Gang", "#d8b4fe", "Hauptgericht"],
         ])}
         ${overflow}
       </recipe-tile-component>
@@ -79,11 +80,11 @@ export const CappedTags: Story = {
         <img slot="image" src=${carbonaraThumb} alt="Spaghetti carbonara" />
         <h2 slot="title">${title}</h2>
         ${tags([
-          ["cuisine", "Italienisch"],
-          ["dietary-style", "Vegetarisch"],
-          ["course", "Hauptgericht"],
-          ["course", "Abendessen"],
-          ["course", "Pasta"],
+          ["Küche", "#93c5fd", "Italienisch"],
+          ["Ernährungsweise", "#86efac", "Vegetarisch"],
+          ["Gang", "#d8b4fe", "Hauptgericht"],
+          ["Gang", "#d8b4fe", "Abendessen"],
+          ["Gang", "#d8b4fe", "Pasta"],
         ])}
         ${overflow}
       </recipe-tile-component>
@@ -99,9 +100,9 @@ export const NarrowTags: Story = {
           <img slot="image" src=${carbonaraThumb} alt="Spaghetti carbonara" />
           <h2 slot="title">${title}</h2>
           ${tags([
-            ["cuisine", "Italienisch"],
-            ["dietary-style", "Vegetarisch"],
-            ["course", "Hauptgericht"],
+            ["Küche", "#93c5fd", "Italienisch"],
+            ["Ernährungsweise", "#86efac", "Vegetarisch"],
+            ["Gang", "#d8b4fe", "Hauptgericht"],
           ])}
           ${overflow}
         </recipe-tile-component>
@@ -117,10 +118,10 @@ export const LongNameTags: Story = {
         <img slot="image" src=${carbonaraThumb} alt="Spaghetti carbonara" />
         <h2 slot="title">${title}</h2>
         ${tags([
-          ["cuisine", "Eine außergewöhnlich lange Küchenbezeichnung"],
-          ["dietary-style", "Vegetarisch"],
-          ["course", "Hauptgericht"],
-          ["course", "Abendessen"],
+          ["Küche", "#93c5fd", "Eine außergewöhnlich lange Küchenbezeichnung"],
+          ["Ernährungsweise", "#86efac", "Vegetarisch"],
+          ["Gang", "#d8b4fe", "Hauptgericht"],
+          ["Gang", "#d8b4fe", "Abendessen"],
         ])}
         ${overflow}
       </recipe-tile-component>

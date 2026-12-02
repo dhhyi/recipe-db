@@ -3,6 +3,7 @@ import { expect, test } from "./graphql-mocks.js";
 import { recipeById } from "./bring-link.helpers.js";
 import { controls, identity } from "./degraded.helpers.js";
 import { detailFragments, recipeInspirations } from "./detail-mocks.js";
+import { tagCategory } from "./tag-category-mocks.js";
 import { searchResults } from "./browse-search.helpers.js";
 import {
   assignments,
@@ -23,7 +24,7 @@ test("tag changes animate without lifting recipe images or ratings", async ({
   const relatedId = randomUUID();
   const tag = {
     id: "animation",
-    category: "CUISINE",
+    category: tagCategory("cuisine"),
     name: "E2E Animation",
   };
   const url =
@@ -161,7 +162,7 @@ test("tag changes animate without lifting recipe images or ratings", async ({
   });
   await page
     .locator("#recipe-tag-options")
-    .getByRole("button", { name: tag.name, exact: true })
+    .getByRole("button", { name: `Küche: ${tag.name}`, exact: true })
     .click();
   await expect(
     page.getByRole("button", { name: `${tag.name} entfernen` }),

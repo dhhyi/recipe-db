@@ -287,6 +287,7 @@ mark
 graphql_at() {
   local values=$1 query=$2 variables=${3:-'{}'} origin status
   local retry=()
+  graphql_http_status=''
   if [[ $query == query* ]]; then
     retry=(--retry 5 --retry-delay 2 --retry-max-time 30 --retry-connrefused)
   fi
@@ -296,42 +297,75 @@ graphql_at() {
   status=$(curl --silent --show-error --connect-timeout 5 --max-time 30 \
     "${retry[@]}" \
     --config "$curl_config" --header 'Content-Type: application/json' \
-    --data-binary "@$request" --output "$response" --write-out '%{http_code}' "$origin/graphql")
+    --data-binary "@$request" --output "$response" --write-out '%{http_code}' "$origin/graphql") || return 1
+  graphql_http_status=$status
   [[ $status == 200 ]] && jq -e '(.errors // [] | length) == 0 and .data != null' \
     "$response" > /dev/null
 }
 
+tag_category_shape() {
+  local values=$1
+  if graphql_at "$values" 'query { tags @skip(if: true) { category } }'; then
+    printf 'enum'
+  elif [[ $graphql_http_status == 200 ]] && jq -e '
+    .data == null and (.errors | length == 1) and
+    .errors[0].message == "Field \"category\" of type \"TagCategory\" must have a selection of subfields"
+  ' "$response" > /dev/null; then
+    printf 'object'
+  else
+    return 1
+  fi
+}
+
 create_fixture_recipe() {
-  local values=$1 name=$2 inspiration=$3
+  local values=$1 name=$2 inspiration=$3 shape category_type category
+  shape=$(tag_category_shape "$values") || return 1
+  if [[ $shape == enum ]]; then
+    category_type='TagCategory!'
+    category='CUISINE'
+  else
+    category_type='ID!'
+    category='cuisine'
+  fi
   graphql_at "$values" \
     'mutation($value: RecipeInput!) { createRecipe(value: $value) { id name } }' \
     "$(jq -nc --arg name "$name" --arg url "$inspiration" \
-      '{value:{name:$name,method:"synthetic backup rehearsal",inspirations:[$url]}}')"
-  recipe_id=$(jq -er '.data.createRecipe.id | select(type == "string" and length > 0)' "$response")
+      '{value:{name:$name,method:"synthetic backup rehearsal",inspirations:[$url]}}')" || return 1
+  recipe_id=$(jq -er '.data.createRecipe.id | select(type == "string" and length > 0)' "$response") || return 1
   graphql_at "$values" \
-    'mutation($category: TagCategory!, $name: String!) { createTag(category: $category, name: $name) { id name } }' \
-    "$(jq -nc --arg name "$name" '{category:"CUISINE",name:$name}')"
-  tag_id=$(jq -er '.data.createTag.id | select(type == "string" and length > 0)' "$response")
+    "mutation(\$category: $category_type, \$name: String!) { createTag(category: \$category, name: \$name) { id name } }" \
+    "$(jq -nc --arg name "$name" --arg category "$category" '{category:$category,name:$name}')" || return 1
+  tag_id=$(jq -er '.data.createTag.id | select(type == "string" and length > 0)' "$response") || return 1
   graphql_at "$values" \
     'mutation($recipe: ID!, $tag: ID!) { addRecipeTag(recipeId: $recipe, tagId: $tag) }' \
-    "$(jq -nc --arg recipe "$recipe_id" --arg tag "$tag_id" '{recipe:$recipe,tag:$tag}')"
+    "$(jq -nc --arg recipe "$recipe_id" --arg tag "$tag_id" '{recipe:$recipe,tag:$tag}')" || return 1
   graphql_at "$values" 'mutation($id: ID!, $rating: Int!) { rate(id: $id, rating: $rating) { average count } }' \
-    "$(jq -nc --arg id "$recipe_id" '{id:$id,rating:5}')"
+    "$(jq -nc --arg id "$recipe_id" '{id:$id,rating:5}')" || return 1
   [[ $(jq -er '.data.rate.count' "$response") == 1 ]]
 }
 
 verify_fixture_recipe() {
-  local values=$1 expected_name=$2
+  local values=$1 expected_name=$2 shape category_field expected_category
+  shape=$(tag_category_shape "$values") || return 1
+  if [[ $shape == enum ]]; then
+    category_field='category'
+    expected_category='CUISINE'
+  else
+    category_field='category { id }'
+    expected_category='cuisine'
+  fi
   graphql_at "$values" \
-    'query($id: ID!) { recipe(id: $id) { id name method image { url thumbUrl } inspirations { url } rating { average count } tags { id category name } } }' \
+    "query(\$id: ID!) { recipe(id: \$id) { id name method image { url thumbUrl } inspirations { url } rating { average count } tags { id $category_field name } } }" \
     "$(jq -nc --arg id "$recipe_id" '{id:$id}')" || return 1
   jq -e --arg id "$recipe_id" --arg name "$expected_name" --arg tag "$tag_id" \
+    --arg category "$expected_category" \
     '.data.recipe.id == $id and .data.recipe.name == $name
       and .data.recipe.method == "synthetic backup rehearsal"
       and .data.recipe.rating.count == 1 and .data.recipe.rating.average == 5
       and (.data.recipe.inspirations | length == 1)
       and (.data.recipe.inspirations[0].url | startswith("https://backup-e2e.invalid/"))
-      and any(.data.recipe.tags[]; .id == $tag and .category == "CUISINE")
+      and any(.data.recipe.tags[];
+        .id == $tag and (if (.category | type) == "object" then .category.id else .category end) == $category)
       and (.data.recipe.image.url | test("^/public/[^/]+-[a-f0-9]{64}[.]png$"))
       and (.data.recipe.image.thumbUrl | test("^/public/[^/]+-[a-f0-9]{64}-thumb[.]png$"))' \
     "$response" > /dev/null || return 1

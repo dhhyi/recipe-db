@@ -110,7 +110,7 @@ load_scenario_functions() {
     source_storage_versions_from_projects \
     rehearsal_cluster_name \
     deployed_release_images_match_inventory \
-    workload_image_inventory_matches_rendered verify_sample \
+    workload_image_inventory_matches_rendered recipe_sample_query normalize_sample verify_sample \
     run_migration_sequence successful_migration_outcome_is_valid \
     complete_recovery_state_is_verified approve_restore verify_reopened_restore \
     delete_scenario_cluster capture_post_release_backup install_synthetic_github_api \
@@ -757,22 +757,27 @@ YAML
   local work="$FIXTURE_ROOT/work" sample_id=''
   local sample_relations_verified=false
   mkdir -p "$work"
-  sed -n '/^take_sample() {/,/^}/p' \
-    .scripts/production-upgrade-rehearsal-k3d.sh > sample-function.sh
+  for function_name in recipe_sample_query normalize_sample take_sample; do
+    sed -n "/^${function_name}() {/,/^}/p" \
+      .scripts/production-upgrade-rehearsal-k3d.sh >> sample-function.sh
+  done
   # shellcheck disable=SC1091
   source sample-function.sh
   graphql_at() {
     local variables=${3-}
     [[ -n $variables ]] || variables='{}'
-    if [[ $2 == *searchRecipes* ]]; then
+    if [[ $2 == *'@skip'* ]]; then
+      jq -n '{data:{}}' > "$response"
+    elif [[ $2 == *searchRecipes* ]]; then
       jq -n '{data:{searchRecipes:{recipes:[{id:"incomplete"},{id:"complete"}],found:2}}}' > "$response"
     elif [[ $(jq -r .id <<< "$variables") == incomplete ]]; then
       jq -n '{data:{recipe:{id:"incomplete",image:{url:"full",thumbUrl:"thumb"},
         rating:{average:0,count:0},inspirations:[],tags:[]}}}' > "$response"
     else
+      [[ $2 != *'category { id }'* ]] || return 1
       jq -n '{data:{recipe:{id:"complete",name:"Fixture",image:{url:"full",thumbUrl:"thumb"},
         rating:{average:5,count:1},inspirations:[{url:"source"}],
-        tags:[{id:"tag",category:"Fixture",name:"Example"}]}}}' > "$response"
+        tags:[{id:"tag",category:"DIETARY_STYLE",name:"Example"}]}}}' > "$response"
     fi
   }
   die() {
@@ -783,7 +788,8 @@ YAML
   take_sample values.yaml
   [ "$sample_id" = complete ]
   [ "$sample_relations_verified" = false ]
-  jq -e '.id == "complete" and (.inspirations | length) == 1 and (.tags | length) == 1' \
+  jq -e '.id == "complete" and (.inspirations | length) == 1
+    and .tags == [{id:"tag",category:"dietary-style",name:"Example"}]' \
     "$source_sample_file"
 }
 
@@ -794,11 +800,21 @@ YAML
   mkdir -p "$work"
   jq -Sc -n '{id:"complete",name:"Fixture",image:{url:"full",thumbUrl:"thumb"},
     rating:{average:5,count:1},inspirations:[{url:"source"}],
-    tags:[{id:"tag",category:"Fixture",name:"Example"}]}' > "$source_sample_file"
-  jq -n --slurpfile recipe "$source_sample_file" '{data:{recipe:$recipe[0]}}' \
+    tags:[{id:"tag",category:"dietary-style",name:"Example"}]}' > "$source_sample_file"
+  jq -n --slurpfile recipe "$source_sample_file" \
+    '{data:{recipe:($recipe[0] | .tags[].category |= {id:.})}}' \
     > "$FIXTURE_ROOT/candidate-response.json"
   load_scenario_functions
-  graphql_at() { cp "$FIXTURE_ROOT/candidate-response.json" "$response"; }
+  graphql_at() {
+    if [[ $2 == *'@skip'* ]]; then
+      graphql_http_status=200
+      jq -n '{data:null,errors:[{message:"Field \"category\" of type \"TagCategory\" must have a selection of subfields"}]}' > "$response"
+      return 1
+    else
+      [[ $2 == *'category { id }'* ]] || return 1
+      cp "$FIXTURE_ROOT/candidate-response.json" "$response"
+    fi
+  }
   die() {
     printf '%s\n' "$*" >&2
     exit 1
@@ -808,12 +824,32 @@ YAML
   [ "$sample_relations_verified" = true ]
 
   sample_relations_verified=false
-  jq '.data.recipe.name = "Changed"' "$FIXTURE_ROOT/candidate-response.json" \
+  jq '.data.recipe.tags[0].category.id = "course"' "$FIXTURE_ROOT/candidate-response.json" \
     > "$FIXTURE_ROOT/mismatched-candidate-response.json"
   mv "$FIXTURE_ROOT/mismatched-candidate-response.json" "$FIXTURE_ROOT/candidate-response.json"
   run verify_sample values.yaml candidate
   [ "$status" -ne 0 ]
   [ "$sample_relations_verified" = false ]
+}
+
+@test "sample schema probe rejects unrelated failures without introspection" {
+  local response="$FIXTURE_ROOT/response.json" graphql_http_status
+  load_scenario_functions
+  graphql_at() {
+    [[ $2 == 'query { tags @skip(if: true) { category } }' ]] || return 1
+    graphql_http_status=200
+    jq -n '{data:null,errors:[{message:"service unavailable"}]}' > "$response"
+    return 1
+  }
+  run recipe_sample_query values.yaml
+  [ "$status" -ne 0 ]
+  graphql_at() {
+    graphql_http_status=503
+    jq -n '{data:null,errors:[{message:"Field \"category\" of type \"TagCategory\" must have a selection of subfields"}]}' > "$response"
+    return 1
+  }
+  run recipe_sample_query values.yaml
+  [ "$status" -ne 0 ]
 }
 
 @test "scenario composition exercises no-migration handoff and uncertain complete recovery" {

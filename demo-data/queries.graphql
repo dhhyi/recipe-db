@@ -35,15 +35,19 @@ mutation AddImage($id: ID!, $file: Upload!) {
 query DemoTagInventory {
   tags {
     id
-    category
+    category {
+      id
+    }
     name
   }
 }
 
-mutation DemoCreateTag($category: TagCategory!, $name: String!) {
+mutation DemoCreateTag($category: ID!, $name: String!) {
   createTag(category: $category, name: $name) {
     id
-    category
+    category {
+      id
+    }
     name
   }
 }

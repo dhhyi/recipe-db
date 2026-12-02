@@ -8,15 +8,16 @@ function tagFilter(id) {
 async function findOrCreateTag(request, category, name) {
   const { tags } = await graphql(
     request,
-    "query { tags { id category name } }",
+    "query { tags { id category { id } name } }",
   );
   let tag = tags.find(
-    (candidate) => candidate.category === category && candidate.name === name,
+    (candidate) =>
+      candidate.category.id === category && candidate.name === name,
   );
   if (!tag) {
     const { createTag } = await graphql(
       request,
-      "mutation($category: TagCategory!, $name: String!) { createTag(category: $category, name: $name) { id category name } }",
+      "mutation($category: ID!, $name: String!) { createTag(category: $category, name: $name) { id category { id } name } }",
       { category, name },
     );
     tag = createTag;
@@ -84,8 +85,8 @@ test("clicking an exact tag finds indexed recipes without same-name category lea
   basicRecipe: recipe,
 }) => {
   const name = "E2E Filter Identität";
-  const tag = await findOrCreateTag(request, "COURSE", name);
-  const otherTag = await findOrCreateTag(request, "CUISINE", name);
+  const tag = await findOrCreateTag(request, "course", name);
+  const otherTag = await findOrCreateTag(request, "cuisine", name);
   const unrelated = await createRecipe(
     request,
     "E2E Milchreis andere Kategorie",
@@ -140,7 +141,7 @@ test("tag assignments made while the dialog is open are fresh after close and re
   request,
   basicRecipe: recipe,
 }) => {
-  const tag = await findOrCreateTag(request, "COURSE", "E2E Frisch");
+  const tag = await findOrCreateTag(request, "course", "E2E Frisch");
   await page.goto(`/recipe/${recipe.id}`);
   const dialog = await openTagDialog(page);
   await assignTag(request, recipe, tag);
@@ -169,7 +170,7 @@ test("owner tag assignments and removals persist across a page reload", async ({
   request,
   basicRecipe: recipe,
 }) => {
-  const tag = await findOrCreateTag(request, "COURSE", "E2E Gespeichert");
+  const tag = await findOrCreateTag(request, "course", "E2E Gespeichert");
   const savedTagIDs = async () => {
     const data = await graphql(
       request,

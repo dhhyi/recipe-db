@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { expect, test } from "./graphql-mocks.js";
+import { tagCategory } from "./tag-category-mocks.js";
 import {
   assignments,
   inventory,
@@ -62,12 +63,12 @@ for (const status of [401, 403]) {
       const confirmed = {
         id: "confirmed",
         name: "E2E Bekannt",
-        category: "COURSE",
+        category: tagCategory("course"),
       };
       const choice = {
         id: "choice",
         name: "E2E Auswahl",
-        category: "COURSE",
+        category: tagCategory("course"),
       };
       const assigned = [confirmed];
       const tags = [confirmed, choice];

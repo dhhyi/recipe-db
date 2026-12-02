@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { expect, test } from "./graphql-mocks.js";
+import { tagCategory } from "./tag-category-mocks.js";
 import {
   assignments,
   inventory,
@@ -14,7 +15,11 @@ test("failed detail refresh after close can be retried", async ({
   graphqlMocks,
 }) => {
   const id = randomUUID();
-  const tag = { id: "retry", category: "COURSE", name: "E2E Erneut" };
+  const tag = {
+    id: "retry",
+    category: tagCategory("course"),
+    name: "E2E Erneut",
+  };
   await setupTagRecipe(page, graphqlMocks, id, [tag]);
   await graphqlMocks.add([
     assignments(id, [tag]),
@@ -54,10 +59,14 @@ test("reopening after a failed detail refresh fetches fresh assignments and clea
   const id = randomUUID();
   const original = {
     id: "original",
-    category: "COURSE",
+    category: tagCategory("course"),
     name: "E2E Vorher",
   };
-  const added = { id: "added", category: "COURSE", name: "E2E Danach" };
+  const added = {
+    id: "added",
+    category: tagCategory("course"),
+    name: "E2E Danach",
+  };
   const tags = [original, added];
   await setupTagRecipe(page, graphqlMocks, id, [original]);
   await graphqlMocks.add([
@@ -116,7 +125,7 @@ test("reopening after a failed detail refresh fetches fresh assignments and clea
     dialog.getByText("Keine passenden Tags gefunden."),
   ).toBeVisible();
   await expect(
-    dialog.getByRole("button", { name: added.name, exact: true }),
+    dialog.getByRole("button", { name: `Gang: ${added.name}`, exact: true }),
   ).toHaveCount(0);
 });
 
@@ -125,7 +134,11 @@ test("options loading failure is distinct from an empty search and can be retrie
   graphqlMocks,
 }) => {
   const id = randomUUID();
-  const tag = { id: "choice", category: "COURSE", name: "E2E Auswahl" };
+  const tag = {
+    id: "choice",
+    category: tagCategory("course"),
+    name: "E2E Auswahl",
+  };
   await setupTagRecipe(page, graphqlMocks, id);
   await graphqlMocks.add([assignments(id), assignments(id), inventory([tag])]);
   const dialog = await openTagDialog(page);

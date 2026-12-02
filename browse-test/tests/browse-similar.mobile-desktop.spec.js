@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { expect, test } from "./graphql-mocks.js";
 import { detailFragments, recipeInspirations } from "./detail-mocks.js";
+import { tagCategories } from "./tag-category-mocks.js";
 
 function browseIdentity() {
   return {
@@ -22,6 +23,7 @@ function recipeById(id, name = "Mock recipe") {
     variables: { id },
     response: {
       data: {
+        tagCategories,
         recipe: {
           id,
           name,

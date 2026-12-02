@@ -6,31 +6,37 @@ Feature: tags
     * url graphqlApi
     * configure headers = { Authorization: '#(ownerAuthorization)' }
 
-  Scenario: OTHER tags can be created, filtered, assigned, and returned through GraphQL
+  Scenario: Categories and tags can be discovered, created, filtered, and assigned
+    * request { query: '{ tagCategories { id name color } }' }
+    * method post
+    * status 200
+    * def otherColor = '#9ca3af'
+    * match response.data.tagCategories contains { id: 'other', name: 'Sonstiges', color: '#(otherColor)' }
+    * def otherCategory = { id: 'other', name: 'Sonstiges', color: '#9ca3af' }
     * def tagName = 'Other category ' + java.util.UUID.randomUUID()
     * request
       """
       {
-        query: 'mutation($category: TagCategory!, $name: String!) { createTag(category: $category, name: $name) { id category name } }',
-        variables: { category: 'OTHER', name: '#(tagName)' }
+        query: 'mutation($category: ID!, $name: String!) { createTag(category: $category, name: $name) { id category { id name color } name } }',
+        variables: { category: 'other', name: '#(tagName)' }
       }
       """
     * method post
     * status 200
-    * match response.data.createTag == { id: '#present', category: 'OTHER', name: '#(tagName)' }
+    * match response.data.createTag == { id: '#present', category: '#(otherCategory)', name: '#(tagName)' }
     * def otherTag = response.data.createTag
 
     * request
       """
       {
-        query: 'query($category: TagCategory) { tags(category: $category) { id category name } }',
-        variables: { category: 'OTHER' }
+        query: 'query($category: ID) { tags(category: $category) { id category { id name color } name } }',
+        variables: { category: 'other' }
       }
       """
     * method post
     * status 200
     * assert response.data.tags.some(tag => tag.id == otherTag.id)
-    * assert response.data.tags.every(tag => tag.category == 'OTHER')
+    * assert response.data.tags.every(tag => tag.category.id == 'other')
 
     * def recipeName = 'OTHER category recipe ' + java.lang.System.nanoTime()
     * request
@@ -69,13 +75,13 @@ Feature: tags
     * request
       """
       {
-        query: 'query($id: ID!) { recipe(id: $id) { tags { id category name } } }',
+        query: 'query($id: ID!) { recipe(id: $id) { tags { id category { id name color } name } } }',
         variables: { id: '#(recipeId)' }
       }
       """
     * method post
     * status 200
-    * match response.data.recipe.tags == [{ id: '#(otherTag.id)', category: 'OTHER', name: '#(tagName)' }]
+    * match response.data.recipe.tags == [{ id: '#(otherTag.id)', category: '#(otherCategory)', name: '#(tagName)' }]
 
     * def untaggedRecipeName = 'Untagged recipe ' + java.lang.System.nanoTime()
     * request
@@ -92,7 +98,7 @@ Feature: tags
     * request
       """
       {
-        query: 'query($id: ID!) { recipe(id: $id) { tags { id category name } } }',
+        query: 'query($id: ID!) { recipe(id: $id) { tags { id category { id name color } name } } }',
         variables: { id: '#(untaggedRecipeId)' }
       }
       """

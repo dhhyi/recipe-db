@@ -23,27 +23,27 @@ import (
 var errInvalidTagRequest = errors.New("invalid tag request")
 var errTagForbidden = errors.New("tag editing is not allowed")
 
-func loadRecipeTags(r *http.Request, client graphql.Client, id string) ([]gql.RecipeTag, bool, bool, error) {
+func loadRecipeTags(r *http.Request, client graphql.Client, id string) ([]gql.RecipeTag, []gql.TagCategoryFields, bool, bool, error) {
 	response, err := gql.RecipeTags(r.Context(), client, id)
 	if response != nil && response.Maintenance && response.Recipe != nil {
-		if response.Recipe.Tags == nil {
-			return nil, false, true, errTagsUnavailable
+		if response.Recipe.Tags == nil || response.TagCategories == nil {
+			return nil, nil, false, true, errTagsUnavailable
 		}
-		return response.Recipe.Tags, false, true, nil
+		return response.Recipe.Tags, response.TagCategories, false, true, nil
 	}
 	if err != nil && !tagErrorsOnly(err) {
-		return nil, false, false, err
+		return nil, nil, false, false, err
 	}
 	if response == nil || response.Recipe == nil {
 		if err == nil {
-			return nil, false, false, errRecipeNotFound
+			return nil, nil, false, false, errRecipeNotFound
 		}
-		return nil, false, false, err
+		return nil, nil, false, false, err
 	}
-	if err != nil || response.Recipe.Tags == nil {
-		return nil, response.MyCapabilities.CanManageRecipes, false, errTagsUnavailable
+	if err != nil || response.Recipe.Tags == nil || response.TagCategories == nil {
+		return nil, nil, response.MyCapabilities.CanManageRecipes, false, errTagsUnavailable
 	}
-	return response.Recipe.Tags, response.MyCapabilities.CanManageRecipes, false, nil
+	return response.Recipe.Tags, response.TagCategories, response.MyCapabilities.CanManageRecipes, false, nil
 }
 
 func loadTagInventory(r *http.Request, client graphql.Client) ([]gql.RecipeTag, error) {
@@ -141,8 +141,8 @@ func writeTagComponent(w http.ResponseWriter, r *http.Request, status int, compo
 	}
 }
 
-func tagsWidget(id string, tags []gql.RecipeTag, owner, edit bool, feedback string, failed bool) templ.Component {
-	return components.RecipeTagsWidget(id, tags, owner, edit, feedback, failed)
+func tagsWidget(id string, tags []gql.RecipeTag, owner, edit bool, feedback string, failed bool, categories ...[]gql.TagCategoryFields) templ.Component {
+	return components.RecipeTagsWidget(id, tags, owner, edit, feedback, failed, categories...)
 }
 
 func writeTagFailure(w http.ResponseWriter, r *http.Request, id string, status int, message string, replace bool) {
@@ -155,11 +155,11 @@ func writeTagEditorFailure(w http.ResponseWriter, r *http.Request, status int, m
 	writeTagComponent(w, r, status, components.RecipeTagFeedback(message), true, false, false)
 }
 
-func writeTagMaintenance(w http.ResponseWriter, r *http.Request, id string, tags []gql.RecipeTag) {
+func writeTagMaintenance(w http.ResponseWriter, r *http.Request, id string, tags []gql.RecipeTag, categories ...[]gql.TagCategoryFields) {
 	w.Header().Set("HX-Retarget", "#recipe-tags")
 	w.Header().Set("HX-Reswap", "outerHTML")
 	writeTagComponent(w, r, http.StatusServiceUnavailable,
-		components.RecipeTagsWidget(id, tags, false, false, maintenanceMessage, true),
+		components.RecipeTagsWidget(id, tags, false, false, maintenanceMessage, true, categories...),
 		true, false, false)
 }
 
@@ -208,16 +208,16 @@ func recipeTagsHandler(endpoint string) http.HandlerFunc {
 			return
 		}
 		client, upstreamStatus := requestScopedClient(endpoint, r, w)
-		tags, owner, maintenance, err := loadRecipeTags(r, client, id)
+		tags, categories, owner, maintenance, err := loadRecipeTags(r, client, id)
 		if maintenance {
 			if edit || err != nil {
 				if !edit && errors.Is(err, errTagsUnavailable) {
 					writeTagMaintenanceUnavailable(w)
 					return
 				}
-				writeTagMaintenance(w, r, id, tags)
+				writeTagMaintenance(w, r, id, tags, categories)
 			} else {
-				writeTagComponent(w, r, http.StatusOK, tagsWidget(id, tags, false, false, "", false), true, false, false)
+				writeTagComponent(w, r, http.StatusOK, tagsWidget(id, tags, false, false, "", false, categories), true, false, false)
 			}
 			return
 		}
@@ -245,11 +245,11 @@ func recipeTagsHandler(endpoint string) http.HandlerFunc {
 		}
 		if edit && !owner {
 			writeTagComponent(w, r, http.StatusForbidden,
-				components.RecipeTagAssignments(id, tags, false, "Tags bearbeiten ist nicht erlaubt.", true),
+				components.RecipeTagAssignments(id, tags, false, "Tags bearbeiten ist nicht erlaubt.", true, categories),
 				true, false, false)
 			return
 		}
-		writeTagComponent(w, r, http.StatusOK, tagsWidget(id, tags, owner, edit, "", false), true, false, false)
+		writeTagComponent(w, r, http.StatusOK, tagsWidget(id, tags, owner, edit, "", false, categories), true, false, false)
 	}
 }
 
@@ -263,9 +263,9 @@ func recipeTagOptionsHandler(endpoint string) http.HandlerFunc {
 			return
 		}
 		client, upstreamStatus := requestScopedClient(endpoint, r, w)
-		assigned, owner, maintenance, err := loadRecipeTags(r, client, id)
+		assigned, categories, owner, maintenance, err := loadRecipeTags(r, client, id)
 		if maintenance {
-			writeTagMaintenance(w, r, id, assigned)
+			writeTagMaintenance(w, r, id, assigned, categories)
 			return
 		}
 		if err == nil && !owner {
@@ -273,7 +273,7 @@ func recipeTagOptionsHandler(endpoint string) http.HandlerFunc {
 		}
 		if err != nil {
 			if maintenanceModeError(err) {
-				writeTagMaintenance(w, r, id, assigned)
+				writeTagMaintenance(w, r, id, assigned, categories)
 				return
 			}
 			status := tagRequestStatus(err, *upstreamStatus)
@@ -293,7 +293,7 @@ func recipeTagOptionsHandler(endpoint string) http.HandlerFunc {
 		inventory, err := loadTagInventory(r, client)
 		if err != nil {
 			if maintenanceModeError(err) {
-				writeTagMaintenance(w, r, id, assigned)
+				writeTagMaintenance(w, r, id, assigned, categories)
 				return
 			}
 			log.Printf("failed to fetch tag inventory: %v", err)
@@ -327,7 +327,7 @@ func parseTagID(w http.ResponseWriter, r *http.Request) (string, error) {
 		return "", errInvalidTagRequest
 	}
 	id := r.PostForm.Get("tagId")
-	if strings.TrimSpace(id) == "" || len(id) > 256 || !utf8.ValidString(id) {
+	if strings.TrimSpace(id) == "" || !utf8.ValidString(id) {
 		return "", errInvalidTagRequest
 	}
 	return id, nil
@@ -356,14 +356,14 @@ func invalidateRecipeTags(cache *pageCache, id string) error {
 	return cache.invalidate(id)
 }
 
-func writeCurrentTagEdit(w http.ResponseWriter, r *http.Request, id string, status int, tags []gql.RecipeTag, message string, added, removed bool) {
-	component := components.RecipeTagsWidget(id, tags, true, true, message, message != "")
+func writeCurrentTagEdit(w http.ResponseWriter, r *http.Request, id string, status int, tags []gql.RecipeTag, categories []gql.TagCategoryFields, message string, added, removed bool) {
+	component := components.RecipeTagsWidget(id, tags, true, true, message, message != "", categories)
 	writeTagComponent(w, r, status, component, true, added, removed)
 }
 
-func writeTagEditDenied(w http.ResponseWriter, r *http.Request, id string, status int, tags []gql.RecipeTag, message string) {
+func writeTagEditDenied(w http.ResponseWriter, r *http.Request, id string, status int, tags []gql.RecipeTag, categories []gql.TagCategoryFields, message string) {
 	writeTagComponent(w, r, status,
-		components.RecipeTagAssignments(id, tags, false, message, true), true, false, false)
+		components.RecipeTagAssignments(id, tags, false, message, true, categories), true, false, false)
 }
 
 func recipeTagMutationHandler(endpoint string, cache *pageCache, remove bool) http.HandlerFunc {
@@ -378,9 +378,9 @@ func recipeTagMutationHandler(endpoint string, cache *pageCache, remove bool) ht
 			return
 		}
 		client, upstreamStatus := requestScopedClient(endpoint, r, w)
-		tags, owner, maintenance, err := loadRecipeTags(r, client, id)
+		tags, categories, owner, maintenance, err := loadRecipeTags(r, client, id)
 		if maintenance {
-			writeTagMaintenance(w, r, id, tags)
+			writeTagMaintenance(w, r, id, tags, categories)
 			return
 		}
 		if err != nil {
@@ -397,7 +397,7 @@ func recipeTagMutationHandler(endpoint string, cache *pageCache, remove bool) ht
 			return
 		}
 		if !owner {
-			writeTagEditDenied(w, r, id, http.StatusForbidden, tags, "Tags bearbeiten ist nicht erlaubt.")
+			writeTagEditDenied(w, r, id, http.StatusForbidden, tags, categories, "Tags bearbeiten ist nicht erlaubt.")
 			return
 		}
 		var formTagID string
@@ -407,12 +407,12 @@ func recipeTagMutationHandler(endpoint string, cache *pageCache, remove bool) ht
 			formTagID, err = parseTagID(w, r)
 		}
 		if err != nil {
-			writeCurrentTagEdit(w, r, id, http.StatusBadRequest, tags, "Ungültige Tags-Anfrage.", false, false)
+			writeCurrentTagEdit(w, r, id, http.StatusBadRequest, tags, categories, "Ungültige Tags-Anfrage.", false, false)
 			return
 		}
 		if remove {
 			if tagID == "" {
-				writeCurrentTagEdit(w, r, id, http.StatusBadRequest, tags, "Ungültige Tags-Anfrage.", false, false)
+				writeCurrentTagEdit(w, r, id, http.StatusBadRequest, tags, categories, "Ungültige Tags-Anfrage.", false, false)
 				return
 			}
 			found := false
@@ -420,22 +420,22 @@ func recipeTagMutationHandler(endpoint string, cache *pageCache, remove bool) ht
 				found = found || tag.Id == tagID
 			}
 			if !found {
-				writeCurrentTagEdit(w, r, id, http.StatusBadRequest, tags, "Dieser Tag ist dem Rezept nicht zugeordnet.", false, false)
+				writeCurrentTagEdit(w, r, id, http.StatusBadRequest, tags, categories, "Dieser Tag ist dem Rezept nicht zugeordnet.", false, false)
 				return
 			}
 		} else {
 			inventory, inventoryErr := loadTagInventory(r, client)
 			if inventoryErr != nil {
 				if maintenanceModeError(inventoryErr) {
-					writeTagMaintenance(w, r, id, tags)
+					writeTagMaintenance(w, r, id, tags, categories)
 					return
 				}
 				log.Printf("failed to verify tag before assignment: %v", inventoryErr)
 				status := tagRequestStatus(inventoryErr, *upstreamStatus)
 				if status == http.StatusUnauthorized || status == http.StatusForbidden {
-					writeTagEditDenied(w, r, id, status, tags, "Tags bearbeiten ist nicht erlaubt.")
+					writeTagEditDenied(w, r, id, status, tags, categories, "Tags bearbeiten ist nicht erlaubt.")
 				} else {
-					writeCurrentTagEdit(w, r, id, status, tags, "Tag-Auswahl konnte nicht geladen werden. Bitte erneut laden.", false, false)
+					writeCurrentTagEdit(w, r, id, status, tags, categories, "Tag-Auswahl konnte nicht geladen werden. Bitte erneut laden.", false, false)
 				}
 				return
 			}
@@ -448,7 +448,7 @@ func recipeTagMutationHandler(endpoint string, cache *pageCache, remove bool) ht
 				assigned = assigned || tag.Id == formTagID
 			}
 			if !found || assigned {
-				writeCurrentTagEdit(w, r, id, http.StatusBadRequest, tags, "Dieser Tag ist nicht verfügbar.", false, false)
+				writeCurrentTagEdit(w, r, id, http.StatusBadRequest, tags, categories, "Dieser Tag ist nicht verfügbar.", false, false)
 				return
 			}
 			tagID = formTagID
@@ -469,7 +469,7 @@ func recipeTagMutationHandler(endpoint string, cache *pageCache, remove bool) ht
 		if err != nil {
 			log.Printf("failed to change recipe tag assignment: %v", err)
 			if maintenanceModeError(err) {
-				writeTagMaintenance(w, r, id, tags)
+				writeTagMaintenance(w, r, id, tags, categories)
 				return
 			}
 			if cacheErr := invalidateRecipeTags(cache, id); cacheErr != nil {
@@ -479,46 +479,46 @@ func recipeTagMutationHandler(endpoint string, cache *pageCache, remove bool) ht
 			message := "Änderung konnte nicht bestätigt werden. Die angezeigten Tags sind der letzte bestätigte Stand; bitte neu laden oder erneut versuchen."
 			if status == http.StatusUnauthorized || status == http.StatusForbidden {
 				message = "Tags bearbeiten ist nicht erlaubt."
-				writeTagEditDenied(w, r, id, status, tags, message)
+				writeTagEditDenied(w, r, id, status, tags, categories, message)
 				return
 			}
-			writeCurrentTagEdit(w, r, id, status, tags, message, false, false)
+			writeCurrentTagEdit(w, r, id, status, tags, categories, message, false, false)
 			return
 		}
 		if err := invalidateRecipeTags(cache, id); err != nil {
 			log.Printf("failed to invalidate tagged recipe: %v", err)
-			writeCurrentTagEdit(w, r, id, http.StatusInternalServerError, tags,
+			writeCurrentTagEdit(w, r, id, http.StatusInternalServerError, tags, categories,
 				"Änderung wurde möglicherweise gespeichert, konnte aber nicht bestätigt werden. Bitte neu laden.",
 				false, false)
 			return
 		}
-		confirmedTags, confirmedOwner, maintenance, err := loadRecipeTags(r, client, id)
+		confirmedTags, confirmedCategories, confirmedOwner, maintenance, err := loadRecipeTags(r, client, id)
 		if err != nil {
 			if maintenance || maintenanceModeError(err) {
-				writeTagMaintenance(w, r, id, tags)
+				writeTagMaintenance(w, r, id, tags, categories)
 				return
 			}
 			log.Printf("failed to confirm recipe tag assignment: %v", err)
 			status := tagRequestStatus(err, *upstreamStatus)
 			message := "Änderung wurde möglicherweise gespeichert, konnte aber nicht bestätigt werden. Bitte neu laden."
 			if status == http.StatusUnauthorized || status == http.StatusForbidden {
-				writeTagEditDenied(w, r, id, status, tags, message+" Tags bearbeiten ist nicht erlaubt.")
+				writeTagEditDenied(w, r, id, status, tags, categories, message+" Tags bearbeiten ist nicht erlaubt.")
 			} else {
-				writeCurrentTagEdit(w, r, id, status, tags, message, false, false)
+				writeCurrentTagEdit(w, r, id, status, tags, categories, message, false, false)
 			}
 			return
 		}
 		if maintenance {
-			writeTagMaintenance(w, r, id, confirmedTags)
+			writeTagMaintenance(w, r, id, confirmedTags, confirmedCategories)
 			return
 		}
 		if !confirmedOwner {
-			writeTagEditDenied(w, r, id, http.StatusForbidden, confirmedTags, "Tags bearbeiten ist nicht erlaubt.")
+			writeTagEditDenied(w, r, id, http.StatusForbidden, confirmedTags, confirmedCategories, "Tags bearbeiten ist nicht erlaubt.")
 			return
 		}
 		added, removed := !remove, remove
 		writeTagComponent(w, r, http.StatusOK,
-			components.RecipeTagsWidget(id, confirmedTags, true, true, "", false),
+			components.RecipeTagsWidget(id, confirmedTags, true, true, "", false, confirmedCategories),
 			true, added, removed)
 	}
 }

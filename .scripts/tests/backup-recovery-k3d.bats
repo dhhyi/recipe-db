@@ -714,6 +714,117 @@ SH
   [ ! -e "$FIXTURE_ROOT/outside" ]
 }
 
+@test "fixture creation and verification follow each release's tag category schema" {
+  local function_name response="$FIXTURE_ROOT/response.json" calls="$FIXTURE_ROOT/graphql-calls"
+  local recipe_id='' tag_id='' image_url='' thumb_url='' graphql_http_status='' wrong_category=false
+  local digest
+  mkdir -p "$result_directory"
+  digest=$(printf image | sha256sum | cut -d ' ' -f1)
+  : > fixture-graphql-functions.sh
+  for function_name in tag_category_shape create_fixture_recipe verify_fixture_recipe; do
+    sed -n "/^${function_name}() {/,/^}/p" .scripts/backup-recovery-k3d.sh >> fixture-graphql-functions.sh
+  done
+  # shellcheck source=/dev/null
+  source fixture-graphql-functions.sh
+  graphql_at() {
+    local values=$1 query=$2 variables=${3:-'{}'}
+    printf '%s %s %s\n' "$values" "$query" "$variables" >> "$calls"
+    if [[ $query == *'@skip'* ]]; then
+      graphql_http_status=200
+      if [[ $values == source ]]; then
+        jq -n '{data:{}}' > "$response"
+      else
+        jq -n '{data:null,errors:[{message:"Field \"category\" of type \"TagCategory\" must have a selection of subfields"}]}' > "$response"
+        return 1
+      fi
+    elif [[ $query == *'createRecipe'* ]]; then
+      jq -n '{data:{createRecipe:{id:"recipe"}}}' > "$response"
+    elif [[ $query == *'createTag'* ]]; then
+      if [[ $values == source ]]; then
+        [[ $query == *"\$category: TagCategory!"* ]] && jq -e '.category == "CUISINE"' <<< "$variables" > /dev/null || return 1
+      else
+        [[ $query == *"\$category: ID!"* ]] && jq -e '.category == "cuisine"' <<< "$variables" > /dev/null || return 1
+      fi
+      jq -n '{data:{createTag:{id:"tag"}}}' > "$response"
+    elif [[ $query == *'addRecipeTag'* ]]; then
+      jq -n '{data:{addRecipeTag:true}}' > "$response"
+    elif [[ $query == *'rate('* ]]; then
+      jq -n '{data:{rate:{count:1}}}' > "$response"
+    elif [[ $query == *'recipe(id:'* ]]; then
+      local category
+      if [[ $values == source ]]; then
+        [[ $query != *'category { id }'* ]] || return 1
+        category='"CUISINE"'
+      else
+        [[ $query == *'category { id }'* ]] || return 1
+        if [[ $wrong_category == true ]]; then category='{"id":"other"}'; else category='{"id":"cuisine"}'; fi
+      fi
+      jq -n --arg digest "$digest" --argjson category "$category" '{
+        data:{recipe:{id:"recipe",name:"Fixture",method:"synthetic backup rehearsal",
+          rating:{count:1,average:5},inspirations:[{url:"https://backup-e2e.invalid/fixture"}],
+          tags:[{id:"tag",category:$category,name:"Fixture"}],
+          image:{url:("/public/x-" + $digest + ".png"),thumbUrl:("/public/x-" + $digest + "-thumb.png")}}}
+      }' > "$response"
+    else
+      return 1
+    fi
+  }
+  yq() { printf 'http://example.invalid'; }
+  curl() {
+    while (($#)); do
+      if [[ $1 == --output ]]; then
+        printf image > "$2"
+        return
+      fi
+      shift
+    done
+    return 1
+  }
+  local curl_config=unused
+  create_fixture_recipe source Fixture https://backup-e2e.invalid/fixture
+  [ "$recipe_id" = recipe ] && [ "$tag_id" = tag ]
+  verify_fixture_recipe source Fixture
+  [ "$image_url" = "/public/x-$digest.png" ]
+  [ "$thumb_url" = "/public/x-$digest-thumb.png" ]
+  verify_fixture_recipe candidate Fixture
+  create_fixture_recipe candidate Fixture https://backup-e2e.invalid/fixture
+  wrong_category=true
+  run verify_fixture_recipe candidate Fixture
+  [ "$status" -ne 0 ]
+}
+
+@test "fixture schema probe rejects unrelated failures before mutation" {
+  local response="$FIXTURE_ROOT/response.json" graphql_http_status='' calls="$FIXTURE_ROOT/graphql-calls"
+  local function_name
+  : > fixture-graphql-functions.sh
+  for function_name in tag_category_shape create_fixture_recipe verify_fixture_recipe; do
+    sed -n "/^${function_name}() {/,/^}/p" .scripts/backup-recovery-k3d.sh >> fixture-graphql-functions.sh
+  done
+  # shellcheck source=/dev/null
+  source fixture-graphql-functions.sh
+  graphql_at() {
+    printf '%s\n' "$2" >> "$calls"
+    graphql_http_status=200
+    jq -n '{data:null,errors:[{message:"service unavailable"}]}' > "$response"
+    return 1
+  }
+  run create_fixture_recipe source Fixture https://backup-e2e.invalid/fixture
+  [ "$status" -ne 0 ]
+  [ "$(wc -l < "$calls")" -eq 1 ]
+  run verify_fixture_recipe source Fixture
+  [ "$status" -ne 0 ]
+  [ "$(wc -l < "$calls")" -eq 2 ]
+  graphql_at() {
+    # Read by the dynamically sourced tag_category_shape function.
+    # shellcheck disable=SC2034
+    graphql_http_status=503
+    jq -n '{data:null,errors:[{message:"Field \"category\" of type \"TagCategory\" must have a selection of subfields"}]}' > "$response"
+    return 1
+  }
+  run tag_category_shape source
+  [ "$status" -ne 0 ]
+}
+
 @test "GraphQL reads retry transient routing failures but mutations never retry" {
   use_mise_tools
   sed -n '/^graphql_at() {/,/^}/p' .scripts/backup-recovery-k3d.sh > graphql-function.sh

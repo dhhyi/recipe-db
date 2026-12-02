@@ -4,6 +4,7 @@ import { recipeById } from "./bring-link.helpers.js";
 import { controls, identity } from "./degraded.helpers.js";
 import { detailFragments, detailLazy } from "./detail-mocks.js";
 import { browseServices, searchResults } from "./browse-search.helpers.js";
+import { tagCategory } from "./tag-category-mocks.js";
 
 test.use({ reducedMotion: "reduce" });
 
@@ -19,7 +20,9 @@ test("recipe card title, image, and rating navigate without changing link stylin
     "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='300' height='225'%3E%3C/svg%3E";
   card.image = { url, thumbUrl: url };
   card.rating = { recipeId: id, average: 5, count: 1 };
-  card.tags = [{ id: "card-tag", category: "COURSE", name: "Milchreis" }];
+  card.tags = [
+    { id: "card-tag", category: tagCategory("course"), name: "Milchreis" },
+  ];
   const services = browseServices();
   services.response.data.ratingsOnline = true;
   const recipe = recipeById(id, []);

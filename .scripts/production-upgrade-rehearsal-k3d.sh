@@ -631,22 +631,45 @@ workload_image_inventory_matches_rendered() {
 graphql_at() {
   local values=$1 query=$2 variables=${3:-'{}'} origin status
   local retry=()
+  graphql_http_status=''
   [[ $query != query* ]] || retry=(--retry 5 --retry-delay 2 --retry-max-time 30 --retry-connrefused)
   origin=$(yq -r '.origin' "$values")
   jq -n --arg query "$query" --argjson variables "$variables" \
     '{query:$query,variables:$variables}' > "$request"
   status=$(curl --silent --show-error --connect-timeout 5 --max-time 30 \
     "${retry[@]}" --config "$curl_config" --header 'Content-Type: application/json' \
-    --data-binary "@$request" --output "$response" --write-out '%{http_code}' "$origin/graphql")
+    --data-binary "@$request" --output "$response" --write-out '%{http_code}' "$origin/graphql") || return 1
+  graphql_http_status=$status
   [[ $status == 200 ]] && jq -e '(.errors // [] | length) == 0 and .data != null' \
     "$response" > /dev/null
+}
+
+recipe_sample_query() {
+  local values=$1 category
+  if graphql_at "$values" 'query { tags @skip(if: true) { category } }'; then
+    category='category'
+  elif [[ $graphql_http_status == 200 ]] && jq -e '
+    .data == null and (.errors | length == 1) and
+    .errors[0].message == "Field \"category\" of type \"TagCategory\" must have a selection of subfields"
+  ' "$response" > /dev/null; then
+    category='category { id }'
+  else
+    return 1
+  fi
+  printf 'query($id: ID!) { recipe(id: $id) { id name method image { url thumbUrl } inspirations { url } rating { average count } tags { id %s name } } }' "$category"
+}
+
+normalize_sample() {
+  jq -Sc '.data.recipe | .tags |= map(.category |=
+    if type == "string" then ascii_downcase | gsub("_"; "-") else .id end)' "$response"
 }
 
 take_sample() {
   local values=$1 deadline candidate_id found_sample=false recipe_ids="$work/recipe-ids.txt"
   local search='query($options: JSON!) { searchRecipes(options: $options) { recipes { id } found } }'
-  local recipe='query($id: ID!) { recipe(id: $id) { id name method image { url thumbUrl } inspirations { url } rating { average count } tags { id category name } } }'
+  local recipe
   local variables
+  recipe=$(recipe_sample_query "$values") || die 'could not determine tag category schema'
   variables=$(jq -nc '{options:{q:"*",query_by:"name",per_page:100}}')
   deadline=$((SECONDS + 600))
   while ((SECONDS < deadline)); do
@@ -672,7 +695,7 @@ take_sample() {
         and all(.[]; .url | type == "string" and length > 0))
       and (.data.recipe.tags | type == "array" and length > 0
         and all(.[]; (.id | type == "string" and length > 0)
-          and (.category | type == "string" and length > 0)
+          and (.category | if type == "string" then length > 0 else .id | type == "string" and length > 0 end)
           and (.name | type == "string" and length > 0)))
     ' "$response" > /dev/null || continue
     sample_id=$candidate_id
@@ -680,18 +703,18 @@ take_sample() {
     break
   done < "$recipe_ids"
   $found_sample || die 'no restored recipe has populated image, rating, inspiration and tag relations for compatibility verification'
-  jq -Sc '.data.recipe' "$response" > "$source_sample_file"
+  normalize_sample > "$source_sample_file"
 }
 
 verify_sample() {
   local values=$1 label=$2 recipe
-  recipe='query($id: ID!) { recipe(id: $id) { id name method image { url thumbUrl } inspirations { url } rating { average count } tags { id category name } } }'
+  recipe=$(recipe_sample_query "$values") || die "$label could not determine tag category schema"
   sample_id=$(jq -er .id "$source_sample_file")
   graphql_at "$values" "$recipe" "$(jq -nc --arg id "$sample_id" '{id:$id}')" \
     || die "$label could not read the representative restored recipe"
   jq -e --arg id "$sample_id" '.data.recipe.id == $id' "$response" > /dev/null \
     || die "$label lost the representative restored recipe"
-  jq -Sc '.data.recipe' "$response" > "$work/$label-sample.json"
+  normalize_sample > "$work/$label-sample.json"
   cmp -s "$source_sample_file" "$work/$label-sample.json" \
     || die "$label changed the representative recipe across the release"
   sample_relations_verified=true
