@@ -2256,6 +2256,8 @@ class CacheArtifactTests(unittest.TestCase):
              "authorization=pinned Copilot identity"),
             ({"login": "recipe-db-pr-metadata[bot]", "id": 358222943, "type": "Bot"},
              "authorization=pinned PR metadata app identity"),
+            ({"login": "dependabot[bot]", "id": 49699333, "type": "Bot"},
+             "authorization=pinned Dependabot identity"),
         )
         for actor, authorization in actors:
             with self.subTest(actor=actor), patch.object(CACHE, "request_json") as request:
@@ -2282,6 +2284,9 @@ class CacheArtifactTests(unittest.TestCase):
             {"login": "recipe-db-pr-metadata[bot]", "id": 358222942, "type": "Bot"},
             {"login": "other-bot", "id": 358222943, "type": "Bot"},
             {"login": "recipe-db-pr-metadata[bot]", "id": 358222943, "type": "User"},
+            {"login": "dependabot[bot]", "id": 49699332, "type": "Bot"},
+            {"login": "other-bot", "id": 49699333, "type": "Bot"},
+            {"login": "dependabot[bot]", "id": 49699333, "type": "User"},
             {"login": "other-bot", "id": 14, "type": "Bot"},
             {"login": "Copilot", "id": "198982749", "type": "Bot"},
             {"login": "Copilot", "id": True, "type": "Bot"},

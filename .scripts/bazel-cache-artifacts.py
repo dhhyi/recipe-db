@@ -35,9 +35,11 @@ UPLOAD_STEP = "upload Bazel cache snapshot"
 ARTIFACT_PREFIX = "bazel-cache-v2"
 TRUSTED_COPILOT_ACTOR = (198982749, "Copilot", "Bot")
 TRUSTED_PR_METADATA_ACTOR = (358222943, "recipe-db-pr-metadata[bot]", "Bot")
+TRUSTED_DEPENDABOT_ACTOR = (49699333, "dependabot[bot]", "Bot")
 TRUSTED_BOT_IDENTITIES = {
     TRUSTED_COPILOT_ACTOR: "pinned Copilot identity",
     TRUSTED_PR_METADATA_ACTOR: "pinned PR metadata app identity",
+    TRUSTED_DEPENDABOT_ACTOR: "pinned Dependabot identity",
 }
 JOB_MAIN_ARTIFACT_PATTERN = re.compile(
     r"bazel-cache-v2-([A-Za-z0-9_-]+)-main-r([1-9]\d*)-a([1-9]\d*)"
