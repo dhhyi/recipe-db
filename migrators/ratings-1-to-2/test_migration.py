@@ -219,6 +219,19 @@ class RatingsMigrationTest(unittest.TestCase):
         self.assertEqual(list(self.data_directory.glob("*.rating")), [])
         self.assertFalse((self.data_directory / ".rating").exists())
 
+    def test_refuses_unrelated_rating_file_instead_of_mixing_storage(self):
+        create_v1_data(self.data_directory)
+        target = self.data_directory / "7374726179.rating"
+        target.write_bytes(b"1\n5\n5\t75736572\n")
+        original = {path.name: path.read_bytes() for path in self.data_directory.iterdir()}
+
+        with self.assertRaisesRegex(RuntimeError, "ratings output already exists"):
+            migrate(self.data_directory)
+
+        self.assertEqual(
+            {path.name: path.read_bytes() for path in self.data_directory.iterdir()}, original
+        )
+
     def test_rejects_unrepresentable_filename_before_publishing(self):
         create_v1_data(self.data_directory, [("x" * 128, "user", 5)])
         database = (self.data_directory / "db.sqlite").read_bytes()

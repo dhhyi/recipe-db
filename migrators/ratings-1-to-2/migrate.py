@@ -231,9 +231,9 @@ def migrate(data_directory=Path("/data")):
     rows = _read_source_rows(database_path)
     documents = _output_documents(rows, data_directory)
     existing = [
-        filename
-        for filename in documents
-        if _path_exists(data_directory / filename)
+        path.name
+        for path in data_directory.iterdir()
+        if path.name.endswith(".rating")
     ]
     if existing:
         raise RuntimeError(f"ratings output already exists: {existing[0]}")
