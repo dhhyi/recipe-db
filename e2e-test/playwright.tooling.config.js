@@ -1,3 +1,4 @@
+import "./credential-safety.js";
 import { defineConfig, devices } from "@playwright/test";
 import { playwrightProfiles } from "./playwright-profiles.js";
 
@@ -16,10 +17,13 @@ export default defineConfig({
   forbidOnly: !!process.env.CI,
   timeout: 30_000,
   outputDir: "target/tooling/test-results",
+  globalSetup: "./credential-safety.js",
   reporter: [["dot"], ["junit", { outputFile: "target/tooling/junit.xml" }]],
   use: {
     reducedMotion: "reduce",
     trace: "off",
+    screenshot: "off",
+    video: "off",
   },
   projects: [
     {

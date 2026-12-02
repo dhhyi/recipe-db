@@ -152,13 +152,40 @@ test("a new recipe's first rotated photo saves the browser crop and appears in B
         .headers()
         ["content-type"]?.includes("multipart/form-data"),
   );
+  let uploadRequests = 0;
+  const countUpload = (request) => {
+    if (
+      request.method() === "POST" &&
+      new URL(request.url()).pathname === "/graphql" &&
+      request.headers()["content-type"]?.includes("multipart/form-data")
+    ) {
+      uploadRequests++;
+    }
+  };
+  page.on("request", countUpload);
   // Chromium omits multipart file bytes from Playwright's request postData.
   // Observe the FormData passed to XHR without replaying or changing the request.
   await page.evaluate(() => {
+    const uploads = new WeakSet();
+    const open = XMLHttpRequest.prototype.open;
     const send = XMLHttpRequest.prototype.send;
+    XMLHttpRequest.prototype.open = function (method, url, ...args) {
+      if (
+        method.toUpperCase() === "POST" &&
+        new URL(url, location.href).pathname === "/graphql"
+      ) {
+        uploads.add(this);
+      }
+      return open.call(this, method, url, ...args);
+    };
     XMLHttpRequest.prototype.send = function (body) {
-      if (body instanceof FormData && body.get("0") instanceof File) {
+      if (
+        uploads.has(this) &&
+        body instanceof FormData &&
+        body.get("0") instanceof File
+      ) {
         window.__e2eUpload = body;
+        XMLHttpRequest.prototype.open = open;
         XMLHttpRequest.prototype.send = send;
       }
       return send.call(this, body);
@@ -166,6 +193,8 @@ test("a new recipe's first rotated photo saves the browser crop and appears in B
   });
   await page.getByRole("button", { name: "Speichern", exact: true }).click();
   const uploadResponse = await uploadResponsePromise;
+  expect(uploadRequests).toBe(1);
+  page.off("request", countUpload);
   const uploaded = await page.evaluate(async (expectedBase64) => {
     const body = window.__e2eUpload;
     if (!body) return null;

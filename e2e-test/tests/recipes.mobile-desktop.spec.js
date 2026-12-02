@@ -91,6 +91,7 @@ test("edit a seeded recipe and see the saved changes in the browser", async ({
   browser,
   baseURL,
   demoRecipe,
+  request,
 }) => {
   await page.goto(`/recipe/${demoRecipe.id}`);
   await page.getByRole("button", { name: "Bearbeiten", exact: true }).click();
@@ -114,11 +115,11 @@ test("edit a seeded recipe and see the saved changes in the browser", async ({
   await expect(page.getByRole("status")).toHaveText("Gespeichert");
 
   await waitForRecipePageText(
-    page.request,
+    request,
     demoRecipe.id,
     "Mit Zimt und Hafermilch kochen.",
   );
-  await waitForRecipePageHeading(page.request, demoRecipe.id, updatedName);
+  await waitForRecipePageHeading(request, demoRecipe.id, updatedName);
   await page
     .getByRole("link", { name: "Zurück zum Rezept", exact: true })
     .click();

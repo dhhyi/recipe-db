@@ -13,20 +13,20 @@ export async function graphql(
   const response = await request.post("/graphql", {
     data: { query, variables },
   });
-  const body = await response.text();
   expect(
     response.ok(),
-    `${context} failed with HTTP ${response.status()}: ${body}`,
+    `${context} failed with HTTP ${response.status()}`,
   ).toBeTruthy();
-  const result = JSON.parse(body);
-  expect(result.errors, `${context} returned GraphQL errors`).toBeUndefined();
+  const result = await response.json();
+  expect(result.errors === undefined, `${context} returned GraphQL errors`).toBe(
+    true,
+  );
   return result.data;
 }
 
 async function resetRestService(request, service) {
   const response = await request.delete(`${process.env.REST_API}/${service}`);
-  const body = await response.text();
-  expect(response.status(), `Reset ${service} failed: ${body}`).toBe(204);
+  expect(response.status(), `Reset ${service} failed`).toBe(204);
 }
 
 async function resetApplicationData(request) {
@@ -192,16 +192,15 @@ export async function uploadImage(
       },
     },
   });
-  const body = await response.text();
   expect(
     response.ok(),
-    `Image seed for ${recipe.name} failed: ${body}`,
+    `Image seed for ${recipe.name} failed: HTTP ${response.status()}`,
   ).toBeTruthy();
-  const result = JSON.parse(body);
+  const result = await response.json();
   expect(
-    result.errors,
+    result.errors === undefined,
     `Image seed for ${recipe.name} returned GraphQL errors`,
-  ).toBeUndefined();
+  ).toBe(true);
   expect(
     result.data?.addImage,
     `Image seed for ${recipe.name} returned no metadata`,
@@ -321,8 +320,6 @@ export const test = base.extend({
         createIdentity("memberTwo", origin, contextOverrides),
       owner: (origin = baseURL, contextOverrides = {}) =>
         createIdentity("owner", origin, contextOverrides),
-      authorizationHeader: (identity) =>
-        tokens[identity] ? "Bearer " + tokens[identity] : undefined,
       identifyAuthorization: (authorization) =>
         authorization == null
           ? null
