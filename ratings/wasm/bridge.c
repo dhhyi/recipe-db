@@ -31,6 +31,15 @@ static void mark_sql_failed(IoState *vm) {
                          vm->ioTrue);
 }
 
+static void log_sql_error(const fermyon_spin_sqlite_error_t *error) {
+    fprintf(stderr, "Ratings SQLite error %u", error->tag);
+    if (error->tag == FERMYON_SPIN_SQLITE_ERROR_IO) {
+        fputs(": ", stderr);
+        fwrite(error->val.io.ptr, 1, error->val.io.len, stderr);
+    }
+    fputc('\n', stderr);
+}
+
 static char *copy_bytes(const uint8_t *bytes, size_t len) {
     char *copy = malloc(len + 1);
     if (!copy) abort();
@@ -171,6 +180,7 @@ static IoObject *sqlite_execute(IoObject *self, IoObject *locals, IoObject *mess
     fermyon_spin_sqlite_own_connection_t connection;
     fermyon_spin_sqlite_error_t error;
     if (!fermyon_spin_sqlite_static_connection_open(&database, &connection, &error)) {
+        log_sql_error(&error);
         fermyon_spin_sqlite_error_free(&error);
         free_parameters(&parameters);
         mark_sql_failed(IOSTATE);
@@ -184,6 +194,7 @@ static IoObject *sqlite_execute(IoObject *self, IoObject *locals, IoObject *mess
     fermyon_spin_sqlite_connection_drop_own(connection);
     free_parameters(&parameters);
     if (!ok) {
+        log_sql_error(&error);
         fermyon_spin_sqlite_error_free(&error);
         mark_sql_failed(IOSTATE);
         return IOSTATE->ioNil;
