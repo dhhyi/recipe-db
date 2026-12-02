@@ -196,6 +196,24 @@ class RatingsRuntimeTest(unittest.TestCase):
         with sqlite3.connect(self.database) as database:
             self.assertEqual(database.execute("SELECT * FROM Ratings").fetchall(), [("preserve", 5)])
 
+    def test_missing_value_column_fails_without_modifying_rows(self):
+        with sqlite3.connect(self.database) as database:
+            database.execute("CREATE TABLE Ratings (key TEXT, userId TEXT, PRIMARY KEY (key, userId))")
+            database.execute("INSERT INTO Ratings VALUES ('preserve', 'user')")
+        self.start("production")
+        self.assertNotEqual(self.initialize()[0], 204)
+        with sqlite3.connect(self.database) as database:
+            self.assertEqual(database.execute("SELECT * FROM Ratings").fetchall(), [("preserve", "user")])
+
+    def test_missing_composite_key_fails_without_modifying_rows(self):
+        with sqlite3.connect(self.database) as database:
+            database.execute("CREATE TABLE Ratings (key TEXT, userId TEXT, value INTEGER)")
+            database.execute("INSERT INTO Ratings VALUES ('preserve', 'user', 5)")
+        self.start("backup")
+        self.assertNotEqual(self.initialize()[0], 204)
+        with sqlite3.connect(self.database) as database:
+            self.assertEqual(database.execute("SELECT * FROM Ratings").fetchall(), [("preserve", "user", 5)])
+
     def test_corrupt_database_fails_without_modifying_file(self):
         self.database.write_bytes(b"not a sqlite database")
         self.start("production")

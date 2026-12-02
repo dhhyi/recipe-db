@@ -22,12 +22,20 @@ DB initialize := method(mode,
         );", list())
     ,
         columns := execute("PRAGMA table_info(Ratings);", list())
+        hasKey := false
         hasUserId := false
+        hasValue := false
+        keyColumns := 0
         columns foreach(column,
-            if (column at("name") == "userId", hasUserId = true)
+            name := column at("name")
+            primaryKey := column at("pk") asNumber > 0
+            if (primaryKey, keyColumns = keyColumns + 1)
+            if (name == "key" and primaryKey, hasKey = true)
+            if (name == "userId" and primaryKey, hasUserId = true)
+            if (name == "value", hasValue = true)
         )
-        if (hasUserId == false,
-            Exception raise("Incompatible Ratings schema: missing userId")
+        if (hasKey == false or hasUserId == false or hasValue == false or keyColumns != 2,
+            Exception raise("Incompatible Ratings schema")
         )
     )
 )
