@@ -111,10 +111,43 @@ class RatingsRuntimeTest(unittest.TestCase):
         self.assertEqual(json.loads(body), {"id": "recipe", "rating": 3.5, "count": 3})
         self.assertEqual(self.request("HEAD", "/ratings")[0], 204)
         for path in ("/ratings", "/ratings/"):
+            self.assertEqual(
+                self.request("PUT", "/ratings/reset", "userId=user&rating=1")[0], 200
+            )
             self.assertEqual(self.request("DELETE", path)[0], 204)
+            with sqlite3.connect(self.database) as database:
+                self.assertEqual(database.execute("SELECT COUNT(*) FROM Ratings").fetchone()[0], 0)
+        self.assertEqual(marker.read_text(), "1\n")
+
+    def test_invalid_utf8_returns_problem_without_writing(self):
+        self.prepare()
+        self.start("testing")
+        self.assertEqual(self.initialize()[0], 204)
+        requests = [
+            ("PUT", "/ratings/test", b"userId=%FF&rating=5"),
+            ("PUT", "/ratings/test", b"userId=%C0%AF&rating=5"),
+            ("PUT", "/ratings/test", b"userId=%ED%A0%80&rating=5"),
+            ("PUT", "/ratings/test", b"userId=%F4%90%80%80&rating=5"),
+            ("PUT", "/ratings/test", b"userId=\xff&rating=5"),
+            ("GET", "/ratings/test?userId=%FF", None),
+        ]
+        for method, path, body in requests:
+            with self.subTest(path=path, body=body):
+                connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=15)
+                try:
+                    connection.request(method, path, body)
+                    response = connection.getresponse()
+                    self.assertEqual(response.status, 400)
+                    self.assertEqual(response.getheader("content-type"), "application/problem+json")
+                    self.assertEqual(json.loads(response.read())["code"], "invalid-input")
+                finally:
+                    connection.close()
         with sqlite3.connect(self.database) as database:
             self.assertEqual(database.execute("SELECT COUNT(*) FROM Ratings").fetchone()[0], 0)
-        self.assertEqual(marker.read_text(), "1\n")
+        self.assertEqual(self.request("PUT", "/ratings/test", "userId=%C3%A9&rating=5")[0], 200)
+        status, body = self.request("GET", "/ratings/test?userId=%C3%A9")
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), {"rating": 5})
 
     def test_backup_maintenance_and_denied_mutations(self):
         self.prepare(rows=[("preserve", "one", 5), ("purge", "two", 2)])

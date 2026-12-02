@@ -239,6 +239,35 @@ static int hex_digit(uint8_t byte) {
     return -1;
 }
 
+static bool valid_utf8(const uint8_t *bytes, size_t len) {
+    for (size_t i = 0; i < len;) {
+        uint8_t first = bytes[i++];
+        if (first < 0x80) continue;
+
+        size_t remaining;
+        uint8_t minimum = 0x80, maximum = 0xbf;
+        if (first >= 0xc2 && first <= 0xdf) {
+            remaining = 1;
+        } else if (first >= 0xe0 && first <= 0xef) {
+            remaining = 2;
+            if (first == 0xe0) minimum = 0xa0;
+            if (first == 0xed) maximum = 0x9f;
+        } else if (first >= 0xf0 && first <= 0xf4) {
+            remaining = 3;
+            if (first == 0xf0) minimum = 0x90;
+            if (first == 0xf4) maximum = 0x8f;
+        } else {
+            return false;
+        }
+        if (remaining > len - i || bytes[i] < minimum || bytes[i] > maximum) return false;
+        i++;
+        for (size_t j = 1; j < remaining; j++, i++) {
+            if (bytes[i] < 0x80 || bytes[i] > 0xbf) return false;
+        }
+    }
+    return true;
+}
+
 static IoObject *url_decode(IoObject *self, IoObject *locals, IoObject *message) {
     (void)self;
     IoObject *value = IoMessage_locals_valueArgAt_(message, locals, 0);
@@ -259,6 +288,12 @@ static IoObject *url_decode(IoObject *self, IoObject *locals, IoObject *message)
         } else {
             output[output_len++] = input[i];
         }
+    }
+    if (!valid_utf8(output, output_len)) {
+        IoObject_setSlot_to_(IoState_lobby(IOSTATE),
+                             IoState_symbolWithCString_(IOSTATE, "invalidInput"),
+                             IOSTATE->ioTrue);
+        output_len = 0;
     }
     IoObject *answer = IoSeq_newWithCString_length_(IOSTATE, (char *)output, output_len);
     free(output);
@@ -371,6 +406,7 @@ void exports_wasi_http_incoming_handler_handle(
     IoObject_addMethodTable_(url, url_methods);
     IoObject_setSlot_to_(IoState_lobby(vm), IoState_symbolWithCString_(vm, "URL"), url);
     IoObject_setSlot_to_(IoState_lobby(vm), IoState_symbolWithCString_(vm, "sqlFailed"), vm->ioFalse);
+    IoObject_setSlot_to_(IoState_lobby(vm), IoState_symbolWithCString_(vm, "invalidInput"), vm->ioFalse);
     set_string(vm, "requestMethod", method_name, strlen(method_name));
     set_string(vm, "requestPath", (const char *)path.ptr, path.len);
     set_string(vm, "requestBody", body ? body : "", body_len);
@@ -385,7 +421,9 @@ void exports_wasi_http_incoming_handler_handle(
     wasi_http_types_list_field_value_free(&content_types);
     wasi_http_types_fields_drop_own(headers);
     IoState_doCString_(vm, routes_source);
-    IoObject *result = IoState_doCString_(vm, body_ok ? "handle" : "invalidBody");
+    const char *handler = !body_ok ? "invalidBody" :
+                          !valid_utf8((const uint8_t *)body, body_len) ? "invalidEncoding" : "handle";
+    IoObject *result = IoState_doCString_(vm, handler);
 
     int status = IoNumber_asInt(slot(vm, result, "status"));
     const char *content_type = IoSeq_asCString(slot(vm, result, "contentType"));

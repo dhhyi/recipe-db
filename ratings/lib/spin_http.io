@@ -38,6 +38,10 @@ invalidBody := method(
     Request errorBadRequest("Cannot read request body", "invalid-input", nil)
 )
 
+invalidEncoding := method(
+    Request errorBadRequest("Invalid UTF-8 in request", "invalid-input", nil)
+)
+
 handle := method(
     request := Request clone
     request setMethod(requestMethod)
@@ -46,6 +50,7 @@ handle := method(
     if (requestContentType != nil, headers atPut("content-type", requestContentType))
     request setHeaders(headers)
     request setPayload(requestBody)
+    if (invalidInput, return invalidEncoding)
     if (requestMethod == "POST" and requestPath == "/__ratings_startup",
         failure := try(DB initialize(RESTAPI runtimeMode))
         if (failure,
