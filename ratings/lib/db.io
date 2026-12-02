@@ -1,0 +1,113 @@
+DB := Object clone
+DB directory := "/data"
+
+DB path := method(id,
+    return directory .. "/" .. id asHex .. ".rating"
+)
+
+DB read := method(id,
+    file := File with(path(id))
+    if(file exists not, return Map clone)
+    contents := nil
+    failure := nil
+    // Io moveTo removes the destination before renaming; retry a racing read.
+    for(attempt, 1, 5,
+        failure = try(contents = file contents)
+        if(failure == nil, break)
+    )
+    if(failure, failure pass)
+    if(contents endsWithSeq("\n") not, Exception raise("Invalid rating file"))
+    lines := contents split("\n")
+    if(lines size < 2, Exception raise("Invalid rating file"))
+    entries := Map clone
+    for(index, 2, lines size - 1,
+        line := lines at(index)
+        separator := line findSeq("\t")
+        if(separator != 1 or list("1", "2", "3", "4", "5") contains(line exSlice(0, 1)) not,
+            Exception raise("Invalid rating entry")
+        )
+        encoded := line exSlice(2)
+        user := Encoding fromHex(encoded)
+        if(Encoding validUtf8(user) not or user asHex != encoded or entries hasKey(encoded),
+            Exception raise("Invalid rating identity")
+        )
+        entries atPut(encoded, line exSlice(0, 1) asNumber)
+    )
+    if(entries size asString != lines at(0), Exception raise("Invalid rating count"))
+    average := if(entries size == 0, 0, entries values sum / entries size)
+    storedAverage := lines at(1) asNumber
+    if(storedAverage isNan or (storedAverage - average) abs > 0.000001,
+        Exception raise("Invalid rating average")
+    )
+    return entries
+)
+
+DB getAllRecipeIds := method(
+    ids := list()
+    Directory with(directory) files foreach(file,
+        name := file name
+        if(name endsWithSeq(".rating"),
+            encoded := name exSlice(0, name size - 7)
+            id := Encoding fromHex(encoded)
+            if(Encoding validUtf8(id) not or id asHex != encoded,
+                Exception raise("Invalid rating filename")
+            )
+            ids append(id)
+        )
+    )
+    return ids sort
+)
+
+DB checkReady := method(
+    if(File with(directory .. "/db.sqlite") exists,
+        Exception raise("Ratings SQLite storage must be migrated before startup")
+    )
+    getAllRecipeIds foreach(id, read(id))
+    return nil
+)
+
+DB formatSingle := method(id, entries,
+    average := if(entries size == 0, 0, entries values sum / entries size)
+    return Map clone atPut("id", id) atPut("rating", ((average * 2) round) / 2) atPut("count", entries size)
+)
+
+DB getAverageRating := method(id,
+    return formatSingle(id, read(id))
+)
+
+DB getAllAverageRatings := method(
+    return getAllRecipeIds map(id, getAverageRating(id))
+)
+
+DB getUserRating := method(id, userId,
+    return read(id) at(userId asHex)
+)
+
+DB addRating := method(id, rating, userId,
+    entries := read(id)
+    entries atPut(userId asHex, rating)
+    average := entries values sum / entries size
+    output := (entries size asString .. "\n" .. average asString .. "\n") asMutable
+    entries foreach(user, value,
+        output appendSeq(value asString .. "\t" .. user .. "\n")
+    )
+    destination := path(id)
+    temporary := File with(directory .. "/." .. Date clone now asNumber asString(0, 9) asHex .. ".tmp")
+    temporary openForUpdating
+    temporary write(output)
+    temporary flush
+    temporary close
+    temporary moveTo(destination)
+    return formatSingle(id, entries)
+)
+
+DB deleteRecipeRatings := method(id,
+    file := File with(path(id))
+    if(file exists, file remove)
+    return nil
+)
+
+DB clear := method(
+    getAllRecipeIds foreach(id, deleteRecipeRatings(id))
+    return nil
+)

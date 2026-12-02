@@ -4,20 +4,29 @@ This guide describes the Ratings image's WebAssembly runtime and storage for con
 
 ## Runtime and build
 
-The image compiles the Io application and VM into a WASI HTTP component. Spin handles HTTP and SQLite access; Io handles Ratings routes and SQL. A private Nginx proxy closes client connections and forwards requests to Spin on loopback. Nginx limits each request line or header field to one MiB, with four large-header buffers; other network layers may impose stricter limits.
+The image runs the official, unmodified Io WebAssembly command in Spin's WAGI executor. Spin accepts HTTP connections and invokes Io with CGI environment variables, request bytes on standard input, and the response on standard output. Io handles routing, validation, JSON responses, and file storage. No C bridge, VM compilation, Python server, or Nginx proxy is involved.
 
-The image build pins Io, the WASI SDK, bindings and Spin. It builds the upstream Io VM without an evaluator patch. Application methods use explicit `return` expressions to avoid duplicate native side effects; see [IoLanguage/io#568: [BUG] Tail-position method call executes the first List append twice](https://github.com/IoLanguage/io/issues/568). The build runs a separate test component against the same VM and SQLite binding to verify this workaround.
+The image pins Spin and verifies the official Io binary's checksum. Application methods use explicit `return` expressions to avoid duplicate native side effects; see [IoLanguage/io#568: [BUG] Tail-position method call executes the first List append twice](https://github.com/IoLanguage/io/issues/568).
 
-The VM still builds from source: the C bridge registers native Io methods for host services, which the official prebuilt Io components do not currently support.
+WAGI remains supported in the pinned Spin release but is scheduled for deprecation. Moving to a WASI HTTP handler will require an adapter; the current Io command does not export that interface. Spin controls connection persistence; the service no longer forces `Connection: close`. Internal HTTP/2 work is tracked in [#490: Enforce HTTP/2 on internal GraphQL traffic](https://github.com/dhhyi/recipe-db/issues/490).
 
-The Ratings project test builds and runs the component in Spin, rather than exercising the obsolete native Io server and addons. Spin handles concurrent requests; the application does not use Io coroutines.
+Project tests run the actual Io command in Spin. Each request has a separate Io execution; the application does not use Io coroutines or a shared in-memory database.
 
 Form and query values that decode to invalid UTF-8 receive a `400` Problem Details response.
 
 ## Storage and startup
 
-Spin opens the existing `Ratings(key, userId, value)` SQLite schema directly; the storage version remains 1. `DATA_LOCATION` selects the SQLite file when it ends in `.sqlite`; otherwise it selects a directory containing `db.sqlite`. When unset, the default is `data/db.sqlite`.
+Storage version 2 uses one `<hex-encoded-recipe-id>.rating` file per recipe. `DATA_LOCATION` selects the data directory, defaulting to `/data`; it no longer accepts a SQLite filename. Each file contains a decimal count, the unrounded average, then one integer rating and hex-encoded UTF-8 user ID per line:
 
-The image validates the runtime mode and initializes storage before starting the public listener. Backup mode requires an existing database and Ratings table and never creates either. The service does not manage `storage-version` markers. Initialization failures stop the container instead of reporting readiness. The initialization endpoint is reachable only through loopback and is blocked by the proxy.
+```text
+2
+3.5
+2	616c696365
+5	626f62
+```
 
-Health checks read the Ratings table without changing it, including in backup mode; an unavailable table reports a storage error rather than readiness.
+Updates write a complete temporary file, flush and close it, then use Io's `File.moveTo`. This removes the old destination before renaming: it is **not atomic replacement**. A concurrent read can briefly see no file, concurrent writes can lose acknowledged ratings, and a crash can leave a temporary file or no destination. These best-effort guarantees are intentional for ratings. Flush does not provide `fsync` durability. Temporary files are not treated as ratings. Spin runs with both direct mounts and transient-write permission so completed writes reach the mounted directory.
+
+Startup rejects invalid modes and unmigrated `db.sqlite` storage. Production and testing create a missing directory; backup requires an existing directory. Storage-version validation and offline conversion belong to the release workflow, not the service. The service never changes the `storage-version` marker.
+
+Health checks validate rating files without changing them, including in backup mode. Malformed files or unavailable storage report a storage error rather than readiness. The private maintenance API retains its version-1 JSON request contract; it is available only in backup mode. Testing resets remain testing-only.

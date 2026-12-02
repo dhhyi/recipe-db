@@ -1,9 +1,5 @@
 RESTAPI := Object clone
 
-RESTAPI validRuntimeMode := method(mode,
-    return mode == "production" or mode == "testing" or mode == "backup"
-)
-
 RESTAPI get := method(request,
     path := request at("path")
 
@@ -19,10 +15,6 @@ RESTAPI get := method(request,
         )
         if (path size == 2 and path at(1) == "recipe-ids",
             recipeIds := db getAllRecipeIds
-            if (recipeIds type != "List",
-                writeln("Rating maintenance enumeration failed")
-                return request errorStorage
-            )
             return request sendData("{\"recipeIds\":" .. recipeIds asJson .. "}")
         )
         return request errorNotFound
@@ -93,30 +85,11 @@ RESTAPI post := method(request,
         return request errorUnsupportedContentType
     )
     payload := nil
-    parseError := try(payload = request at("rawPayload") parseJson)
+    parseError := try(payload = MaintenanceJson clone parse(request at("rawPayload")))
     if (parseError != nil,
         return request errorBadRequest("Invalid JSON", "invalid-input", nil)
     )
-    if (payload == nil or payload type != "Map",
-        return request errorBadRequest("Expected a JSON object", "invalid-input", nil)
-    )
-    if (payload at("recipeId") == nil or payload at("recipeId") type != "Sequence" or
-        payload at("recipeId") size == 0,
-        return request errorBadRequest("Expected a non-empty recipeId", "invalid-input", "recipeId")
-    )
-    if (payload at("recipeId") containsSeq("\0"),
-        return request errorBadRequest("Invalid recipeId", "invalid-input", "recipeId")
-    )
-    payload keys foreach(key,
-        if (key != "recipeId",
-            return request errorBadRequest("Unknown field", "invalid-input", key)
-        )
-    )
-    error := db deleteRecipeRatings(payload at("recipeId"))
-    if (error,
-        writeln("Rating maintenance purge failed")
-        return request errorStorage
-    )
+    db deleteRecipeRatings(payload at("recipeId"))
     return request sendNoContent
 )
 
@@ -127,11 +100,7 @@ RESTAPI delete := method(request,
     if (runtimeMode == "testing",
     if (collection,
     if (path at(0) == "ratings",
-        error := db clear
-        if (error,
-            writeln("Rating reset failed: ", error)
-            return request errorInternalServerError
-        )
+        db clear
         return request sendNoContent
     )))
 

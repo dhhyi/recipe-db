@@ -1,12 +1,11 @@
 @parallel=false
-Feature: HTTP Connection Handling
+Feature: HTTP request handling
 
-  Scenario: server advertises that it closes each connection
+  Scenario: server responds directly without a connection-closing proxy
     * url 'http://ratings:8456'
     * path 'ratings'
     * method get
     * status 200
-    * match karate.response.header('Connection') == 'close'
 
   Scenario: testing availability probe does not load or mutate ratings
     * url 'http://ratings:8456'

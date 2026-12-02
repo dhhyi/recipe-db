@@ -5,7 +5,7 @@ Request setMethod := method(method,
 )
 
 Request setPath := method(path,
-    return self atPut("path", path split("/") slice(1))
+    return self atPut("path", path split("/") exSlice(1))
 )
 
 Request setQuery := method(query,
@@ -15,8 +15,8 @@ Request setQuery := method(query,
 Request setTarget := method(target,
     separator := target findSeq("?")
     return if (separator,
-        setPath(target slice(0, separator))
-        setQuery(target slice(separator + 1)),
+        setPath(target exSlice(0, separator))
+        setQuery(target exSlice(separator + 1)),
         setPath(target)
         setQuery("")
     )
@@ -40,11 +40,12 @@ Request verbose := System getEnvironmentVariable("VERBOSE") == "true"
 
 Request send := method(code, message, data, contentType,
     if (verbose,
-        writeln((self at("method")) .. " " .. (self prettyPath) .. " ".. code .. " " .. message)
+        File standardError write((self at("method")), " ", self prettyPath, " ", code, " ", message, "\n")
     )
 
-    ct := if (contentType == nil, "application/json", contentType)
-    return "HTTP/1.1 " .. code .. " " .. message .. "\r\nConnection: close\r\n" .. if (data == nil, "\r\n", "Content-type: " .. ct .. "\r\nContent-Length: " .. data size .. "\r\n\r\n" .. data)
+    return "Status: " .. code .. " " .. message .. "\r\nContent-Type: " ..
+        if(contentType == nil, "application/json", contentType) .. "\r\n\r\n" ..
+        if(data == nil, "", data)
 )
 
 Request sendData := method(data,
