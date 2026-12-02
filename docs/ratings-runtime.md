@@ -1,0 +1,15 @@
+# Ratings runtime
+
+This guide describes the Ratings image's WebAssembly runtime and storage for contributors and operators. For backup and storage-version responsibilities, see the [production operations guide](production-kubernetes.md).
+
+## Runtime and build
+
+The image compiles the Io application and VM into a WASI HTTP component. Spin handles HTTP and SQLite access; Io handles Ratings routes and SQL. A private Nginx proxy closes client connections and forwards requests to Spin on loopback. Nginx limits each request line or header field to one MiB, with four large-header buffers; other network layers may impose stricter limits.
+
+The image build pins Io, the WASI SDK, bindings and Spin. It applies the Io tail-call patch in `ratings/wasm/io-tco.patch`: without it, a tail call can execute a subsequent native operation twice. The build runs a separate test component against the same VM and SQLite binding to detect that regression.
+
+## Storage and startup
+
+Spin opens the existing `Ratings(key, userId, value)` SQLite schema directly; the storage version remains 1. `DATA_LOCATION` selects the SQLite file when it ends in `.sqlite`; otherwise it selects a directory containing `db.sqlite`. When unset, the default is `data/db.sqlite`.
+
+The image validates the runtime mode and initializes storage before starting the public listener. Backup mode requires an existing database and Ratings table and never creates either. The service does not manage `storage-version` markers. Initialization failures stop the container instead of reporting readiness. The initialization endpoint is reachable only through loopback and is blocked by the proxy.
