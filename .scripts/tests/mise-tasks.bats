@@ -115,6 +115,44 @@ EOF
   [[ "$output" == *"$FIXTURE_ROOT/.mise/config.toml"* ]]
 }
 
+@test "Bazel refreshes local Playwright profiles even when generated build rules already exist" {
+  touch BUILD.bazel example/playwright.config.js
+  printf '%s\n' stale > example/playwright-profiles.js
+  mock_task_body .scripts/bazel.sh << 'EOF'
+sed '1d' example/playwright-profiles.js > actual
+cmp playwright-profiles.js actual
+printf '%s\n' "$*" > bazel-arguments
+EOF
+  for value in original changed; do
+    printf 'export const profile = "%s";\n' "$value" > playwright-profiles.js
+
+    run mise run --raw bazel query //:all
+
+    [ "$status" -eq 0 ]
+    [ "$(cat bazel-arguments)" = 'query //:all' ]
+    cmp playwright-profiles.js actual
+  done
+}
+
+@test "direct integration builds refresh local Playwright profiles before running" {
+  touch example/playwright.config.js
+  printf '%s\n' stale > example/playwright-profiles.js
+  mock_task_body .scripts/run-integration-tests.sh << 'EOF'
+sed '1d' example/playwright-profiles.js > actual
+cmp playwright-profiles.js actual
+printf '%s\n' "$*" > integration-arguments
+EOF
+  for value in original changed; do
+    printf 'export const profile = "%s";\n' "$value" > playwright-profiles.js
+
+    run mise run --raw integration-tests --dev
+
+    [ "$status" -eq 0 ]
+    [ "$(cat integration-arguments)" = --dev ]
+    cmp playwright-profiles.js actual
+  done
+}
+
 @test "file tasks forward arguments and preserve their interpreter and exit status" {
   mock_task_body .scripts/run-integration-tests.sh << 'EOF'
 args=("$@")

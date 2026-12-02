@@ -69,6 +69,28 @@ EOF
   [ "$(grep -c 'mise run --raw bazel' "$MOCK_LOG")" -eq 0 ]
 }
 
+@test "root-only Playwright profile changes check discovered consumers after canonical formatting" {
+  mkdir browser-test e2e-test unrelated-test
+  for project in browser-test e2e-test unrelated-test; do
+    cp example/.project.yaml "$project/.project.yaml"
+  done
+  touch browser-test/playwright.config.js e2e-test/playwright.config.js playwright-profiles.js
+  git add playwright-profiles.js
+
+  run bash .scripts/precommit.sh
+
+  [ "$status" -eq 0 ]
+  grep -E '^pnpm |generate-bazel-build|bazel build.*_check' "$MOCK_LOG" > calls
+  cat > expected-calls << 'EOF'
+pnpm exec prettier --log-level warn --write .
+mise run --raw generate-bazel-build
+mise run --raw bazel build --action_env=PATH --jobs=1 //:browser-test_format_check
+mise run --raw bazel build --action_env=PATH --jobs=1 //:e2e-test_format_check
+mise run --raw bazel build --action_env=PATH --jobs=1 //:browser-test_check //:e2e-test_check
+EOF
+  cmp expected-calls calls
+}
+
 @test "precommit stops before retrying Bazel when post-format generation fails" {
   touch example/main.txt
   git add example/main.txt

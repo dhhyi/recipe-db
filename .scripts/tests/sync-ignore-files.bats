@@ -8,7 +8,7 @@ setup() {
   cp "$BATS_TEST_DIRNAME/../lib/ignore-rules.sh" .scripts/lib/
   use_mise_tools
   mkdir -p example no-extra config-only
-  printf '%s\n' node_modules recipe-db.graphqls > .gitignore
+  printf '%s\n' node_modules recipe-db.graphqls '/*/playwright-profiles.js' > .gitignore
   cat > example/.project.yaml << 'EOF'
 name: example
 ---
@@ -46,12 +46,15 @@ EOF
   grep -Fx node_modules .prettierignore
 }
 
-@test "project Docker ignores retain generated schemas and include local rules" {
+@test "project Docker ignores retain generated schemas and Playwright profiles and include local rules" {
   run sh .scripts/sync-ignore-files.sh
 
   [ "$status" -eq 0 ]
   grep -Fx recipe-db.graphqls .dockerignore
   run -1 grep -Fx recipe-db.graphqls example/.dockerignore
+  grep -Fx '/*/playwright-profiles.js' .dockerignore
+  grep -Fx '/*/playwright-profiles.js' .prettierignore
+  run -1 grep -Fx '/*/playwright-profiles.js' example/.dockerignore
   grep -Fx node_modules example/.dockerignore
   grep -Fx /target example/.dockerignore
   grep -Fx .project.yaml example/.dockerignore

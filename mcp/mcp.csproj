@@ -16,6 +16,9 @@
   <ItemGroup>
     <GraphQL Include="recipe-db.graphqls" />
     <GraphQL Include="operations.graphql" />
+    <Compile Remove="Tests/**/*.cs" />
+    <Content Remove="Tests/**" />
+    <None Remove="Tests/**" />
   </ItemGroup>
 
 </Project>

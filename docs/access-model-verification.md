@@ -32,7 +32,7 @@ GraphQL is the permission authority for the website, MCP and API clients. Author
 | Recipe, import, inspiration and image management | Deny | Deny | Allow |
 | Private backend testing resets through GraphQL/MCP/public ingress | Deny | Deny | Deny |
 
-Testing-only service-availability controls have their separate documented contract; they are not a grant of management permissions or public reset access. Backend reset and maintenance APIs remain private and mode-restricted.
+Backend reset and maintenance APIs remain private and mode-restricted.
 
 The startup-loaded, read-only `/run/secrets/auth-accounts.json` is the sole server-side policy source. Credential-free member/owner roles are supported deliberately; all credential-free callers share one identity. Token IDs and Google issuer/subject identify voters independently of role, display name or email. No voter directory, caller-selected rating author or Google-bound MCP token is part of this model.
 
@@ -66,10 +66,10 @@ Existing automated coverage is located below. Presence of a regression is not, b
 | Trusted ingress, forged identity stripping and bearer precedence | [Ingress regression](../.scripts/tests/traefik-ingress.bats), [GraphQL HTTP tests](../graphql/src/main.rs), application implementation's real-Traefik results; Pi genuine-cookie plus invalid-bearer browser probe |
 | Browser writes, same-origin checks, mutation-over-GET | GraphQL HTTP tests and [browse request tests](../browse/request_test.go); application implementation's browser-write contract |
 | Request-scoped forwarding and cookie relay | Browse request transport tests; bearer-or-cookie forwarding only, renewal/clearing cookie propagation |
-| Independent votes, repeated updates, absent-vote null, aggregates | [GraphQL ratings integration](../graphql-test/ratings.feature), [integration scenarios](../graphql-test/integration.feature), [two-member browser scenario](../e2e-test/tests/recipes.functional.spec.js); passing counts reported by the application implementation |
+| Independent votes, repeated updates, absent-vote null, aggregates | [GraphQL ratings integration](../graphql-test/ratings.feature), [integration scenarios](../graphql-test/integration.feature), [two-member browser scenario](../e2e-test/tests/recipes.mobile-desktop.spec.js); passing counts reported by the application implementation |
 | MCP anonymous/denied writes, current bearer after initialize, malformed credentials, cookies and concurrent identities | [MCP auth integration tests](../mcp-test/test_auth.py); explicit denied-write side-effect and independent-vote assertions |
 | MCP multipart and external redirect credential isolation | MCP auth integration upload/redirect regression; separate credential-free external download client |
-| Shared HTML versus personal fragments, public metadata, editor denials and visual roles | [Browser auth contract](browser-authentication.md), [auth contexts](../e2e-test/tests/auth-contexts.functional.spec.js), [role visual scenarios](../e2e-test/tests/pages.visual.spec.js) and browser rating scenarios. This session refreshed 164 baselines and reported all 116 visual tests passing twice before live Google verification. Baselines assume Google is absent. |
+| Shared HTML versus personal fragments, public metadata, editor denials and visual roles | [Browser auth contract](browser-authentication.md), [auth-context tooling](../e2e-test/tooling-tests/auth-contexts.spec.js), [Browse role visual scenarios](../browse-test/tests/recipe-detail.visual.spec.js) and browser rating scenarios. This session refreshed 164 baselines and reported all 116 visual tests passing twice before live Google verification. Baselines assume Google is absent. |
 | Backend/admin isolation and optional Google routing | [Kubernetes regressions](../.scripts/tests/kubernetes-templates.bats), [deployment regressions](../.scripts/tests/production-k3d.bats), live Pi private OAuth/admin 404 probes and trusted HTTPS 200 checks |
 | Runtime restrictions | Current service/runtime contracts and tests remain authoritative; access roles do not enable production reset routes |
 
@@ -153,7 +153,7 @@ The existing GraphQL image/partial-response and denied-backend-side-effect tests
 
 ### Access matrix, transport, recovery and browser history (2026-11-06)
 
-Current-source tests used the local amd64 testing Compose stack and its isolated owner/two-member token fixtures, not Pi Google sessions. The focused [access-model E2E suite](../e2e-test/tests/access-model.functional.spec.js) creates/deletes its own sentinel recipes and disables traces and shared-data resets. The existing image-retry regression uses its normal local testing fixture/reset; it was run sequentially.
+Current-source tests used the local amd64 testing Compose stack and its isolated owner/two-member token fixtures, not Pi Google sessions. The focused [access-model E2E suite](../e2e-test/tests/access-model.mobile-desktop.spec.js) creates/deletes its own sentinel recipes and disables traces and shared-data resets. The existing image-retry regression uses its normal local testing fixture/reset; it was run sequentially.
 
 | Criterion | Executed evidence |
 | --- | --- |
@@ -178,7 +178,7 @@ Validation:
 
 ### Integrated mock-OIDC lifecycle and dependency outages (2026-11-06)
 
-`TEST_AUTH_LIFECYCLE=true mise run --raw test-scripts .scripts/tests/auth-lifecycle.bats` passed against real locally built GraphQL and browse images, real Traefik `3.7.16`, OAuth2 Proxy `7.15.5`, Redis `8.10.2` and an offline Node `24.22.1` issuer. The new [opt-in regression](../.scripts/tests/auth-lifecycle.bats) uses a uniquely named Compose project, an edge-only runner and a private application/auth network, no published ports, no connection to the existing application stack, and newly generated private secrets. It removes its own containers/networks/session volumes after success or failure.
+`TEST_AUTH_LIFECYCLE=true mise run --raw test-scripts .scripts/tests/auth-lifecycle.bats` passed against real locally built GraphQL and browse images, real Traefik `3.7.16`, OAuth2 Proxy `7.15.5`, Redis `8.10.2` and an offline Node `24.22.1` issuer. The [regression](../.scripts/auth-lifecycle.bats) uses a uniquely named Compose project, an edge-only runner and a private application/auth network, no published ports, no connection to the existing application stack, and newly generated private secrets. It removes its own containers/networks/session volumes after success or failure. For the current command, see the [authentication guide](browser-authentication.md#session-lifecycle-and-verification-status).
 
 The final recorded local application image IDs were GraphQL `sha256:72cb50c63c5d95e837d35f26bf3c1066e04f88f576791efa02f95b9140f1e705` and browse `sha256:d4dc3a43642139696e41488ed9bdad3b8b1ffc2e05e24b1ee81706b3b64ecc2b`. These are local image identities, not newly published or Pi-deployed release digests. Runtime ingress and claim-validation configuration is rendered from the actual project metadata/templates. Only the isolated generated provider endpoints/type and its GraphQL trusted issuer are changed to the mock issuer; production Google settings are untouched. PKCE S256, nonce, issuer and verified-email validation remain enabled.
 

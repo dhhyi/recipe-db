@@ -23,24 +23,6 @@ export async function graphql(
   return result.data;
 }
 
-export async function withIgnoredServices(request, names, use) {
-  const set = async (names) => {
-    const data = await graphql(
-      request,
-      "mutation($names: [String!]!) { setIgnoredServices(names: $names) }",
-      { names },
-      "Set ignored services",
-    );
-    expect(data.setIgnoredServices).toEqual([...new Set(names)]);
-  };
-  try {
-    await set(names);
-    await use();
-  } finally {
-    await set([]);
-  }
-}
-
 async function resetRestService(request, service) {
   const response = await request.delete(`${process.env.REST_API}/${service}`);
   const body = await response.text();
@@ -232,82 +214,6 @@ export async function uploadImage(
   return result.data.addImage;
 }
 
-const visualTagCatalog = [
-  { category: "CUISINE", name: "Deutsch" },
-  { category: "CUISINE", name: "Italienisch" },
-  { category: "CUISINE", name: "Mediterran" },
-  { category: "DIETARY_STYLE", name: "Vegetarisch" },
-  { category: "DIETARY_STYLE", name: "Vegan" },
-  { category: "COURSE", name: "Dessert" },
-  { category: "COURSE", name: "Suppe" },
-  { category: "COURSE", name: "Hauptgericht" },
-];
-
-const visualTagSeed = 0x5eed1234;
-
-function seededRandom(seed) {
-  let state = seed >>> 0;
-  return () => {
-    state += 0x6d2b79f5;
-    let value = state;
-    value = Math.imul(value ^ (value >>> 15), value | 1);
-    value ^= value + Math.imul(value ^ (value >>> 7), value | 61);
-    return ((value ^ (value >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
-async function seedRandomRecipeTags(request, recipes) {
-  const { tags: inventory } = await graphql(
-    request,
-    "query { tags { id category name } }",
-    {},
-    "Load visual tag inventory",
-  );
-  const knownTags = new Map(
-    inventory.map((tag) => [JSON.stringify([tag.category, tag.name]), tag]),
-  );
-  const tags = [];
-  for (const { category, name } of visualTagCatalog) {
-    const key = JSON.stringify([category, name]);
-    let tag = knownTags.get(key);
-    if (!tag) {
-      const { createTag } = await graphql(
-        request,
-        "mutation($category: TagCategory!, $name: String!) { createTag(category: $category, name: $name) { id category name } }",
-        { category, name },
-        `Create visual tag "${name}"`,
-      );
-      expect(createTag).toMatchObject({
-        id: expect.any(String),
-        category,
-        name,
-      });
-      tag = createTag;
-    }
-    tags.push(tag);
-  }
-
-  const random = seededRandom(visualTagSeed);
-  for (const recipe of recipes) {
-    const count = Math.floor(random() * (tags.length + 1));
-    const shuffledTags = [...tags];
-    for (let index = shuffledTags.length - 1; index > 0; index -= 1) {
-      const otherIndex = Math.floor(random() * (index + 1));
-      [shuffledTags[index], shuffledTags[otherIndex]] = [
-        shuffledTags[otherIndex],
-        shuffledTags[index],
-      ];
-    }
-    const addTagIds = shuffledTags.slice(0, count).map((tag) => tag.id);
-    await graphql(
-      request,
-      "mutation($recipeId: ID!, $tagIds: [ID!]!) { changeRecipeTags(recipeId: $recipeId, addTagIds: $tagIds) { id } }",
-      { recipeId: recipe.id, tagIds: addTagIds },
-      `Assign visual tags to "${recipe.name}"`,
-    );
-  }
-}
-
 function disableViewTransitions() {
   document.startViewTransition = undefined;
 }
@@ -424,10 +330,8 @@ export const test = base.extend({
   },
   resetApplicationData: [
     async ({ request }, use) => {
-      await withIgnoredServices(request, [], async () => {
-        await resetApplicationData(request);
-        await use();
-      });
+      await resetApplicationData(request);
+      await use();
     },
     { auto: true },
   ],
@@ -437,124 +341,6 @@ export const test = base.extend({
   recipeWithImage: async ({ request, basicRecipe }, use) => {
     await uploadImage(request, basicRecipe, "milchreis.png");
     await use(basicRecipe);
-  },
-  multiImageRecipe: async ({ request, basicRecipe }, use) => {
-    const older = await uploadImage(request, basicRecipe, "milchreis.png");
-    const newer = await uploadImage(request, basicRecipe, "image-b.png");
-    await use({ ...basicRecipe, images: [newer, older] });
-  },
-  recipeWithoutImage: async ({ basicRecipe }, use) => {
-    await use(basicRecipe);
-  },
-  overviewRecipes: async ({ request }, use) => {
-    const recipes = [];
-    for (let index = 1; index <= 12; index++) {
-      const recipe = await createRecipe(
-        request,
-        index === 1
-          ? "E2E Milchreis"
-          : `E2E Milchreis ${String(index).padStart(2, "0")}`,
-      );
-      await uploadImage(
-        request,
-        recipe,
-        index % 2 === 0 ? "image-b.png" : "milchreis.png",
-      );
-      recipes.push(recipe);
-    }
-    await seedRandomRecipeTags(request, recipes);
-    for (const recipe of recipes) {
-      await waitForRecipeIndexed(request, recipe.id);
-    }
-    await use(recipes);
-  },
-  degradedRecipes: async ({ request, overviewRecipes }, use) => {
-    await withIgnoredServices(
-      request,
-      [
-        "search",
-        "ratings",
-        "inspirations",
-        "images",
-        "tags",
-        "image-inline",
-        "link-extract",
-      ],
-      () => use(overviewRecipes),
-    );
-  },
-  taggedDemoRecipe: async ({ request, demoRecipe }, use) => {
-    await seedRandomRecipeTags(request, [demoRecipe]);
-    await use(demoRecipe);
-  },
-  relatedDemoRecipes: async ({ request, taggedDemoRecipe }, use) => {
-    const { recipe: source } = await graphql(
-      request,
-      "query($id: ID!) { recipe(id: $id) { tags { id } } }",
-      { id: taggedDemoRecipe.id },
-    );
-    expect(source.tags).toHaveLength(3);
-    const matches = [];
-    for (let index = 1; index <= 5; index += 1) {
-      matches.push(await createRecipe(request, `E2E Milchreis ${index}`));
-    }
-    // Equal tag scores use UUID order; assign visual content in that order.
-    matches.sort((left, right) => left.id.localeCompare(right.id));
-    const names = [
-      "E2E Milchreis mit Zimt",
-      "E2E Milchreis mit Beeren",
-      "E2E Milchreis mit Apfel",
-      "E2E Milchreis mit Vanille",
-      "E2E Milchreis mit Kirschen",
-    ];
-    for (const [index, recipe] of matches.entries()) {
-      recipe.name = names[index];
-      await graphql(
-        request,
-        "mutation($id: ID!, $value: RecipeInput!) { updateRecipe(id: $id, value: $value) { id } }",
-        { id: recipe.id, value: { name: recipe.name } },
-      );
-      await uploadImage(
-        request,
-        recipe,
-        index % 2 === 0 ? "milchreis.png" : "image-b.png",
-      );
-      await graphql(
-        request,
-        "mutation($id: ID!, $tags: [ID!]!) { changeRecipeTags(recipeId: $id, addTagIds: $tags) { id } }",
-        { id: recipe.id, tags: source.tags.map((tag) => tag.id) },
-      );
-      await waitForRecipeIndexed(request, recipe.id);
-    }
-    await expect
-      .poll(
-        async () => {
-          const { similarRecipeIds } = await graphql(
-            request,
-            "query($id: ID!) { similarRecipeIds(recipeId: $id) }",
-            { id: taggedDemoRecipe.id },
-          );
-          return similarRecipeIds;
-        },
-        { message: "Five related visual recipes converge", timeout: 60_000 },
-      )
-      .toEqual(matches.map((recipe) => recipe.id));
-    await use({ source: taggedDemoRecipe, matches });
-  },
-  searchRecipes: async ({ request }, use) => {
-    const recipes = [];
-    for (let index = 1; index <= 25; index++) {
-      recipes.push(
-        await createRecipe(
-          request,
-          `E2E Suchrezept ${String(index).padStart(2, "0")}`,
-        ),
-      );
-    }
-    for (const recipe of recipes) {
-      await waitForRecipeIndexed(request, recipe.id);
-    }
-    await use(recipes);
   },
   demoRecipe: async ({ recipeWithImage }, use) => {
     await use(recipeWithImage);

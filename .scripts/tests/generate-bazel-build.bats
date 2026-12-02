@@ -24,6 +24,7 @@ EOF
   cp "$BATS_TEST_DIRNAME/../bazel-project-action.sh" .scripts/
   cp "$BATS_TEST_DIRNAME/../integration-dependencies.py" .scripts/
   cp "$BATS_TEST_DIRNAME/../project-schema.json" .scripts/
+  cp "$BATS_TEST_DIRNAME/../sync-playwright-profiles.sh" .scripts/
   cp "$BATS_TEST_DIRNAME/../bazel.sh" .scripts/
   cp "$BATS_TEST_DIRNAME/../run-integration-tests.sh" .scripts/
   cp "$BATS_TEST_DIRNAME/../run-integration-suite.sh" .scripts/
@@ -248,6 +249,50 @@ EOF
   grep -Fx "    cmd = \"sh \$(location .scripts/bazel-project-action.sh) test-only test \$@ \$(location :test-only_generate) 2>&1\"," test-rule
   run -1 grep -F 'name = "test-only_check"' BUILD.bazel
   run -1 grep -F 'name = "test-only_precommit"' BUILD.bazel
+}
+
+@test "Playwright consumers refresh ignored local profiles and track canonical and generator inputs" {
+  printf '%s\n' '/*/playwright-profiles.js' > .gitignore
+  printf '%s\n' 'export const profile = "canonical";' > playwright-profiles.js
+  for project in browser-test e2e-test unrelated-test; do
+    mkdir "$project"
+    cat > "$project/.project.yaml" << EOF
+name: $project
+---
+category: test
+check: echo checked
+test: echo tested
+integration: echo integrated
+integrationDependencies: []
+EOF
+  done
+  touch browser-test/playwright.config.js e2e-test/playwright.config.js
+  printf '%s\n' stale > browser-test/playwright-profiles.js
+
+  run bash .scripts/generate-bazel-build.sh
+
+  [ "$status" -eq 0 ]
+  for project in browser-test e2e-test unrelated-test; do
+    for target in "${project}_check" "${project}_precommit" "${project}_test" "integration_suite_$project"; do
+      sed -n "/name = \"$target\"/,/^)/p" BUILD.bazel > target-rule
+      if [[ "$project" == unrelated-test ]]; then
+        run -1 grep -F 'playwright-profiles' target-rule
+      else
+        for file in playwright-profiles.js .scripts/sync-playwright-profiles.sh "$project/playwright-profiles.js"; do
+          grep -Fx "        \"$file\"," target-rule
+        done
+      fi
+    done
+  done
+  sed '1d' browser-test/playwright-profiles.js > actual
+  cmp playwright-profiles.js actual
+  cmp browser-test/playwright-profiles.js e2e-test/playwright-profiles.js
+
+  printf '%s\n' 'export const profile = "changed";' > playwright-profiles.js
+  run bash .scripts/generate-bazel-build.sh
+  [ "$status" -eq 0 ]
+  sed '1d' browser-test/playwright-profiles.js > actual
+  cmp playwright-profiles.js actual
 }
 
 @test "integration targets track transitive metadata, identities and selective NATS configuration" {
@@ -477,6 +522,55 @@ EOF
   run run_suite_build retry //:integration_suite_suite-test
   [ "$status" -eq 0 ]
   [ "$(wc -l < "$invocations")" -eq 8 ]
+}
+
+@test "authentication lifecycle validation caches image and fixture inputs" {
+  bazel_bin=$(command -v bazel || command -v bazelisk)
+  printf '%s\n' '8.5.0' > .bazelversion
+  : > MODULE.bazel
+  mkdir -p browse .generated/integration-identities .scripts/tests/fixtures/auth-lifecycle
+  touch browse/.project.yaml .scripts/auth-lifecycle.bats .scripts/traefik-ingress-entrypoint.sh \
+    .scripts/prepare-auth-lifecycle-identity.sh .scripts/templates/traefik-template.yml \
+    .scripts/tests/fixtures/auth-lifecycle/compose.yaml
+  printf '%s\n' '{"images":"first"}' > .generated/integration-identities/auth-lifecycle.json
+  cat > .scripts/run-bazel-validation.sh << 'EOF'
+#!/bin/sh
+set -eu
+test "$1" = test-auth-lifecycle
+test "$AUTH_LIFECYCLE_IDENTITY" = .generated/integration-identities/auth-lifecycle.json
+printf '%s\n' run >> "$AUTH_INVOCATIONS"
+EOF
+  run bash .scripts/generate-bazel-build.sh
+  [ "$status" -eq 0 ]
+  sed -n '/name = "auth_lifecycle_validation"/,/^)/p' BUILD.bazel > auth-rule
+  grep -Fx '        ".generated/integration-identities/auth-lifecycle.json",' auth-rule
+  grep -Fx '        ".scripts/tests/fixtures/auth-lifecycle/compose.yaml",' auth-rule
+  grep -Fx '    tags = ["manual", "no-sandbox", "no-remote"],' auth-rule
+
+  invocations="$BATS_TEST_TMPDIR/auth-invocations"
+  cache="$BATS_TEST_TMPDIR/auth-cache"
+  mkdir -p "$cache"
+  run_auth_build() {
+    "$bazel_bin" --batch \
+      --output_user_root="$BATS_TEST_TMPDIR/bazel-user-root" \
+      --output_base="$BATS_TEST_TMPDIR/$1" \
+      build --disk_cache="$cache" --action_env="AUTH_INVOCATIONS=$invocations" \
+      //:auth_lifecycle_validation
+  }
+  run run_auth_build auth-first
+  [ "$status" -eq 0 ]
+  [ "$(wc -l < "$invocations")" -eq 1 ]
+  run run_auth_build auth-unchanged
+  [ "$status" -eq 0 ]
+  [ "$(wc -l < "$invocations")" -eq 1 ]
+  printf '%s\n' '{"images":"second"}' > .generated/integration-identities/auth-lifecycle.json
+  run run_auth_build auth-image-changed
+  [ "$status" -eq 0 ]
+  [ "$(wc -l < "$invocations")" -eq 2 ]
+  printf '%s\n' changed >> .scripts/tests/fixtures/auth-lifecycle/compose.yaml
+  run run_auth_build auth-fixture-changed
+  [ "$status" -eq 0 ]
+  [ "$(wc -l < "$invocations")" -eq 3 ]
 }
 
 @test "project check targets depend on devcontainer build inputs" {

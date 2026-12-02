@@ -24,8 +24,17 @@ run = [
 description = "Validate file layout and synchronize shared generated files"
 depends = ["check-forbidden-files"]
 run = [
-  { tasks = ["sync-tailwind", "sync-ignore-files", "sync-vscode-settings"] },
+  { tasks = [
+    "sync-tailwind",
+    "sync-ignore-files",
+    "sync-vscode-settings",
+    "sync-playwright-profiles"
+  ] },
 ]
+
+[sync-playwright-profiles]
+description = "Distribute canonical Playwright profiles to project-local consumers"
+file = ".scripts/sync-playwright-profiles.sh"
 
 [sync-ignore-files]
 description = "Regenerate Docker and Prettier ignore files"

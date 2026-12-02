@@ -28,6 +28,11 @@ Feature: Search recipes on the deployed stack
       """
     Then eventually the results are exactly "soup, salad"
 
+  Scenario: Default search fields rank name, tag, method and ingredient matches
+    When the same search term occurs in a recipe name, tag, method and ingredient
+    Then default search ranks the matches in that order
+    And the relevance preset outranks recency, while newest-first does not
+
   Scenario: Composed options preserve facets, pagination and grouping
     When I search with options:
       """
@@ -123,6 +128,33 @@ Feature: Search recipes on the deployed stack
     When I search for scoped recipes with that exact tag
     Then eventually the results are empty
 
+  Scenario: Native filters compose exact tag IDs, text and non-tag fields
+    When same-named tags in distinct categories overlap on scoped recipes
+    And I search scoped recipes with "&&" between those exact tag IDs
+    Then eventually the results are exactly "soup"
+    And the response contains:
+      """
+      {"found": 1}
+      """
+    When I search scoped recipes with "||" between those exact tag IDs
+    Then the results contain exactly "soup, salad, cake" in any order
+    And the response contains:
+      """
+      {"found": 3}
+      """
+    When I combine text "Kartoffel" with exact recipe ID "soup"
+    Then the results are exactly "soup"
+    And the response contains:
+      """
+      {"found": 1}
+      """
+    When I combine text "Apfelkuchen" with exact recipe ID "soup"
+    Then the results are empty
+    And the response contains:
+      """
+      {"found": 0}
+      """
+
   Scenario: Image presence survives a rebuild
     When I search for scoped recipes with images
     Then the results are empty
@@ -183,6 +215,7 @@ Feature: Search recipes on the deployed stack
       | options                              |
       | {"q": []}                            |
       | {"q": "*", "filter_by": "missing:=1"} |
+      | {"q": "*", "sort_by": "missing:desc"} |
 
   Scenario: German name keys, unrated recipes and every fixed sort
     When I update "soup" through GraphQL:
@@ -204,6 +237,7 @@ Feature: Search recipes on the deployed stack
       | street2 | Straße  | Salz       | 4      |
       | onion   | Zwiebel | Zwiebeln   |        |
     And all scoped recipes have been indexed
+    Then German display names and dictionary ordering are preserved
     Then every explicit sort follows the source metadata and stable ID ties
     When I rebuild the search index successfully
     Then every explicit sort follows the source metadata and stable ID ties

@@ -65,6 +65,44 @@ def search_options(context):
     search(context, **json.loads(context.text))
 
 
+@when("the same search term occurs in a recipe name, tag, method and ingredient")
+def create_relevance_matches(context):
+    term = context.client.scope + "tag"
+    context.relevance_term = term
+    context.relevance_ids = [
+        context.client.create(term, "Name", None),
+        context.client.create("Tag match", "Tag", None),
+        context.client.create("Method match", "Method", None),
+        context.client.create("Ingredient match", term, None),
+    ]
+    tag_id = context.client.create_tag()
+    context.client.tag(context.relevance_ids[1], tag_id)
+    context.add_cleanup(context.client.tag, context.relevance_ids[1], tag_id, add=False)
+    context.client.update(context.relevance_ids[2], {"method": term})
+
+
+@then("default search ranks the matches in that order")
+def default_relevance(context):
+    search(context, q=context.relevance_term, num_typos=0, prefix=False)
+    eventually(context, lambda actual: actual == context.relevance_ids)
+
+
+@then("the relevance preset outranks recency, while newest-first does not")
+def relevance_before_recency(context):
+    recipes = {recipe["id"]: recipe for recipe in source_recipes(context)}
+    older, newer = context.relevance_ids[0], context.relevance_ids[-1]
+    assert micros(recipes[older]["createdAt"]) < micros(recipes[newer]["createdAt"])
+    options = {"q": context.relevance_term, "num_typos": 0, "prefix": False}
+    search(context, **options,
+           sort_by="_text_match:desc,created_at:desc,recipe_id_sort:asc")
+    eventually(context, lambda actual: actual == context.relevance_ids)
+    newest_first = sorted(context.relevance_ids,
+                          key=lambda recipe_id: (-micros(recipes[recipe_id]["createdAt"]), recipe_id))
+    assert newest_first[0] == newer, newest_first
+    search(context, **options, sort_by="created_at:desc,recipe_id_sort:asc")
+    eventually(context, lambda actual: actual == newest_first)
+
+
 @when("I search all scoped recipes")
 def search_all(context):
     search(context)
@@ -202,6 +240,41 @@ def add_tag(context, recipe):
     context.client.tag(context.recipes[recipe], context.tag_id)
 
 
+@when("same-named tags in distinct categories overlap on scoped recipes")
+def overlapping_tags(context):
+    context.native_filter_tags = [
+        context.client.create_tag(category) for category in ("COURSE", "CUISINE")
+    ]
+    assert len(set(context.native_filter_tags)) == 2, context.native_filter_tags
+    for recipe, tags in (
+        ("soup", context.native_filter_tags),
+        ("salad", context.native_filter_tags[:1]),
+        ("cake", context.native_filter_tags[1:]),
+    ):
+        for tag_id in tags:
+            context.client.tag(context.recipes[recipe], tag_id)
+            context.add_cleanup(context.client.tag, context.recipes[recipe], tag_id, add=False)
+    for tag_id, recipes in zip(context.native_filter_tags, ("soup, salad", "soup, cake")):
+        expected = set(recipe_ids(context, recipes))
+        wait_for(lambda: set(context.client.search(
+            filter_by=context.client.filter + f" && tag_ids:={json.dumps(tag_id)}"
+        )["recipeIds"]) == expected)
+
+
+@when('I search scoped recipes with "{operator}" between those exact tag IDs')
+def search_tag_expression(context, operator):
+    assert operator in ("&&", "||"), operator
+    expression = f" {operator} ".join(
+        f"tag_ids:={json.dumps(tag_id)}" for tag_id in context.native_filter_tags
+    )
+    search(context, filter_by=context.client.filter + f" && ({expression})")
+
+
+@when('I combine text "{query}" with exact recipe ID "{recipe}"')
+def search_text_and_recipe_id(context, query, recipe):
+    search(context, q=query, filter_by=context.client.filter + f" && id:={context.recipes[recipe]}")
+
+
 @when('I remove that tag from "{recipe}" through GraphQL')
 def remove_tag(context, recipe):
     context.client.tag(context.recipes[recipe], context.tag_id, add=False)
@@ -306,6 +379,25 @@ def micros(timestamp):
     parsed = datetime.datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
     delta = parsed - datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc)
     return (delta.days * 86400 + delta.seconds) * 1_000_000 + delta.microseconds
+
+
+@then("German display names and dictionary ordering are preserved")
+def german_name_order(context):
+    recipes = source_recipes(context)
+    names = {
+        "soup": "Äpfelsuppe", "salad": "Apfel", "cake": "Banane",
+        "oil": "Ölsuppe", "street1": "Strasse", "street2": "Straße",
+        "onion": "Zwiebel",
+    }
+    assert {r["id"]: r["name"] for r in recipes} == {
+        context.recipes[alias]: name for alias, name in names.items()
+    }
+    keys = {r["id"]: r["nameSortKey"] for r in recipes}
+    assert keys[context.recipes["street1"]] == keys[context.recipes["street2"]], keys
+    streets = sorted(recipe_ids(context, "street1, street2"))
+    expected = recipe_ids(context, "salad, soup, cake, oil") + streets + recipe_ids(context, "onion")
+    actual = [r["id"] for r in sorted(recipes, key=lambda r: (r["nameSortKey"], r["id"]))]
+    assert actual == expected, (actual, expected, recipes)
 
 
 @then("every explicit sort follows the source metadata and stable ID ties")
