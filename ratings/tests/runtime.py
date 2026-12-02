@@ -1,6 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 import http.client
 import json
+import math
 import os
 from pathlib import Path
 import socket
@@ -21,7 +22,8 @@ class RatingsRuntimeTest(unittest.TestCase):
         self.data.mkdir()
 
     def seed(self, recipe, votes):
-        content = f"{len(votes)}\n{sum(votes.values()) / len(votes)}\n"
+        average = math.floor(sum(votes.values()) / len(votes) * 2 + 0.5) / 2
+        content = f"{len(votes)}\n{average:g}\n"
         content += "".join(f"{rating}\t{user.encode().hex()}\n" for user, rating in votes.items())
         (self.data / f"{recipe.encode().hex()}.rating").write_text(content)
 
@@ -81,9 +83,46 @@ class RatingsRuntimeTest(unittest.TestCase):
         self.assertEqual(self.put()[0], 200)
         self.assertEqual(self.put("two", 5)[0], 200)
         self.assertEqual(self.put("one", 2)[0], 200)
+        self.assertEqual(self.put("three", 1)[0], 200)
+        self.assertEqual(self.put("two", 4)[0], 200)
         record = (self.data / "726563697065.rating").read_text().splitlines()
-        self.assertEqual(record[:2], ["2", "3.5"])
-        self.assertCountEqual(record[2:], ["2\t6f6e65", "5\t74776f"])
+        self.assertEqual(record[:2], ["3", "2.5"])
+        self.assertCountEqual(record[2:], ["2\t6f6e65", "4\t74776f", "1\t7468726565"])
+        self.assertEqual(self.request("GET", "/health")[0], 204)
+
+    def test_aggregate_reads_use_only_the_stored_header(self):
+        record = self.data / "726563697065.rating"
+        record.write_text("3\n2.5\ninvalid vote data\n")
+        self.start()
+        expected = {"id": "recipe", "rating": 2.5, "count": 3}
+        self.assertEqual(json.loads(self.request("GET", "/ratings/recipe")[1]), expected)
+        self.assertEqual(json.loads(self.request("GET", "/ratings")[1]), [expected])
+        self.assertEqual(json.loads(self.request("GET", "/ratings/missing")[1]),
+                         {"id": "missing", "rating": 0, "count": 0})
+        for path in ("/health", "/ratings/recipe?userId=one"):
+            status, body, content_type = self.request("GET", path)
+            self.assertEqual(status, 500)
+            self.assertEqual(content_type, "application/problem+json")
+            self.assertEqual(json.loads(body)["code"], "storage-error")
+        self.assertEqual(self.put()[0], 500)
+        self.assertEqual(record.read_text(), "3\n2.5\ninvalid vote data\n")
+
+    def test_invalid_aggregate_headers_report_storage_failure(self):
+        record = self.data / "726563697065.rating"
+        self.start()
+        for header in ("", "1\n", "1\n5", "bad\n5\n", "-1\n5\n", "1.5\n5\n",
+                       "inf\n5\n", "1\nnan\n", "1\ninf\n", "1\n0\n", "1\n6\n",
+                       "1\n2.25\n", "0\n5\n", "1x\n5\n", "1\n5x\n"):
+            with self.subTest(header=header):
+                record.write_text(header)
+                status, body, content_type = self.request("GET", "/ratings/recipe")
+                self.assertEqual(status, 500)
+                self.assertEqual(content_type, "application/problem+json")
+                self.assertEqual(json.loads(body)["code"], "storage-error")
+                self.assertEqual(record.read_text(), header)
+        record.write_text("0\n0\n")
+        self.assertEqual(json.loads(self.request("GET", "/ratings/recipe")[1]),
+                         {"id": "recipe", "rating": 0, "count": 0})
 
     def test_modes_reset_and_marker_preservation(self):
         self.seed("recipe", {"one": 5})
@@ -181,7 +220,7 @@ class RatingsRuntimeTest(unittest.TestCase):
             self.assertEqual(record.read_text(), contents)
             self.stop(self.spin)
 
-    def test_reads_migrated_empty_identifiers_and_full_precision_average(self):
+    def test_reads_migrated_empty_identifiers_and_rounded_average(self):
         self.seed("", {"": 3})
         self.seed("thirds", {"": 1, "control\n\t\x00": 2, "unicode🚀": 5})
         self.start("backup")

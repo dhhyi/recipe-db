@@ -34,9 +34,9 @@ DB read := method(id,
         entries atPut(encoded, line exSlice(0, 1) asNumber)
     )
     if(entries size asString != lines at(0), Exception raise("Invalid rating count"))
-    average := if(entries size == 0, 0, entries values sum / entries size)
+    average := roundedAverage(entries)
     storedAverage := lines at(1) asNumber
-    if(storedAverage isNan or (storedAverage - average) abs > 0.000001,
+    if(storedAverage isNan or storedAverage != average,
         Exception raise("Invalid rating average")
     )
     return entries
@@ -63,13 +63,48 @@ DB checkReady := method(
     return nil
 )
 
-DB formatSingle := method(id, entries,
-    average := if(entries size == 0, 0, entries values sum / entries size)
-    return Map clone atPut("id", id) atPut("rating", ((average * 2) round) / 2) atPut("count", entries size)
+DB roundedAverage := method(entries,
+    return if(entries size == 0, 0, ((entries values sum / entries size * 2) round) / 2)
+)
+
+DB formatSingle := method(id, average, count,
+    return Map clone atPut("id", id) atPut("rating", average) atPut("count", count)
 )
 
 DB getAverageRating := method(id,
-    return formatSingle(id, read(id))
+    file := File with(path(id))
+    if(file exists not, return formatSingle(id, 0, 0))
+    countText := nil
+    averageText := nil
+    complete := false
+    failure := nil
+    for(attempt, 1, 5,
+        failure = try(
+            file openForReading
+            countText = file readLine
+            averageText = file readLine
+            complete = file isAtEnd not
+        )
+        file close
+        if(failure == nil, break)
+    )
+    if(failure, failure pass)
+    if(countText == nil or averageText == nil or complete not,
+        Exception raise("Invalid rating header")
+    )
+    count := countText asNumber
+    average := averageText asNumber
+    if(count isNan or count == Number constants inf or count < 0 or
+       count floor != count or count asString != countText,
+        Exception raise("Invalid rating count")
+    )
+    if(average isNan or average asString != averageText or
+       (average * 2) floor != average * 2 or
+       (count == 0 and average != 0) or
+       (count > 0 and (average < 1 or average > 5)),
+        Exception raise("Invalid rating average")
+    )
+    return formatSingle(id, average, count)
 )
 
 DB getAllAverageRatings := method(
@@ -83,7 +118,7 @@ DB getUserRating := method(id, userId,
 DB addRating := method(id, rating, userId,
     entries := read(id)
     entries atPut(userId asHex, rating)
-    average := entries values sum / entries size
+    average := roundedAverage(entries)
     output := (entries size asString .. "\n" .. average asString .. "\n") asMutable
     entries foreach(user, value,
         output appendSeq(value asString .. "\t" .. user .. "\n")
@@ -95,7 +130,7 @@ DB addRating := method(id, rating, userId,
     temporary flush
     temporary close
     temporary moveTo(destination)
-    return formatSingle(id, entries)
+    return formatSingle(id, average, entries size)
 )
 
 DB deleteRecipeRatings := method(id,

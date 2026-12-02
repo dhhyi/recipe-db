@@ -46,7 +46,7 @@ def expected_rating_files():
             "2\n4.5\n4\t616c696365\n5\te99baa0a0900\n"
         ),
         "6f64643d25.rating": (
-            "3\n2.6666666666666665\n1\t\n2\t610175736572\n5\t626f62\n"
+            "3\n2.5\n1\t\n2\t610175736572\n5\t626f62\n"
         ),
         ".rating": "1\n3\n3\t656d7074792d6b6579\n",
         "636f6e74726f6c0a2f00.rating": "1\n5\n5\t09\n",
@@ -117,6 +117,25 @@ class RatingsMigrationTest(unittest.TestCase):
         self.assertEqual(unrelated.read_bytes(), b"preserve")
         self.assertFalse((self.data_directory / "db.sqlite").exists())
         self.assertTrue((self.data_directory / "db.sqlite.v1").is_file())
+
+    def test_stores_nearest_half_averages_with_upward_ties(self):
+        cases = [
+            ("down", [2, 3, 3], "2.5"),
+            ("up", [2, 2, 3], "2.5"),
+            ("lower-tie", [1, 1, 1, 2], "1.5"),
+            ("upper-tie", [1, 1, 2, 3], "2"),
+        ]
+        rows = [(recipe, str(user), vote)
+                for recipe, votes, _ in cases for user, vote in enumerate(votes)]
+        create_v1_data(self.data_directory, rows)
+
+        migrate(self.data_directory)
+
+        for recipe, votes, expected in cases:
+            with self.subTest(recipe=recipe):
+                record = self.data_directory / f"{recipe.encode().hex()}.rating"
+                self.assertEqual(record.read_text().splitlines()[:2],
+                                 [str(len(votes)), expected])
 
     def test_rejects_wrong_version_without_changing_source(self):
         create_v1_data(self.data_directory, fixture_rows())

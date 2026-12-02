@@ -1,3 +1,4 @@
+import math
 import os
 import sqlite3
 import stat
@@ -129,7 +130,7 @@ def _output_documents(rows, data_directory):
                 "encoded filename is too long"
             )
         total = sum(value for _, value in ratings)
-        average = format(total / len(ratings), ".17g")
+        average = format(math.floor(total / len(ratings) * 2 + 0.5) / 2, ".17g")
         lines = [str(len(ratings)), average]
         lines.extend(
             f"{value}\t{user_id.hex()}" for user_id, value in ratings
