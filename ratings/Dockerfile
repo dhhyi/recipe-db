@@ -1,3 +1,4 @@
+FROM ghcr.io/spinframework/spin@sha256:f5051420e760b1a6e593779405a8a4dc348058fa9cc31d1ca64eb726988cbd40 AS spin
 FROM debian:trixie-slim@sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4 AS builder
 
 ARG TARGETARCH
@@ -7,6 +8,7 @@ RUN apt-get update \
 
 COPY wasm/install-build-tools.sh /tmp/install-build-tools.sh
 RUN sh /tmp/install-build-tools.sh "$TARGETARCH"
+COPY --from=spin /usr/local/bin/spin /usr/local/bin/spin
 
 RUN git clone https://github.com/IoLanguage/io.git /opt/io \
   && git -C /opt/io checkout d2a5fb6b189e990424d179ac6b62f3bcdd13c868 \
@@ -18,9 +20,11 @@ COPY lib lib
 COPY wasm wasm
 RUN git -C /opt/io apply /app/wasm/io-tco.patch \
   && WASI_SDK=/opt/wasi-sdk WIT_BINDGEN=/opt/wit-bindgen/wit-bindgen IO_SOURCE=/opt/io \
-    WASI_WIT=/opt/wasi-wit/wit sh wasm/build-component.sh
+    WASI_WIT=/opt/wasi-wit/wit sh wasm/build-component.sh \
+  && WASI_SDK=/opt/wasi-sdk WIT_BINDGEN=/opt/wit-bindgen/wit-bindgen IO_SOURCE=/opt/io \
+    WASI_WIT=/opt/wasi-wit/wit sh wasm/build-component.sh /app/wasm/test-tco.io /tmp/ratings-tco.wasm \
+  && python3 wasm/test-tco.py
 
-FROM ghcr.io/spinframework/spin@sha256:f5051420e760b1a6e593779405a8a4dc348058fa9cc31d1ca64eb726988cbd40 AS spin
 FROM debian:trixie-slim@sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4
 RUN apt-get update \
   && apt-get install -y --no-install-recommends nginx python3 \
