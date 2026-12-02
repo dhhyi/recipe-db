@@ -1,0 +1,14 @@
+diff --git a/libs/iovm/source/IoState_iterative.c b/libs/iovm/source/IoState_iterative.c
+index 0480bad3..db19bc99 100644
+--- a/libs/iovm/source/IoState_iterative.c
++++ b/libs/iovm/source/IoState_iterative.c
+@@ -2453,9 +2453,6 @@ static void IoState_activateBlockTCO_(IoState *state, IoEvalFrame *blockFrame) {
+     blockFd->slotValue = NULL;
+     blockFd->slotContext = NULL;
+ 
+-    // Signal control flow handling so the eval loop restarts
+-    // with the updated frame (don't process stale ACTIVATE state)
+-    state->needsControlFlowHandling = 1;
+ }
+ 
+ /*cdoc State IoMessage_locals_performOn_iterative(self, locals, target)
