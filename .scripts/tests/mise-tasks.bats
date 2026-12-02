@@ -61,6 +61,72 @@ mock_task_body() {
   printf '%s' "$output" | jq -e 'all(.[]; .description | length > 0)'
 }
 
+@test "cluster cleanup tasks remove listed projects and clusters but not Compose volumes" {
+  yq -p toml -o toml -i 'del(.tools."aqua:k3d-io/k3d")' .mise/config.toml
+  cat > bin/docker << 'EOF'
+#!/bin/sh
+printf 'docker %s\n' "$*" >> "$MOCK_LOG"
+if [ "$*" = "compose ls -q" ]; then
+  printf '%s' "$MOCK_LIST"
+  exit "${LIST_STATUS:-0}"
+fi
+exit "${DELETE_STATUS:-0}"
+EOF
+  cat > bin/k3d << 'EOF'
+#!/bin/sh
+printf 'k3d %s\n' "$*" >> "$MOCK_LOG"
+if [ "$*" = "cluster list --no-headers" ]; then
+  printf '%s' "$MOCK_LIST"
+  exit "${LIST_STATUS:-0}"
+fi
+exit "${DELETE_STATUS:-0}"
+EOF
+  chmod +x bin/docker bin/k3d
+
+  run mise exec -- which docker
+  [ "$status" -eq 0 ]
+  [ "$output" = "$FIXTURE_ROOT/bin/docker" ]
+  run mise exec -- which k3d
+  [ "$status" -eq 0 ]
+  [ "$output" = "$FIXTURE_ROOT/bin/k3d" ]
+
+  export MOCK_LIST=$'alpha\nbeta\n'
+  run mise run --raw cleanup-compose
+  [ "$status" -eq 0 ]
+  [ "$(cat "$MOCK_LOG")" = "$(printf '%s\n' \
+    'docker compose ls -q' \
+    'docker compose -p alpha down --remove-orphans' \
+    'docker compose -p beta down --remove-orphans')" ]
+
+  : > "$MOCK_LOG"
+  export MOCK_LIST=$'first 1/1 0/0 true\nsecond 0/1 0/0 true\n'
+  run mise run --raw cleanup-k3d
+  [ "$status" -eq 0 ]
+  [ "$(cat "$MOCK_LOG")" = "$(printf '%s\n' \
+    'k3d cluster list --no-headers' \
+    'k3d cluster delete first' \
+    'k3d cluster delete second')" ]
+
+  for task in cleanup-compose cleanup-k3d; do
+    : > "$MOCK_LOG"
+    export MOCK_LIST=''
+    run mise run --raw "$task"
+    [ "$status" -eq 0 ]
+    [ "$(wc -l < "$MOCK_LOG")" -eq 1 ]
+
+    export LIST_STATUS=42
+    run mise run --raw "$task"
+    [ "$status" -ne 0 ]
+    unset LIST_STATUS
+
+    export MOCK_LIST="example"
+    export DELETE_STATUS=42
+    run mise run --raw "$task"
+    [ "$status" -ne 0 ]
+    unset DELETE_STATUS
+  done
+}
+
 @test "Pi SSH tasks use fixed destinations and central strict host keys" {
   cat > bin/ssh << 'EOF'
 #!/bin/sh

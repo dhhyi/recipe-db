@@ -1,3 +1,13 @@
+[cleanup-compose]
+description = "Remove all running Compose projects and orphan containers, preserving named volumes"
+shell = "bash -o pipefail -c"
+run = "docker compose ls -q | xargs -r -I '{}' docker compose -p '{}' down --remove-orphans"
+
+[cleanup-k3d]
+description = "Delete all k3d clusters and their cluster data"
+shell = "bash -o pipefail -c"
+run = "k3d cluster list --no-headers | awk '{print $1}' | xargs -r -n 1 k3d cluster delete"
+
 [integration-tests]
 description = "Run destructive integration tests against the development stack"
 depends = ["sync-playwright-profiles"]
