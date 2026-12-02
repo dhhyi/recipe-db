@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 
-function credentials() {
+export function credentials() {
   try {
     const source =
       process.env.E2E_AUTH_TOKENS ??
@@ -11,7 +11,8 @@ function credentials() {
     const tokens = JSON.parse(source);
     return ["owner", "memberOne", "memberTwo"]
       .map((identity) => tokens[identity])
-      .filter((token) => typeof token === "string" && token.length > 0);
+      .filter((token) => typeof token === "string" && token.length > 0)
+      .sort((left, right) => right.length - left.length);
   } catch {
     return [];
   }

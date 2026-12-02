@@ -45,6 +45,8 @@ test("failed authenticated requests do not expose credentials in reports", async
   expect(output).toContain("[REDACTED]");
   expect(output).toContain("API_CREDENTIAL_REACHED_SERVER");
   expect(output).toContain("BROWSER_CREDENTIAL_REACHED_SERVER");
+  expect(output).toContain("stdout echo");
+  expect(output).toContain("stderr echo");
   for (const token of Object.values(tokens)) {
     expect(output.includes(token)).toBe(false);
   }

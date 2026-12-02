@@ -62,6 +62,10 @@ test("failed assertion on echoed API response", async ({ authContexts }) => {
     const body = await response.text();
     expect(body.includes(token)).toBe(true);
     expect(response.headers()["x-echoed-credential"] === token).toBe(true);
+    process.stdout.write(token.slice(0, 7));
+    process.stdout.write(`${token.slice(7)} stdout echo\n`);
+    process.stderr.write(token.slice(0, 9));
+    process.stderr.write(`${token.slice(9)} stderr echo\n`);
     expect(body).toBe("different response");
   } finally {
     await server.close();
