@@ -1,7 +1,7 @@
 RESTAPI := Object clone
 
 RESTAPI validRuntimeMode := method(mode,
-    mode == "production" or mode == "testing" or mode == "backup"
+    return mode == "production" or mode == "testing" or mode == "backup"
 )
 
 RESTAPI get := method(request,

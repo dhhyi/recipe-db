@@ -35,11 +35,11 @@ RESTAPI db := DB
 RESTAPI runtimeMode := System getEnvironmentVariable("MODE")
 
 invalidBody := method(
-    Request errorBadRequest("Cannot read request body", "invalid-input", nil)
+    return Request errorBadRequest("Cannot read request body", "invalid-input", nil)
 )
 
 invalidEncoding := method(
-    Request errorBadRequest("Invalid UTF-8 in request", "invalid-input", nil)
+    return Request errorBadRequest("Invalid UTF-8 in request", "invalid-input", nil)
 )
 
 handle := method(

@@ -10,7 +10,7 @@ DB execute := method(statement, parameters,
 
 DB initialize := method(mode,
     tables := execute("SELECT name FROM sqlite_master WHERE type='table' AND name='Ratings';", list())
-    if (tables size == 0,
+    return if (tables size == 0,
         if (mode == "backup",
             Exception raise("Ratings table missing; backup mode cannot initialize")
         )

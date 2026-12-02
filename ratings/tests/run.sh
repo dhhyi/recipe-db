@@ -16,7 +16,6 @@ esac
 mkdir "$work/tools"
 TOOLS_DIR="$work/tools" sh wasm/install-build-tools.sh "$arch"
 cp -R /opt/io "$work/io"
-git -C "$work/io" apply "$PWD/wasm/io-tco.patch"
 sed -i 's/-fno-exceptions -O2/-Wno-error=incompatible-pointer-types -fno-exceptions -O2/' "$work/io/Makefile"
 export WASI_SDK="$work/tools/wasi-sdk"
 export WIT_BINDGEN="$work/tools/wit-bindgen/wit-bindgen"

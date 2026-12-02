@@ -18,9 +18,8 @@ RUN git clone https://github.com/IoLanguage/io.git /opt/io \
 WORKDIR /app
 COPY lib lib
 COPY wasm wasm
-RUN git -C /opt/io apply /app/wasm/io-tco.patch \
-  && WASI_SDK=/opt/wasi-sdk WIT_BINDGEN=/opt/wit-bindgen/wit-bindgen IO_SOURCE=/opt/io \
-    WASI_WIT=/opt/wasi-wit/wit sh wasm/build-component.sh \
+RUN WASI_SDK=/opt/wasi-sdk WIT_BINDGEN=/opt/wit-bindgen/wit-bindgen IO_SOURCE=/opt/io \
+  WASI_WIT=/opt/wasi-wit/wit sh wasm/build-component.sh \
   && WASI_SDK=/opt/wasi-sdk WIT_BINDGEN=/opt/wit-bindgen/wit-bindgen IO_SOURCE=/opt/io \
     WASI_WIT=/opt/wasi-wit/wit sh wasm/build-component.sh /app/wasm/test-tco.io /tmp/ratings-tco.wasm \
   && python3 wasm/test-tco.py

@@ -1,20 +1,20 @@
 Request := Map clone
 
 Request setMethod := method(method,
-    self atPut("method", method)
+    return self atPut("method", method)
 )
 
 Request setPath := method(path,
-    self atPut("path", path split("/") slice(1))
+    return self atPut("path", path split("/") slice(1))
 )
 
 Request setQuery := method(query,
-    self atPut("query", CGI parseString(query))
+    return self atPut("query", CGI parseString(query))
 )
 
 Request setTarget := method(target,
     separator := target findSeq("?")
-    if (separator,
+    return if (separator,
         setPath(target slice(0, separator))
         setQuery(target slice(separator + 1)),
         setPath(target)
@@ -24,11 +24,11 @@ Request setTarget := method(target,
 
 Request setPayload := method(payload,
     self atPut("rawPayload", payload)
-    self atPut("payload", CGI parseString(payload))
+    return self atPut("payload", CGI parseString(payload))
 )
 
 Request setHeaders := method(headers,
-    self atPut("headers", headers)
+    return self atPut("headers", headers)
 )
 
 Request prettyPath := method(
@@ -56,7 +56,7 @@ Request sendNoContent := method(
 )
 
 Request error := method(code, message,
-    self send(code, message, nil)
+    return self send(code, message, nil)
 )
 
 Request errorBadRequest := method(detail, code, field,

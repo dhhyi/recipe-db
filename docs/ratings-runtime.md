@@ -6,7 +6,9 @@ This guide describes the Ratings image's WebAssembly runtime and storage for con
 
 The image compiles the Io application and VM into a WASI HTTP component. Spin handles HTTP and SQLite access; Io handles Ratings routes and SQL. A private Nginx proxy closes client connections and forwards requests to Spin on loopback. Nginx limits each request line or header field to one MiB, with four large-header buffers; other network layers may impose stricter limits.
 
-The image build pins Io, the WASI SDK, bindings and Spin. It applies the Io tail-call patch in `ratings/wasm/io-tco.patch`: without it, a tail call can execute a subsequent native operation twice. The build runs a separate test component against the same VM and SQLite binding to detect that regression.
+The image build pins Io, the WASI SDK, bindings and Spin. It builds the upstream Io VM without an evaluator patch. Application methods use explicit `return` expressions to avoid duplicate native side effects; see [IoLanguage/io#568: [BUG] Tail-position method call executes the first List append twice](https://github.com/IoLanguage/io/issues/568). The build runs a separate test component against the same VM and SQLite binding to verify this workaround.
+
+The VM still builds from source: the C bridge registers native Io methods for host services, which the official prebuilt Io components do not currently support.
 
 The Ratings project test builds and runs the component in Spin, rather than exercising the obsolete native Io server and addons. Spin handles concurrent requests; the application does not use Io coroutines.
 
