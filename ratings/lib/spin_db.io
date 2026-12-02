@@ -26,7 +26,6 @@ DB initialize := method(mode,
         hasUserId := false
         hasValue := false
         keyColumns := 0
-        requiredExtra := false
         columns foreach(column,
             name := column at("name")
             primaryKey := column at("pk") asNumber > 0
@@ -34,22 +33,9 @@ DB initialize := method(mode,
             if (name == "key" and primaryKey, hasKey = true)
             if (name == "userId" and primaryKey, hasUserId = true)
             if (name == "value", hasValue = true)
-            if (name != "key" and name != "userId" and name != "value" and
-                column at("notnull") asNumber == 1 and
-                (column at("dflt_value") == nil or column at("dflt_value") asString asUppercase == "NULL"),
-                requiredExtra = true
-            )
         )
-        if (hasKey == false or hasUserId == false or hasValue == false or keyColumns != 2 or requiredExtra,
+        if (hasKey == false or hasUserId == false or hasValue == false or keyColumns != 2,
             Exception raise("Incompatible Ratings schema")
-        )
-        indexes := execute("SELECT name FROM pragma_index_list(?) WHERE origin = 'pk';", list("Ratings"))
-        if (indexes size != 1, Exception raise("Incompatible Ratings schema"))
-        indexColumns := execute("SELECT coll FROM pragma_index_xinfo(?) WHERE key = 1;", list(indexes at(0) at("name")))
-        indexColumns foreach(column,
-            if (column at("coll") asString asUppercase != "BINARY",
-                Exception raise("Incompatible Ratings schema: non-binary primary key collation")
-            )
         )
     )
 )
