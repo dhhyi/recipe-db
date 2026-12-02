@@ -55,10 +55,21 @@ PY
 
 @test "capture measures actual archive bytes instead of trusting unenforced PVC requests" {
   export MOCK_BACKUP=true
-  export MOCK_ARCHIVE_BYTES
-  MOCK_ARCHIVE_BYTES=$(df -Pk "$FIXTURE_ROOT/backups" \
-    | awk 'NR == 2 {printf "%.0f\n", $4 * 1024 - 67108864 + 1}')
   local snapshot="$FIXTURE_ROOT/backups/insufficient-measured-space"
+  export MOCK_DF_PATH="$snapshot" MOCK_DF_FREE_KIB=1000000
+  export MOCK_ARCHIVE_BYTES=$((MOCK_DF_FREE_KIB * 1024 - 67108864 + 1))
+  export MOCK_REAL_DF
+  MOCK_REAL_DF=$(command -v df)
+  cat > "$FIXTURE_ROOT/bin/df" << 'EOF'
+#!/usr/bin/env bash
+if [[ ${*: -1} == "$MOCK_DF_PATH" ]]; then
+  printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\nmock 1 1 %s 0%% /mock\n' \
+    "$MOCK_DF_FREE_KIB"
+else
+  exec "$MOCK_REAL_DF" "$@"
+fi
+EOF
+  chmod +x "$FIXTURE_ROOT/bin/df"
   run bash .scripts/production-k3d.sh backup-run "$VALUES" "$ARTIFACT" "$snapshot"
   [ "$status" -ne 0 ]
   [[ $output == *"measured archive capacity"* ]]
