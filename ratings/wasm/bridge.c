@@ -235,7 +235,6 @@ static IoObject *json_string_method(IoObject *self, IoObject *locals, IoObject *
 
 static int hex_digit(uint8_t byte) {
     if (byte >= '0' && byte <= '9') return byte - '0';
-    if (byte >= 'a' && byte <= 'f') return byte - 'a' + 10;
     if (byte >= 'A' && byte <= 'F') return byte - 'A' + 10;
     return -1;
 }

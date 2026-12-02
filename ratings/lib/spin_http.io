@@ -3,10 +3,11 @@ CGI := Object clone
 CGI parseString := method(input,
     result := Map clone
     if (input == nil, return result)
-    input splitNoEmpties("&") foreach(pair,
+    normalized := input asMutable replaceSeq("+", " ")
+    normalized splitNoEmpties("&") foreach(pair,
         fields := pair splitNoEmpties("=")
         if (fields size == 2,
-            key := fields at(0) asMutable replaceSeq("+", " ")
+            key := fields at(0)
             value := URL decode(fields at(1))
             if (result hasKey(key),
                 previous := result at(key)
