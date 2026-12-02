@@ -43,6 +43,14 @@ DB initialize := method(mode,
         if (hasKey == false or hasUserId == false or hasValue == false or keyColumns != 2 or requiredExtra,
             Exception raise("Incompatible Ratings schema")
         )
+        indexes := execute("SELECT name FROM pragma_index_list(?) WHERE origin = 'pk';", list("Ratings"))
+        if (indexes size != 1, Exception raise("Incompatible Ratings schema"))
+        indexColumns := execute("SELECT coll FROM pragma_index_xinfo(?) WHERE key = 1;", list(indexes at(0) at("name")))
+        indexColumns foreach(column,
+            if (column at("coll") asString asUppercase != "BINARY",
+                Exception raise("Incompatible Ratings schema: non-binary primary key collation")
+            )
+        )
     )
 )
 

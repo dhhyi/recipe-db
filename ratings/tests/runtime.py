@@ -187,7 +187,7 @@ class RatingsRuntimeTest(unittest.TestCase):
             self.assertEqual(database.execute("SELECT key FROM Ratings").fetchall(), [("preserve",)])
 
     def test_backup_purge_accepts_opaque_id_with_form_like_text(self):
-        self.prepare(rows=[("foo=%FF", "user", 5)])
+        self.prepare(rows=[("foo=%FF", "user", 5), ("other", "user", 3)])
         self.start("backup")
         self.assertEqual(self.initialize()[0], 204)
         status, _ = self.request(
@@ -196,22 +196,24 @@ class RatingsRuntimeTest(unittest.TestCase):
         )
         self.assertEqual(status, 204)
         with sqlite3.connect(self.database) as database:
-            self.assertEqual(database.execute("SELECT * FROM Ratings").fetchall(), [])
+            self.assertEqual(database.execute("SELECT * FROM Ratings").fetchall(), [("other", "user", 3)])
 
     def test_health_fails_and_recovers_with_storage_in_every_mode(self):
-        self.prepare()
+        self.prepare(rows=[("preserve", "user", 5)])
         for mode in ("production", "testing", "backup"):
             with self.subTest(mode=mode):
                 self.start(mode)
                 self.assertEqual(self.initialize()[0], 204)
                 self.assertEqual(self.request("GET", "/health")[0], 204)
                 with sqlite3.connect(self.database) as database:
+                    self.assertEqual(database.execute("SELECT * FROM Ratings").fetchall(), [("preserve", "user", 5)])
                     database.execute("DROP TABLE Ratings")
                 status, body = self.request("GET", "/health")
                 self.assertEqual(status, 500)
                 self.assertEqual(json.loads(body)["code"], "storage-error")
                 with sqlite3.connect(self.database) as database:
                     database.execute(SCHEMA)
+                    database.execute("INSERT INTO Ratings VALUES ('preserve', 'user', 5)")
                 self.assertEqual(self.request("GET", "/health")[0], 204)
                 self.spin.terminate()
                 self.spin.wait(timeout=10)
@@ -321,6 +323,18 @@ class RatingsRuntimeTest(unittest.TestCase):
             self.assertEqual(
                 database.execute("SELECT * FROM Ratings").fetchall(), [("preserve", "user", 5, "extra")]
             )
+
+    def test_non_binary_primary_key_fails_without_modifying_rows(self):
+        with sqlite3.connect(self.database) as database:
+            database.execute(
+                "CREATE TABLE Ratings (key TEXT COLLATE NOCASE, userId TEXT, value INTEGER, "
+                "PRIMARY KEY (key, userId))"
+            )
+            database.execute("INSERT INTO Ratings VALUES ('Preserve', 'user', 5)")
+        self.start("production")
+        self.assertEqual(self.initialize()[0], 500)
+        with sqlite3.connect(self.database) as database:
+            self.assertEqual(database.execute("SELECT * FROM Ratings").fetchall(), [("Preserve", "user", 5)])
 
     def test_corrupt_database_fails_without_modifying_file(self):
         self.database.write_bytes(b"not a sqlite database")
