@@ -1,8 +1,10 @@
 import http.client
 import json
+import os
 from pathlib import Path
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -10,7 +12,8 @@ import time
 with tempfile.TemporaryDirectory(prefix="ratings-tco-test-") as directory:
     root = Path(directory)
     (root / "spin.toml").write_text(Path("wasm/spin.toml").read_text())
-    (root / "ratings.wasm").write_bytes(Path("/tmp/ratings-tco.wasm").read_bytes())
+    component = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("/tmp/ratings-tco.wasm")
+    (root / "ratings.wasm").write_bytes(component.read_bytes())
     (root / "runtime.toml").write_text(
         '[sqlite_database.ratings]\ntype = "spin"\npath = '
         + json.dumps(str(root / "test.sqlite"))
@@ -27,6 +30,8 @@ with tempfile.TemporaryDirectory(prefix="ratings-tco-test-") as directory:
                 "--state-dir", str(root / "state"),
             ],
             cwd=root,
+            # BuildKit's injected Unix OTLP endpoint is not supported by Spin.
+            env={**os.environ, "OTEL_SDK_DISABLED": "true"},
             stdout=log,
             stderr=subprocess.STDOUT,
         )
