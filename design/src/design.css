@@ -527,7 +527,14 @@ recipe-tile-component a[slot="image"] > img {
 }
 
 .recipe-tag[data-tag-overflow] {
+  background: transparent;
+  border: 0;
   color: var(--pico-primary);
+  text-decoration: none;
+}
+
+.recipe-tag[data-tag-overflow]:is(:hover, :focus-visible) {
+  text-decoration: none;
 }
 
 .recipe-tag .recipe-tag-remove {
