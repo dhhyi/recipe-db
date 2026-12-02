@@ -78,6 +78,115 @@ test("stream redaction releases safe progress and handles overlapping tokens", a
   }
 });
 
+test("repeated overlapping token prefixes cannot stall output", async () => {
+  const child = spawn(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `
+        import "./credential-safety.js";
+        process.stdout.write("a".repeat(300));
+        process.stdin.once("data", () => process.stdout.write(" done\\n"));
+      `,
+    ],
+    {
+      env: {
+        ...process.env,
+        E2E_AUTH_TOKENS: JSON.stringify({
+          owner: "aaa",
+          memberOne: "aab",
+          memberTwo: "aaab",
+        }),
+      },
+      stdio: ["pipe", "pipe", "pipe"],
+    },
+  );
+  let stdout = "";
+  let receivedLive = false;
+  child.stdout.on("data", (chunk) => {
+    stdout += chunk;
+    if (!receivedLive) {
+      receivedLive = true;
+      child.stdin.end("continue\n");
+    }
+  });
+  const code = await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      child.kill();
+      reject(new Error("Overlapping tokens stalled output"));
+    }, 5000);
+    child.once("error", (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    child.once("close", (status) => {
+      clearTimeout(timer);
+      resolve(status);
+    });
+  });
+  expect(code).toBe(0);
+  expect(receivedLive).toBe(true);
+  expect(stdout).toContain("[REDACTED]");
+  expect(stdout).toContain(" done");
+  for (const token of ["aaa", "aab", "aaab"]) {
+    expect(stdout.includes(token)).toBe(false);
+  }
+});
+
+test("stream redaction preserves encoded bytes and write callbacks", async () => {
+  const child = spawn(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `
+        import "./credential-safety.js";
+        process.stdout.write("ff0061", "hex", () => {
+          process.stdout.write("6263", "hex", () => process.stdout.write("!"));
+        });
+        process.stderr.write("OK", "utf16le", () => {
+          process.stderr.write("YQ==", "base64", () => {
+            process.stderr.write("YmM=", "base64", () => process.stderr.write("!"));
+          });
+        });
+      `,
+    ],
+    {
+      env: {
+        ...process.env,
+        E2E_AUTH_TOKENS: JSON.stringify({ owner: "abc" }),
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    },
+  );
+  const stdout = [];
+  const stderr = [];
+  child.stdout.on("data", (chunk) => stdout.push(chunk));
+  child.stderr.on("data", (chunk) => stderr.push(chunk));
+  const code = await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      child.kill();
+      reject(new Error("Encoded write callback did not run"));
+    }, 5000);
+    child.once("error", (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    child.once("close", (status) => {
+      clearTimeout(timer);
+      resolve(status);
+    });
+  });
+  expect(code).toBe(0);
+  expect(Buffer.concat(stdout)).toEqual(
+    Buffer.concat([Buffer.from([0xff, 0x00]), Buffer.from("[REDACTED]!")]),
+  );
+  expect(Buffer.concat(stderr)).toEqual(
+    Buffer.concat([Buffer.from("OK", "utf16le"), Buffer.from("[REDACTED]!")]),
+  );
+});
+
 test("failed authenticated requests do not expose credentials in reports", async () => {
   const tokens = {
     owner: "synthetic-owner-credential",

@@ -1,5 +1,4 @@
 import { promises as fs, writeSync } from "node:fs";
-import { StringDecoder } from "node:string_decoder";
 import { credentials, redact } from "./redact-credentials.js";
 
 // Playwright protocol/debug logs can contain cookie and authorization values.
@@ -10,18 +9,33 @@ process.env.PLAYWRIGHT_NO_COPY_PROMPT = "1";
 
 function protectStream(stream) {
   const write = stream.write.bind(stream);
-  const decoder = new StringDecoder("utf8");
-  let pending = "";
+  const replacement = Buffer.from("[REDACTED]");
+  let pending = Buffer.alloc(0);
   stream.write = (chunk, encoding, callback) => {
     if (typeof encoding === "function") {
       callback = encoding;
       encoding = undefined;
     }
-    pending +=
+    pending = Buffer.concat([
+      pending,
       typeof chunk === "string"
-        ? chunk
-        : decoder.write(Buffer.from(chunk));
-    const tokens = credentials();
+        ? Buffer.from(chunk, encoding)
+        : Buffer.from(chunk),
+    ]);
+    const tokens = credentials().map((token) => Buffer.from(token));
+    for (const token of tokens) {
+      const parts = [];
+      let start = 0;
+      let index;
+      while ((index = pending.indexOf(token, start)) !== -1) {
+        parts.push(pending.subarray(start, index), replacement);
+        start = index + token.length;
+      }
+      if (parts.length) {
+        parts.push(pending.subarray(start));
+        pending = Buffer.concat(parts);
+      }
+    }
     let end = pending.length;
     for (const token of tokens) {
       for (
@@ -29,32 +43,21 @@ function protectStream(stream) {
         length > 0;
         length--
       ) {
-        if (pending.endsWith(token.slice(0, length))) {
+        if (pending.subarray(-length).equals(token.subarray(0, length))) {
           end = Math.min(end, pending.length - length);
           break;
         }
       }
     }
-    let previous;
-    do {
-      previous = end;
-      for (const token of tokens) {
-        let index = pending.indexOf(token);
-        while (index !== -1 && index < end) {
-          if (index + token.length > end) end = index;
-          index = pending.indexOf(token, index + 1);
-        }
-      }
-    } while (end !== previous);
-    const safe = redact(pending.slice(0, end));
-    pending = pending.slice(end);
-    if (safe) return write(safe, callback);
+    const safe = pending.subarray(0, end);
+    pending = pending.subarray(end);
+    if (safe.length) return write(safe, callback);
     if (callback) process.nextTick(callback);
     return true;
   };
   process.once("exit", () => {
     try {
-      writeSync(stream.fd, redact(pending + decoder.end()));
+      writeSync(stream.fd, pending);
     } catch {
       // The runner may have closed its output pipe already.
     }
