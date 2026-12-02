@@ -1,0 +1,6 @@
+package local:ratings-poc;
+
+world app {
+  include wasi:http/proxy@0.2.0;
+  import fermyon:spin/sqlite@2.0.0;
+}

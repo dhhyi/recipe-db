@@ -1,0 +1,55 @@
+CGI := Object clone
+
+CGI parseString := method(input,
+    result := Map clone
+    if (input == nil, return result)
+    input splitNoEmpties("&") foreach(pair,
+        fields := pair splitNoEmpties("=")
+        if (fields size == 2,
+            key := fields at(0) asMutable replaceSeq("+", " ")
+            value := URL decode(fields at(1))
+            if (result hasKey(key),
+                previous := result at(key)
+                if (previous type == "List",
+                    previous append(value),
+                    result atPut(key, list(previous, value))
+                ),
+                result atPut(key, value)
+            ),
+            if (fields size > 0, result atPut(fields at(0), nil))
+        )
+    )
+    return result
+)
+
+Request send := method(code, message, data, contentType,
+    response := Object clone
+    response status := code asNumber
+    response contentType := if(data == nil, "", if(contentType == nil, "application/json", contentType))
+    response body := if(data == nil, "", data)
+    return response
+)
+
+RESTAPI db := DB
+RESTAPI runtimeMode := System getEnvironmentVariable("MODE")
+
+invalidBody := method(
+    Request errorBadRequest("Cannot read request body", "invalid-input", nil)
+)
+
+handle := method(
+    request := Request clone
+    request setMethod(requestMethod)
+    request setTarget(requestPath)
+    headers := Map clone
+    if (requestContentType != nil, headers atPut("content-type", requestContentType))
+    request setHeaders(headers)
+    request setPayload(requestBody)
+    response := nil
+    failure := try(response = RESTAPI routeRequest(request))
+    if (failure,
+        writeln("Rating request failed: ", failure error)
+        return if(sqlFailed, request errorStorage, request errorInternalServerError)
+    )
+    return response
+)
