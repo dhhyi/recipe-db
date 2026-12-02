@@ -1881,7 +1881,7 @@ http:
     browse:
       rule: PathPrefix(`/`)
       entrypoints: [web]
-      service: recipe-db-frontend
+      service: recipe-db-browse
       middlewares: [frontend-compress, browse-unavailable]
     pwa:
       rule: PathPrefix(`/pwa`)
