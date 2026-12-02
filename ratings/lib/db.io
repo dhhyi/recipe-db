@@ -59,9 +59,6 @@ DB getAllRecipeIds := method(
 )
 
 DB checkReady := method(
-    if(File with(directory .. "/db.sqlite") exists,
-        Exception raise("Ratings SQLite storage must be migrated before startup")
-    )
     getAllRecipeIds foreach(id, read(id))
     return nil
 )

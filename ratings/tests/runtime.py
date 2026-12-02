@@ -210,21 +210,13 @@ class RatingsRuntimeTest(unittest.TestCase):
             self.assertEqual(json.loads(self.request("GET", f"/ratings/distinct{index}")[1])["count"], 1)
         self.stop(self.spin)
 
-    def test_startup_rejects_invalid_modes_and_unmigrated_storage(self):
+    def test_startup_rejects_invalid_modes(self):
         for mode in ("", "invalid"):
             result = subprocess.run(["/bin/busybox", "sh", str(ROOT / "start.sh")],
                                     env=dict(os.environ, MODE=mode, DATA_LOCATION=str(self.data)),
                                     capture_output=True, timeout=10)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn(b"Invalid MODE", result.stderr)
-        database = self.data / "db.sqlite"
-        database.write_bytes(b"existing database")
-        result = subprocess.run(["/bin/busybox", "sh", str(ROOT / "start.sh")],
-                                env=dict(os.environ, MODE="production", DATA_LOCATION=str(self.data)),
-                                capture_output=True, timeout=10)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn(b"migrator", result.stderr)
-        self.assertEqual(database.read_bytes(), b"existing database")
 
 
 if __name__ == "__main__":

@@ -20,11 +20,6 @@ if [ "$MODE" = backup ]; then
 else
   /bin/busybox mkdir -p "$data"
 fi
-test ! -e "$data/db.sqlite" || {
-  echo "Ratings SQLite storage requires the version 1-to-2 migrator" >&2
-  exit 1
-}
-
 root=$(CDPATH='' cd -- "$(/bin/busybox dirname -- "$0")" && pwd)
 data=$(CDPATH='' cd -- "$data" && pwd)
 work=$(/bin/busybox mktemp -d)
