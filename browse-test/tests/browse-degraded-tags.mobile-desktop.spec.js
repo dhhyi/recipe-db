@@ -44,10 +44,12 @@ test("failed tag reload retains the last confirmed assignment and uncertainty", 
     category: tagCategory("course"),
   };
   const initial = detail(id, "owner");
+  initial[0].response.data.tagCategories = tagCategories;
   initial[0].response.data.recipe.tags = [confirmed];
   initial[0].response.errors = initial[0].response.errors.filter(
-    (error) => error.path[1] !== "tags",
+    (error) => error.path[0] !== "tagCategories" && error.path[1] !== "tags",
   );
+  initial[1].response.data.tagCategories = tagCategories;
   initial[1].response.data.recipe.tags = [confirmed];
   delete initial[1].response.errors;
   const assignments = () => ({
@@ -115,11 +117,20 @@ test("failed tag reload retains the last confirmed assignment and uncertainty", 
       response: {
         data: {
           maintenance: false,
-          tagCategories,
+          tagCategories: null,
           myCapabilities: { role: "owner", canManageRecipes: true },
           recipe: { id, tags: null },
         },
         errors: [
+          {
+            message: "tags service is unavailable",
+            path: ["tagCategories"],
+            extensions: {
+              code: "service-unavailable",
+              status: 503,
+              service: "tags",
+            },
+          },
           {
             message: "tags service is unavailable",
             path: ["recipe", "tags"],

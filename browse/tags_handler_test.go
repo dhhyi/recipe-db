@@ -592,6 +592,7 @@ func TestMaintenanceHidesTagEditorAndReportsInterruptedWrites(t *testing.T) {
 		response := tagRequest(handler, http.MethodGet, path, "", true)
 		if response.Code != http.StatusServiceUnavailable || response.Header().Get("X-Tag-Replace") != "true" ||
 			!strings.Contains(response.Body.String(), maintenanceMessage) ||
+			!strings.Contains(response.Body.String(), "Sonstiges") ||
 			strings.Contains(response.Body.String(), "Tag hinzufügen") ||
 			strings.Contains(response.Body.String(), "Tags bearbeiten") ||
 			strings.Contains(response.Body.String(), "hx-post") {
@@ -647,7 +648,7 @@ func TestMaintenanceDuringTagConfirmationKeepsLastSnapshotReadOnly(t *testing.T)
 	response := tagRequest(handler, http.MethodPost, "/recipe/42/tags", url.Values{"tagId": {"new"}}.Encode(), true)
 	body := response.Body.String()
 	if response.Code != http.StatusServiceUnavailable || !strings.Contains(body, maintenanceMessage) ||
-		!strings.Contains(body, "Apfelkuchen") ||
+		!strings.Contains(body, "Apfelkuchen") || !strings.Contains(body, "Sonstiges") ||
 		strings.Contains(body, "Tags bearbeiten") || strings.Contains(body, "Apfelkuchen entfernen") ||
 		strings.Contains(body, "hx-post") {
 		t.Fatalf("maintenance during confirmation must preserve the last tags without restoring controls: %d %v %s", response.Code, response.Header(), body)
@@ -665,6 +666,7 @@ func TestMaintenanceModeMutationErrorReplacesTagControls(t *testing.T) {
 	body := response.Body.String()
 	if response.Code != http.StatusServiceUnavailable || response.Header().Get("HX-Retarget") != "#recipe-tags" ||
 		!strings.Contains(body, maintenanceMessage) || !strings.Contains(body, "Apfelkuchen") ||
+		!strings.Contains(body, "Sonstiges") ||
 		strings.Contains(body, "Tags bearbeiten") || strings.Contains(body, "Apfelkuchen entfernen") ||
 		strings.Contains(body, "hx-post") {
 		t.Fatalf("maintenance-mode write error did not replace editor with read-only state: %d %v %s", response.Code, response.Header(), body)

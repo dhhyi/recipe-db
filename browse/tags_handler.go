@@ -263,9 +263,9 @@ func recipeTagOptionsHandler(endpoint string) http.HandlerFunc {
 			return
 		}
 		client, upstreamStatus := requestScopedClient(endpoint, r, w)
-		assigned, _, owner, maintenance, err := loadRecipeTags(r, client, id)
+		assigned, categories, owner, maintenance, err := loadRecipeTags(r, client, id)
 		if maintenance {
-			writeTagMaintenance(w, r, id, assigned)
+			writeTagMaintenance(w, r, id, assigned, categories)
 			return
 		}
 		if err == nil && !owner {
@@ -273,7 +273,7 @@ func recipeTagOptionsHandler(endpoint string) http.HandlerFunc {
 		}
 		if err != nil {
 			if maintenanceModeError(err) {
-				writeTagMaintenance(w, r, id, assigned)
+				writeTagMaintenance(w, r, id, assigned, categories)
 				return
 			}
 			status := tagRequestStatus(err, *upstreamStatus)
@@ -293,7 +293,7 @@ func recipeTagOptionsHandler(endpoint string) http.HandlerFunc {
 		inventory, err := loadTagInventory(r, client)
 		if err != nil {
 			if maintenanceModeError(err) {
-				writeTagMaintenance(w, r, id, assigned)
+				writeTagMaintenance(w, r, id, assigned, categories)
 				return
 			}
 			log.Printf("failed to fetch tag inventory: %v", err)
@@ -469,7 +469,7 @@ func recipeTagMutationHandler(endpoint string, cache *pageCache, remove bool) ht
 		if err != nil {
 			log.Printf("failed to change recipe tag assignment: %v", err)
 			if maintenanceModeError(err) {
-				writeTagMaintenance(w, r, id, tags)
+				writeTagMaintenance(w, r, id, tags, categories)
 				return
 			}
 			if cacheErr := invalidateRecipeTags(cache, id); cacheErr != nil {
@@ -495,7 +495,7 @@ func recipeTagMutationHandler(endpoint string, cache *pageCache, remove bool) ht
 		confirmedTags, confirmedCategories, confirmedOwner, maintenance, err := loadRecipeTags(r, client, id)
 		if err != nil {
 			if maintenance || maintenanceModeError(err) {
-				writeTagMaintenance(w, r, id, tags)
+				writeTagMaintenance(w, r, id, tags, categories)
 				return
 			}
 			log.Printf("failed to confirm recipe tag assignment: %v", err)
