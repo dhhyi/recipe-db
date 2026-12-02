@@ -63,12 +63,12 @@ for (const reason of ["resize", "blur", "pointercancel"]) {
         pointerType: "mouse",
       });
     }
-    await page.mouse.up();
     await expect(rows.first().getByRole("img")).toHaveAttribute(
       "src",
       first.thumbUrl,
     );
     await expect(page.getByLabel("Bild hinzufügen")).toBeEnabled();
+    await page.mouse.up();
     expect(writes).toEqual([]);
 
     await startDrag(page, rows);
