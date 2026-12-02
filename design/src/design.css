@@ -469,19 +469,19 @@ recipe-image-carousel:not([data-enhanced]) .swiper-pagination {
   align-items: center;
   background: color-mix(
     in srgb,
-    var(--category-color, #9ca3af) 15%,
+    var(--category-color, #9ca3af) 40%,
     var(--tag-surface, white)
   );
   border: 1px solid
     color-mix(
       in srgb,
-      var(--category-color, #9ca3af) 55%,
+      var(--category-color, #9ca3af) 80%,
       var(--tag-surface, white)
     );
   border-radius: 9999px;
   color: color-mix(
     in srgb,
-    var(--category-color, #9ca3af) 20%,
+    var(--category-color, #9ca3af) 35%,
     var(--tag-ink, black)
   );
   display: inline-flex;
