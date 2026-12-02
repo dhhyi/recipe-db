@@ -66,6 +66,12 @@ test("failed assertion on echoed API response", async ({ authContexts }) => {
     process.stdout.write(`${token.slice(7)} stdout echo\n`);
     process.stderr.write(token.slice(0, 9));
     process.stderr.write(`${token.slice(9)} stderr echo\n`);
+    await new Promise((resolve) =>
+      process.stdout.write("stdout callback complete\n", resolve),
+    );
+    await new Promise((resolve) =>
+      process.stderr.write("stderr callback complete\n", resolve),
+    );
     expect(body).toBe("different response");
   } finally {
     await server.close();

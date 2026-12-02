@@ -40,7 +40,7 @@ function protectStream(stream) {
     } while (end !== previous);
     const safe = redact(pending.slice(0, end));
     pending = pending.slice(end);
-    if (safe) return write(safe, encoding, callback);
+    if (safe) return write(safe, callback);
     if (callback) process.nextTick(callback);
     return true;
   };
