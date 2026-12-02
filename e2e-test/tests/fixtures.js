@@ -275,22 +275,12 @@ export const test = base.extend({
 
     const contexts = [];
     const baseURL = process.env.BASE_URL || "http://traefik";
-    const identitiesByAuthorization = new Map(
-      Object.entries(tokens).map(([identity, token]) => [
-        "Bearer " + token,
-        identity,
-      ]),
-    );
-    const createIdentity = (
-      identity,
-      origin = baseURL,
-      contextOverrides = {},
-    ) =>
+    const createIdentity = (identity) =>
       createAuthIdentity(
         browser,
         identity,
         identity === "anonymous" ? undefined : tokens[identity],
-        origin,
+        baseURL,
         {
           ...contextOptions,
           viewport,
@@ -302,8 +292,7 @@ export const test = base.extend({
           timezoneId,
           colorScheme,
           reducedMotion,
-          ...contextOverrides,
-          baseURL: origin,
+          baseURL,
         },
       ).then(async (context) => {
         contexts.push(context);
@@ -313,18 +302,10 @@ export const test = base.extend({
         return context;
       });
     await use({
-      anonymous: (origin = baseURL, contextOverrides = {}) =>
-        createIdentity("anonymous", origin, contextOverrides),
-      memberOne: (origin = baseURL, contextOverrides = {}) =>
-        createIdentity("memberOne", origin, contextOverrides),
-      memberTwo: (origin = baseURL, contextOverrides = {}) =>
-        createIdentity("memberTwo", origin, contextOverrides),
-      owner: (origin = baseURL, contextOverrides = {}) =>
-        createIdentity("owner", origin, contextOverrides),
-      identifyAuthorization: (authorization) =>
-        authorization == null
-          ? null
-          : (identitiesByAuthorization.get(authorization) ?? "unknown"),
+      anonymous: () => createIdentity("anonymous"),
+      memberOne: () => createIdentity("memberOne"),
+      memberTwo: () => createIdentity("memberTwo"),
+      owner: () => createIdentity("owner"),
     });
     await Promise.all(contexts.map((context) => context.close()));
   },
