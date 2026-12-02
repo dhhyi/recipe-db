@@ -8,6 +8,8 @@ The image compiles the Io application and VM into a WASI HTTP component. Spin ha
 
 The image build pins Io, the WASI SDK, bindings and Spin. It applies the Io tail-call patch in `ratings/wasm/io-tco.patch`: without it, a tail call can execute a subsequent native operation twice. The build runs a separate test component against the same VM and SQLite binding to detect that regression.
 
+The Ratings project test builds and runs the component in Spin, rather than exercising the obsolete native Io server and addons. Spin handles concurrent requests; the application does not use Io coroutines.
+
 ## Storage and startup
 
 Spin opens the existing `Ratings(key, userId, value)` SQLite schema directly; the storage version remains 1. `DATA_LOCATION` selects the SQLite file when it ends in `.sqlite`; otherwise it selects a directory containing `db.sqlite`. When unset, the default is `data/db.sqlite`.

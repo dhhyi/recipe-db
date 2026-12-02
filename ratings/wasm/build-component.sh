@@ -15,12 +15,16 @@ case $# in
     source_file=
     output="$root/wasm/ratings.wasm"
     ;;
+  1)
+    source_file=
+    output=$1
+    ;;
   2)
     source_file=$1
     output=$2
     ;;
   *)
-    echo "Usage: $0 [io-source output-component]" >&2
+    echo "Usage: $0 [output-component | io-source output-component]" >&2
     exit 1
     ;;
 esac
