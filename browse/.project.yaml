@@ -1,9 +1,9 @@
 # yaml-language-server: $schema=https://raw.githubusercontent.com/dhhyi/devcontainer-creator/dist/language_schema.json
 extends: dcc://debian
 devcontainer:
-  name: recipe-db-frontend
+  name: recipe-db-browse
   publish:
-    image: ghcr.io/dhhyi/recipe-db-devcontainer-frontend
+    image: ghcr.io/dhhyi/recipe-db-devcontainer-browse
     labels:
       org.opencontainers.image.source: https://github.com/dhhyi/recipe-db
   build:
@@ -60,13 +60,13 @@ extras:
   - traefik
   - named-volumes
 namedVolumes:
-  $HOME/go/pkg/mod/cache: recipe-db-frontend-go-cache
+  $HOME/go/pkg/mod/cache: recipe-db-browse-go-cache
 traefik:
   network: intranet
   labels:
     http:
       services:
-        recipe-db-frontend:
+        recipe-db-browse:
           loadBalancer:
             healthCheck:
               interval: 10s
