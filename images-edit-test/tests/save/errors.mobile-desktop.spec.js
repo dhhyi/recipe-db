@@ -74,6 +74,19 @@ test("a save that could not reach the server keeps the adjusted crop and retries
   await expect(retry).toBeEnabled();
   expect(uploads).toBe(1);
 
+  await selection.click();
+  await expect(page.getByRole("alert")).toContainText(
+    "Der Zuschnitt bleibt für einen erneuten Speicherversuch erhalten.",
+  );
+  await expect(retry).toBeEnabled();
+  await mouseDrag(page, selection, 20, 20);
+  expect(await selectedCrop(selection)).toEqual(crop);
+  await expect(page.getByRole("alert")).toContainText(
+    "Der Zuschnitt bleibt für einen erneuten Speicherversuch erhalten.",
+  );
+  await expect(retry).toBeEnabled();
+  expect(uploads).toBe(1);
+
   // The fixture only answers an upload matching the exact file and crop.
   await retry.click();
   await expect(selection).toHaveCount(0);
@@ -84,4 +97,30 @@ test("a save that could not reach the server keeps the adjusted crop and retries
     page.getByRole("status").filter({ hasText: "Bild gespeichert." }),
   ).toBeVisible();
   expect(uploads).toBe(2);
+});
+
+test("changing the crop clears failed save feedback and restores the save action", async ({
+  page,
+}) => {
+  await page.goto("/images-edit/test-recipe");
+  await page.getByLabel("Bild hinzufügen").setInputFiles(source);
+  const selection = page.getByTestId("crop-selection");
+  await expect(selection).toBeVisible();
+  await mouseDrag(page, page.getByTestId("crop-handle-se"), -2000, -2000);
+  await mouseDrag(page, selection, 2000, 2000);
+  expect(await selectedCrop(selection)).toEqual(crop);
+  const save = page.getByRole("button", { name: "Speichern", exact: true });
+  await save.click();
+  await expect(page.getByRole("alert")).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Erneut speichern", exact: true }),
+  ).toBeEnabled();
+
+  await mouseDrag(page, selection, -20, -20);
+  expect(await selectedCrop(selection)).not.toEqual(crop);
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await expect(save).toBeEnabled();
+  await expect(
+    page.getByRole("button", { name: "Erneut speichern", exact: true }),
+  ).toHaveCount(0);
 });
