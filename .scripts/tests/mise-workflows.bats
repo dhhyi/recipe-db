@@ -48,20 +48,27 @@ setup() {
   [ "$(yq '[.jobs[].steps[] | select(.run // "" | contains("generate-production-build-metadata.sh"))] | length' "$workflow")" -eq 3 ]
 }
 
-@test "ARM64 preparation distributes schemas before generating Bazel rules and fetches full history" {
+@test "publish jobs use full mise setup before ARM64 build preparation" {
   workflow="$BATS_TEST_DIRNAME/../../.github/workflows/publish.yaml"
-  # shellcheck disable=SC2016
-  run yq -r '.jobs.arm64-validation.steps[] | select(.name == "checkout") | .with.fetch-depth' "$workflow"
-  [ "$status" -eq 0 ]
-  [ "$output" = "0" ]
-
-  run yq -r '.jobs.arm64-validation.steps[] | select(.name == "prepare ARM64 build context without devcontainers") | .run' "$workflow"
-  [ "$status" -eq 0 ]
-  compose=$(grep -nF 'mise run --raw generate-docker-compose' <<< "$output" | cut -d: -f1)
-  schemas=$(grep -nF 'mise run --raw merge-graphql-schemas' <<< "$output" | cut -d: -f1)
-  bazel=$(grep -nF 'mise run --raw generate-bazel-build' <<< "$output" | cut -d: -f1)
-  [ "$compose" -lt "$schemas" ]
-  [ "$schemas" -lt "$bazel" ]
+  [ "$(yq -p=toml '.hooks.postinstall.task' "$BATS_TEST_DIRNAME/../../mise.toml")" = "setup" ]
+  jobs=$(yq -o=json '.jobs' "$workflow")
+  for job in quality-checks arm64-validation publish-devcontainers publish-release; do
+    jq -e --arg job "$job" '
+      [.[$job].steps[] | select(.run == "mise install" and .env.MISE_JOBS == "1")] | length == 1
+    ' <<< "$jobs"
+  done
+  jq -e '
+    .["arm64-validation"].steps |
+    (map(.name) | index("checkout")) as $checkout |
+    (map(.name) | index("verify ARM64 runner and Docker daemon")) as $verify |
+    (map(.name) | index("create buildx builder")) as $builder |
+    (map(.name) | index("install tools and synchronize")) as $install |
+    (map(.name) | index("generate Bazel build rules")) as $bazel |
+    .[$checkout].with."fetch-depth" == 0 and
+    $checkout < $verify and $verify < $builder and $builder < $install and $install < $bazel and
+    (.[$builder].run | contains("docker buildx create --use")) and
+    .[$install].run == "mise install" and .[$bazel].run == "mise run --raw generate-bazel-build"
+  ' <<< "$jobs"
 }
 
 @test "production and devcontainer publishing have independent retry boundaries after validation" {
@@ -267,8 +274,6 @@ EOF
   [[ "$run_script" == *'--disk_cache='* ]]
   [[ "$run_script" != *'--nocache'* ]]
   [ "$(jq '[.[] | select(.name == "verify authentication lifecycle")] | length' <<< "$steps")" -eq 1 ]
-  install_script=$(yq '.jobs.arm64-validation.steps[] | select(.name == "install Compose generation tools") | .run' "$workflow")
-  [[ "$install_script" == *'aqua:bats-core/bats-core'* ]]
 }
 
 @test "authentication lifecycle identity tracks the local application images and platform" {

@@ -471,14 +471,11 @@ jobs:
           echo "Building exact source revision $source_sha"
           echo "sha=$source_sha" >> "$GITHUB_OUTPUT"
 
-      - name: setup mise
+      - name: setup mise tools
         uses: jdx/mise-action@v5
         with:
           install: false
           cache: true
-
-      - name: install Compose generation tools
-        run: mise --no-hooks install jq yq ytt oras aqua:bazelbuild/bazelisk aqua:bats-core/bats-core
 
       - name: restore ARM64 Bazel disk cache artifacts
         id: restore-bazel-cache
@@ -508,9 +505,8 @@ jobs:
           username: ${{ github.actor }}
           password: "${{ secrets.GITHUB_TOKEN }}"
 
-      - name: prepare ARM64 build context without devcontainers
+      - name: verify ARM64 runner and Docker daemon
         run: |
-          echo "::group::verify ARM64 runner and Docker daemon"
           set -euo pipefail
           case "$(uname -m)" in
             aarch64|arm64) ;;
@@ -520,16 +516,19 @@ jobs:
             aarch64|arm64) ;;
             *) echo "Expected a native ARM64 Docker daemon." >&2; exit 1 ;;
           esac
-          echo "::endgroup::"
-          echo "::group::prepare ARM64 build context"
+
+      - name: create buildx builder
+        run: |
           docker buildx create --use
           docker buildx inspect --bootstrap
-          mise run --raw sync-files
-          mise run --raw generate-docker-compose
-          mise run --raw merge-graphql-schemas
-          mise run --raw generate-bazel-build
-          mise run create-intranet
-          echo "::endgroup::"
+
+      - name: install tools and synchronize
+        env:
+          MISE_JOBS: "1"
+        run: mise install
+
+      - name: generate Bazel build rules
+        run: mise run --raw generate-bazel-build
 
       - name: build development and standalone test images
         run: bash .scripts/build-integration-images.sh "$RUNNER_TEMP/integration-images"
