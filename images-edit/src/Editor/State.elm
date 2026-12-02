@@ -3,11 +3,9 @@ module Editor.State exposing (update)
 import Browser.Dom
 import Crop exposing (Crop, Handle, Point)
 import Editor.Bridge exposing (Incoming(..), command, incoming, release)
-import Editor.Drag as Drag
 import Editor.Source as Source
 import Editor.Types exposing (GalleryFeedback, GalleryFeedbackKind(..), GalleryMovement, GalleryMutation, Model, MoveDirection(..), Msg(..), Phase(..), canAdd, canDelete, canMove, dirty)
 import File
-import Http
 import Json.Decode as D
 import Json.Encode as E
 import RecipeDB
@@ -19,41 +17,8 @@ import Task
 update : Msg -> Model -> ( Model, Cmd Msg )
 update msg model =
     let
-        ( stepped, effect ) =
+        ( next, effect ) =
             step msg model
-
-        next : Model
-        next =
-            case stepped.gesture of
-                Just gesture ->
-                    let
-                        valid : Bool
-                        valid =
-                            case gesture.target of
-                                Drag.Selection _ ->
-                                    (stepped.phase == Editing || stepped.phase == SaveFailed) && (stepped.session |> Maybe.map .previewReady |> Maybe.withDefault False)
-
-                                Drag.Gallery _ ->
-                                    stepped.phase == Viewing && stepped.galleryMutation == Nothing && not stepped.galleryRefreshing
-                    in
-                    if valid then
-                        stepped
-
-                    else
-                        { stepped
-                            | gesture = Nothing
-                            , drag = Nothing
-                            , galleryDrag = Nothing
-                            , galleryPreview =
-                                if stepped.galleryDrag /= Nothing then
-                                    Nothing
-
-                                else
-                                    stepped.galleryPreview
-                        }
-
-                Nothing ->
-                    stepped
     in
     ( next
     , Cmd.batch
@@ -95,16 +60,7 @@ step msg model =
                     ( model, Cmd.none )
 
         GotCapabilities capabilities ->
-            case capabilities of
-                RemoteData.Success permissions ->
-                    if not permissions.canManageImages || permissions.maintenance then
-                        step DragCancelled { model | capabilities = capabilities }
-
-                    else
-                        ( { model | capabilities = capabilities }, Cmd.none )
-
-                _ ->
-                    step DragCancelled { model | capabilities = capabilities }
+            ( { model | capabilities = capabilities }, Cmd.none )
 
         RetryGallery ->
             if model.phase == Viewing && not model.galleryRefreshing then
@@ -310,7 +266,7 @@ step msg model =
                 case Source.file (File.mime file) (File.size file) of
                     Ok () ->
                         ( { model | phase = Loading, pending = Just file, token = model.token + 1, error = Nothing, galleryFeedback = Nothing, drag = Nothing }
-                        , command "prepare" [ ( "token", E.int (model.token + 1) ) ]
+                        , command "inspect" [ ( "token", E.int (model.token + 1) ) ]
                         )
 
                     Err problem ->
@@ -320,64 +276,6 @@ step msg model =
 
             else
                 ( model, Cmd.none )
-
-        SourceUrl token url ->
-            if model.phase == Loading && token == model.token && model.pending /= Nothing then
-                ( model
-                , Http.task
-                    { method = "GET"
-                    , headers = []
-                    , url = url
-                    , body = Http.emptyBody
-                    , resolver =
-                        Http.bytesResolver
-                            (\response ->
-                                case response of
-                                    Http.GoodStatus_ _ bytes ->
-                                        Ok bytes
-
-                                    Http.BadUrl_ badUrl ->
-                                        Err (Http.BadUrl badUrl)
-
-                                    Http.Timeout_ ->
-                                        Err Http.Timeout
-
-                                    Http.NetworkError_ ->
-                                        Err Http.NetworkError
-
-                                    Http.BadStatus_ metadata _ ->
-                                        Err (Http.BadStatus metadata.statusCode)
-                            )
-                    , timeout = Nothing
-                    }
-                    |> Task.attempt (SourceBytes token)
-                )
-
-            else
-                ( model, release token )
-
-        SourceBytes token result ->
-            if model.phase == Loading && token == model.token then
-                case model.pending of
-                    Just file ->
-                        case result |> Result.mapError (\_ -> Source.Unreadable) |> Result.andThen (Source.metadata (File.mime file)) of
-                            Ok size ->
-                                ( model
-                                , command "decode"
-                                    [ ( "token", E.int token )
-                                    , ( "width", E.int size.width )
-                                    , ( "height", E.int size.height )
-                                    ]
-                                )
-
-                            Err problem ->
-                                loadFailed token problem model
-
-                    Nothing ->
-                        ( model, release token )
-
-            else
-                ( model, release token )
 
         Bridge value ->
             case D.decodeValue incoming value of
@@ -490,298 +388,6 @@ step msg model =
 
         Focused ->
             ( model, Cmd.none )
-
-        DragStarted target pointer ->
-            if model.gesture /= Nothing then
-                ( model, Cmd.none )
-
-            else
-                let
-                    allowed : Bool
-                    allowed =
-                        case target of
-                            Drag.Gallery imageId ->
-                                model.galleryConfirmation == Nothing && (canMove model imageId MoveUp || canMove model imageId MoveDown)
-
-                            Drag.Selection _ ->
-                                (model.phase == Editing || model.phase == SaveFailed) && (model.session |> Maybe.map .previewReady |> Maybe.withDefault False)
-                in
-                if allowed then
-                    let
-                        started : Model
-                        started =
-                            case target of
-                                Drag.Gallery imageId ->
-                                    galleryEvent (GalleryStarted imageId) model |> Tuple.first
-
-                                Drag.Selection _ ->
-                                    model
-
-                        generation : Int
-                        generation =
-                            model.dragGeneration + 1
-
-                        gesture : Drag.Gesture
-                        gesture =
-                            { target = target, pointer = pointer.id, start = pointer.point, latest = pointer.point, generation = generation, measuring = False, measurement = generation, pending = 0, measured = [], released = False, moved = False, stage = Nothing, rows = [] }
-                    in
-                    measureDrag { started | gesture = Just gesture, dragGeneration = generation } gesture
-
-                else
-                    ( model, Cmd.none )
-
-        DragMoved pointer ->
-            continueDrag pointer False model
-
-        DragReleased pointer ->
-            continueDrag pointer True model
-
-        DragCancelled ->
-            ( { model
-                | gesture = Nothing
-                , galleryDrag = Nothing
-                , galleryPreview =
-                    if model.galleryDrag /= Nothing then
-                        Nothing
-
-                    else
-                        model.galleryPreview
-                , drag = Nothing
-              }
-            , Cmd.none
-            )
-
-        DragElementMeasured generation id result ->
-            case model.gesture of
-                Just gesture ->
-                    if generation /= gesture.measurement then
-                        ( model, Cmd.none )
-
-                    else
-                        case result of
-                            Err _ ->
-                                step DragCancelled model
-
-                            Ok element ->
-                                let
-                                    measured : List Drag.Row
-                                    measured =
-                                        { id = id, rect = { x = element.element.x - element.viewport.x, y = element.element.y - element.viewport.y, width = element.element.width, height = element.element.height } } :: gesture.measured
-
-                                    next : Drag.Gesture
-                                    next =
-                                        { gesture | pending = gesture.pending - 1, measured = measured }
-                                in
-                                if next.pending == 0 then
-                                    applyDragMeasurement (measurementRows model next measured) { next | measuring = False } model
-
-                                else
-                                    ( { model | gesture = Just next }, Cmd.none )
-
-                Nothing ->
-                    ( model, Cmd.none )
-
-        GalleryStarted _ ->
-            galleryEvent msg model
-
-        GalleryMoved _ ->
-            galleryEvent msg model
-
-        GalleryEnded _ ->
-            galleryEvent msg model
-
-
-continueDrag : Drag.Pointer -> Bool -> Model -> ( Model, Cmd Msg )
-continueDrag pointer released model =
-    case model.gesture of
-        Just gesture ->
-            if pointer.id /= gesture.pointer || gesture.released then
-                ( model, Cmd.none )
-
-            else if not released && pointer.buttons == 0 then
-                step DragCancelled model
-
-            else
-                let
-                    advanced : Drag.Gesture
-                    advanced =
-                        Drag.advance pointer released gesture
-
-                    next : Drag.Gesture
-                    next =
-                        if released then
-                            { advanced | generation = model.dragGeneration + 1 }
-
-                        else
-                            advanced
-
-                    moved : Model
-                    moved =
-                        { model | gesture = Just next, dragGeneration = next.generation }
-                in
-                case next.target of
-                    Drag.Selection _ ->
-                        let
-                            cropped : Model
-                            cropped =
-                                applyCropGesture next moved
-                        in
-                        ( if released && next.stage /= Nothing then
-                            { cropped | gesture = Nothing, drag = Nothing }
-
-                          else
-                            cropped
-                        , Cmd.none
-                        )
-
-                    Drag.Gallery _ ->
-                        if next.measuring && not released then
-                            ( moved, Cmd.none )
-
-                        else
-                            measureDrag moved next
-
-        Nothing ->
-            ( model, Cmd.none )
-
-
-measureDrag : Model -> Drag.Gesture -> ( Model, Cmd Msg )
-measureDrag model gesture =
-    let
-        ids : List String
-        ids =
-            case gesture.target of
-                Drag.Selection _ ->
-                    [ "crop-stage" ]
-
-                Drag.Gallery _ ->
-                    currentImages model |> Maybe.withDefault [] |> List.map (\image -> "gallery-image-" ++ image.id)
-
-        measuring : Drag.Gesture
-        measuring =
-            { gesture | measuring = True, measurement = gesture.generation, pending = List.length ids, measured = [] }
-    in
-    ( { model | gesture = Just measuring }
-    , ids |> List.map (\id -> Browser.Dom.getElement id |> Task.attempt (DragElementMeasured gesture.generation id)) |> Cmd.batch
-    )
-
-
-measurementRows : Model -> Drag.Gesture -> List Drag.Row -> List Drag.Row
-measurementRows model gesture measured =
-    case gesture.target of
-        Drag.Selection _ ->
-            measured
-
-        Drag.Gallery _ ->
-            let
-                find : String -> Maybe Drag.Row
-                find id =
-                    measured |> List.filter (.id >> (==) id) |> List.head
-            in
-            currentImages model |> Maybe.withDefault [] |> List.filterMap (\image -> find ("gallery-image-" ++ image.id) |> Maybe.map (\row -> { row | id = image.id }))
-
-
-applyDragMeasurement : List Drag.Row -> Drag.Gesture -> Model -> ( Model, Cmd Msg )
-applyDragMeasurement rows gesture model =
-    let
-        measured : Drag.Gesture
-        measured =
-            { gesture
-                | rows = rows
-                , stage =
-                    case gesture.stage of
-                        Just frozen ->
-                            Just frozen
-
-                        Nothing ->
-                            (case gesture.target of
-                                Drag.Gallery imageId ->
-                                    rows |> List.filter (.id >> (==) imageId) |> List.head
-
-                                Drag.Selection _ ->
-                                    rows |> List.head
-                            )
-                                |> Maybe.map .rect
-            }
-
-        next : Model
-        next =
-            { model | gesture = Just measured }
-    in
-    case measured.target of
-        Drag.Selection handle ->
-            let
-                started : Model
-                started =
-                    case ( model.drag, model.session, measured.stage ) of
-                        ( Nothing, Just session, Just box ) ->
-                            { next | drag = Just { start = Crop.fromDisplay session.size { width = box.width, height = box.height } { x = measured.start.x - box.x, y = measured.start.y - box.y }, crop = session.crop, handle = lookupHandle handle } }
-
-                        _ ->
-                            next
-
-                cropped : Model
-                cropped =
-                    applyCropGesture measured started
-            in
-            ( if measured.released then
-                { cropped | gesture = Nothing, drag = Nothing }
-
-              else
-                cropped
-            , Cmd.none
-            )
-
-        Drag.Gallery imageId ->
-            let
-                order : List String
-                order =
-                    model.galleryPreview |> Maybe.withDefault [] |> List.map .id
-
-                moved : Model
-                moved =
-                    galleryEvent (GalleryMoved (Drag.targetIndex imageId order measured)) next |> Tuple.first
-            in
-            if measured.released then
-                galleryEvent (GalleryEnded False) { moved | gesture = Nothing }
-
-            else if model.galleryPreview /= moved.galleryPreview then
-                measureDrag moved measured
-
-            else
-                ( moved, Cmd.none )
-
-
-applyCropGesture : Drag.Gesture -> Model -> Model
-applyCropGesture gesture model =
-    case ( model.drag, model.session, gesture.stage ) of
-        ( Just drag, Just session, Just box ) ->
-            let
-                point : Point
-                point =
-                    Crop.fromDisplay session.size { width = box.width, height = box.height } { x = gesture.latest.x - box.x, y = gesture.latest.y - box.y }
-
-                delta : Point
-                delta =
-                    { x = point.x - drag.start.x, y = point.y - drag.start.y }
-
-                crop : Crop
-                crop =
-                    case drag.handle of
-                        Just handle ->
-                            Crop.resize session.size handle delta drag.crop
-
-                        Nothing ->
-                            Crop.move session.size delta drag.crop
-            in
-            if crop == session.crop then
-                model
-
-            else
-                { model | session = Just { session | crop = crop }, phase = Editing, error = Nothing, savedFeedback = False }
-
-        _ ->
-            model
 
 
 shouldAnimateGallery : Model -> RecipeDB.RecipeModel -> Bool
@@ -981,8 +587,17 @@ loadFailed token problem model =
 handleEvent : Incoming -> Model -> ( Model, Cmd Msg )
 handleEvent event model =
     case event of
-        SourceSelected token url ->
-            step (SourceUrl token url) model
+        Metadata token size ->
+            if model.phase == Loading && token == model.token && model.pending /= Nothing then
+                case Source.dimensions size of
+                    Ok _ ->
+                        ( model, command "decode" [ ( "token", E.int token ) ] )
+
+                    Err problem ->
+                        loadFailed token problem model
+
+            else
+                ( model, release token )
 
         Loaded token url size actual ->
             if model.phase == Loading && token == model.token && model.pending /= Nothing then
@@ -1013,14 +628,7 @@ handleEvent event model =
         DeleteConfirmation imageId session accepted ->
             step (DeleteConfirmed imageId session accepted) model
 
-        CancelDrag ->
-            step DragCancelled model
-
-
-galleryEvent : Msg -> Model -> ( Model, Cmd Msg )
-galleryEvent event model =
-    case event of
-        GalleryStarted imageId ->
+        GalleryDragStart imageId ->
             if model.galleryConfirmation == Nothing && (canMove model imageId MoveUp || canMove model imageId MoveDown) then
                 case ( currentImages model, imageIndex model imageId ) of
                     ( Just images, Just index ) ->
@@ -1032,7 +640,7 @@ galleryEvent event model =
             else
                 ( model, Cmd.none )
 
-        GalleryMoved index ->
+        GalleryDragMove index ->
             case ( model.galleryDrag, model.galleryPreview ) of
                 ( Just ( imageId, _ ), Just images ) ->
                     case imageIndexIn images imageId of
@@ -1049,7 +657,7 @@ galleryEvent event model =
                 _ ->
                     ( model, Cmd.none )
 
-        GalleryEnded cancelled ->
+        GalleryDragEnd cancelled ->
             case ( model.galleryDrag, model.galleryPreview ) of
                 ( Just ( imageId, from ), Just images ) ->
                     case imageIndexIn images imageId of
@@ -1093,8 +701,57 @@ galleryEvent event model =
                 _ ->
                     ( model, Cmd.none )
 
-        _ ->
-            ( model, Cmd.none )
+        EndPointer ->
+            ( { model | drag = Nothing }, Cmd.none )
+
+        Pointer eventName handle displayPoint display ->
+            case model.session of
+                Just session ->
+                    if model.phase == Saving || model.phase == Loading || not session.previewReady then
+                        ( model, Cmd.none )
+
+                    else if eventName == "start" then
+                        ( { model | drag = Just { start = Crop.fromDisplay session.size display displayPoint, crop = session.crop, handle = lookupHandle handle } }, Cmd.none )
+
+                    else
+                        case model.drag of
+                            Just drag ->
+                                let
+                                    point : Point
+                                    point =
+                                        Crop.fromDisplay session.size display displayPoint
+
+                                    delta : Point
+                                    delta =
+                                        { x = point.x - drag.start.x, y = point.y - drag.start.y }
+
+                                    crop : Crop
+                                    crop =
+                                        case drag.handle of
+                                            Just resizeHandle ->
+                                                Crop.resize session.size resizeHandle delta drag.crop
+
+                                            Nothing ->
+                                                Crop.move session.size delta drag.crop
+                                in
+                                if crop == session.crop then
+                                    ( model, Cmd.none )
+
+                                else
+                                    ( { model
+                                        | session = Just { session | crop = crop }
+                                        , phase = Editing
+                                        , error = Nothing
+                                        , savedFeedback = False
+                                      }
+                                    , Cmd.none
+                                    )
+
+                            Nothing ->
+                                ( model, Cmd.none )
+
+                Nothing ->
+                    ( model, Cmd.none )
 
 
 lookupHandle : String -> Maybe Handle

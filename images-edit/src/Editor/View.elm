@@ -1,12 +1,11 @@
 module Editor.View exposing (view)
 
 import Crop exposing (Crop)
-import Editor.Drag as Drag
 import Editor.Types exposing (GalleryFeedbackKind(..), Model, MoveDirection(..), Msg(..), Phase(..), Session, canAdd, canDelete, canMove, imageLimit)
 import File exposing (File)
 import Html exposing (Html, a, article, button, div, h1, img, input, label, li, p, span, text)
 import Html.Attributes exposing (accept, alt, attribute, class, classList, disabled, href, id, src, style, type_)
-import Html.Events exposing (custom, on, onClick, stopPropagationOn)
+import Html.Events exposing (on, onClick, stopPropagationOn)
 import Html.Keyed
 import Json.Decode as D
 import RecipeDB
@@ -60,7 +59,7 @@ editorView model =
         busy =
             model.phase == Saving
     in
-    editorPage model
+    editorPage
         [ h1 [] [ text (model.recipeName |> Maybe.map (\name -> "Bild für " ++ name ++ " bearbeiten") |> Maybe.withDefault "Bild bearbeiten") ]
         , Maybe.withDefault (text "") (Maybe.map errorMessage model.error)
         , if model.phase == Editing then
@@ -154,79 +153,15 @@ loadingPlaceholder loadingLabel =
         []
 
 
-editorPage : Model -> List (Html Msg) -> Html Msg
-editorPage model content =
+editorPage : List (Html Msg) -> Html Msg
+editorPage content =
     Html.main_
         [ class "image-editor"
 
         -- Stop-propagation events make Elm render synchronously inside the view transition.
         , stopPropagationOn "apply-gallery" (D.map (\token -> ( ApplyGallery token, True )) (D.field "detail" D.int))
-        , dragEvent "pointermove" DragMoved (activePointer model)
-        , dragEvent "pointerup" DragReleased (activePointer model)
-        , on "pointercancel" (cancelPointer False model)
-        , on "lostpointercapture" (cancelPointer True model)
         ]
-        (content
-            ++ [ if model.gesture /= Nothing then
-                    div
-                        [ class "drag-capture"
-                        , attribute "aria-hidden" "true"
-                        , dragEvent "pointerenter" DragMoved (activePointer model)
-                        , on "pointerleave"
-                            (D.map2 (\_ message -> message)
-                                (D.field "relatedTarget" (D.null ()))
-                                (cancelPointer True model)
-                            )
-                        ]
-                        []
-
-                 else
-                    text ""
-               ]
-        )
-
-
-cancelPointer : Bool -> Model -> D.Decoder Msg
-cancelPointer afterRelease model =
-    D.field "pointerId" D.int
-        |> D.andThen
-            (\pointerId ->
-                if Maybe.map .pointer model.gesture == Just pointerId && not (afterRelease && (model.gesture |> Maybe.map .released |> Maybe.withDefault False)) then
-                    D.succeed DragCancelled
-
-                else
-                    D.fail "Unrelated pointer"
-            )
-
-
-activePointer : Model -> D.Decoder Drag.Pointer
-activePointer model =
-    Drag.decoder
-        |> D.andThen
-            (\pointer ->
-                if Maybe.map .pointer model.gesture == Just pointer.id then
-                    D.succeed pointer
-
-                else
-                    D.fail "No matching drag"
-            )
-
-
-dragEvent : String -> (Drag.Pointer -> Msg) -> D.Decoder Drag.Pointer -> Html.Attribute Msg
-dragEvent name message decoder =
-    custom name (D.map (\pointer -> { message = message pointer, stopPropagation = True, preventDefault = True }) decoder)
-
-
-dragStart : Bool -> Drag.Target -> Html.Attribute Msg
-dragStart enabled target =
-    dragEvent "pointerdown"
-        (DragStarted target)
-        (if enabled then
-            Drag.primary
-
-         else
-            D.fail "Drag disabled"
-        )
+        content
 
 
 editorStatus : Model -> Html Msg
@@ -374,7 +309,7 @@ galleryView model =
                         _ ->
                             Nothing
     in
-    editorPage model
+    editorPage
         [ div [ class "flex flex-wrap items-center justify-between gap-2" ]
             [ h1
                 ([ id "gallery-heading", attribute "tabindex" "-1", class "focus:outline-2 focus:outline-offset-2" ]
@@ -442,20 +377,8 @@ galleryContent model images failed =
 
                   else
                     Html.Keyed.node "ol"
-                        [ id "gallery-list", class "gallery-list flex list-none flex-col gap-2 p-0", attribute "aria-label" "Rezeptbilder", attribute "data-dragging" (boolString (model.galleryDrag /= Nothing)) ]
-                        (List.indexedMap (galleryRow model failed)
-                            (if model.galleryDrag /= Nothing then
-                                case model.recipe of
-                                    RemoteData.Success (Just recipe) ->
-                                        recipe.images |> Maybe.withDefault entries
-
-                                    _ ->
-                                        entries
-
-                             else
-                                entries
-                            )
-                        )
+                        [ class "gallery-list flex list-none flex-col gap-2 p-0", attribute "aria-label" "Rezeptbilder" ]
+                        (List.indexedMap (galleryRow model failed) entries)
                 ]
 
         ( RemoteData.Success Nothing, _ ) ->
@@ -487,15 +410,6 @@ galleryRow model failed index image =
         dragging : Bool
         dragging =
             Maybe.map Tuple.first model.galleryDrag == Just image.id
-
-        transform : String
-        transform =
-            case model.gesture of
-                Just gesture ->
-                    model.galleryPreview |> Maybe.withDefault [] |> List.map .id |> (\order -> Drag.offset image.id order gesture) |> String.fromFloat |> (\value -> "translateY(" ++ value ++ "px)")
-
-                Nothing ->
-                    "none"
     in
     ( image.id
     , li
@@ -503,17 +417,14 @@ galleryRow model failed index image =
         , attribute "data-gallery-id" image.id
         , attribute "tabindex" "-1"
         , classList [ ( "relative z-10", dragging ) ]
-        , class "gallery-row"
-        , attribute "data-dragged" (boolString dragging)
         ]
-        [ article [ class "m-0 flex flex-wrap items-center gap-1 p-2 sm:gap-2", classList [ ( "shadow-xl", dragging ) ], attribute "data-gallery-card" "", style "transform" transform ]
+        [ article [ class "m-0 flex flex-wrap items-center gap-1 p-2 sm:gap-2", classList [ ( "shadow-xl", dragging ) ], attribute "data-gallery-card" "" ]
             [ if imageCount > 1 then
                 span
                     [ class "grid size-8 select-none place-items-center data-[enabled=true]:cursor-grab data-[enabled=true]:touch-none"
                     , attribute "data-gallery-handle" image.id
                     , attribute "data-enabled" (boolString (canMove model image.id MoveUp || canMove model image.id MoveDown))
                     , attribute "aria-hidden" "true"
-                    , dragStart (canMove model image.id MoveUp || canMove model image.id MoveDown) (Drag.Gallery image.id)
                     ]
                     [ text "⠿" ]
 
@@ -560,7 +471,7 @@ galleryRow model failed index image =
                         , on "error" (D.succeed (ThumbnailFailed image.id))
                         ]
                         []
-                , if model.galleryPreview |> Maybe.andThen List.head |> Maybe.map (.id >> (==) image.id) |> Maybe.withDefault (index == 0) then
+                , if index == 0 then
                     span [] [ text "Standardbild" ]
 
                   else
@@ -600,7 +511,6 @@ sourceView model session =
                 , attribute "aria-label" description
                 , style "left" left
                 , style "top" top
-                , dragStart (session.previewReady && (model.phase == Editing || model.phase == SaveFailed)) (Drag.Selection name)
                 ]
                 []
 
@@ -619,7 +529,6 @@ sourceView model session =
         [ div [ class "editor-image-area" ]
             [ div
                 [ class "crop-stage"
-                , id "crop-stage"
                 , attribute "data-width" (String.fromInt session.size.width)
                 , attribute "data-height" (String.fromInt session.size.height)
                 , attribute "data-editable" (boolString (session.previewReady && model.phase /= Saving && model.phase /= Loading))
@@ -643,7 +552,6 @@ sourceView model session =
                         , style "top" (percent crop.y session.size.height)
                         , style "width" (percent crop.width session.size.width)
                         , style "height" (percent crop.height session.size.height)
-                        , dragStart (session.previewReady && (model.phase == Editing || model.phase == SaveFailed)) (Drag.Selection "move")
                         ]
                         (List.map handleView
                             [ ( "nw", "Oben links", ( "0%", "0%" ) )

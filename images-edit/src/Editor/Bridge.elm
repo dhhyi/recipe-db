@@ -1,6 +1,6 @@
 port module Editor.Bridge exposing (Incoming(..), command, events, incoming, release)
 
-import Crop exposing (Size)
+import Crop exposing (Point, Size)
 import Json.Decode as D
 import Json.Encode as E
 
@@ -12,11 +12,15 @@ port editorEvent : (D.Value -> msg) -> Sub msg
 
 
 type Incoming
-    = SourceSelected Int String
+    = Metadata Int Size
     | Loaded Int String Size Size
     | LoadFailed Int
     | DeleteConfirmation String Int Bool
-    | CancelDrag
+    | Pointer String String Point { width : Float, height : Float }
+    | EndPointer
+    | GalleryDragStart String
+    | GalleryDragMove Int
+    | GalleryDragEnd Bool
 
 
 command : String -> List ( String, E.Value ) -> Cmd msg
@@ -40,8 +44,8 @@ incoming =
         |> D.andThen
             (\kind ->
                 case kind of
-                    "source-url" ->
-                        D.map2 SourceSelected (D.field "token" D.int) (D.field "url" D.string)
+                    "metadata" ->
+                        D.map2 Metadata (D.field "token" D.int) size
 
                     "loaded" ->
                         D.map4 Loaded
@@ -59,8 +63,24 @@ incoming =
                             (D.field "session" D.int)
                             (D.field "accepted" D.bool)
 
-                    "cancel-drag" ->
-                        D.succeed CancelDrag
+                    "pointer" ->
+                        D.map4 Pointer
+                            (D.field "event" D.string)
+                            (D.field "handle" D.string)
+                            (D.map2 Point (D.field "x" D.float) (D.field "y" D.float))
+                            (D.map2 (\width height -> { width = width, height = height }) (D.field "displayWidth" D.float) (D.field "displayHeight" D.float))
+
+                    "end" ->
+                        D.succeed EndPointer
+
+                    "gallery-drag-start" ->
+                        D.map GalleryDragStart (D.field "imageId" D.string)
+
+                    "gallery-drag-move" ->
+                        D.map GalleryDragMove (D.field "index" D.int)
+
+                    "gallery-drag-end" ->
+                        D.map GalleryDragEnd (D.field "cancelled" D.bool)
 
                     _ ->
                         D.fail "Unbekanntes Editorereignis"

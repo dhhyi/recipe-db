@@ -1,11 +1,7 @@
 module Editor.Types exposing (Drag, GalleryFeedback, GalleryFeedbackKind(..), GalleryMovement, GalleryMutation, Model, MoveDirection(..), Msg(..), Phase(..), Session, canAdd, canDelete, canMove, capacityWarning, dirty, imageLimit, init)
 
-import Browser.Dom
-import Bytes exposing (Bytes)
 import Crop exposing (Crop, Handle, Point, Size)
-import Editor.Drag as Drag
 import File exposing (File)
-import Http
 import Json.Decode as D
 import RecipeDB
 import RemoteData
@@ -92,8 +88,6 @@ type alias Model =
     , pending : Maybe File
     , token : Int
     , drag : Maybe Drag
-    , gesture : Maybe Drag.Gesture
-    , dragGeneration : Int
     , error : Maybe String
     , savedFeedback : Bool
     , focusAfterCancel : Bool
@@ -112,8 +106,6 @@ type Msg
     | Reordered Int RecipeDB.ReorderModel
     | ThumbnailFailed String
     | GotFile File
-    | SourceUrl Int String
-    | SourceBytes Int (Result Http.Error Bytes)
     | Bridge D.Value
     | PreviewReady Int
     | PreviewFailed Int
@@ -121,14 +113,6 @@ type Msg
     | Uploaded Int RecipeDB.UploadModel
     | Close
     | Focused
-    | DragStarted Drag.Target Drag.Pointer
-    | DragMoved Drag.Pointer
-    | DragReleased Drag.Pointer
-    | DragCancelled
-    | DragElementMeasured Int String (Result Browser.Dom.Error Browser.Dom.Element)
-    | GalleryStarted String
-    | GalleryMoved Int
-    | GalleryEnded Bool
 
 
 init : String -> Model
@@ -153,8 +137,6 @@ init recipeId =
     , pending = Nothing
     , token = 0
     , drag = Nothing
-    , gesture = Nothing
-    , dragGeneration = 0
     , error = Nothing
     , savedFeedback = False
     , focusAfterCancel = False

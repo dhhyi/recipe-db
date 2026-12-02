@@ -269,20 +269,7 @@ galleryTests =
 
         dragEvent : String -> List ( String, E.Value ) -> Msg
         dragEvent kind fields =
-            let
-                value : E.Value
-                value =
-                    E.object fields
-            in
-            case kind of
-                "gallery-drag-start" ->
-                    D.decodeValue (D.field "imageId" D.string) value |> Result.map GalleryStarted |> Result.withDefault Focused
-
-                "gallery-drag-move" ->
-                    D.decodeValue (D.field "index" D.int) value |> Result.map GalleryMoved |> Result.withDefault Focused
-
-                _ ->
-                    D.decodeValue (D.field "cancelled" D.bool) value |> Result.map GalleryEnded |> Result.withDefault Focused
+            Bridge (E.object (( "kind", E.string kind ) :: fields))
 
         dragStart : Editor.Model
         dragStart =
@@ -953,9 +940,13 @@ sourceTests =
                , "Die Bildausrichtung konnte nicht zuverlässig gelesen werden. Bitte ein anderes JPEG- oder PNG-Bild auswählen."
                ]
       )
-    , ( "source URL decoder retains the local resource token"
-      , D.decodeString Bridge.incoming """{"kind":"source-url","token":3,"url":"blob:source"}"""
-            == Ok (Bridge.SourceSelected 3 "blob:source")
+    , ( "metadata decoder retains oriented dimensions"
+      , D.decodeString Bridge.incoming """{"kind":"metadata","token":3,"width":900,"height":1200}"""
+            == Ok (Bridge.Metadata 3 { width = 900, height = 1200 })
+      )
+    , ( "metadata decoder retains unsigned PNG dimensions for rejection"
+      , D.decodeString Bridge.incoming """{"kind":"metadata","token":3,"width":4294967295,"height":4294967295}"""
+            == Ok (Bridge.Metadata 3 { width = 4294967295, height = 4294967295 })
       )
     , ( "load decoder retains metadata and native dimensions"
       , D.decodeString Bridge.incoming """{"kind":"loaded","token":3,"url":"blob:source","width":900,"height":1200,"naturalWidth":1200,"naturalHeight":900}"""
@@ -965,7 +956,7 @@ sourceTests =
       , D.decodeString Bridge.incoming """{"kind":"delete-confirmation","imageId":"opaque/id?with#reserved","session":7,"accepted":true}"""
             == Ok (Bridge.DeleteConfirmation "opaque/id?with#reserved" 7 True)
       )
-    , ( "stale source URLs and failures cannot change the editor"
+    , ( "stale metadata and failures cannot change the editor"
       , let
             model : Editor.Model
             model =
@@ -975,7 +966,7 @@ sourceTests =
             (\event ->
                 Editor.State.update (Bridge event) model |> Tuple.first |> (==) model
             )
-            [ E.object [ ( "kind", E.string "source-url" ), ( "token", E.int -1 ), ( "url", E.string "blob:stale" ) ]
+            [ E.object [ ( "kind", E.string "metadata" ), ( "token", E.int -1 ), ( "width", E.int 1200 ), ( "height", E.int 900 ) ]
             , E.object [ ( "kind", E.string "failed" ), ( "token", E.int -1 ) ]
             ]
       )

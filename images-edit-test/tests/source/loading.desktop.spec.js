@@ -70,23 +70,25 @@ test("native image decode failure restores the gallery and permits another selec
 test("a failed native source read unlocks the editor without decoding or writing", async ({
   page,
 }) => {
+  const writes = [];
+  page.on("request", (request) => {
+    if (
+      request.url().endsWith("/graphql") &&
+      /\bmutation\b/.test(request.postData() ?? "")
+    ) {
+      writes.push(request.postData());
+    }
+  });
   await observeNativeImages(page);
   await page.addInitScript(() => {
-    const open = XMLHttpRequest.prototype.open;
-    const send = XMLHttpRequest.prototype.send;
-    const localReads = new WeakSet();
+    const read = File.prototype.arrayBuffer;
     let fail = true;
-    XMLHttpRequest.prototype.open = function (method, url, ...rest) {
-      if (/^(blob:|data:)/.test(String(url))) localReads.add(this);
-      return open.call(this, method, url, ...rest);
-    };
-    XMLHttpRequest.prototype.send = function (...args) {
-      if (fail && localReads.has(this)) {
+    File.prototype.arrayBuffer = function () {
+      if (fail) {
         fail = false;
-        queueMicrotask(() => this.dispatchEvent(new ProgressEvent("error")));
-        return;
+        return Promise.reject(new Error("File read failed"));
       }
-      return send.apply(this, args);
+      return read.call(this);
     };
   });
   await page.goto("/images-edit/test-recipe");
@@ -119,4 +121,5 @@ test("a failed native source read unlocks the editor without decoding or writing
   );
   await expect(page.getByTestId("crop-selection")).toBeVisible();
   expect(await nativeAttempts(page)).toEqual({ images: 1, decodes: 1 });
+  expect(writes).toEqual([]);
 });

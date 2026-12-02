@@ -1,8 +1,6 @@
-module Editor.Source exposing (Problem(..), decoded, dimensions, file, message, metadata)
+module Editor.Source exposing (Problem(..), decoded, dimensions, file, message)
 
-import Bytes exposing (Bytes)
 import Crop exposing (Crop, Size)
-import Editor.Metadata
 
 
 type Problem
@@ -11,13 +9,6 @@ type Problem
     | TooManyPixels
     | TooSmall
     | OrientationMismatch
-
-
-metadata : String -> Bytes -> Result Problem Size
-metadata mime bytes =
-    Editor.Metadata.dimensions mime bytes
-        |> Result.fromMaybe Unreadable
-        |> Result.andThen (\size -> dimensions size |> Result.map (\_ -> size))
 
 
 file : String -> Int -> Result Problem ()
