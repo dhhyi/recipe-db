@@ -1,4 +1,5 @@
 import { test, expect } from "../../fixtures.js";
+import { pngFile } from "../png.js";
 import { graphqlMocks, identityHtml } from "./cancel.mocks.js";
 
 test.use({
@@ -15,7 +16,7 @@ test.use({
   },
 });
 
-test("selecting and canceling a local image restores the saved gallery", async ({
+test("canceling a local image restores the gallery and allows another selection", async ({
   page,
 }) => {
   const uploads = [];
@@ -120,6 +121,11 @@ test("selecting and canceling a local image restores the saved gallery", async (
     await expect(gallery).toHaveJSProperty("naturalWidth", 1);
     await expect(add).toBeEnabled();
     await expect(add).toBeFocused();
+    expect(uploads).toHaveLength(0);
+
+    await add.setInputFiles(pngFile(1200, 1600));
+    await expect(source).toHaveJSProperty("naturalHeight", 1600);
+    await expect(selection).toBeVisible();
     expect(uploads).toHaveLength(0);
   } finally {
     releaseRead.resolve();
