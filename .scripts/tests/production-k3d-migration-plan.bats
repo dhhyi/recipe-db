@@ -6,6 +6,14 @@ load production-k3d-setup
 
 load production-k3d-backup-helpers
 
+@test "migration planning accepts schema 3 candidate metadata" {
+  export MOCK_RELEASE_SCHEMA_3=true MOCK_MIGRATIONS=true MOCK_MULTI_MIGRATIONS=true
+  prepare_candidate_release
+  run bash .scripts/production-k3d.sh release-migration-plan "$VALUES" "$STATE" "$CANDIDATE"
+  [ "$status" -eq 0 ]
+  [[ $output == *"Service recipes: current=1 required=3"* ]]
+}
+
 @test "migration planning deterministically reports complete adjacent paths without writing state" {
   export MOCK_MIGRATIONS=true MOCK_MULTI_MIGRATIONS=true
   prepare_candidate_release

@@ -669,6 +669,18 @@ legacy_pi_claims() {
   run ! grep -Eq '^docker (pull|build)' "$MOCK_LOG"
 }
 
+@test "render validates the declared schema 3 verifier index" {
+  export MOCK_RELEASE_SCHEMA_3=true
+  run bash .scripts/production-k3d.sh render "$VALUES" "$ARTIFACT"
+  [ "$status" -eq 0 ]
+  grep -F 'oras manifest fetch ghcr.io/dhhyi/recipe-db-smoke-test@sha256:' "$MOCK_LOG"
+
+  export MOCK_SMOKE_INCOMPLETE_INDEX=true
+  run bash .scripts/production-k3d.sh render "$VALUES" "$ARTIFACT"
+  [ "$status" -ne 0 ]
+  [[ $output == *"image index must contain runnable linux/amd64 and linux/arm64 manifests"* ]]
+}
+
 prepare_verified_release_cache_registry() {
   jq -n --arg incomplete "${MOCK_CACHE_INCOMPLETE_INDEX:-false}" '{
     schemaVersion:2,

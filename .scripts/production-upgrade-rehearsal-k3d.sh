@@ -565,7 +565,7 @@ validate_release_inventory() {
         bash -c 'cd "$1" && sh .scripts/validate-production-release.sh "$2" "$3"' \
         _ "$checkout" "$release_file" "$revision"
       ;;
-    2)
+    2 | 3)
       run_logged "$work/logs/$label-release-validation.log" \
         bash -c 'cd "$1" && sh .scripts/validate-production-release.sh "$2" "$3" "$1"' \
         _ "$checkout" "$release_file" "$revision"
@@ -574,6 +574,18 @@ validate_release_inventory() {
       die "$label release inventory uses unsupported schema version $schema_version"
       ;;
   esac
+}
+
+candidate_release_schema() {
+  jq -er --arg revision "$2" '
+    select((.schemaVersion == 2 or .schemaVersion == 3)
+      and .revision == $revision and (.migrations | type == "array"))
+    | .schemaVersion
+  ' "$1"
+}
+
+source_release_schema() {
+  jq -er '.schemaVersion | select(. == 1 or . == 2 or . == 3)' "$1"
 }
 
 backup_storage_versions_from_manifest() {
@@ -1312,9 +1324,7 @@ git -C "$root" cat-file -e "$candidate_revision^{commit}" 2> /dev/null \
   || die 'candidate revision is not available in this checkout; fetch it before rehearsing'
 [[ $candidate_revision != "$source_revision" ]] || die 'candidate revision matches the backup source revision'
 run_logged "$work/logs/candidate-pull.log" oras pull "$candidate" --output "$work/candidate-artifact"
-jq -e --arg revision "$candidate_revision" '
-  .schemaVersion == 2 and .revision == $revision and (.migrations | type == "array")
-' "$work/candidate-artifact/release.json" > /dev/null \
+candidate_schema_version=$(candidate_release_schema "$work/candidate-artifact/release.json" "$candidate_revision") \
   || die 'candidate release metadata does not match the immutable artifact'
 candidate_migrations=$(jq -c '.migrations' "$work/candidate-artifact/release.json")
 candidate_migration_count=$(jq 'length' <<< "$candidate_migrations")
@@ -1329,7 +1339,7 @@ candidate_worktree="$work/candidate"
 create_worktree "$source_revision" "$source_worktree" source
 create_worktree "$candidate_revision" "$candidate_worktree" candidate
 validate_release_inventory "$candidate_worktree" "$work/candidate-artifact/release.json" \
-  "$candidate_revision" 2 candidate
+  "$candidate_revision" "$candidate_schema_version" candidate
 application_project_metadata_to_jsonl "$source_worktree" "$work/source-projects.jsonl"
 phase=source-artifact-and-storage-preflight
 run_logged "$work/logs/source-manifest.log" oras manifest fetch "$source_release" \
@@ -1340,8 +1350,7 @@ jq -e --arg revision "$source_revision" \
   || die 'source release artifact does not carry the backup revision'
 run_logged "$work/logs/source-pull.log" oras pull "$source_release" \
   --output "$work/source-artifact"
-source_schema_version=$(jq -er '.schemaVersion | select(. == 1 or . == 2)' \
-  "$work/source-artifact/release.json") \
+source_schema_version=$(source_release_schema "$work/source-artifact/release.json") \
   || die 'source release inventory uses an unsupported schema version'
 jq -e --arg revision "$source_revision" --argjson schema "$source_schema_version" '
   .schemaVersion == $schema and .revision == $revision and (.images | type == "object")

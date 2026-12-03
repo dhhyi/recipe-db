@@ -32,8 +32,8 @@ project_fragments="$temporary_directory/project-fragments.jsonl"
 application_project_metadata_to_jsonl "$project_root" "$project_fragments"
 
 schema_version=$(jq -r 'if type == "object" then .schemaVersion // "missing" else "invalid" end' "$release_file" 2> /dev/null || echo invalid)
-if [ "$schema_version" != 1 ] && [ "$schema_version" != 2 ]; then
-  echo "unsupported release schemaVersion: $schema_version (expected 1 or 2)" >&2
+if [ "$schema_version" != 1 ] && [ "$schema_version" != 2 ] && [ "$schema_version" != 3 ]; then
+  echo "unsupported release schemaVersion: $schema_version (expected 1, 2, or 3)" >&2
   exit 1
 fi
 
@@ -48,7 +48,7 @@ if [ "$schema_version" = 1 ]; then
     echo "release inventory must contain schemaVersion 1, the requested revision, and an images object" >&2
     exit 1
   fi
-else
+elif [ "$schema_version" = 2 ]; then
   if ! jq -e --arg revision "$revision" '
     type == "object"
     and (keys == ["images", "migrations", "revision", "schemaVersion"])
@@ -60,6 +60,21 @@ else
     echo "release inventory must contain schemaVersion 2, the requested revision, an images object, and a migrations array" >&2
     exit 1
   fi
+else
+  if ! jq -e --arg revision "$revision" '
+    type == "object"
+    and (keys == ["images", "migrations", "revision", "schemaVersion", "smokeTest"])
+    and .schemaVersion == 3
+    and .revision == $revision
+    and (.images | type == "object")
+    and (.migrations | type == "array")
+    and (.smokeTest | type == "string" and test("\\Aghcr\\.io/dhhyi/recipe-db-smoke-test@sha256:[0-9a-f]{64}\\z"))
+  ' "$release_file" > /dev/null; then
+    echo "release inventory must contain schemaVersion 3, the requested revision, an images object, a migrations array, and an immutable smokeTest image" >&2
+    exit 1
+  fi
+fi
+if [ "$schema_version" != 1 ]; then
   migration_fragments="$temporary_directory/migrator-fragments.jsonl"
   migrator_metadata_to_jsonl "$project_root" "$migration_fragments"
 fi
@@ -72,7 +87,7 @@ if ! jq -e --slurpfile projects "$project_fragments" '
   exit 1
 fi
 
-if [ "$schema_version" = 2 ] && ! jq -e --slurpfile migrators "$migration_fragments" '
+if [ "$schema_version" != 1 ] && ! jq -e --slurpfile migrators "$migration_fragments" '
   (.migrations) as $entries
   | ($migrators) as $source
   | ($entries | length) == ($source | length)

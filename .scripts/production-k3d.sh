@@ -358,7 +358,7 @@ pull_release() {
     if [[ $cache_image_index == true ]]; then
       release_data_cache_put image-indexes "${image##*@}" "$work/image-index.json"
     fi
-  done < <(jq -r '(.images[]), (.migrations[]?.image)' "$work/pulled/release.json")
+  done < <(jq -r '(.images[]), (.migrations[]?.image), (.smokeTest // empty)' "$work/pulled/release.json")
 }
 
 render() {
@@ -3710,9 +3710,9 @@ release_migration_require_staged() {
 release_migration_load_metadata() {
   local candidate=$1
   # TODO remove storageVersion.value compatibility after historical release metadata is retired.
-  jq -e '.schemaVersion == 2 and (.migrations | type == "array")' \
+  jq -e '(.schemaVersion == 2 or .schemaVersion == 3) and (.migrations | type == "array")' \
     "$work/pulled/release.json" > /dev/null \
-    || production_fail "migration execution requires schema-2 candidate metadata; missing migration metadata cannot prove no work is required"
+    || production_fail "migration execution requires schema-2 or schema-3 candidate metadata; missing migration metadata cannot prove no work is required"
   project_metadata_to_jsonl "$release_root" "$work/migration-projects.jsonl" \
     || production_fail "candidate storage-version requirements cannot be read from its pinned source"
   jq -s -e '

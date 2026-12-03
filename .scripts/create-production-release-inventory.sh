@@ -30,7 +30,21 @@ migrator_fragments="$temporary_directory/migrator-fragments.jsonl"
 application_project_metadata_to_jsonl "$project_root" "$project_fragments"
 migrator_metadata_to_jsonl "$project_root" "$migrator_fragments"
 release_file="$temporary_directory/release.json"
-jq -n --arg revision "$revision" '{schemaVersion: 2, revision: $revision, images: {}, migrations: []}' > "$release_file"
+jq -n --arg revision "$revision" '{schemaVersion: 3, revision: $revision, images: {}, migrations: []}' > "$release_file"
+
+smoke_image="ghcr.io/dhhyi/recipe-db-smoke-test:sha-$revision"
+smoke_descriptor="$temporary_directory/smoke-test-descriptor.json"
+if ! oras manifest fetch --descriptor "$smoke_image" > "$smoke_descriptor"; then
+  echo "could not inspect published smoke-test image index $smoke_image" >&2
+  exit 1
+fi
+smoke_digest=$(jq -er '.digest | select(test("^sha256:[0-9a-f]{64}$"))' "$smoke_descriptor") || {
+  echo "registry returned an invalid smoke-test image digest for $smoke_image" >&2
+  exit 1
+}
+jq --arg image "ghcr.io/dhhyi/recipe-db-smoke-test@$smoke_digest" \
+  '.smokeTest = $image' "$release_file" > "$temporary_directory/next.json"
+mv "$temporary_directory/next.json" "$release_file"
 
 jq -r '.name' "$project_fragments" \
   | while IFS= read -r project; do

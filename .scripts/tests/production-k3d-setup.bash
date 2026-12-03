@@ -152,7 +152,7 @@ application_project_metadata_to_jsonl() {
 EOF
   cat > .scripts/validate-production-release.sh << 'EOF'
 #!/bin/sh
-  jq -e --arg revision "$2" '(.schemaVersion == 1 or .schemaVersion == 2) and .revision == $revision' "$1" > /dev/null
+  jq -e --arg revision "$2" '(.schemaVersion == 1 or .schemaVersion == 2 or .schemaVersion == 3) and .revision == $revision' "$1" > /dev/null
 EOF
   printf 'test\n' > message-bus/nats.conf
   printf 'test\n' > browse-maintenance/nginx.conf
@@ -1615,6 +1615,10 @@ EOF
     search:("ghcr.io/dhhyi/recipe-db-search@sha256:"+("b"*64)),
     browse:("ghcr.io/dhhyi/recipe-db-browse@sha256:"+("b"*64))},migrations:[]}' > "$output"
   fi
+  if [[ ${MOCK_RELEASE_SCHEMA_3:-false} == true ]]; then
+    jq '.schemaVersion=3 | .smokeTest=("ghcr.io/dhhyi/recipe-db-smoke-test@sha256:"+("f"*64))' "$output" > "$output.next"
+    mv "$output.next" "$output"
+  fi
 }
 if [[ $1 == manifest && $2 == fetch ]]; then
   [[ ${MOCK_IMAGE_INDEX_FAIL:-false} != true ||
@@ -1635,7 +1639,9 @@ if [[ $1 == manifest && $2 == fetch ]]; then
       layers:[{mediaType:"application/json",digest:$digest,size:$size,
         annotations:{"org.opencontainers.image.title":(if $shape == "true" then "../escape" else "release.json" end)}}]}'
   else
-    jq -n --arg incomplete "$MOCK_INCOMPLETE_INDEX" '{schemaVersion:2,manifests:(
+    incomplete=$MOCK_INCOMPLETE_INDEX
+    [[ ${MOCK_SMOKE_INCOMPLETE_INDEX:-false} != true || $3 != *recipe-db-smoke-test@* ]] || incomplete=true
+    jq -n --arg incomplete "$incomplete" '{schemaVersion:2,manifests:(
       [{platform:{os:"linux",architecture:"amd64"},digest:("sha256:"+("c"*64))},
        {platform:{os:"unknown",architecture:"unknown"},digest:("sha256:"+("d"*64))}] +
       (if $incomplete == "true" then [] else

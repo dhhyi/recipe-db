@@ -571,6 +571,24 @@ jobs:
           echo "::endgroup::"
           mise run integration-tests -- --development
 
+      - name: run release verifier against disposable Compose stack
+        id: smoke-tests
+        run: |
+          bash .scripts/run-compose-smoke-test.sh --development
+
+      - name: capture Compose smoke failure logs
+        if: failure() && steps.smoke-tests.outcome == 'failure'
+        run: docker compose --profile development logs --no-color > "$RUNNER_TEMP/compose-smoke.log" 2>&1
+
+      - name: upload Compose smoke failure logs
+        if: failure() && steps.smoke-tests.outcome == 'failure'
+        uses: actions/upload-artifact@v7
+        with:
+          name: arm64-compose-smoke-logs
+          path: ${{ runner.temp }}/compose-smoke.log
+          if-no-files-found: error
+          retention-days: 7
+
       - name: capture ARM64 Compose logs
         if: failure() && steps.integration-tests.outcome == 'failure'
         run: docker compose --profile test logs --no-color > "$RUNNER_TEMP/compose.log" 2>&1
@@ -597,6 +615,15 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+      - name: upload retained Compose smoke manifests
+        if: failure() && steps.smoke-tests.outcome == 'failure'
+        uses: actions/upload-artifact@v7
+        with:
+          name: arm64-compose-smoke-manifests
+          path: smoke-test/target/compose-smoke/
+          if-no-files-found: ignore
+          retention-days: 7
+
       - name: verify development and test images are native ARM64
         run: |
           set -euo pipefail
@@ -610,7 +637,7 @@ jobs:
           done
 
       - name: clean up development and test stack
-        if: always()
+        if: success()
         run: docker compose down --volumes --remove-orphans
 
       - name: inspect ARM64 Bazel cache

@@ -8,14 +8,15 @@ This guide explains the immutable GHCR release artifact produced by the `Publish
 - [GHCR access and permissions](#ghcr-access-and-permissions)
 - [Retry and recovery](#retry-and-recovery)
 
-After the `Publish` workflow validates a commit on `main`, it publishes one immutable release inventory to GHCR. New inventories use schema version 2; existing schema-1 inventories remain valid for release, deployment, backup, and recovery operations. Schema 1 has no migration metadata, which does not establish that no migration is required. Production deployment is manual. Pull the inventory by its digest, not by the `sha-<revision>` discovery tag or an application's compatibility `latest` tag.
+After the `Publish` workflow validates a commit on `main`, it publishes one immutable release inventory to GHCR. New inventories use schema version 3; existing schema-1 and schema-2 inventories remain valid for release, deployment, backup, and recovery operations. Schema 1 has no migration metadata, which does not establish that no migration is required. Older inventories have no release-bound smoke verifier, so those checks are unavailable rather than passed. Production deployment is manual. Pull the inventory by its digest, not by the `sha-<revision>` discovery tag or an application's compatibility `latest` tag.
 
-The inventory is `release.json`, pushed as an OCI artifact with artifact type `application/vnd.dhhyi.recipe-db.release.v1+json` and a JSON payload media type of `application/json`. The OCI artifact type is independent of the inventory's `schemaVersion`. In schema 2, `revision` is the full Git commit SHA, `images` contains exactly the backend, API, and frontend projects selected from `.project.yaml`, and `migrations` is a deterministic array derived from validated migrator manifests. Each image is an immutable repository digest whose index has runnable `linux/amd64` and `linux/arm64` manifests. Other non-runnable descriptors, such as attestations, may also be present.
+The inventory is `release.json`, pushed as an OCI artifact with artifact type `application/vnd.dhhyi.recipe-db.release.v1+json` and a JSON payload media type of `application/json`. The OCI artifact type is independent of the inventory's `schemaVersion`. In schema 3, `revision` is the full Git commit SHA, `images` contains exactly the backend, API, and frontend projects selected from `.project.yaml`, `migrations` is a deterministic array derived from validated migrator manifests, and `smokeTest` identifies the verifier built for that release. Each image is an immutable repository digest whose index has runnable `linux/amd64` and `linux/arm64` manifests. Other non-runnable descriptors, such as attestations, may also be present.
 
 ```json
 {
-  "schemaVersion": 2,
+  "schemaVersion": 3,
   "revision": "<full-commit-SHA>",
+  "smokeTest": "ghcr.io/dhhyi/recipe-db-smoke-test@sha256:<image-index-digest>",
   "images": {
     "<project-name>": "ghcr.io/dhhyi/recipe-db-<project-name>@sha256:<image-index-digest>"
   },
@@ -35,7 +36,7 @@ The example omits application entries and abbreviates SHAs/digests; the inventor
 
 Published migrator indexes include the repository source and full revision metadata plus stable labels for artifact kind, service, source version, and target version. These labels support inventory and deliberate cleanup; they do not authorize automatic registry deletion. Do not automate source or image deletion. After accepted release closeout, consider those separate cleanup actions only when they cannot affect active releases, rehearsals, or immediate recovery; arbitrary historical-backup upgrades are not guaranteed.
 
-The workflow publishes the artifact only after validating every application and migrator image and platform. The equivalent ORAS push is:
+The workflow publishes the artifact only after validating every application, migrator, and smoke verifier image and platform. The equivalent ORAS push is:
 
 ```sh
 oras push \

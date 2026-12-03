@@ -11,7 +11,8 @@ verify_release_images_anonymously() (
 
   jq -r '
     ([.images | to_entries[] | ["application", .key, .value, "", "", ""]]
-      + [.migrations[]? | ["migrator", .service, .image, .service, (.fromVersion | tostring), (.toVersion | tostring)]])[]
+      + [.migrations[]? | ["migrator", .service, .image, .service, (.fromVersion | tostring), (.toVersion | tostring)]]
+      + [select(.schemaVersion == 3) | ["smoke-test", "smoke-test", .smokeTest, "", "", ""]])[]
     | @tsv
   ' "$verify_inventory" \
     | while IFS="$(printf '\t')" read -r kind name image service from_version to_version; do

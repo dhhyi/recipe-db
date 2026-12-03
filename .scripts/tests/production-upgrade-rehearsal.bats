@@ -106,7 +106,7 @@ SH
 load_scenario_functions() {
   local function_name
   : > "$FIXTURE_ROOT/scenario-functions.sh"
-  for function_name in validate_release_inventory backup_storage_versions_from_manifest \
+  for function_name in validate_release_inventory candidate_release_schema source_release_schema backup_storage_versions_from_manifest \
     source_storage_versions_from_projects \
     rehearsal_cluster_name \
     deployed_release_images_match_inventory \
@@ -307,6 +307,30 @@ SH
   [ "$(sed -n '2p' "$VALIDATOR_ARGS_LOG")" = "$release" ]
   [ "$(sed -n '3p' "$VALIDATOR_ARGS_LOG")" = "$SOURCE_REVISION" ]
   [ "$(sed -n '4p' "$VALIDATOR_ARGS_LOG")" = "$checkout" ]
+  validate_release_inventory "$checkout" "$release" "$SOURCE_REVISION" 3 candidate
+  [ "$(sed -n '1p' "$VALIDATOR_ARGS_LOG")" = 3 ]
+  [ "$(sed -n '4p' "$VALIDATOR_ARGS_LOG")" = "$checkout" ]
+}
+
+@test "rehearsal accepts schema 3 while preserving historical source and candidate rules" {
+  load_scenario_functions
+  local release="$FIXTURE_ROOT/release.json" schema
+  for schema in 1 2 3 4; do
+    jq -n --arg revision "$SOURCE_REVISION" --argjson version "$schema" \
+      '{schemaVersion:$version,revision:$revision,images:{},migrations:[]}' > "$release"
+    run source_release_schema "$release"
+    if [ "$schema" -le 3 ]; then [ "$status" -eq 0 ]; [ "$output" = "$schema" ]; else [ "$status" -ne 0 ]; fi
+    run candidate_release_schema "$release" "$SOURCE_REVISION"
+    if [ "$schema" -ge 2 ] && [ "$schema" -le 3 ]; then
+      [ "$status" -eq 0 ]; [ "$output" = "$schema" ]
+    else
+      [ "$status" -ne 0 ]
+    fi
+  done
+  jq '.schemaVersion=3 | del(.migrations)' "$release" > "$release.next"
+  mv "$release.next" "$release"
+  run candidate_release_schema "$release" "$SOURCE_REVISION"
+  [ "$status" -ne 0 ]
 }
 
 @test "reads storage markers from the embedded snapshot manifest" {

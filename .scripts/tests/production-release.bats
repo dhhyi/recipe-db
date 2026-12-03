@@ -99,6 +99,13 @@ write_valid_release_v2() {
     release.json > release-v2.json
 }
 
+write_valid_release_v3() {
+  write_valid_release
+  jq '.schemaVersion = 3 | .migrations = [] |
+    .smokeTest = "ghcr.io/dhhyi/recipe-db-smoke-test@sha256:" + ("f" * 64)' \
+    release.json > release-v3.json
+}
+
 mock_public_image_verification() {
   cat > index.json << 'EOF'
 {
@@ -115,9 +122,16 @@ EOF
 #!/bin/sh
 printf '%s\n' "$*" >> "$MOCK_LOG"
 case "$*" in
-  "buildx imagetools inspect --raw "*) cat "$MOCK_INDEX" ;;
-  "pull --platform "*) exit 0 ;;
+  "buildx imagetools inspect --raw "*)
+    case "$*" in *recipe-db-smoke-test@*) [ "${MOCK_SMOKE_INSPECT_FAIL:-0}" != 1 ] || exit 1 ;; esac
+    cat "$MOCK_INDEX"
+    ;;
+  "pull --platform "*)
+    case "$*" in *recipe-db-smoke-test@*) [ "${MOCK_SMOKE_PULL_FAIL:-0}" != 1 ] || exit 1 ;; esac
+    exit 0
+    ;;
   *'image inspect --format {{ index .Config.Labels "org.opencontainers.image.revision" }} '*)
+    case "$*" in *recipe-db-smoke-test@*) printf '%s\n' "${MOCK_SMOKE_REVISION:-$REVISION}"; exit 0 ;; esac
     printf '%s\n' "$REVISION"
     ;;
   *'image inspect --format {{ index .Config.Labels "org.opencontainers.image.source" }} '*)
@@ -168,6 +182,38 @@ EOF
     and .target.backend.platforms == ["linux/amd64"]
     and .target.backend["cache-from"] == ["type=registry,ref=ghcr.io/dhhyi/recipe-db-backend-cache"]
   ' metadata.json
+}
+
+@test "build metadata includes the smoke verifier as a non-deployed job for both platforms" {
+  mkdir smoke-test
+  cat > smoke-test/.project.yaml << 'EOF'
+devcontainer: {}
+---
+category: job
+EOF
+
+  for architecture in amd64 arm64; do
+    run env BUILD_CACHE_MODE=pr PR_NUMBER=42 \
+      sh .scripts/generate-production-build-metadata.sh "$REVISION" "linux/$architecture" metadata.json false
+    [ "$status" -eq 0 ]
+    jq -e --arg revision "$REVISION" --arg architecture "$architecture" '
+      .target["smoke-test"] as $smoke
+      | (.group.default.targets | index("smoke-test")) != null
+      and $smoke.context == "smoke-test"
+      and $smoke.dockerfile == "Dockerfile"
+      and $smoke.args == {}
+      and $smoke.tags == ["ghcr.io/dhhyi/recipe-db-smoke-test:sha-" + $revision + "-" + $architecture]
+      and $smoke.platforms == ["linux/" + $architecture]
+      and $smoke.labels["org.opencontainers.image.revision"] == $revision
+      and $smoke.labels["org.opencontainers.image.source"] == "https://github.com/dhhyi/recipe-db"
+      and $smoke["cache-to"] == ["type=gha,mode=max,ignore-error=true,scope=pr-42-smoke-test-" + $architecture]
+    ' metadata.json
+  done
+
+  sed -i 's/category: job/category: backend/' smoke-test/.project.yaml
+  run --separate-stderr sh .scripts/generate-production-build-metadata.sh "$REVISION" linux/amd64 metadata.json false
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"smoke-test must be a job project"* ]]
 }
 
 @test "pull-request application builds use scoped Actions caches without GHCR writes" {
@@ -340,6 +386,29 @@ EOF
   [ "$status" -eq 0 ]
 }
 
+@test "release validation requires a strictly pinned verifier in schema 3" {
+  write_valid_release_v3
+  run sh .scripts/validate-production-release.sh release-v3.json "$REVISION" "$FIXTURE_ROOT"
+  [ "$status" -eq 0 ]
+
+  for expression in \
+    'del(.smokeTest)' \
+    '.smokeTest = null' \
+    '.smokeTest = 42' \
+    '.smokeTest = "ghcr.io/dhhyi/recipe-db-smoke-test:latest"' \
+    '.smokeTest = "ghcr.io/other/recipe-db-smoke-test@sha256:" + ("f" * 64)' \
+    '.smokeTest = "ghcr.io/dhhyi/recipe-db-smoke-test@sha256:" + ("F" * 64)' \
+    '.smokeTest += "\n"'; do
+    jq "$expression" release-v3.json > invalid.json
+    run --separate-stderr sh .scripts/validate-production-release.sh invalid.json "$REVISION" "$FIXTURE_ROOT"
+    [ "$status" -eq 1 ]
+    [[ "$stderr" == *"immutable smokeTest image"* ]]
+  done
+  jq '.schemaVersion = 2' release-v3.json > invalid.json
+  run --separate-stderr sh .scripts/validate-production-release.sh invalid.json "$REVISION" "$FIXTURE_ROOT"
+  [ "$status" -eq 1 ]
+}
+
 @test "release validation rejects mismatched schema 2 migration inventory" {
   write_valid_migrator
   write_valid_release_v2
@@ -349,14 +418,20 @@ EOF
 
   [ "$status" -eq 1 ]
   [[ "$stderr" == *"migrations do not match validated migrator manifests"* ]]
+  jq '.schemaVersion = 3 | .smokeTest = "ghcr.io/dhhyi/recipe-db-smoke-test@sha256:" + ("f" * 64)' invalid.json > invalid-v3.json
+  run --separate-stderr sh .scripts/validate-production-release.sh invalid-v3.json "$REVISION" "$FIXTURE_ROOT"
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"migrations do not match validated migrator manifests"* ]]
 }
 
-@test "inventory generation publishes deterministic schema 2 migration entries" {
+@test "inventory generation publishes schema 3 verifier and deterministic migration entries" {
   write_valid_migrator
   cat > bin/oras << 'EOF'
 #!/bin/sh
+printf '%s\n' "$*" >> "$MOCK_LOG"
 case "$*" in
   *recipe-db-migrator-*) printf '%s\n' '{"digest":"sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"}' ;;
+  *recipe-db-smoke-test*) printf '%s\n' '{"digest":"sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"}' ;;
   *) printf '%s\n' '{"digest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}' ;;
 esac
 EOF
@@ -365,9 +440,11 @@ EOF
   run sh .scripts/create-production-release-inventory.sh "$REVISION" generated.json "$FIXTURE_ROOT"
 
   [ "$status" -eq 0 ]
+  grep -Fx "manifest fetch --descriptor ghcr.io/dhhyi/recipe-db-smoke-test:sha-$REVISION" "$MOCK_LOG"
   jq -e --arg revision "$REVISION" '
-    .schemaVersion == 2
+    .schemaVersion == 3
     and .revision == $revision
+    and .smokeTest == "ghcr.io/dhhyi/recipe-db-smoke-test@sha256:" + ("f" * 64)
     and (.migrations == [{
       service: "authoritative",
       fromVersion: 1,
@@ -389,17 +466,37 @@ EOF
   run sh .scripts/create-production-release-inventory.sh "$REVISION" generated.json "$FIXTURE_ROOT"
 
   [ "$status" -eq 0 ]
-  jq -e '.schemaVersion == 2 and .migrations == []' generated.json
+  jq -e '.schemaVersion == 3 and .migrations == []' generated.json
+}
+
+@test "inventory generation fails instead of omitting an unavailable or malformed verifier" {
+  cat > bin/oras << 'EOF'
+#!/bin/sh
+case "$*" in
+  *recipe-db-smoke-test*) [ "${INVALID_DESCRIPTOR:-0}" = 1 ] && { echo '{"digest":"sha256:bad"}'; exit 0; }; exit 1 ;;
+  *) echo '{"digest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}' ;;
+esac
+EOF
+  chmod +x bin/oras
+  run --separate-stderr sh .scripts/create-production-release-inventory.sh "$REVISION" generated.json "$FIXTURE_ROOT"
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"could not inspect published smoke-test image"* ]]
+  [ ! -e generated.json ]
+  export INVALID_DESCRIPTOR=1
+  run --separate-stderr sh .scripts/create-production-release-inventory.sh "$REVISION" generated.json "$FIXTURE_ROOT"
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"invalid smoke-test image digest"* ]]
+  [ ! -e generated.json ]
 }
 
 @test "release validation rejects unsupported schema versions" {
   write_valid_release
-  jq '.schemaVersion = 3' release.json > invalid.json
+  jq '.schemaVersion = 4' release.json > invalid.json
 
   run --separate-stderr sh .scripts/validate-production-release.sh invalid.json "$REVISION"
 
   [ "$status" -eq 1 ]
-  [[ "$stderr" == *"unsupported release schemaVersion: 3"* ]]
+  [[ "$stderr" == *"unsupported release schemaVersion: 4"* ]]
 }
 
 @test "release validation rejects missing category-selected images" {
@@ -551,9 +648,9 @@ EOF
 }
 
 @test "release lookup verifies an existing artifact with anonymous ORAS credentials" {
-  write_valid_release
+  write_valid_release_v3
   mock_public_image_verification
-  export MOCK_RELEASE="$FIXTURE_ROOT/release.json"
+  export MOCK_RELEASE="$FIXTURE_ROOT/release-v3.json"
   export MOCK_ARTIFACT="$FIXTURE_ROOT/artifact.json"
   jq -n --arg revision "$REVISION" '{
     artifactType: "application/vnd.dhhyi.recipe-db.release.v1+json",
@@ -585,12 +682,18 @@ esac
 EOF
   chmod +x bin/oras
 
+  export MOCK_SMOKE_INSPECT_FAIL=1
+  run --separate-stderr sh .scripts/check-production-release.sh "$REVISION" verified.json
+  [ "$status" -ne 0 ]
+  [[ "$stderr" == *"could not anonymously inspect ghcr.io/dhhyi/recipe-db-smoke-test"* ]]
+  [ ! -e verified.json ]
+  unset MOCK_SMOKE_INSPECT_FAIL
   run --separate-stderr sh .scripts/check-production-release.sh "$REVISION" verified.json
 
   [ "$status" -eq 0 ]
   [ "$output" = found:sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd ]
   [[ "$stderr" == *"Verified anonymous release artifact"* ]]
-  cmp release.json verified.json
+  cmp release-v3.json verified.json
 }
 
 @test "rerunning a completed release reuses its inventory without pushing" {
@@ -612,6 +715,43 @@ EOF
 
   [ "$status" -eq 0 ]
   [[ "$output" == *"Reusing release inventory:"* ]]
+  run grep -q '^push ' "$MOCK_LOG"
+  [ "$status" -eq 1 ]
+}
+
+@test "publication refuses a new legacy inventory without a verifier" {
+  write_valid_release
+  mock_public_image_verification
+  cat > .scripts/check-production-release.sh << 'EOF'
+#!/bin/sh
+echo absent
+EOF
+  cat > bin/oras << 'EOF'
+#!/bin/sh
+printf '%s\n' "$*" >> "$MOCK_LOG"
+exit 99
+EOF
+  chmod +x bin/oras
+  run --separate-stderr sh .scripts/publish-production-release.sh release.json "$REVISION"
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"new release inventories must include a schemaVersion 3 smokeTest"* ]]
+  run grep -q '^push ' "$MOCK_LOG"
+  [ "$status" -eq 1 ]
+}
+
+@test "publication rejects a broken declared verifier before pushing" {
+  write_valid_release_v3
+  mock_public_image_verification
+  export MOCK_SMOKE_PULL_FAIL=1
+  cat > bin/oras << 'EOF'
+#!/bin/sh
+printf '%s\n' "$*" >> "$MOCK_LOG"
+exit 99
+EOF
+  chmod +x bin/oras
+  run --separate-stderr sh .scripts/publish-production-release.sh release-v3.json "$REVISION"
+  [ "$status" -ne 0 ]
+  [[ "$stderr" == *"could not anonymously pull linux/amd64 image ghcr.io/dhhyi/recipe-db-smoke-test"* ]]
   run grep -q '^push ' "$MOCK_LOG"
   [ "$status" -eq 1 ]
 }
@@ -656,6 +796,39 @@ EOF
   done
 }
 
+@test "anonymous verification checks the declared verifier on both platforms" {
+  write_valid_release_v3
+  mock_public_image_verification
+  source .scripts/lib/release-validation.sh
+  run verify_release_images_anonymously release-v3.json "$REVISION" "$PWD"
+  [ "$status" -eq 0 ]
+  grep -Fx "buildx imagetools inspect --raw ghcr.io/dhhyi/recipe-db-smoke-test@sha256:$(printf 'f%.0s' {1..64})" "$MOCK_LOG"
+  for entry in "amd64 d" "arm64 e"; do
+    read -r architecture digit <<< "$entry"
+    digest=$(printf "$digit%.0s" {1..64})
+    image="ghcr.io/dhhyi/recipe-db-smoke-test@sha256:$digest"
+    grep -Fx "pull --platform linux/$architecture $image" "$MOCK_LOG"
+    grep -Fx "image inspect --format {{ index .Config.Labels \"org.opencontainers.image.revision\" }} $image" "$MOCK_LOG"
+  done
+}
+
+@test "anonymous verification fails for broken declared verifier images" {
+  write_valid_release_v3
+  mock_public_image_verification
+  source .scripts/lib/release-validation.sh
+  for failure in inspect pull revision; do
+    unset MOCK_SMOKE_INSPECT_FAIL MOCK_SMOKE_PULL_FAIL MOCK_SMOKE_REVISION
+    case "$failure" in
+      inspect) export MOCK_SMOKE_INSPECT_FAIL=1 ;;
+      pull) export MOCK_SMOKE_PULL_FAIL=1 ;;
+      revision) export MOCK_SMOKE_REVISION=incorrect ;;
+    esac
+    run --separate-stderr verify_release_images_anonymously release-v3.json "$REVISION" "$PWD"
+    [ "$status" -ne 0 ]
+    [[ "$stderr" == *"recipe-db-smoke-test"* ]]
+  done
+}
+
 @test "anonymous verification rejects missing platform manifest digests" {
   write_valid_release
   mock_public_image_verification
@@ -672,7 +845,7 @@ EOF
 }
 
 @test "failed artifact publication does not report a complete release" {
-  write_valid_release
+  write_valid_release_v3
   mock_public_image_verification
   cat > .scripts/check-production-release.sh << 'EOF'
 #!/bin/sh
@@ -685,7 +858,7 @@ exit 42
 EOF
   chmod +x bin/oras
 
-  run sh .scripts/publish-production-release.sh release.json "$REVISION"
+  run sh .scripts/publish-production-release.sh release-v3.json "$REVISION"
 
   [ "$status" -eq 42 ]
   [[ "$output" != *"Published release inventory:"* ]]
@@ -694,11 +867,11 @@ EOF
 }
 
 @test "artifact publication uploads an absolute inventory path as a relative filename" {
-  write_valid_release
+  write_valid_release_v3
   mock_public_image_verification
   export UPLOAD_DIRECTORY="$BATS_TEST_TMPDIR/payload"
   mkdir "$UPLOAD_DIRECTORY"
-  cp release.json "$UPLOAD_DIRECTORY/release.json"
+  cp release-v3.json "$UPLOAD_DIRECTORY/release.json"
   cat > .scripts/check-production-release.sh << 'EOF'
 #!/bin/sh
 if [ -f "$UPLOAD_DIRECTORY/uploaded" ]; then

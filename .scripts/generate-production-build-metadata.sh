@@ -61,7 +61,15 @@ temporary_directory=$(mktemp -d)
 trap 'rm -rf "$temporary_directory"' EXIT
 project_fragments="$temporary_directory/project-fragments.jsonl"
 migrator_fragments="$temporary_directory/migrator-fragments.jsonl"
-application_project_metadata_to_jsonl "$project_root" "$project_fragments"
+all_project_fragments="$temporary_directory/all-project-fragments.jsonl"
+project_metadata_to_jsonl "$project_root" "$all_project_fragments"
+if ! jq -e 'select(.name == "smoke-test") | .category == "job"' "$all_project_fragments" > /dev/null \
+  && jq -e 'select(.name == "smoke-test")' "$all_project_fragments" > /dev/null; then
+  echo "smoke-test must be a job project, not a deployed application" >&2
+  exit 1
+fi
+jq -c 'select(.category == "backend" or .category == "api" or .category == "frontend" or .name == "smoke-test")' \
+  "$all_project_fragments" > "$project_fragments"
 migrator_metadata_to_jsonl "$project_root" "$migrator_fragments"
 
 source_url=https://github.com/dhhyi/recipe-db
