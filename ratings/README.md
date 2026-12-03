@@ -1,7 +1,7 @@
 # Ratings
 
-Implemented in [Io](https://iolanguage.org/) using the official WebAssembly binary hosted by [Spin](https://spinframework.dev/) through WAGI, with per-recipe plaintext storage.
+Implemented in [Io](https://iolanguage.org/) using the official WebAssembly binary run by [Wasmtime](https://wasmtime.dev/), with Apache CGI handling HTTP and closing each HTTP/1 connection. Ratings use per-recipe plaintext storage.
 
-Writes are deliberately best effort: concurrent updates to the same recipe can lose ratings. We accept this trade-off to keep storage simple because ratings are non-critical, can be entered again, and have few writers.
+The CGI launcher serializes mutations with a lock on the data directory before Io reads or changes storage. Reads run concurrently without that lock. Io writes a same-filesystem staging file; the launcher atomically replaces the recipe file before returning success, so readers see complete old or new versions and concurrent writes retain every user's rating. All writers sharing storage must use the launcher and the same directory inode on a filesystem supporting `flock`. Flush/close and atomic replacement do not guarantee power-loss durability; collection reads and multi-file resets are not transactions. Each request starts Wasmtime and Io, so process startup limits throughput.
 
 Integration testing (in [`ratings-test`](../ratings-test)) in [Karate](https://www.karatelabs.io/).

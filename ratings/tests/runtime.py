@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+import fcntl
 import http.client
 import json
 import math
@@ -33,30 +34,30 @@ class RatingsRuntimeTest(unittest.TestCase):
             self.port = listener.getsockname()[1]
         environment = dict(
             os.environ, DATA_LOCATION=str(self.data), LISTEN=f"127.0.0.1:{self.port}",
-            TMPDIR=self.directory.name, PATH="/nonexistent",
+            TMPDIR=self.directory.name,
         )
         if mode is None:
             environment.pop("MODE", None)
         else:
             environment["MODE"] = mode
-        self.log = (Path(self.directory.name) / f"spin-{time.time_ns()}.log").open("w+")
+        self.log = (Path(self.directory.name) / f"apache-{time.time_ns()}.log").open("w+")
         self.addCleanup(self.log.close)
-        self.spin = subprocess.Popen(
-            ["/bin/busybox", "sh", str(ROOT / "start.sh")], cwd=ROOT, env=environment,
+        self.server = subprocess.Popen(
+            ["/usr/bin/python3", str(ROOT / "start.py")], cwd=ROOT, env=environment,
             stdout=self.log, stderr=subprocess.STDOUT,
         )
-        self.addCleanup(self.stop, self.spin)
+        self.addCleanup(self.stop, self.server)
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline:
-            if self.spin.poll() is not None:
+            if self.server.poll() is not None:
                 self.log.seek(0)
-                self.fail(f"Spin exited {self.spin.returncode}:\n{self.log.read()}")
+                self.fail(f"Apache exited {self.server.returncode}:\n{self.log.read()}")
             try:
                 with socket.create_connection(("127.0.0.1", self.port), timeout=1):
                     return
             except ConnectionRefusedError:
                 time.sleep(0.1)
-        self.fail("Spin did not start")
+        self.fail("Apache did not start")
 
     def stop(self, process):
         if process.poll() is None:
@@ -68,6 +69,7 @@ class RatingsRuntimeTest(unittest.TestCase):
         try:
             connection.request(method, path, body, headers or {})
             response = connection.getresponse()
+            self.assertEqual(response.getheader("Connection"), "close")
             if response.status >= 500:
                 self.log.seek(0)
                 print(self.log.read(), flush=True)
@@ -140,7 +142,7 @@ class RatingsRuntimeTest(unittest.TestCase):
                     self.assertEqual(self.request("DELETE", "/ratings/")[0], 204)
                 self.assertEqual(self.request("HEAD", "/ratings")[0], 204 if mode == "testing" else 405)
                 self.assertEqual(marker.read_text(), "2\n")
-                self.stop(self.spin)
+                self.stop(self.server)
 
     def test_utf8_form_compatibility_and_json_responses(self):
         self.start()
@@ -197,7 +199,7 @@ class RatingsRuntimeTest(unittest.TestCase):
                 self.assertEqual(json.loads(payload)["code"], "invalid-input")
                 self.assertEqual({p.name: p.read_bytes() for p in self.data.iterdir()}, original)
         self.assertEqual(self.request("POST", "/maintenance/recipes/purge", "{}")[0], 415)
-        self.stop(self.spin)
+        self.stop(self.server)
         for mode in ("production", "testing"):
             self.start(mode)
             self.assertEqual(self.request("GET", "/maintenance/status")[0], 404)
@@ -206,7 +208,7 @@ class RatingsRuntimeTest(unittest.TestCase):
                                          '{"recipeId":"preserve"}',
                                          {"Content-Type": "application/json"})[0], 404)
             self.assertEqual({p.name: p.read_bytes() for p in self.data.iterdir()}, original)
-            self.stop(self.spin)
+            self.stop(self.server)
 
     def test_invalid_storage_reports_failure_without_mutation(self):
         record = self.data / "626164.rating"
@@ -218,7 +220,7 @@ class RatingsRuntimeTest(unittest.TestCase):
             self.assertEqual(content_type, "application/problem+json")
             self.assertEqual(json.loads(body)["code"], "storage-error")
             self.assertEqual(record.read_text(), contents)
-            self.stop(self.spin)
+            self.stop(self.server)
 
     def test_reads_migrated_empty_identifiers_and_rounded_average(self):
         self.seed("", {"": 3})
@@ -233,29 +235,63 @@ class RatingsRuntimeTest(unittest.TestCase):
     def test_restart_preserves_ratings(self):
         self.start()
         self.assertEqual(self.put()[0], 200)
-        self.stop(self.spin)
+        self.stop(self.server)
         self.start()
         self.assertEqual(json.loads(self.request("GET", "/ratings/recipe")[1])["count"], 1)
 
-    @unittest.skip("Concurrency coverage is pending review for best-effort rating storage.")
-    def test_parallel_writes_are_best_effort(self):
+    def test_parallel_writes_retain_every_user_and_complete_reads(self):
         self.start()
-        with ThreadPoolExecutor(max_workers=4) as executor:
-            statuses = list(executor.map(lambda index: self.put(f"user{index}", recipe="parallel")[0], range(4)))
-        self.assertEqual(statuses, [200] * 4)
+        self.assertEqual(self.put("seed", recipe="parallel")[0], 200)
+        with ThreadPoolExecutor(max_workers=8) as executor:
+            writes = [executor.submit(self.put, f"user{index}", index % 5 + 1, "parallel")
+                      for index in range(20)]
+            reads = [executor.submit(self.request, "GET", "/ratings/parallel") for _ in range(20)]
+            self.assertEqual([future.result()[0] for future in writes], [200] * 20)
+            for future in reads:
+                status, body, _ = future.result()
+                self.assertEqual(status, 200)
+                self.assertGreaterEqual(json.loads(body)["count"], 1)
         stored = json.loads(self.request("GET", "/ratings/parallel")[1])
-        self.assertTrue(1 <= stored["count"] <= 4)
-        self.assertEqual(stored["rating"], 4)
+        self.assertEqual(stored["count"], 21)
+        self.assertEqual(stored["rating"], 3)
+        for index in range(20):
+            self.assertEqual(json.loads(self.request("GET", f"/ratings/parallel?userId=user{index}")[1]),
+                             {"rating": index % 5 + 1})
         with ThreadPoolExecutor(max_workers=4) as executor:
             statuses = list(executor.map(lambda index: self.put(recipe=f"distinct{index}")[0], range(4)))
         self.assertEqual(statuses, [200] * 4)
         for index in range(4):
             self.assertEqual(json.loads(self.request("GET", f"/ratings/distinct{index}")[1])["count"], 1)
-        self.stop(self.spin)
+        self.stop(self.server)
+
+    def test_reads_bypass_writer_lock_and_failed_writes_release_it(self):
+        self.seed("recipe", {"one": 5})
+        self.start()
+        lock = os.open(self.data, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            with ThreadPoolExecutor(max_workers=4) as executor:
+                write = executor.submit(self.put, "two", 1)
+                try:
+                    reads = [executor.submit(self.request, "GET", "/ratings/recipe") for _ in range(3)]
+                    for read in reads:
+                        self.assertEqual(json.loads(read.result(timeout=5)[1]),
+                                         {"id": "recipe", "rating": 5, "count": 1})
+                    self.assertFalse(write.done())
+                finally:
+                    fcntl.flock(lock, fcntl.LOCK_UN)
+                self.assertEqual(write.result(timeout=5)[0], 200)
+        finally:
+            os.close(lock)
+        self.assertEqual(self.put("invalid", 0)[0], 400)
+        self.assertEqual(self.put("three", 3)[0], 200)
+        self.assertEqual(json.loads(self.request("GET", "/ratings/recipe")[1]),
+                         {"id": "recipe", "rating": 3, "count": 3})
+        self.assertEqual(list(self.data.glob(".transaction-*")), [])
 
     def test_startup_rejects_invalid_modes(self):
         for mode in ("", "invalid"):
-            result = subprocess.run(["/bin/busybox", "sh", str(ROOT / "start.sh")],
+            result = subprocess.run(["/usr/bin/python3", str(ROOT / "start.py")],
                                     env=dict(os.environ, MODE=mode, DATA_LOCATION=str(self.data)),
                                     capture_output=True, timeout=10)
             self.assertNotEqual(result.returncode, 0)

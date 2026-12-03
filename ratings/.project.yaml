@@ -9,10 +9,23 @@ devcontainer:
   build:
     packages:
       - python3
+      - apache2
+      - curl
+      - xz-utils
     root:
-      - COPY --from=ghcr.io/spinframework/spin@sha256:b563143250f447487e04ec325f36217d6f0dab9ac3ab1013060feddfd9e5f5c5 /usr/local/bin/spin /usr/local/bin/spin
-      - COPY --from=busybox:1.37.0-musl@sha256:f6a95d611e0a8780fabdb2aec43e31275b2720dfefa3e41b16835bfc42454478 /bin/busybox /bin/busybox
+      - |
+        RUN sh -c 'case "$(dpkg --print-architecture)" in \
+              amd64) arch=x86_64; checksum=a18020674fac4107f329bc9ed720ea9c88e4b30a61e8a527787bcce051123d32 ;; \
+              arm64) arch=aarch64; checksum=a263f34aefad1b24ba4d9ca635ddfea415f4acfe3f3f1bb6d4525c34fc6a7397 ;; \
+              *) echo "Unsupported Wasmtime architecture" >&2; exit 1 ;; \
+            esac \
+            && curl -fsSL "https://github.com/bytecodealliance/wasmtime/releases/download/v51.0.0/wasmtime-v51.0.0-${arch}-linux.tar.xz" -o /tmp/wasmtime.tar.xz \
+            && echo "$checksum  /tmp/wasmtime.tar.xz" | sha256sum -c - \
+            && tar -xJf /tmp/wasmtime.tar.xz -C /tmp \
+            && cp "/tmp/wasmtime-v51.0.0-${arch}-linux/wasmtime" /usr/local/bin/wasmtime \
+            && rm -r /tmp/wasmtime.tar.xz "/tmp/wasmtime-v51.0.0-${arch}-linux"'
       - ADD --chmod=644 --checksum=sha256:4b8a1c54fcb97a8ea3534ada815a25459c42073f30aa226bce87a621fd8046aa https://github.com/IoLanguage/io/releases/download/2026.11.30/io_static.wasm /opt/io.wasm
+      - RUN sh -c 'wasmtime compile --target "$(uname -m)-unknown-linux-gnu" -O opt-level=2 -o /opt/io.cwasm /opt/io.wasm'
   ports:
     - 8456
   environment:
@@ -53,5 +66,8 @@ docker:
 prettier:
   ignore:
     - "*.io"
-check: spin --version
+    - "*.cgi"
+check: |
+  wasmtime --version
+  python3 -c 'import ast, pathlib; [ast.parse(p.read_text()) for p in [*pathlib.Path(".").rglob("*.py"), pathlib.Path("request.cgi")]]'
 test: sh tests/run.sh

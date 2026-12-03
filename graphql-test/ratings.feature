@@ -89,8 +89,6 @@ Feature: ratings
     * status 200
     * match response.data == { rating: { average: 3, count: 3, myRating: 4 } }
 
-  # Concurrency coverage is pending review for best-effort rating storage.
-  @ignore
   Scenario: concurrent member ratings retain separate identities and exact aggregates
     * request { query: '#(read("graphql/create-recipe.graphql"))', variables: { value: { name: 'Concurrent ratings' } } }
     * method post

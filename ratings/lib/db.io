@@ -8,14 +8,7 @@ DB path := method(id,
 DB read := method(id,
     file := File with(path(id))
     if(file exists not, return Map clone)
-    contents := nil
-    failure := nil
-    // Io moveTo removes the destination before renaming; retry a racing read.
-    for(attempt, 1, 5,
-        failure = try(contents = file contents)
-        if(failure == nil, break)
-    )
-    if(failure, failure pass)
+    contents := file contents
     if(contents endsWithSeq("\n") not, Exception raise("Invalid rating file"))
     lines := contents split("\n")
     if(lines size < 2, Exception raise("Invalid rating file"))
@@ -77,17 +70,13 @@ DB getAverageRating := method(id,
     countText := nil
     averageText := nil
     complete := false
-    failure := nil
-    for(attempt, 1, 5,
-        failure = try(
-            file openForReading
-            countText = file readLine
-            averageText = file readLine
-            complete = file isAtEnd not
-        )
-        file close
-        if(failure == nil, break)
+    failure := try(
+        file openForReading
+        countText = file readLine
+        averageText = file readLine
+        complete = file isAtEnd not
     )
+    file close
     if(failure, failure pass)
     if(countText == nil or averageText == nil or complete not,
         Exception raise("Invalid rating header")
@@ -123,13 +112,11 @@ DB addRating := method(id, rating, userId,
     entries foreach(user, value,
         output appendSeq(value asString .. "\t" .. user .. "\n")
     )
-    destination := path(id)
-    temporary := File with(directory .. "/." .. Date clone now asNumber asString(0, 9) asHex .. ".tmp")
+    temporary := File with("/transaction/" .. id asHex .. ".rating")
     temporary openForUpdating
     temporary write(output)
     temporary flush
     temporary close
-    temporary moveTo(destination)
     return formatSingle(id, average, entries size)
 )
 

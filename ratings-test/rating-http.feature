@@ -1,6 +1,13 @@
 @parallel=false
 Feature: HTTP request handling
 
+  Scenario: server closes each HTTP connection
+    * url 'http://ratings:8456'
+    * path 'health'
+    * method get
+    * status 204
+    * match karate.response.header('Connection') == 'close'
+
   Scenario: testing availability probe does not load or mutate ratings
     * url 'http://ratings:8456'
     * path 'ratings'
