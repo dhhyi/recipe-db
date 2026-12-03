@@ -175,8 +175,19 @@ EOF
     fi
     sleep 0.1
   done
-  jq -e '.http.routers["restore-public-barrier"].entrypoints == ["web"]
-    and .http.routers["graphql-internal"].entrypoints == ["rest-internal"]' "$MOCK_LOG.restore-routes"
+  deadline=$((SECONDS + 20))
+  while [[ ! -f $MOCK_LOG.restore-routes ]] || ! jq -e '
+    .http.routers["restore-public-barrier"].entrypoints == ["web"]
+    and .http.routers["graphql-internal"].entrypoints == ["rest-internal"]
+  ' "$MOCK_LOG.restore-routes" > /dev/null 2>&1; do
+    if ((SECONDS >= deadline)); then
+      kill "$pid" 2> /dev/null || true
+      wait "$pid" 2> /dev/null || true
+      cat term-output
+      return 1
+    fi
+    sleep 0.1
+  done
   kill -TERM "$pid"
   if wait "$pid"; then result=0; else result=$?; fi
   [ "$result" -eq 143 ]

@@ -127,11 +127,10 @@ jq -n \
                 tags: ["ghcr.io/dhhyi/recipe-db-" + $project.name + ":sha-" + $revision + "-" + $architecture],
                 platforms: [$platform],
                 "cache-from": (
-                  ["type=registry,ref=" + $project.buildInputs.cacheRepository + $cacheSuffix]
-                  + (if $buildCacheMode == "pr"
-                     then ["type=gha,scope=pr-" + $pullRequestNumber + "-" + $project.name + "-" + $architecture]
-                     else []
-                     end)
+                  (if $buildCacheMode == "pr"
+                   then ["type=gha,scope=pr-" + $pullRequestNumber + "-" + $project.name + "-" + $architecture]
+                   else ["type=registry,ref=" + $project.buildInputs.cacheRepository + $cacheSuffix]
+                   end)
                 ),
                 args: $project.buildInputs.args,
                 labels: (
@@ -161,7 +160,12 @@ jq -n \
                 dockerfile: "Dockerfile",
                 tags: ["ghcr.io/dhhyi/recipe-db-migrator-" + $migrator.directory + ":sha-" + $revision + "-" + $architecture],
                 platforms: [$platform],
-                "cache-from": ["type=registry,ref=ghcr.io/dhhyi/recipe-db-migrator-" + $migrator.directory + "-cache" + $cacheSuffix],
+                "cache-from": (
+                  if $buildCacheMode == "pr"
+                  then []
+                  else ["type=registry,ref=ghcr.io/dhhyi/recipe-db-migrator-" + $migrator.directory + "-cache" + $cacheSuffix]
+                  end
+                ),
                 args: {},
                 labels: {
                   "org.opencontainers.image.revision": $revision,

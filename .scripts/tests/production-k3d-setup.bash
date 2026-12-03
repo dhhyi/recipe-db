@@ -35,6 +35,10 @@ smoke_verifier_run() {
   fi
   [[ ${MOCK_RESTORE_READ_FAIL:-false} != true &&
     ${MOCK_RESTORE_HTTP_FAIL:-false} != true ]] || return 1
+  if [[ ${MOCK_RESTORE_PAUSE_READS:-false} == true ]]; then
+    touch "$MOCK_LOG.reads-paused"
+    sleep 2
+  fi
   printf 'job\tsmoke-000000000000000000000001\n' \
     >> "$smoke_verifier_resources_file"
 }
