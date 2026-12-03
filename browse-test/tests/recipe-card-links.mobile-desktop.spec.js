@@ -29,12 +29,12 @@ test("recipe card title, image, and rating navigate without changing link stylin
   recipe.response.data.recipe.image = card.image;
   recipe.response.data.recipe.images = [{ id: "image", url }];
   await graphqlMocks.add([
-    recipe,
     ...Array.from({ length: 3 }, () => [
       services,
       listing,
       controls("owner"),
       identity("owner"),
+      recipe,
       identity("owner"),
       ...detailFragments(id),
       ...detailLazy(id),
