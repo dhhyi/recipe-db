@@ -355,7 +355,8 @@ restore_backup_load_operation() {
     and .target == $target and .cluster == $cluster and .context == $context
     and .namespace == $ns
     and (.configSha256 == $configSha256 or .backupConfigSha256 == $backupConfigSha256)
-    and .import.status == "complete" and .readChecks.status == "passed"
+    and .import.status == "complete"
+    and (.readChecks.status == "passed" or .readChecks.status == "unavailable")
     and (.writesMayHaveOpened // false) == false
     and (.probeRecipeId // null) == null
     and (.artifact | test("^ghcr[.]io/dhhyi/recipe-db-releases@sha256:[0-9a-f]{64}$"))
@@ -420,13 +421,13 @@ restore_backup_load_operation() {
     cp "$work/restore-backup-state.json" "$work/restore-backup-state/restore-state.json"
     restore_backup_verify_pending_reads "$config_file" "$restore_backup_current_phase" \
       "$work/restore-backup-status.json" \
-      || production_fail "restore no longer serves verified read-only traffic"
+      || production_fail "restore no longer matches its saved read-check result under the maintenance barrier"
   elif [[ $command == restore-backup-maintenance-resume &&
     $restore_backup_current_phase == awaiting-signoff ]]; then
     restore_backup_current_graphql_mode=maintenance
     restore_backup_verify_pending_reads "$config_file" awaiting-signoff \
       "$work/restore-backup-status.json" \
-      || production_fail "restore no longer serves verified read-only traffic"
+      || production_fail "restore no longer matches its saved read-check result under the maintenance barrier"
   elif [[ $command == restore-backup-maintenance-resume ]]; then
     kube get deployments -o json > "$work/restore-backup-current-deployments.json" \
       || production_fail "cannot verify the current blocked restore workloads"
@@ -438,7 +439,7 @@ restore_backup_load_operation() {
     if [[ $restore_backup_current_graphql_mode == maintenance ]]; then
       restore_backup_verify_pending_reads "$config_file" "$restore_backup_current_phase" \
         "$work/restore-backup-status.json" \
-        || production_fail "restore no longer serves verified read-only traffic"
+        || production_fail "restore no longer matches its saved read-check result under the maintenance barrier"
     elif [[ $restore_backup_current_graphql_mode != backup ]]; then
       production_fail "maintenance resume requires GraphQL to remain blocked in backup or verified read-only maintenance"
     fi

@@ -385,9 +385,9 @@ restore_cleanup() {
       fi
     fi
   fi
-  if [[ ${restore_projection_reads_active:-false} == true ]]; then
-    restore_projection_reads_stop || {
-      printf 'production: temporary projection workloads could not be stopped; preserve the barrier and inspect workers\n' >&2
+  if [[ ${restore_verifier_dependencies_active:-false} == true ]]; then
+    restore_verifier_dependencies_stop || {
+      printf 'production: temporary verifier dependencies could not be stopped; preserve the barrier and inspect workers\n' >&2
       projection_safe=false
     }
   fi
@@ -1975,29 +1975,32 @@ restore_start_production_backends() {
   done < "$work/restore-mode-workloads"
 }
 
-restore_projection_reads_start() {
+restore_verifier_dependencies_start() {
   local name
   restore_validate_replica_support || return 1
-  jq -c '[.[] | select(.name == "browse" and .replicas == 0) | .name]' \
-    "$work/prior-workloads.json" > "$work/restore-temporary-projections.json" || return 1
-  jq -r '.[]' "$work/restore-temporary-projections.json" > "$work/restore-temporary-projections" || return 1
-  [[ -s $work/restore-temporary-projections ]] || return 0
-  restore_projection_reads_active=true
+  jq -c --slurpfile projects "$work/projects.jsonl" '
+    [.[] | select(.replicas == 0) | .name as $name |
+      select(any($projects[]; .name == $name and .category == "frontend")) | $name]
+  ' "$work/prior-workloads.json" > "$work/restore-temporary-verifier-dependencies.json" || return 1
+  jq -r '.[]' "$work/restore-temporary-verifier-dependencies.json" \
+    > "$work/restore-temporary-verifier-dependencies" || return 1
+  [[ -s $work/restore-temporary-verifier-dependencies ]] || return 0
+  restore_verifier_dependencies_active=true
   while IFS= read -r name; do
     kube scale "deployment/$name" --replicas=1 > /dev/null || return 1
-  done < "$work/restore-temporary-projections"
+  done < "$work/restore-temporary-verifier-dependencies"
   while IFS= read -r name; do
     kube rollout status "deployment/$name" --timeout="${timeout}s" || return 1
-  done < "$work/restore-temporary-projections"
+  done < "$work/restore-temporary-verifier-dependencies"
 }
 
-restore_projection_reads_verify() {
+restore_verifier_dependencies_verify() {
   local names
-  names=$(jq -c --slurpfile temporary "$work/restore-temporary-projections.json" '
+  names=$(jq -c --slurpfile temporary "$work/restore-temporary-verifier-dependencies.json" '
     [.[] | select(.name as $name | $temporary[0] | index($name) | not) | .name]' \
     "$work/prior-workloads.json") || return 1
   backup_verify_recovered_workloads "$names" maintenance || return 1
-  names=$(jq -c . "$work/restore-temporary-projections.json") || return 1
+  names=$(jq -c . "$work/restore-temporary-verifier-dependencies.json") || return 1
   [[ $names != '[]' ]] || return 0
   kube get deployments -o json > "$work/restore-temporary-deployments.json" || return 1
   backup_validate_workload_images "$work/restore-temporary-deployments.json" "$names" || return 1
@@ -2017,10 +2020,10 @@ restore_projection_reads_verify() {
   ' "$work/restore-temporary-deployments.json" > /dev/null
 }
 
-restore_projection_reads_stop() {
-  [[ ${restore_projection_reads_active:-false} == true ]] || return 0
-  backup_stop "$(jq -c . "$work/restore-temporary-projections.json")" || return 1
-  restore_projection_reads_active=false
+restore_verifier_dependencies_stop() {
+  [[ ${restore_verifier_dependencies_active:-false} == true ]] || return 0
+  backup_stop "$(jq -c . "$work/restore-temporary-verifier-dependencies.json")" || return 1
+  restore_verifier_dependencies_active=false
 }
 
 restore_set_graphql_mode() {
@@ -2507,17 +2510,17 @@ restore_recheck() {
   restore_application_installed=true
   restore_barrier=true
   restore_current_phase=verifying-reads
-  restore_projection_reads_start \
-    || production_fail "temporary read projections could not be started; restore remains blocked"
-  restore_projection_reads_verify \
-    || production_fail "temporary read projections or restored workloads are not ready"
+  restore_verifier_dependencies_start \
+    || production_fail "temporary verifier dependencies could not be started; restore remains blocked"
+  restore_verifier_dependencies_verify \
+    || production_fail "temporary verifier dependencies or restored workloads are not ready"
   restore_forward deployment/traefik 3000 "$work/restore-forward.log" > "$work/restore-port"
   restore_graphql_port=$(cat "$work/restore-port")
   restore_mode=$(jq -er .restoreMode "$restore_state/restore-state.json")
   restore_current_phase=verifying-reads
   restore_wait_reads || production_fail "read-only recheck failed; restore remains blocked and requires operator investigation"
-  restore_projection_reads_stop \
-    || production_fail "temporary read projections could not be stopped after recheck"
+  restore_verifier_dependencies_stop \
+    || production_fail "temporary verifier dependencies could not be stopped after recheck"
   backup_verify_recovered_workloads "$(jq -c '[.[].name]' "$work/prior-workloads.json")" maintenance \
     || production_fail "saved workload counts could not be verified after recheck"
   restore_mark_pending_signoff \
@@ -3061,9 +3064,9 @@ restore_run() {
   restore_set_graphql_mode maintenance \
     || production_fail "GraphQL could not be verified in read-only maintenance; public ingress remains blocked"
   backup_projection_route 4000
-  restore_projection_reads_start \
-    || production_fail "temporary read projections could not be started; public ingress remains blocked"
-  restore_projection_reads_verify \
+  restore_verifier_dependencies_start \
+    || production_fail "temporary verifier dependencies could not be started; public ingress remains blocked"
+  restore_verifier_dependencies_verify \
     || production_fail "restored workloads are not ready in read-only maintenance"
   restore_current_phase=verifying-reads
   restore_phase "$restore_current_phase"
@@ -3071,8 +3074,8 @@ restore_run() {
   restore_forward deployment/traefik 3000 "$work/restore-forward.log" > "$work/restore-port"
   restore_graphql_port=$(cat "$work/restore-port")
   restore_wait_reads
-  restore_projection_reads_stop \
-    || production_fail "temporary read projections could not be stopped after verification"
+  restore_verifier_dependencies_stop \
+    || production_fail "temporary verifier dependencies could not be stopped after verification"
   backup_verify_recovered_workloads "$(jq -c '[.[].name]' "$work/prior-workloads.json")" maintenance \
     || production_fail "saved workload counts could not be verified after read checks"
   if [[ $mode == migration-recovery ]]; then

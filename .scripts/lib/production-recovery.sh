@@ -689,7 +689,7 @@ recovery_validate_pending_restore_handoff() {
     --argjson lease "$lease" '
     (. as $saved |
       ($saved.status == "awaiting-signoff" and $saved.phase == "pending-signoff"
-        and $saved.readChecks.status == "passed")
+        and ($saved.readChecks.status == "passed" or $saved.readChecks.status == "unavailable"))
       or ($saved.status == "recovery-required" and $saved.phase == "verifying-reads"
         and $saved.readChecks.status == "failed"))
     and .version == 1 and .target == $target and .cluster == $cluster
@@ -883,7 +883,8 @@ recovery_prepare_live_inventory() {
       (if ($phase | startswith("import-")) then
         ($phase | ltrimstr("import-")) as $name | ($config[0].volumes | has($name))
       elif $phase == "pending-signoff" then
-        .status == "awaiting-signoff" and .import.status == "complete" and .readChecks.status == "passed"
+        .status == "awaiting-signoff" and .import.status == "complete"
+          and (.readChecks.status == "passed" or .readChecks.status == "unavailable")
       else .import.status == "complete" end)' "$state/restore-state.json" > /dev/null || return 1
   fi
   if [[ $selected_phase == true ]] \

@@ -634,7 +634,7 @@ YAML
   local source_storage_versions='[{"service":"recipes","version":1}]'
   local backup_storage_versions_match_source=true live_storage_workloads_ready=true
   local source_package_status=verified-upload success_upgrade_status=passed
-  local candidate_smoke_outcome=unavailable
+  local candidate_smoke_outcome=passed
   local migration_outcome=no-migration-required failure_recovery_status=passed
   local post_backup_id=backup-456-789 post_backup_upload_status=verified-upload post_backup_restore_status=passed
   local cluster='' deleted_clusters=() source_worktree="$BATS_TEST_TMPDIR/source"
@@ -657,7 +657,7 @@ YAML
   write_result true
   jq -e '.status == "passed" and .failureReason == null
     and .successfulUpgrade.migrationOutcome == "no-migration-required"
-    and .successfulUpgrade.smokeVerifierOutcome == "unavailable"
+    and .successfulUpgrade.smokeVerifierOutcome == "passed"
     and .successfulUpgrade.representativeRecipeLinkedDataVerified == true
     and .successfulUpgrade.finalization.status == "not-started"
     and .successfulUpgrade.finalization.githubPublicationVerified == false
@@ -903,6 +903,31 @@ YAML
   [ "$(smoke_result_outcome "$result" "$CANDIDATE_RELEASE")" = unavailable ]
 }
 
+@test "unavailable candidate verifier records unavailable and blocks post-release capture" {
+  local work="$FIXTURE_ROOT/work" state="$FIXTURE_ROOT/state"
+  local root="$FIXTURE_ROOT" candidate_worktree="$FIXTURE_ROOT/candidate"
+  local candidate="$CANDIDATE_RELEASE" candidate_revision="$SOURCE_REVISION"
+  local candidate_values="$FIXTURE_ROOT/candidate-values.yaml"
+  local candidate_smoke_outcome=unavailable package_id=backup-123-456
+  mkdir -p "$work/logs" "$state" "$candidate_worktree"
+  load_scenario_functions
+  run_logged() {
+    local log=$1
+    shift
+    printf '%s\n' "$*" >> "$work/calls"
+  }
+
+  run capture_post_release_backup successful-upgrade "$candidate_values" "$state" "$package_id"
+  [ "$status" -ne 0 ]
+  [[ $output == *'explicit partial-failure disposition is required'* ]]
+  grep -Fq 'release-website-result' "$work/calls"
+  grep -Fq 'unavailable' "$work/calls"
+  grep -Fq "WEBSITE-$package_id-unavailable" "$work/calls"
+  [ ! -e "$work/post-release-capture-command" ]
+  [ ! -e "$work/post-release-reference" ]
+  [ ! -e "$state/backup-state.json" ]
+}
+
 @test "scenario composition exercises no-migration handoff and uncertain complete recovery" {
   use_mise_tools
   local work="$FIXTURE_ROOT/work" phases_file="$FIXTURE_ROOT/phases.json"
@@ -1013,7 +1038,7 @@ YAML
       done
       [[ -n $result ]] || return 96
       jq -n --arg artifact "$candidate" '
-        {schemaVersion:2,success:false,artifact:$artifact,outcome:"unavailable",cleanupSucceeded:false}
+        {schemaVersion:2,success:true,artifact:$artifact,outcome:"passed",cleanupSucceeded:true}
       ' > "$result"
       return 0
     fi
@@ -1149,7 +1174,7 @@ YAML
   run_scenario successful-upgrade "$source_values" "$candidate_values"
   [ "$migration_outcome" = no-migration-required ]
   [ "$success_upgrade_status" = passed ]
-  [ "$candidate_smoke_outcome" = unavailable ]
+  [ "$candidate_smoke_outcome" = passed ]
   [ "$(cat "$candidate_worktree/.scripts/smoke-production-k3d.sh")" = 'pinned smoke script' ]
   [ ! -e "$candidate_worktree/.scripts/lib/smoke-kubernetes.sh" ]
   [ "$cluster" = '' ]

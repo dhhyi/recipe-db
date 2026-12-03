@@ -487,7 +487,8 @@ approve_restore() {
     .savedProgress.status == "awaiting-signoff"
     and .savedProgress.backupId == $id
     and .savedProgress.import.status == "complete"
-    and .savedProgress.readChecks.status == "passed"
+    and (.savedProgress.readChecks.status == "passed"
+      or .savedProgress.readChecks.status == "unavailable")
     and .lease.ownedByRestore
     and .observed.graphql.mode == "maintenance"
     and .observed.graphql.maintenanceQuery == true
@@ -517,7 +518,8 @@ verify_reopened_restore() {
     and .savedProgress.status == "succeeded"
     and .savedProgress.phase == "operator-reopened"
     and .savedProgress.import.status == "complete"
-    and .savedProgress.readChecks.status == "passed"
+    and (.savedProgress.readChecks.status == "passed"
+      or .savedProgress.readChecks.status == "unavailable")
     and .savedProgress.writesMayHaveOpened == true
     and .savedStateMatchesCluster
     and (.lease.present | not) and (.lease.ownedByRestore | not)
@@ -897,10 +899,22 @@ capture_post_release_backup() {
   local label=$1 candidate_values=$2 state=$3 package_id=$4
   local package_manifest package_archive variable capture="$work/post-release-capture-command"
   local reference="$work/post-release-reference" config="$work/$label-backup-config.json"
+  local website_notes website_confirmation
   phase=post-release-backup-capture
+  if [[ $candidate_smoke_outcome == unavailable ]]; then
+    website_notes='Read-write verifier unavailable; website behavior was not verified'
+    website_confirmation="WEBSITE-$package_id-unavailable"
+  else
+    website_notes='Local rehearsal smoke checks passed'
+    website_confirmation="WEBSITE-$package_id-passed"
+  fi
   run_logged "$work/logs/post-release-website-result.log" lifecycle "$candidate_worktree" true \
-    release-website-result "$candidate_values" "$state" "$candidate" passed \
-    'Local rehearsal smoke checks passed' "WEBSITE-$package_id-passed"
+    release-website-result "$candidate_values" "$state" "$candidate" "$candidate_smoke_outcome" \
+    "$website_notes" "$website_confirmation"
+  if [[ $candidate_smoke_outcome == unavailable ]]; then
+    printf 'Upgrade rehearsal: website behavior was not verified; explicit partial-failure disposition is required\n' >&2
+    return 1
+  fi
   printf '%s\n' "$candidate" > "$reference"
   jq --arg artifact "$candidate" --arg revision "$candidate_revision" \
     '.backupAlignment={artifact:$artifact,revision:$revision}' \

@@ -561,7 +561,7 @@ EOF
   [ "$status" -eq 0 ]
 }
 
-@test "selected restore phase replaces an empty completed reset inventory" {
+@test "unavailable pending restore can rebuild its selected live inventory" {
   cat >> harness.sh << 'EOF'
 restore_state=$FIXTURE_ROOT/state
 artifact=selected-release
@@ -573,7 +573,8 @@ jq -n --arg artifact "$artifact" '[{kind:"Deployment",
   > "$work/reset-startup-rendered.json"
 jq -n --arg artifact "$artifact" --arg revision "$revision" '
   {backupId:"backup-20260101000000-1",artifact:$artifact,revision:$revision,
-    holder:"holder",leaseUid:"lease",phase:"import-recipes",status:"recovery-required",
+    holder:"holder",leaseUid:"lease",phase:"pending-signoff",status:"awaiting-signoff",
+    import:{status:"complete"},readChecks:{status:"unavailable"},
     priorWorkloads:[{name:"recipes",release:$artifact,replicas:1}],
     reset:{liveInventory:{source:"empty",entries:[],removed:[],pending:null}}}' \
   > "$restore_state/restore-state.json"
@@ -588,6 +589,8 @@ kube() {
 }
 recovery_prepare_live_inventory "$restore_state"
 [[ $recovery_inventory_source == selected && $recovery_new_inventory_generation == true ]]
+jq -e '.status == "awaiting-signoff" and .readChecks.status == "unavailable"' \
+  "$restore_state/restore-state.json"
 recovery_validate_live_deployments
 EOF
   run bash harness.sh
@@ -795,6 +798,47 @@ done
 EOF
   run bash harness.sh
   [ "$status" -eq 0 ]
+}
+
+@test "pending restore handoff accepts unavailable reads while preserving exact Lease checks" {
+  state_machine_fixture
+  cat >> harness.sh << 'EOF'
+work="$FIXTURE_ROOT/work"
+mkdir -p "$work"
+target=pi
+cluster=recipe-db-pi
+context=recipe-db-pi
+namespace=recipe-db
+backup_id=selected-backup
+release_root="$FIXTURE_ROOT/release"
+artifact=ghcr.io/dhhyi/recipe-db-releases@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+revision=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+recovery_identity() { printf '{}\n' > "$work/reset-identity.json"; }
+production_restore_identity_matches() { return 0; }
+pull_release() { return 77; }
+kube() { cat "$work/cluster-configmap.json"; }
+jq -n --arg artifact "$artifact" --arg revision "$revision" '{
+  version:1,target:"pi",cluster:"recipe-db-pi",context:"recipe-db-pi",namespace:"recipe-db",
+  status:"awaiting-signoff",phase:"pending-signoff",import:{status:"complete"},
+  readChecks:{status:"unavailable"},writesMayHaveOpened:false,
+  backupId:"backup-20260101000000-1",artifact:$artifact,revision:$revision,
+  holder:"restore-holder",leaseUid:"restore-lease"
+}' > "$work/pending-state.json"
+jq -n --arg ns "$namespace" --slurpfile saved "$work/pending-state.json" '{
+  metadata:{namespace:$ns,labels:{"app.kubernetes.io/part-of":"recipe-db"}},
+  data:{"restore-state.json":($saved[0] | tojson)}
+}' > "$work/cluster-configmap.json"
+lease=$(jq -n --arg artifact "$artifact" '{
+  spec:{holderIdentity:"restore-holder"},
+  metadata:{uid:"restore-lease",labels:{"app.kubernetes.io/part-of":"recipe-db"},
+    annotations:{"recipe-db/operation":"restore","recipe-db/release":$artifact,
+      "recipe-db/phase":"awaiting-signoff"}}
+}')
+recovery_validate_pending_restore_handoff "$lease"
+EOF
+  run bash harness.sh
+  [ "$status" -eq 77 ]
+  [[ $output != *"pending restore state, target, read checks"* ]]
 }
 
 @test "cross-release pending restore preview preserves old evidence without reusing its workloads" {

@@ -179,6 +179,28 @@ kube() {
   grep -q 'delete pvc/' "$CASE_DIR/calls"
 }
 
+@test "failed retained verifier Jobs stay out of retry cleanup" {
+  export smoke_verifier_retain_success=true
+  smoke_verifier_run_id=0123456789abcdef01234567
+  smoke_verifier_resources_file="$CASE_DIR/retained.tsv"
+  : > "$smoke_verifier_resources_file"
+  export FAIL_JOB=1
+  run smoke_verifier_run "$CASE_DIR/inventory.json" read-only ""
+  [ "$status" -eq 1 ]
+  [ ! -s "$smoke_verifier_resources_file" ]
+  failed_job=$(jq -r '.metadata.name' "$CASE_DIR/Job.json")
+  unset FAIL_JOB
+  run smoke_verifier_run "$CASE_DIR/inventory.json" read-only ""
+  [ "$status" -eq 0 ]
+  successful_job=$(jq -r '.metadata.name' "$CASE_DIR/Job.json")
+  [ "$successful_job" != "$failed_job" ]
+  [ "$(wc -l < "$smoke_verifier_resources_file")" -eq 1 ]
+  run smoke_verifier_cleanup_retained
+  [ "$status" -eq 0 ]
+  grep -Fq "delete job/$successful_job" "$CASE_DIR/calls"
+  run ! grep -Fq "delete job/$failed_job" "$CASE_DIR/calls"
+}
+
 @test "retained cleanup refuses unowned resources and remains repeatable after failure" {
   smoke_verifier_run_id=0123456789abcdef01234567
   smoke_verifier_resources_file="$CASE_DIR/retained.tsv"

@@ -238,17 +238,6 @@ smoke_verifier_run() (
   job="smoke-$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')"
   [[ $job =~ ^smoke-[a-f0-9]{24}$ ]] || return 1
   echo "smoke verifier: Job $job; failure resources will be retained" >&2
-  if [[ $retain_success == true ]]; then
-    {
-      printf 'job\t%s\n' "$job"
-      if [[ -n $manifest && ($op == read-only || $op == unseed) ]]; then
-        printf 'configmap\t%s-input\n' "$job"
-      fi
-      if [[ $op == seed || $op == read-write ]]; then
-        printf 'pvc\t%s-manifest\n' "$job"
-      fi
-    } >> "$resources_file" || return 1
-  fi
   if [[ -n $manifest && ($op == read-only || $op == unseed) ]]; then
     jq -nc --arg name "$job-input" --arg run "$run_id" --rawfile manifest "$manifest" \
       '{apiVersion:"v1",kind:"ConfigMap",metadata:{name:$name,labels:{
@@ -313,6 +302,15 @@ smoke_verifier_run() (
     kube --namespace "$namespace" --request-timeout=30s delete "pod/$smoke_verifier_recovery_pod" --wait=true >&2 || return 1
   fi
   if [[ $retain_success == true ]]; then
+    {
+      printf 'job\t%s\n' "$job"
+      if [[ -n $manifest && ($op == read-only || $op == unseed) ]]; then
+        printf 'configmap\t%s-input\n' "$job"
+      fi
+      if [[ $op == seed || $op == read-write ]]; then
+        printf 'pvc\t%s-manifest\n' "$job"
+      fi
+    } >> "$resources_file" || return 1
     echo "smoke verifier: successful Job $job and its input resources retained until workflow cleanup" >&2
     return 0
   fi

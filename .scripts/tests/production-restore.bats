@@ -984,10 +984,14 @@ EOF
   [ "$(cat work/startup-mode)" = grouped ]
 }
 
-@test "zero-replica browse runs temporarily and failures retain the restore barrier" {
-  printf '[{"name":"recipes","replicas":1,"release":"release"},{"name":"search","replicas":1,"release":"release"},{"name":"browse","replicas":0,"release":"release","mode":"production"}]\n' \
+@test "zero-replica verifier frontends run temporarily and failures retain the restore barrier" {
+  printf '[{"name":"recipes","replicas":1,"release":"release"},{"name":"search","replicas":1,"release":"release"},{"name":"browse","replicas":0,"release":"release","mode":"production"},{"name":"mcp","replicas":0,"release":"release","mode":"production"},{"name":"design","replicas":0,"release":"release","mode":"production"},{"name":"images-edit","replicas":0,"release":"release","mode":"production"},{"name":"recipes-edit","replicas":0,"release":"release","mode":"production"},{"name":"pwa","replicas":0,"release":"release","mode":"production"}]\n' \
     > work/prior-workloads.json
-  printf '%s\n' '{"name":"browse","category":"frontend"}' > work/projects.jsonl
+  printf '%s\n' '{"name":"browse","category":"frontend"}' \
+    '{"name":"mcp","category":"frontend"}' '{"name":"design","category":"frontend"}' \
+    '{"name":"images-edit","category":"frontend"}' '{"name":"recipes-edit","category":"frontend"}' \
+    '{"name":"pwa","category":"frontend"}' '{"name":"recipes","category":"api"}' \
+    '{"name":"search","category":"api"}' > work/projects.jsonl
   cat > projection-reads.sh << 'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -1000,15 +1004,21 @@ restore_barrier=true
 restore_application_installed=true
 restore_current_phase=verifying-reads
 restore_state="$work"
+restore_verifier_dependencies_active=false
 lock_holder=fixture
 retain_lock=false
 kube() {
   printf '%s\n' "$*" >> "$MOCK_LOG"
   case "$*" in
-    'get deployments -o json') jq -n '{items:[
-      {metadata:{name:"browse"},spec:{replicas:1,template:{metadata:{annotations:{"recipe-db/release":"release"}},spec:{containers:[{name:"browse",env:[{name:"MODE",value:"production"}]}]}}},status:{readyReplicas:1}}
-    ]}' ;;
-    'rollout status deployment/browse '*) [[ ${FAIL_WAIT:-false} == false ]] ;;
+    'get deployments -o json')
+      jq -n --slurpfile prior "$work/prior-workloads.json" '{items:[
+        $prior[0][] | select(.replicas == 0) | . as $saved |
+        {metadata:{name:$saved.name},
+          spec:{replicas:1,template:{metadata:{annotations:{"recipe-db/release":$saved.release}},
+            spec:{containers:[{name:$saved.name,env:[{name:"MODE",value:$saved.mode}]}]}}},
+          status:{readyReplicas:1}}
+      ]}' ;;
+    'rollout status deployment/'*) [[ ${FAIL_WAIT:-false} == false ]] ;;
   esac
 }
 backup_validate_workload_images() { :; }
@@ -1017,7 +1027,7 @@ backup_verify_recovered_workloads() {
   echo verified-others >> "$MOCK_LOG"
 }
 backup_stop() {
-  [[ $1 == '["browse"]' ]]
+  [[ $1 == '["browse","mcp","design","images-edit","recipes-edit","pwa"]' ]]
   echo stopped-temporary >> "$MOCK_LOG"
   [[ ${FAIL_STOP:-false} == false ]]
 }
@@ -1028,14 +1038,19 @@ restore_guard_stop() { :; }
 restore_state_write() { :; }
 cluster_operation_lock_update() { :; }
 trap 'result=$?; restore_cleanup "$result"; echo "lease-retained $retain_lock" >> "$MOCK_LOG"' EXIT
-restore_projection_reads_start
-restore_projection_reads_verify
+restore_verifier_dependencies_start
+restore_verifier_dependencies_verify
 echo read-check >> "$MOCK_LOG"
-restore_projection_reads_stop
+restore_verifier_dependencies_stop
 EOF
   run bash projection-reads.sh
   [ "$status" -eq 0 ]
   grep -Fxq 'scale deployment/browse --replicas=1' "$MOCK_LOG"
+  grep -Fxq 'scale deployment/mcp --replicas=1' "$MOCK_LOG"
+  grep -Fxq 'scale deployment/design --replicas=1' "$MOCK_LOG"
+  grep -Fxq 'scale deployment/images-edit --replicas=1' "$MOCK_LOG"
+  grep -Fxq 'scale deployment/recipes-edit --replicas=1' "$MOCK_LOG"
+  grep -Fxq 'scale deployment/pwa --replicas=1' "$MOCK_LOG"
   run ! grep -q '^scale deployment/search ' "$MOCK_LOG"
   [ "$(grep -n '^read-check$' "$MOCK_LOG" | cut -d: -f1)" -lt \
     "$(grep -n '^stopped-temporary$' "$MOCK_LOG" | cut -d: -f1)" ]
@@ -1934,7 +1949,7 @@ restore_mode=standalone
 restore_barrier=true
 restore_application_installed=true
 restore_current_phase=verifying-reads
-restore_projection_reads_active=false
+restore_verifier_dependencies_active=false
 backup_id=backup-test
 lock_holder=restore-test
 timeout=1

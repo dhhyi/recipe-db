@@ -559,7 +559,8 @@ ensure_namespace() {
       jq -e '.data["restore-state.json"] | fromjson |
       (.status == "succeeded" and .phase == "complete")
       or (.status == "succeeded" and .phase == "operator-reopened"
-        and .import.status == "complete" and .readChecks.status == "passed"
+        and .import.status == "complete"
+        and (.readChecks.status == "passed" or .readChecks.status == "unavailable")
         and .writesMayHaveOpened == true)' \
         "$work/existing-restore-state.json" > /dev/null \
         || production_fail "target has unresolved or abandoned restore state; keep it isolated and select a new empty target"
@@ -2105,7 +2106,7 @@ maintenance_restore() {
 }
 
 restore_backup_verify_pending_reads() {
-  local config_file=$1 expected_lease_phase=$2 status_file=$3
+  local config_file=$1 expected_lease_phase=$2 status_file=$3 verifier_rc
   restore_state=$work/restore-backup-state
   mkdir -p "$restore_state" || return 1
   jq -er '.data["restore-state.json"]' "$work/restore-backup-configmap.json" \
@@ -2125,7 +2126,8 @@ restore_backup_verify_pending_reads() {
     and .savedProgress.status == "awaiting-signoff"
     and .savedProgress.phase == "pending-signoff"
     and .savedProgress.import.status == "complete"
-    and .savedProgress.readChecks.status == "passed"
+    and (.savedProgress.readChecks.status == "passed"
+      or .savedProgress.readChecks.status == "unavailable")
     and .lease.ownedByRestore
     and .lease.phase == $phase
     and .observed.graphql.mode == "maintenance"
@@ -2134,7 +2136,12 @@ restore_backup_verify_pending_reads() {
     and .savedStateMatchesCluster
     and (.writesMayHaveOpened | not)
   ' "$status_file" > /dev/null || return 1
-  restore_verify_reads || return 1
+  if restore_verify_reads; then
+    return 0
+  else
+    verifier_rc=$?
+  fi
+  ((verifier_rc == 2)) && [[ $(jq -r '.savedProgress.readChecks.status' "$status_file") == unavailable ]]
 }
 
 restore_backup_prepare_snapshot() {
@@ -5508,11 +5515,12 @@ cutover_capture_snapshot() {
   jq -e --arg artifact "$target_artifact" --arg revision "$target_revision" '
     .target == "local" and .artifact == $artifact and .revision == $revision
     and .status == "awaiting-signoff" and .phase == "pending-signoff"
-    and .import.status == "complete" and .readChecks.status == "passed"
+    and .import.status == "complete"
+    and (.readChecks.status == "passed" or .readChecks.status == "unavailable")
     and .writesMayHaveOpened == false
     and .cutover.sourceRelease != null and .cutover.sourceRevision != null
   ' "$state/restore-state.json" > /dev/null \
-    || production_fail "cutover capture requires a complete, verified read-only import"
+    || production_fail "cutover capture requires a complete import with passed or unavailable read checks"
   original_backup_id=$(jq -er .backupId "$state/restore-state.json")
   lock_holder=$(jq -er .holder "$state/restore-state.json")
   cluster_operation_lock_holder=$lock_holder
@@ -5532,7 +5540,8 @@ cutover_capture_snapshot() {
     .savedProgress.status == "awaiting-signoff"
     and .savedProgress.backupId == $id
     and .savedProgress.import.status == "complete"
-    and .savedProgress.readChecks.status == "passed"
+    and (.savedProgress.readChecks.status == "passed"
+      or .savedProgress.readChecks.status == "unavailable")
     and .lease.ownedByRestore and .lease.phase == "awaiting-signoff"
     and .observed.graphql.mode == "maintenance"
     and .observed.graphql.maintenanceQuery == true

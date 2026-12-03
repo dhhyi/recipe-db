@@ -528,6 +528,7 @@ source .scripts/lib/production-restore.sh
 smoke_verifier_run() {
   printf 'smoke-verifier %s %s %s private=%s\n' "$1" "$2" "$3" \
     "${smoke_verifier_private_ingress:-false}" >> "$MOCK_LOG"
+  [[ ${MOCK_RESTORE_READ_UNAVAILABLE:-false} != true ]] || return 2
   [[ ${MOCK_RESTORE_READ_FAIL:-false} != true ]]
 }
 source pending-read-function.sh
@@ -558,6 +559,17 @@ EOF
   run bash pending-reads.sh
   [ "$status" -ne 0 ]
   grep -Fq ' read-only  private=true' "$MOCK_LOG"
+
+  unset MOCK_RESTORE_READ_FAIL
+  export MOCK_RESTORE_READ_UNAVAILABLE=true
+  : > "$MOCK_LOG"
+  run bash pending-reads.sh
+  [ "$status" -ne 0 ]
+  jq '.savedProgress.readChecks.status="unavailable"' pending-status.json > pending-status.next
+  mv pending-status.next pending-status.json
+  run bash pending-reads.sh
+  [ "$status" -eq 0 ]
+  jq -e '.savedProgress.readChecks.status == "unavailable"' pending-status.json
 }
 
 @test "restore-owned completion records read evidence before the final Lease transition" {

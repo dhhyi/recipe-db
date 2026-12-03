@@ -133,6 +133,8 @@ EOF
   [ "$status" -eq 0 ]
   jq -e '.status == "succeeded" and .readChecks.status == "unavailable"
     and .writesMayHaveOpened == true' "$RESTORE_STATE/restore-state.json"
+  run bash .scripts/production-k3d.sh deploy "$VALUES" "$ARTIFACT"
+  [ "$status" -eq 0 ]
 }
 
 @test "failed reopening records possible writes and retains ownership behind maintenance" {

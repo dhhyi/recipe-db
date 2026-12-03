@@ -125,6 +125,18 @@ def test_read_only_never_reads_owner_token(monkeypatch):
     assert calls[0][3].base == "http://frontend:3001/"
 
 
+def test_graphql_errors_are_reported_when_data_is_null(monkeypatch):
+    client = smoke.Client("http://example.test")
+    response = {"data": None, "errors": [{"message": "resolver failed"}]}
+    monkeypatch.setattr(
+        client,
+        "request",
+        lambda *args, **kwargs: ({}, json.dumps(response).encode()),
+    )
+    with pytest.raises(smoke.Failure, match="GraphQL request returned errors: resolver failed"):
+        client.graphql("query { recipes { id } }")
+
+
 def test_read_only_only_queries_and_reports_missing_data(monkeypatch, capsys):
     class Fake:
         def graphql(self, query, variables=None, write=False):
