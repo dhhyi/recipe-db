@@ -145,8 +145,9 @@
 #@     "volumes": ["oauth2-sessions-data:/data"],
 #@     "healthcheck": {
 #@       "test": ["CMD", "redis-cli", "ping"],
-#@       "interval": "5s",
-#@       "timeout": "2s",
+#@       "start_period": "15s",
+#@       "interval": "15s",
+#@       "timeout": "10s",
 #@       "retries": 12,
 #@     },
 #@     }

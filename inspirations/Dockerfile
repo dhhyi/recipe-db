@@ -18,8 +18,8 @@ COPY --from=builder /build/lua_modules/lib/lua /usr/local/lib/lua/
 EXPOSE 8800
 ENV DATA_LOCATION=/data
 WORKDIR /app
-HEALTHCHECK --interval=5s --timeout=2s --retries=5 \
-  CMD ["busybox", "wget", "-q", "-T", "1", "-Y", "off", "-O", "/dev/null", "http://127.0.0.1:8800/health"]
+HEALTHCHECK --start-period=15s --interval=15s --timeout=10s --retries=5 \
+  CMD ["busybox", "wget", "-q", "-T", "10", "-Y", "off", "-O", "/dev/null", "http://127.0.0.1:8800/health"]
 
 ENTRYPOINT [ "tini", "--" ]
 CMD [ "lua", "/usr/local/share/lua/5.4/inspirations_server.lua" ]

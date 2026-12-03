@@ -21,5 +21,5 @@ ENV DATA_LOCATION=/data
 STOPSIGNAL SIGTERM
 ENTRYPOINT ["/usr/bin/python3", "/app/start.py"]
 EXPOSE 8456
-HEALTHCHECK --interval=5s --timeout=2s --retries=5 \
-  CMD ["sh", "-c", "listen=${LISTEN-0.0.0.0:8456}; case \"$listen\" in *:*) host=${listen%:*}; port=${listen##*:};; *) host=127.0.0.1; port=$listen;; esac; case \"$host\" in 0.0.0.0|'*') host=127.0.0.1;; '[::]') host='[::1]';; esac; exec curl --fail --silent --show-error --max-time 1 --noproxy '*' --output /dev/null \"http://$host:$port/health\""]
+HEALTHCHECK --start-period=15s --interval=15s --timeout=10s --retries=5 \
+  CMD ["sh", "-c", "listen=${LISTEN-0.0.0.0:8456}; case \"$listen\" in *:*) host=${listen%:*}; port=${listen##*:};; *) host=127.0.0.1; port=$listen;; esac; case \"$host\" in 0.0.0.0|'*') host=127.0.0.1;; '[::]') host='[::1]';; esac; exec curl --fail --silent --show-error --max-time 10 --noproxy '*' --output /dev/null \"http://$host:$port/health\""]

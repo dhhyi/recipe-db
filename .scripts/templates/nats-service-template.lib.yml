@@ -12,8 +12,9 @@
 #@       },
 #@       "healthcheck": {
 #@         "test": ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8222/healthz?js-enabled-only=true"],
-#@         "interval": "5s",
-#@         "timeout": "2s",
+#@         "start_period": "15s",
+#@         "interval": "15s",
+#@         "timeout": "10s",
 #@         "retries": 12,
 #@       },
 #@     },

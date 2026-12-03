@@ -23,7 +23,7 @@ COPY --from=builder /app /app
 EXPOSE 5000
 ENV ASPNETCORE_URLS=http://+:5000
 
-HEALTHCHECK --interval=5s --timeout=2s --retries=5 \
+HEALTHCHECK --start-period=15s --interval=15s --timeout=10s --retries=5 \
   CMD ["busybox", "wget", "-q", "-Y", "off", "-O", "/dev/null", "http://127.0.0.1:5000/health"]
 
 CMD ["dotnet", "mcp.dll"]
