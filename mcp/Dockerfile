@@ -13,10 +13,17 @@ RUN --mount=type=cache,id=mcp-nuget-http,target=/root/.local/share/NuGet/http-ca
 
 FROM mcr.microsoft.com/dotnet/aspnet:9.0-bookworm-slim@sha256:8bbd3f6fcc157792d96f0932107d9d435df814a2c058ce2891a267fe341dea1a
 
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends busybox \
+  && rm -rf /var/lib/apt/lists/*
+
 WORKDIR /app
 COPY --from=builder /app /app
 
 EXPOSE 5000
 ENV ASPNETCORE_URLS=http://+:5000
+
+HEALTHCHECK --interval=5s --timeout=2s --retries=5 \
+  CMD ["busybox", "wget", "-q", "-Y", "off", "-O", "/dev/null", "http://127.0.0.1:5000/health"]
 
 CMD ["dotnet", "mcp.dll"]
