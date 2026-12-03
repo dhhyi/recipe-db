@@ -134,7 +134,7 @@ Browse, image-editor, recipe-editor and E2E Playwright suites select profiles th
 - `*.nojs.desktop.spec.js`: no-JavaScript coverage once, with JavaScript explicitly disabled. A focused layout check may set a narrower viewport.
 - `*.visual.spec.js`: mocked-browser appearance coverage across mobile, landscape, tablet, and desktop, preserving each scenario's roles.
 
-Let projects supply device settings rather than repeating device loops inside a suite. Shared-layout checks may cover explicit breakpoint widths within their single desktop run.
+Let projects supply device settings rather than repeating device loops inside a suite.
 
 The root [`playwright-profiles.js`](../playwright-profiles.js) is the source for shared device settings and project selection. `mise run sync-playwright-profiles` copies it beside every project-root `playwright.config.js`, with a generated-file warning. `mise run sync` includes this task. Edit only the root source: project copies are Git-ignored and keep Docker build contexts project-local.
 
