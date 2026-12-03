@@ -23,7 +23,7 @@ RUN opam exec --switch=5.3.0 -- dune build --profile release ./bin/main.exe \
 FROM debian:trixie-slim@sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4 AS runner
 
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends ca-certificates libev4 libgmp10 libsqlite3-0 libssl3 \
+  && apt-get install -y --no-install-recommends busybox ca-certificates libev4 libgmp10 libsqlite3-0 libssl3 \
   && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
@@ -33,5 +33,8 @@ ENV DATA_LOCATION=/data \
   MODE=production
 
 EXPOSE 8900
+
+HEALTHCHECK --interval=5s --timeout=2s --retries=5 \
+  CMD ["sh", "-c", "exec busybox wget -q -T 1 -Y off -O /dev/null \"http://127.0.0.1:${PORT-8900}/health\""]
 
 CMD ["/app/tags"]
