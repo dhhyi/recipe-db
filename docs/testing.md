@@ -119,6 +119,10 @@ These rules apply to both mocked browser tests and real-stack E2E tests:
 - Assert observable outcomes, not CSS classes or private application state. Tailwind utility classes are implementation details, not proof of visibility, sizing or interaction behavior.
 - Assert browser-calculated geometry when it verifies a meaningful requirement, such as no horizontal overflow or a minimum interactive target size. Avoid incidental pixel values that are not part of the contract.
 
+Register independent Playwright scenarios as separately named parameterized tests rather than looping over them inside one test. This gives each case its own report and retry; isolate fixtures and mutable data as appropriate.
+
+Keep sequential journeys, collection assertions and shared-state or cross-user isolation checks together. Loops are appropriate for collections or repeated actions in a journey, but explicit steps may be clearer. Runtime-discovered Storybook stories may remain together in a smoke test. Parameterization does not change the E2E suite's shared-stack sequencing requirements.
+
 Within those boundaries:
 
 - **Mocked browser tests** assert rendered behavior, accessibility, focus, interaction and frontend requests to mocked backends.
