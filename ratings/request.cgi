@@ -26,7 +26,7 @@ def interrupted(signum, frame):
 signal.signal(signal.SIGTERM, interrupted)
 
 
-def invoke(staging=None):
+def invoke(staging=None, lock=None):
     environment = {
         "MODE": os.environ["MODE"],
         "REQUEST_METHOD": os.environ["REQUEST_METHOD"],
@@ -49,7 +49,7 @@ def invoke(staging=None):
         raise ValueError("Invalid content length")
     result = subprocess.run(
         command, input=sys.stdin.buffer.read(length), stdout=subprocess.PIPE,
-        timeout=30, check=True,
+        timeout=30, check=True, pass_fds=() if lock is None else (lock,),
     )
     if re.match(rb"Status: [1-5][0-9]{2} [^\r\n]+\r\n", result.stdout) is None:
         raise ValueError("Invalid Io CGI response")
@@ -73,7 +73,8 @@ def handle():
     try:
         fcntl.flock(lock, fcntl.LOCK_EX)
         with tempfile.TemporaryDirectory(prefix=".transaction-", dir=DATA) as directory:
-            return invoke(Path(directory))
+            # Keep the lock in Io too, even if the launcher is forcibly killed.
+            return invoke(Path(directory), lock)
     finally:
         os.close(lock)
 

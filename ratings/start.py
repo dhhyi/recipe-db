@@ -24,6 +24,9 @@ def main():
         account = pwd.getpwnam("www-data")
         uid, gid = account.pw_uid, account.pw_gid
         os.chown(data, uid, gid)
+        for record in data.glob("*.rating"):
+            if record.is_file() and not record.is_symlink():
+                os.chown(record, uid, gid, follow_symlinks=False)
     root = Path(__file__).resolve().parent
     with tempfile.TemporaryDirectory(prefix="ratings-apache-") as directory:
         os.chmod(directory, 0o755)

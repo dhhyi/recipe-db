@@ -21,6 +21,7 @@ class RatingsRuntimeTest(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory(prefix="ratings-runtime-")
         self.addCleanup(self.directory.cleanup)
+        Path(self.directory.name).chmod(0o755)
         self.data = Path(self.directory.name) / "data"
         self.data.mkdir()
 
@@ -28,7 +29,9 @@ class RatingsRuntimeTest(unittest.TestCase):
         average = math.floor(sum(votes.values()) / len(votes) * 2 + 0.5) / 2
         content = f"{len(votes)}\n{average:g}\n"
         content += "".join(f"{rating}\t{user.encode().hex()}\n" for user, rating in votes.items())
-        (self.data / f"{recipe.encode().hex()}.rating").write_text(content)
+        record = self.data / f"{recipe.encode().hex()}.rating"
+        record.write_text(content)
+        record.chmod(0o600)
 
     def start(self, mode="testing"):
         with socket.socket() as listener:
@@ -82,6 +85,20 @@ class RatingsRuntimeTest(unittest.TestCase):
     def put(self, user="one", rating=4, recipe="recipe"):
         return self.request("PUT", f"/ratings/{recipe}", f"userId={user}&rating={rating}")
 
+    def start_guest(self, source):
+        app = Path(self.directory.name) / "app"
+        app.mkdir()
+        shutil.copyfile(ROOT / "request.cgi", app / "request.cgi")
+        (app / "main.io").write_text(source)
+        guest = subprocess.Popen(
+            ["/usr/bin/python3", str(app / "request.cgi")],
+            env=dict(os.environ, DATA_LOCATION=str(self.data), MODE="testing",
+                     REQUEST_METHOD="PUT", REQUEST_URI="/ratings/recipe", CONTENT_LENGTH="0"),
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        self.addCleanup(self.stop, guest)
+        return guest
+
     def test_writes_plaintext_and_replaces_existing_user(self):
         self.start()
         self.assertEqual(self.put()[0], 200)
@@ -132,6 +149,8 @@ class RatingsRuntimeTest(unittest.TestCase):
         self.seed("recipe", {"one": 5})
         marker = self.data / "storage-version"
         marker.write_text("2\n")
+        marker.chmod(0o600)
+        metadata = marker.stat()
         for mode, denied in ((None, 405), ("production", 405), ("backup", 503), ("testing", 204)):
             with self.subTest(mode=mode):
                 self.start(mode)
@@ -144,6 +163,9 @@ class RatingsRuntimeTest(unittest.TestCase):
                     self.assertEqual(self.request("DELETE", "/ratings/")[0], 204)
                 self.assertEqual(self.request("HEAD", "/ratings")[0], 204 if mode == "testing" else 405)
                 self.assertEqual(marker.read_text(), "2\n")
+                current = marker.stat()
+                self.assertEqual((current.st_uid, current.st_gid, current.st_mode),
+                                 (metadata.st_uid, metadata.st_gid, metadata.st_mode))
                 self.stop(self.server)
 
     def test_utf8_form_compatibility_and_json_responses(self):
@@ -245,9 +267,10 @@ class RatingsRuntimeTest(unittest.TestCase):
         self.start()
         self.assertEqual(self.put("seed", recipe="parallel")[0], 200)
         with ThreadPoolExecutor(max_workers=8) as executor:
-            writes = [executor.submit(self.put, f"user{index}", index % 5 + 1, "parallel")
-                      for index in range(20)]
-            reads = [executor.submit(self.request, "GET", "/ratings/parallel") for _ in range(20)]
+            writes, reads = [], []
+            for index in range(20):
+                writes.append(executor.submit(self.put, f"user{index}", index % 5 + 1, "parallel"))
+                reads.append(executor.submit(self.request, "GET", "/ratings/parallel"))
             self.assertEqual([future.result()[0] for future in writes], [200] * 20)
             for future in reads:
                 status, body, _ = future.result()
@@ -294,21 +317,11 @@ class RatingsRuntimeTest(unittest.TestCase):
     def test_interrupted_guest_does_not_publish_and_releases_writer_lock(self):
         self.seed("recipe", {"one": 5})
         original = (self.data / "726563697065.rating").read_bytes()
-        app = Path(self.directory.name) / "app"
-        app.mkdir()
-        shutil.copyfile(ROOT / "request.cgi", app / "request.cgi")
-        (app / "main.io").write_text(
+        guest = self.start_guest(
             'file := File with("/transaction/726563697065.rating")\n'
             'file openForUpdating\nfile write("incomplete replacement")\n'
             'file flush\nfile close\nloop(nil)\n'
         )
-        guest = subprocess.Popen(
-            ["/usr/bin/python3", str(app / "request.cgi")],
-            env=dict(os.environ, DATA_LOCATION=str(self.data), MODE="testing",
-                     REQUEST_METHOD="PUT", REQUEST_URI="/ratings/recipe", CONTENT_LENGTH="0"),
-            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        )
-        self.addCleanup(self.stop, guest)
         deadline = time.monotonic() + 10
         while not list(self.data.glob(".transaction-*/*.rating")):
             if guest.poll() is not None or time.monotonic() > deadline:
@@ -324,6 +337,42 @@ class RatingsRuntimeTest(unittest.TestCase):
         self.start()
         self.assertEqual(self.put("two", 1)[0], 200)
         self.assertEqual(json.loads(self.request("GET", "/ratings/recipe")[1])["count"], 2)
+
+    def test_guest_retains_writer_lock_after_launcher_is_killed(self):
+        self.seed("recipe", {"one": 5})
+        ready = self.data / "guest-ready"
+        release = self.data / "release-guest"
+        guest = self.start_guest(
+            'file := File with("/data/guest-ready")\n'
+            'file openForUpdating\nfile write("ready")\nfile close\n'
+            'while(File with("/data/release-guest") exists not, System sleep(0.01))\n'
+            'File with("/data/726563697065.rating") remove\n'
+            '"Status: 204 No Content\\r\\n\\r\\n" print\n'
+        )
+        lock = os.open(self.data, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            deadline = time.monotonic() + 10
+            while not ready.exists():
+                if guest.poll() is not None or time.monotonic() > deadline:
+                    self.fail("Io did not reach its critical section")
+                time.sleep(0.01)
+            guest.kill()
+            self.assertEqual(guest.wait(timeout=5), -signal.SIGKILL)
+            with self.assertRaises(BlockingIOError):
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.start()
+            self.assertEqual(json.loads(self.request("GET", "/ratings/recipe")[1]),
+                             {"id": "recipe", "rating": 5, "count": 1})
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                write = executor.submit(self.put, "two", 1)
+                release.touch()
+                self.assertEqual(write.result(timeout=5)[0], 200)
+            self.assertEqual(json.loads(self.request("GET", "/ratings/recipe")[1]),
+                             {"id": "recipe", "rating": 1, "count": 1})
+        finally:
+            release.touch()
+            os.close(lock)
+            guest.communicate(timeout=5)
 
     def test_startup_rejects_invalid_modes(self):
         for mode in ("", "invalid"):
