@@ -471,6 +471,7 @@ assert_compose() {
     .services.search.volumes == ["search-data:/data"]
     and .services.search.environment.STATE_DIRECTORY == "/data"
     and .services.search.depends_on["nats-init"].condition == "service_completed_successfully"
+    and .services.search.depends_on.nats.condition == "service_healthy"
     and .services.search.depends_on.typesense.condition == "service_started"
     and .services.search.depends_on.graphql.condition == "service_healthy"
     and .services.typesense.volumes == ["typesense-data:/data"]
@@ -478,6 +479,8 @@ assert_compose() {
     and (.services.typesense | has("ports") | not)
     and .services["nats-init"].depends_on.nats.condition == "service_healthy"
     and .services.graphql.depends_on["nats-init"].condition == "service_completed_successfully"
+    and .services.graphql.depends_on.nats.condition == "service_healthy"
+    and .services.browse.depends_on.nats.condition == "service_healthy"
     and .services.graphql.depends_on.backend.condition == "service_healthy"
     and .services.graphql.depends_on.images.condition == "service_healthy"
     and .services.graphql.depends_on.tags.condition == "service_healthy"

@@ -55,6 +55,7 @@
 #@     services["search"].setdefault("environment", {})["STATE_DIRECTORY"] = "/data"
 #@     services["search"].setdefault("depends_on", {}).update({
 #@       "nats-init": {"condition": "service_completed_successfully"},
+#@       "nats": {"condition": "service_healthy"},
 #@       "typesense": {"condition": "service_started"},
 #@       "graphql": {"condition": "service_healthy"},
 #@     })
@@ -85,6 +86,7 @@
 #@   end
 #@   graphql["secrets"] = ["auth-accounts.json"]
 #@   graphql.setdefault("depends_on", {})["nats-init"] = {"condition": "service_completed_successfully"}
+#@   graphql["depends_on"]["nats"] = {"condition": "service_healthy"}
 #@   for project in projects.backend:
 #@     if project.name != "search":
 #@       graphql["depends_on"][project.name] = {"condition": "service_healthy"}
@@ -152,6 +154,7 @@
 #@   if "browse" in services:
 #@     services.update(browse_maintenance_service(False))
 #@     services["browse"].setdefault("depends_on", {})["nats-init"] = {"condition": "service_completed_successfully"}
+#@     services["browse"]["depends_on"]["nats"] = {"condition": "service_healthy"}
 #@   end
 #@   for name in services:
 #@     services[name].setdefault("environment", {}).setdefault("VERBOSE", None)
