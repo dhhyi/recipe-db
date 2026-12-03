@@ -46,8 +46,6 @@ target_http_port=0
 source_api_port=0
 target_api_port=0
 revision=''
-recipe_id=''
-tag_id=''
 backup_id=''
 cleanup_succeeded=false
 source_cleanup=not-attempted
@@ -71,6 +69,135 @@ run_logged() {
     printf 'Backup recovery rehearsal failed during %s; inspect %s\n' "$phase" "$log" >&2
     return 1
   }
+}
+
+kube() {
+  bash "$driver" kubectl "$smoke_values" "$@"
+}
+
+fetch_release_inventory() {
+  local artifact=$1 artifact_manifest=$2 inventory=$3 expected_revision
+  run_logged "$result_directory/logs/$(basename "$inventory").artifact.log" \
+    oras manifest fetch "$artifact" --output "$artifact_manifest"
+  [[ $(sha256sum "$artifact_manifest" | cut -d ' ' -f1) == "${artifact##*sha256:}" ]] \
+    || die 'release artifact digest mismatch'
+  jq -e '
+    .schemaVersion == 2
+    and .artifactType == "application/vnd.dhhyi.recipe-db.release.v1+json"
+    and .annotations["org.opencontainers.image.source"] == "https://github.com/dhhyi/recipe-db"
+    and (.annotations["org.opencontainers.image.revision"] | test("^[0-9a-f]{40}$"))
+    and (.layers | length) == 1
+    and .layers[0].mediaType == "application/json"
+    and .layers[0].annotations["org.opencontainers.image.title"] == "release.json"
+    and (.layers[0].digest | test("^sha256:[0-9a-f]{64}$"))
+    and (.layers[0].size | type == "number" and . > 0 and . <= 1048576)
+  ' "$artifact_manifest" > /dev/null || die 'invalid release artifact'
+  expected_revision=$(jq -er '.annotations["org.opencontainers.image.revision"]' "$artifact_manifest")
+  run_logged "$result_directory/logs/$(basename "$inventory").inventory.log" \
+    oras blob fetch --output "$inventory" \
+    "${artifact%@*}@$(jq -er '.layers[0].digest' "$artifact_manifest")"
+  [[ $(wc -c < "$inventory") == "$(jq -er '.layers[0].size' "$artifact_manifest")" &&
+  $(sha256sum "$inventory" | cut -d ' ' -f1) == "$(jq -er '.layers[0].digest' "$artifact_manifest" | cut -d ':' -f2)" ]] \
+    || die 'release inventory digest or size mismatch'
+  jq -e --arg revision "$expected_revision" '.revision == $revision' "$inventory" > /dev/null \
+    || die 'release inventory revision mismatch'
+}
+
+configure_smoke_verifier_cluster() {
+  local values=$1 side=$2
+  smoke_values=$values
+  namespace=$(yq -er '.namespace' "$values")
+  smoke_verifier_timeout=$(yq -er '.timeoutSeconds' "$values")
+  smoke_verifier_storage_class=$(yq -er '.storageClass' "$values")
+  [[ $smoke_verifier_timeout =~ ^[1-9][0-9]*$ && $smoke_verifier_timeout -le 3600 &&
+    -n $namespace && -n $smoke_verifier_storage_class ]] \
+    || die "invalid $side cluster smoke verifier configuration"
+  smoke_verifier_resources_file="$result_directory/smoke-$side-resources.tsv"
+  [[ -f $smoke_verifier_resources_file ]] || : > "$smoke_verifier_resources_file"
+}
+
+ensure_smoke_verifier_secret() {
+  kube --namespace "$namespace" create secret generic "$smoke_verifier_secret" \
+    "--from-file=$smoke_verifier_secret_key=$owner_token_file" \
+    --dry-run=client -o yaml \
+    | kube --namespace "$namespace" apply -f - > /dev/null
+}
+
+record_smoke_verifier_result() {
+  jq -nc --arg release "$1" --arg command "$2" --arg scenario "$3" --arg status "$4" \
+    '{release:$release,command:$command,scenario:$scenario,status:$status}' \
+    >> "$result_directory/verifier-results.jsonl"
+}
+
+run_release_verifier() {
+  local inventory=$1 artifact=$2 operation=$3 manifest=$4 scenario=$5
+  local rc manifest_digest=''
+  verifier_last_status=
+  if [[ ($operation == read-only || $operation == unseed) && -n $manifest ]]; then
+    [[ -f $manifest ]] || return 1
+    manifest_digest=$(sha256sum "$manifest" | cut -d ' ' -f1) || return 1
+    if [[ $manifest == "$preservation_manifest" &&
+      -n $preservation_manifest_digest && $manifest_digest != "$preservation_manifest_digest" ]]; then
+      echo "smoke verifier: preservation manifest changed before $scenario" >&2
+      return 1
+    fi
+  fi
+  if smoke_verifier_image "$inventory" > /dev/null; then
+    rc=0
+  else
+    rc=$?
+  fi
+  if ((rc == 2)); then
+    printf 'Backup recovery rehearsal: %s has no smoke verifier; %s not exercised.\n' \
+      "$artifact" "$scenario" >&"$report_fd"
+    verifier_last_status=unavailable
+    record_smoke_verifier_result "$artifact" "$operation" "$scenario" unavailable
+    return 0
+  fi
+  ((rc == 0)) || return "$rc"
+  if [[ $operation != read-only ]]; then
+    ensure_smoke_verifier_secret || return 1
+  fi
+  if [[ $operation == seed ]]; then
+    [[ -n $manifest && ! -e $manifest && ! -e $manifest.next ]] || return 1
+  elif [[ $operation == read-write ]]; then
+    [[ -n $manifest && ! -e $manifest && ! -e $manifest.next ]] || return 1
+  fi
+  if smoke_verifier_run "$inventory" "$operation" "$manifest"; then
+    rc=0
+  else
+    rc=$?
+  fi
+  if ((rc == 2)); then
+    printf 'Backup recovery rehearsal: %s has no smoke verifier; %s not exercised.\n' \
+      "$artifact" "$scenario" >&"$report_fd"
+    verifier_last_status=unavailable
+    record_smoke_verifier_result "$artifact" "$operation" "$scenario" unavailable
+    return 0
+  fi
+  ((rc == 0)) || return "$rc"
+  if [[ $operation == seed ]]; then
+    [[ -s $manifest ]] || return 1
+    preservation_manifest_digest=$(sha256sum "$manifest" | cut -d ' ' -f1) || return 1
+  elif [[ ($operation == read-only || $operation == unseed) && -n $manifest ]]; then
+    [[ $(sha256sum "$manifest" | cut -d ' ' -f1) == "$manifest_digest" ]] || {
+      echo "smoke verifier: preservation manifest changed during $scenario" >&2
+      return 1
+    }
+    if [[ $manifest == "$preservation_manifest" &&
+      -n $preservation_manifest_digest && $manifest_digest != "$preservation_manifest_digest" ]]; then
+      echo "smoke verifier: preservation manifest changed during $scenario" >&2
+      return 1
+    fi
+  fi
+  verifier_last_status=passed
+  record_smoke_verifier_result "$artifact" "$operation" "$scenario" passed
+}
+
+preservation_manifest_argument() {
+  if $manifest_seeded; then
+    printf '%s' "$preservation_manifest"
+  fi
 }
 
 release_lifecycle() {
@@ -116,6 +243,23 @@ approve_restore() {
   fi
 }
 
+graphql_at() {
+  local values=$1 query=$2 variables=${3:-'{}'} origin status
+  local retry=()
+  if [[ $query == query* ]]; then
+    retry=(--retry 5 --retry-delay 2 --retry-max-time 30 --retry-connrefused)
+  fi
+  origin=$(yq -r '.origin' "$values")
+  jq -n --arg query "$query" --argjson variables "$variables" \
+    '{query:$query,variables:$variables}' > "$request"
+  status=$(curl --silent --show-error --connect-timeout 5 --max-time 30 \
+    "${retry[@]}" \
+    --config "$curl_config" --header 'Content-Type: application/json' \
+    --data-binary "@$request" --output "$response" --write-out '%{http_code}' "$origin/graphql") || return 1
+  [[ $status == 200 ]] && jq -e '(.errors // [] | length) == 0 and .data != null' \
+    "$response" > /dev/null
+}
+
 write_result() {
   local success=$1 finished elapsed staging_bytes available_bytes
   finished=$(date -u +%FT%TZ) || return 1
@@ -144,12 +288,14 @@ write_result() {
     --arg sourceCleanup "$source_cleanup" --arg targetCleanup "$target_cleanup" \
     --arg filesCleanup "$files_cleanup" \
     --slurpfile phases "$result_directory/phases.json" \
+    --slurpfile verifierResults "$result_directory/verifier-results.jsonl" \
     '{schemaVersion:1,success:$success,phase:$phase,startedAt:$started,finishedAt:$finished,
       elapsedSeconds:$elapsedSeconds,release:$release,candidateRelease:$candidateRelease,revision:$revision,
       sourceCluster:{name:$source,containerId:$sourceContainer,httpPort:$sourceHttpPort,apiPort:$sourceApiPort},
       targetCluster:{name:$target,containerId:$targetContainer,httpPort:$targetHttpPort,apiPort:$targetApiPort},
-      backupId:$backupId,phases:$phases[0],stagingBytes:$stagingBytes,
-      availableBytesAfter:$availableBytes,testRecordCleanupSucceeded:$cleanupSucceeded,
+      backupId:$backupId,phases:$phases[0],smokeVerifierChecks:$verifierResults[0],
+      smokeVerifierCleanupSucceeded:$cleanupSucceeded,stagingBytes:$stagingBytes,
+      availableBytesAfter:$availableBytes,
       cleanup:{sourceCluster:$sourceCleanup,targetCluster:$targetCleanup,files:$filesCleanup}}' \
     > "$result_directory/result.next" || return 1
   chmod 600 "$result_directory/result.next" || return 1
@@ -176,6 +322,10 @@ finish() {
     if $result_created && [[ -f $result_directory/phases.json ]]; then
       write_result false || :
     fi
+  fi
+  if ((status == 0)) && ! rm -f -- "$result_directory/verifier-results.jsonl"; then
+    status=1
+    write_result false || :
   fi
   if ((status == 0)); then
     printf 'Backup recovery rehearsal passed; clusters and temporary data removed. Result: %s/result.json\n' \
@@ -210,8 +360,27 @@ mkdir -m 700 "$result_directory"
 result_created=true
 mkdir -m 700 "$result_directory/secrets" "$result_directory/logs" \
   "$result_directory/snapshots" "$result_directory/packages" "$result_directory/state" \
-  "$result_directory/uploader-staging" "$result_directory/bin" "$result_directory/fake-remote"
+  "$result_directory/uploader-staging" "$result_directory/bin" "$result_directory/fake-remote" \
+  "$result_directory/releases" "$result_directory/verifier-manifests"
 printf '[]\n' > "$result_directory/phases.json"
+: > "$result_directory/verifier-results.jsonl"
+# Used by the smoke Kubernetes helper.
+# shellcheck disable=SC2034
+work=$result_directory
+manifest_seeded=false
+preservation_manifest="$result_directory/test-manifest.json"
+preservation_manifest_digest=
+# Read by smoke_verifier_run from smoke-kubernetes.sh.
+# shellcheck disable=SC2034
+smoke_verifier_retain_success=true
+smoke_verifier_run_id=$(openssl rand -hex 12)
+[[ $smoke_verifier_run_id =~ ^[a-f0-9]{24}$ ]] || die 'could not create smoke verifier resource identity'
+smoke_verifier_secret="backup-recovery-owner-$smoke_verifier_run_id"
+smoke_verifier_secret_key=owner
+source_inventory="$result_directory/releases/source.json"
+candidate_inventory="$result_directory/releases/candidate.json"
+source_artifact_manifest="$result_directory/releases/source-artifact.json"
+candidate_artifact_manifest="$result_directory/releases/candidate-artifact.json"
 export FAKE_RCLONE_ROOT="$result_directory/fake-remote"
 cp "$root/.scripts/tests/fixtures/rclone-local" "$result_directory/bin/rclone"
 chmod 700 "$result_directory/bin/rclone"
@@ -234,7 +403,7 @@ curl_config="$result_directory/secrets/curl.conf"
 response="$result_directory/response.json"
 request="$result_directory/request.json"
 
-phase=synthetic-fixtures
+phase=owner-token-setup
 openssl rand -base64 32 | tr -d '\n' > "$owner_token_file"
 jq -n --rawfile token "$owner_token_file" \
   '{anonymous:{role:"anonymous"},tokens:[{id:"e2e-owner",secret:($token|rtrimstr("\n")),role:"owner"}],googleAccounts:{}}' \
@@ -253,11 +422,9 @@ write_values "$source_cluster" "$source_http_port" "$source_api_port" "$source_v
 write_values "$target_cluster" "$target_http_port" "$target_api_port" "$target_values"
 
 phase='release-preflight'
-release_manifest="$result_directory/release-manifest.json"
-run_logged "$result_directory/logs/release-manifest.log" oras manifest fetch "$release" \
-  --output "$release_manifest"
-revision=$(jq -er '.annotations["org.opencontainers.image.revision"] |
-  select(test("^[a-f0-9]{40}$"))' "$release_manifest")
+fetch_release_inventory "$release" "$source_artifact_manifest" "$source_inventory"
+revision=$(jq -er '.revision | select(test("^[a-f0-9]{40}$"))' "$source_inventory")
+fetch_release_inventory "$candidate_release" "$candidate_artifact_manifest" "$candidate_inventory"
 run_logged "$result_directory/logs/release-render.log" \
   bash "$driver" render "$source_values" "$release"
 # Source deployment uses current-checkout metadata, so its preflight must too.
@@ -284,156 +451,27 @@ source_container=$(docker inspect --format '{{.Id}}' "k3d-$source_cluster-server
 run_logged "$result_directory/logs/source-deploy.log" bash "$driver" deploy "$source_values" "$release"
 mark
 
-graphql_at() {
-  local values=$1 query=$2 variables=${3:-'{}'} origin status
-  local retry=()
-  graphql_http_status=''
-  if [[ $query == query* ]]; then
-    retry=(--retry 5 --retry-delay 2 --retry-max-time 30 --retry-connrefused)
-  fi
-  origin=$(yq -r '.origin' "$values")
-  jq -n --arg query "$query" --argjson variables "$variables" \
-    '{query:$query,variables:$variables}' > "$request"
-  status=$(curl --silent --show-error --connect-timeout 5 --max-time 30 \
-    "${retry[@]}" \
-    --config "$curl_config" --header 'Content-Type: application/json' \
-    --data-binary "@$request" --output "$response" --write-out '%{http_code}' "$origin/graphql") || return 1
-  graphql_http_status=$status
-  [[ $status == 200 ]] && jq -e '(.errors // [] | length) == 0 and .data != null' \
-    "$response" > /dev/null
-}
-
-tag_category_shape() {
-  local values=$1
-  if graphql_at "$values" 'query { tags @skip(if: true) { category } }'; then
-    printf 'enum'
-  elif [[ $graphql_http_status == 200 ]] && jq -e '
-    .data == null and (.errors | length == 1) and
-    .errors[0].message == "Field \"category\" of type \"TagCategory\" must have a selection of subfields"
-  ' "$response" > /dev/null; then
-    printf 'object'
-  else
-    return 1
-  fi
-}
-
-create_fixture_recipe() {
-  local values=$1 name=$2 inspiration=$3 shape category_type category
-  shape=$(tag_category_shape "$values") || return 1
-  if [[ $shape == enum ]]; then
-    category_type='TagCategory!'
-    category='CUISINE'
-  else
-    category_type='ID!'
-    category='cuisine'
-  fi
-  graphql_at "$values" \
-    'mutation($value: RecipeInput!) { createRecipe(value: $value) { id name } }' \
-    "$(jq -nc --arg name "$name" --arg url "$inspiration" \
-      '{value:{name:$name,method:"synthetic backup rehearsal",inspirations:[$url]}}')" || return 1
-  recipe_id=$(jq -er '.data.createRecipe.id | select(type == "string" and length > 0)' "$response") || return 1
-  graphql_at "$values" \
-    "mutation(\$category: $category_type, \$name: String!) { createTag(category: \$category, name: \$name) { id name } }" \
-    "$(jq -nc --arg name "$name" --arg category "$category" '{category:$category,name:$name}')" || return 1
-  tag_id=$(jq -er '.data.createTag.id | select(type == "string" and length > 0)' "$response") || return 1
-  graphql_at "$values" \
-    'mutation($recipe: ID!, $tag: ID!) { addRecipeTag(recipeId: $recipe, tagId: $tag) }' \
-    "$(jq -nc --arg recipe "$recipe_id" --arg tag "$tag_id" '{recipe:$recipe,tag:$tag}')" || return 1
-  graphql_at "$values" 'mutation($id: ID!, $rating: Int!) { rate(id: $id, rating: $rating) { average count } }' \
-    "$(jq -nc --arg id "$recipe_id" '{id:$id,rating:5}')" || return 1
-  [[ $(jq -er '.data.rate.count' "$response") == 1 ]]
-}
-
-verify_fixture_recipe() {
-  local values=$1 expected_name=$2 shape category_field expected_category
-  shape=$(tag_category_shape "$values") || return 1
-  if [[ $shape == enum ]]; then
-    category_field='category'
-    expected_category='CUISINE'
-  else
-    category_field='category { id }'
-    expected_category='cuisine'
-  fi
-  graphql_at "$values" \
-    "query(\$id: ID!) { recipe(id: \$id) { id name method image { url thumbUrl } inspirations { url } rating { average count } tags { id $category_field name } } }" \
-    "$(jq -nc --arg id "$recipe_id" '{id:$id}')" || return 1
-  jq -e --arg id "$recipe_id" --arg name "$expected_name" --arg tag "$tag_id" \
-    --arg category "$expected_category" \
-    '.data.recipe.id == $id and .data.recipe.name == $name
-      and .data.recipe.method == "synthetic backup rehearsal"
-      and .data.recipe.rating.count == 1 and .data.recipe.rating.average == 5
-      and (.data.recipe.inspirations | length == 1)
-      and (.data.recipe.inspirations[0].url | startswith("https://backup-e2e.invalid/"))
-      and any(.data.recipe.tags[];
-        .id == $tag and (if (.category | type) == "object" then .category.id else .category end) == $category)
-      and (.data.recipe.image.url | test("^/public/[^/]+-[a-f0-9]{64}[.]png$"))
-      and (.data.recipe.image.thumbUrl | test("^/public/[^/]+-[a-f0-9]{64}-thumb[.]png$"))' \
-    "$response" > /dev/null || return 1
-  image_url=$(jq -er '.data.recipe.image.url' "$response")
-  thumb_url=$(jq -er '.data.recipe.image.thumbUrl' "$response")
-  local origin path digest
-  origin=$(yq -r '.origin' "$values")
-  for path in "$image_url" "$thumb_url"; do
-    curl --silent --show-error --fail --connect-timeout 5 --max-time 30 \
-      --config "$curl_config" --output "$result_directory/image.png" "$origin$path" || return 1
-    digest=$(sha256sum "$result_directory/image.png" | cut -d ' ' -f1)
-    case "$path" in
-      *-"$digest"-thumb.png | *-"$digest".png) ;;
-      *) return 1 ;;
-    esac
-  done
-}
-
-verify_write_propagation() {
-  local values=$1 updated_name=$2 deadline search_found=false
-  graphql_at "$values" \
-    'mutation($id: ID!, $value: RecipeInput!) { updateRecipe(id: $id, value: $value) { id name } }' \
-    "$(jq -nc --arg id "$recipe_id" --arg name "$updated_name" '{id:$id,value:{name:$name}}')" \
-    || die 'disposable rehearsal write failed after reopening'
-  deadline=$((SECONDS + 600))
-  while ((SECONDS < deadline)); do
-    if graphql_at "$values" \
-      'query($options: JSON!) { searchRecipes(options: $options) { recipes { id name } found } }' \
-      "$(jq -nc --arg name "$updated_name" \
-        '{options:{q:$name,query_by:"name",per_page:100,prefix:false,num_typos:0,split_join_tokens:"off"}}')" \
-      && jq -e --arg id "$recipe_id" \
-        'any(.data.searchRecipes.recipes[]; .id == $id)' "$response" > /dev/null; then
-      search_found=true
-      break
-    fi
-    sleep 2
-  done
-  [[ $search_found == true ]] || die 'disposable rehearsal write did not propagate to search'
-  verify_fixture_recipe "$values" "$updated_name" \
-    || die 'disposable rehearsal write did not propagate to recipe reads'
-}
-
-phase=synthetic-source-data
-recipe_name="BackupE2E$(date -u +%Y%m%dT%H%M%SZ)$$"
-inspiration="https://backup-e2e.invalid/$recipe_name"
-create_fixture_recipe "$source_values" "$recipe_name" "$inspiration"
-jq -n --arg id "$recipe_id" --arg tag "$tag_id" --arg name "$recipe_name" \
-  --arg inspiration "$inspiration" \
-  '{recipeId:$id,tagId:$tag,recipeName:$name,inspiration:$inspiration}' \
-  > "$result_directory/test-record.json"
-upload_request="$result_directory/upload-request.json"
-jq -n --arg id "$recipe_id" \
-  '{query:"mutation($id: ID!, $file: Upload!) { addImage(recipeId: $id, file: $file) { url thumbUrl } }",
-    variables:{id:$id,file:null}}' > "$upload_request"
-curl --silent --show-error --fail --connect-timeout 5 --max-time 60 \
-  --config "$curl_config" --header 'Accept: application/json' \
-  --form "operations=<$upload_request" --form 'map={"0":["variables.file"]}' \
-  --form "0=@$root/graphql-test/fixtures/test.jpg;type=image/jpeg" \
-  --output "$response" "$(yq -r '.origin' "$source_values")/graphql"
-jq -e '(.errors // [] | length) == 0 and .data.addImage.url != null' "$response" > /dev/null
-verify_fixture_recipe "$source_values" "$recipe_name"
+phase=source-verifier-seed
+# shellcheck source=.scripts/lib/smoke-kubernetes.sh
+source "$root/.scripts/lib/smoke-kubernetes.sh"
+configure_smoke_verifier_cluster "$source_values" source
+run_logged "$result_directory/logs/source-seed.log" \
+  run_release_verifier "$source_inventory" "$release" seed "$preservation_manifest" source-seed
+[[ $verifier_last_status != passed ]] || manifest_seeded=true
+if $manifest_seeded; then
+  run_logged "$result_directory/logs/source-read-only.log" \
+    run_release_verifier "$source_inventory" "$release" read-only "$preservation_manifest" source-seed-read-only
+fi
 mark
 
 phase=source-snapshot
 source_snapshot="$result_directory/snapshots/source"
 run_logged "$result_directory/logs/source-backup.log" \
   release_lifecycle backup-run "$source_values" "$release" "$source_snapshot"
-verify_fixture_recipe "$source_values" "$recipe_name"
+if $manifest_seeded; then
+  run_logged "$result_directory/logs/source-backup-read-only.log" \
+    run_release_verifier "$source_inventory" "$release" read-only "$preservation_manifest" source-backup
+fi
 mark
 
 phase=local-fake-remote-upload
@@ -503,18 +541,14 @@ mark
 phase=fresh-target-restore
 run_logged "$result_directory/logs/restore.log" release_lifecycle restore "$target_values" \
   "$package_manifest" "$archive" "$backup_id" "$result_directory/state/restore" "RESTORE-$backup_id"
+configure_smoke_verifier_cluster "$target_values" target
+run_logged "$result_directory/logs/fresh-target-read-only.log" \
+  run_release_verifier "$source_inventory" "$release" read-only \
+  "$(preservation_manifest_argument)" fresh-target-restore
 approve_restore "$target_values" "$result_directory/state/restore" "$backup_id" fresh-target
-verify_fixture_recipe "$target_values" "$recipe_name"
-mark
-
-phase=post-restore-change-propagation
-updated_name="${recipe_name}Restored"
-verify_write_propagation "$target_values" "$updated_name"
-target_origin=$(yq -r '.origin' "$target_values")
-curl --silent --show-error --fail --connect-timeout 5 --max-time 30 \
-  --config "$curl_config" --header 'Accept: text/html' --get \
-  --data-urlencode "q=$updated_name" --output "$result_directory/browse.html" "$target_origin/"
-grep -qF "$recipe_id" "$result_directory/browse.html"
+run_logged "$result_directory/logs/fresh-target-read-write.log" \
+  run_release_verifier "$source_inventory" "$release" read-write \
+  "$result_directory/verifier-manifests/fresh-target.json" fresh-target-restore
 mark
 
 sentinel_volume() {
@@ -711,10 +745,13 @@ phase=idle-site-recovery-restore
 run_logged "$result_directory/logs/idle-recovery-restore.log" \
   release_lifecycle recovery-restore "$target_values" "$reset_state" \
   "$package_manifest" "$archive" "$backup_id" "RESTORE-$backup_id"
+run_logged "$result_directory/logs/idle-recovery-read-only.log" \
+  run_release_verifier "$source_inventory" "$release" read-only \
+  "$(preservation_manifest_argument)" idle-site-recovery
 approve_restore "$target_values" "$reset_state" "$backup_id" idle-site-recovery
-verify_fixture_recipe "$target_values" "$recipe_name"
-verify_write_propagation "$target_values" "${recipe_name}IdleRecovery"
-verify_write_propagation "$target_values" "$recipe_name"
+run_logged "$result_directory/logs/idle-recovery-read-write.log" \
+  run_release_verifier "$source_inventory" "$release" read-write \
+  "$result_directory/verifier-manifests/idle-site-recovery.json" idle-site-recovery
 verify_preserved_storage idle-restored
 mark
 
@@ -739,7 +776,7 @@ verify_preserved_storage reset-again
 mark
 
 for restore_fault in fail term; do
-  if [[ $restore_fault == fail ]]; then phase=failed-restore; else phase=interrupted-restore; fi
+  if [[ $restore_fault == fail ]]; then phase="failed-restore"; else phase="interrupted-restore"; fi
   run_faulted_recovery restore "$restore_fault" "$result_directory/logs/$phase.log" \
     recovery-restore "$target_values" "$reset_state" "$package_manifest" "$archive" "$backup_id" "RESTORE-$backup_id"
   verify_recovery_isolation "$reset_state"
@@ -760,10 +797,13 @@ phase=reset-again-recovery-restore
 run_logged "$result_directory/logs/reset-again-recovery-restore.log" \
   release_lifecycle recovery-restore "$target_values" "$reset_state" "$package_manifest" \
   "$archive" "$backup_id" "RESTORE-$backup_id"
+run_logged "$result_directory/logs/reset-again-recovery-read-only.log" \
+  run_release_verifier "$source_inventory" "$release" read-only \
+  "$(preservation_manifest_argument)" reset-again-recovery
 approve_restore "$target_values" "$reset_state" "$backup_id" reset-again-recovery
-verify_fixture_recipe "$target_values" "$recipe_name"
-verify_write_propagation "$target_values" "${recipe_name}ResetAgain"
-verify_write_propagation "$target_values" "$recipe_name"
+run_logged "$result_directory/logs/reset-again-recovery-read-write.log" \
+  run_release_verifier "$source_inventory" "$release" read-write \
+  "$result_directory/verifier-manifests/reset-again-recovery.json" reset-again-recovery
 verify_preserved_storage reset-again-restored
 mark
 
@@ -802,16 +842,43 @@ while ! jq -e '.migrationResult.outcome == "migration-succeeded"
 done
 run_logged "$result_directory/logs/release-start.log" \
   release_lifecycle release-start "$target_values" "$release_state" "$candidate_release"
-verify_fixture_recipe "$target_values" "$recipe_name" || die 'candidate read-only fixture verification failed'
+run_logged "$result_directory/logs/candidate-read-only.log" \
+  run_release_verifier "$candidate_inventory" "$candidate_release" read-only \
+  "$(preservation_manifest_argument)" retained-candidate-read-only
+candidate_read_only_status=$verifier_last_status
+[[ $candidate_read_only_status == passed || $candidate_read_only_status == unavailable ]] \
+  || die 'candidate smoke verifier returned an invalid read-only result'
+if [[ $candidate_read_only_status == passed ]]; then
+  candidate_read_only_notes='Release-selected smoke verifier passed while application access remained blocked.'
+else
+  candidate_read_only_notes='Release-selected smoke verifier unavailable; read-only checks were not performed.'
+fi
 run_logged "$result_directory/logs/release-read-only-result.log" \
   release_lifecycle release-readonly-result "$target_values" "$release_state" "$candidate_release" \
-  passed 'Disposable rehearsal verified synthetic recipe, image, tags and rating.' "READONLY-$release_holder-passed"
+  "$candidate_read_only_status" "$candidate_read_only_notes" \
+  "READONLY-$release_holder-$candidate_read_only_status"
 run_logged "$result_directory/logs/release-reopen.log" \
   release_lifecycle release-reopen "$target_values" "$release_state" "$candidate_release" "OPEN-$release_holder"
-verify_fixture_recipe "$target_values" "$recipe_name"
+run_logged "$result_directory/logs/candidate-read-write.log" \
+  run_release_verifier "$candidate_inventory" "$candidate_release" read-write \
+  "$result_directory/verifier-manifests/candidate-reopened.json" retained-candidate-read-write
+candidate_read_write_status=$verifier_last_status
+[[ $candidate_read_write_status == passed || $candidate_read_write_status == unavailable ]] \
+  || die 'candidate smoke verifier returned an invalid read-write result'
+if [[ $candidate_read_write_status == passed ]]; then
+  candidate_read_write_notes='Release-selected smoke verifier passed after disposable reopening.'
+else
+  candidate_read_write_notes='Release-selected smoke verifier unavailable; read-write checks were not performed.'
+fi
 run_logged "$result_directory/logs/release-website-result.log" \
   release_lifecycle release-website-result "$target_values" "$release_state" "$candidate_release" \
-  passed 'Disposable rehearsal verified synthetic recipe, image, tags and rating.' "WEBSITE-$release_holder-passed"
+  "$candidate_read_write_status" "$candidate_read_write_notes" \
+  "WEBSITE-$release_holder-$candidate_read_write_status"
+if [[ $candidate_read_write_status == unavailable ]]; then
+  run_logged "$result_directory/logs/release-disposition.log" \
+    release_lifecycle release-disposition "$target_values" "$release_state" "$candidate_release" \
+    accept-partial-failure "DISPOSITION-$release_holder-accept-partial-failure"
+fi
 mark
 
 phase=retained-failed-release
@@ -825,7 +892,9 @@ bash "$driver" kubectl "$target_values" --namespace kube-system get lease recipe
   > "$result_directory/pre-closeout-lease.json"
 release_lease_uid=$(jq -er --arg holder "$release_holder" \
   'select(.spec.holderIdentity == $holder) | .metadata.uid' "$result_directory/pre-closeout-lease.json")
-verify_fixture_recipe "$target_values" "$recipe_name"
+run_logged "$result_directory/logs/failed-candidate-read-only.log" \
+  run_release_verifier "$candidate_inventory" "$candidate_release" read-only \
+  "$(preservation_manifest_argument)" retained-failed-candidate-read-only
 mark
 
 phase=retained-failed-release-closeout
@@ -861,49 +930,35 @@ phase=after-closeout-recovery-restore
 run_logged "$result_directory/logs/after-closeout-restore.log" \
   release_lifecycle recovery-restore "$target_values" "$reset_state" "$package_manifest" \
   "$archive" "$backup_id" "RESTORE-$backup_id"
+run_logged "$result_directory/logs/after-closeout-read-only.log" \
+  run_release_verifier "$source_inventory" "$release" read-only \
+  "$(preservation_manifest_argument)" after-closeout-recovery
 approve_restore "$target_values" "$reset_state" "$backup_id" after-closeout-recovery
-verify_fixture_recipe "$target_values" "$recipe_name"
-verify_write_propagation "$target_values" "${recipe_name}CloseoutRecovery"
-verify_write_propagation "$target_values" "$recipe_name"
+run_logged "$result_directory/logs/after-closeout-read-write.log" \
+  run_release_verifier "$source_inventory" "$release" read-write \
+  "$result_directory/verifier-manifests/after-closeout-recovery.json" after-closeout-recovery
 verify_preserved_storage after-closeout-restored
 mark
 
-cleanup_test_record() {
-  local values=$1 label=$2
-  graphql_at "$values" \
-    'mutation($recipe: ID!, $tag: ID!) { removeRecipeTag(recipeId: $recipe, tagId: $tag) }' \
-    "$(jq -nc --arg recipe "$recipe_id" --arg tag "$tag_id" '{recipe:$recipe,tag:$tag}')"
-  graphql_at "$values" 'mutation($id: ID!) { deleteRecipe(id: $id) }' \
-    "$(jq -nc --arg id "$recipe_id" '{id:$id}')"
-  graphql_at "$values" 'mutation($id: ID!) { deleteTag(id: $id) }' \
-    "$(jq -nc --arg id "$tag_id" '{id:$id}')"
-  run_logged "$result_directory/logs/$label-cleanup-backup.log" \
-    release_lifecycle backup-run "$values" "$release" "$result_directory/snapshots/$label-cleanup"
-  graphql_at "$values" 'query($id: ID!) { recipe(id: $id) { id } rating(id: $id) { count } tags { id } }' \
-    "$(jq -nc --arg id "$recipe_id" '{id:$id}')"
-  jq -e --arg tag "$tag_id" \
-    '.data.recipe == null and .data.rating.count == 0
-      and (all(.data.tags[]; .id != $tag))' "$response" > /dev/null
-}
+phase=verifier-unseed
+if $manifest_seeded; then
+  configure_smoke_verifier_cluster "$source_values" source
+  run_logged "$result_directory/logs/source-unseed.log" \
+    run_release_verifier "$source_inventory" "$release" unseed "$preservation_manifest" source-unseed
+  configure_smoke_verifier_cluster "$target_values" target
+  run_logged "$result_directory/logs/target-unseed.log" \
+    run_release_verifier "$source_inventory" "$release" unseed "$preservation_manifest" target-unseed
+fi
 
-phase=test-record-cleanup
-cleanup_test_record "$target_values" target
-cleanup_test_record "$source_values" source
-python3 - "$result_directory/secrets" "$result_directory/test-record.json" "$result_directory/logs" << 'PY'
-import json
-from pathlib import Path
-import sys
-
-secrets_path, record_path, logs_path = map(Path, sys.argv[1:])
-record = json.loads(record_path.read_text())
-needles = [(secrets_path / "owner-token").read_text().strip()] + list(record.values())
-for path in logs_path.rglob("*"):
-    if path.is_file():
-        content = path.read_text(errors="replace")
-        if any(needle and needle in content for needle in needles):
-            print("synthetic credential or test data was written to a log", file=sys.stderr)
-            raise SystemExit(1)
-PY
+phase=verifier-resource-cleanup
+configure_smoke_verifier_cluster "$source_values" source
+run_logged "$result_directory/logs/source-verifier-cleanup.log" smoke_verifier_cleanup_retained
+kube --namespace "$namespace" delete "secret/$smoke_verifier_secret" \
+  --ignore-not-found=true --wait=true > "$result_directory/logs/source-secret-cleanup.log" 2>&1
+configure_smoke_verifier_cluster "$target_values" target
+run_logged "$result_directory/logs/target-verifier-cleanup.log" smoke_verifier_cleanup_retained
+kube --namespace "$namespace" delete "secret/$smoke_verifier_secret" \
+  --ignore-not-found=true --wait=true > "$result_directory/logs/target-secret-cleanup.log" 2>&1
 cleanup_succeeded=true
 mark
 
@@ -961,7 +1016,7 @@ cleanup_rehearsal() {
   files_cleanup=partial
   for path in "$result_directory"/* "$result_directory"/.[!.]* "$result_directory"/..?*; do
     [[ -e $path || -L $path ]] || continue
-    case ${path##*/} in result.json | phases.json) continue ;; esac
+    case ${path##*/} in result.json | phases.json | verifier-results.jsonl) continue ;; esac
     run_cleanup_command rm -rf -- "$path" || return 1
   done
   files_cleanup=removed

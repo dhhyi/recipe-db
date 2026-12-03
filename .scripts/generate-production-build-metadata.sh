@@ -61,7 +61,15 @@ temporary_directory=$(mktemp -d)
 trap 'rm -rf "$temporary_directory"' EXIT
 project_fragments="$temporary_directory/project-fragments.jsonl"
 migrator_fragments="$temporary_directory/migrator-fragments.jsonl"
-application_project_metadata_to_jsonl "$project_root" "$project_fragments"
+all_project_fragments="$temporary_directory/all-project-fragments.jsonl"
+project_metadata_to_jsonl "$project_root" "$all_project_fragments"
+if ! jq -e 'select(.name == "smoke-test") | .category == "job"' "$all_project_fragments" > /dev/null \
+  && jq -e 'select(.name == "smoke-test")' "$all_project_fragments" > /dev/null; then
+  echo "smoke-test must be a job project, not a deployed application" >&2
+  exit 1
+fi
+jq -c 'select(.category == "backend" or .category == "api" or .category == "frontend" or .name == "smoke-test")' \
+  "$all_project_fragments" > "$project_fragments"
 migrator_metadata_to_jsonl "$project_root" "$migrator_fragments"
 
 source_url=https://github.com/dhhyi/recipe-db
@@ -119,11 +127,10 @@ jq -n \
                 tags: ["ghcr.io/dhhyi/recipe-db-" + $project.name + ":sha-" + $revision + "-" + $architecture],
                 platforms: [$platform],
                 "cache-from": (
-                  ["type=registry,ref=" + $project.buildInputs.cacheRepository + $cacheSuffix]
-                  + (if $buildCacheMode == "pr"
-                     then ["type=gha,scope=pr-" + $pullRequestNumber + "-" + $project.name + "-" + $architecture]
-                     else []
-                     end)
+                  (if $buildCacheMode == "pr"
+                   then ["type=gha,scope=pr-" + $pullRequestNumber + "-" + $project.name + "-" + $architecture]
+                   else ["type=registry,ref=" + $project.buildInputs.cacheRepository + $cacheSuffix]
+                   end)
                 ),
                 args: $project.buildInputs.args,
                 labels: (
@@ -153,7 +160,6 @@ jq -n \
                 dockerfile: "Dockerfile",
                 tags: ["ghcr.io/dhhyi/recipe-db-migrator-" + $migrator.directory + ":sha-" + $revision + "-" + $architecture],
                 platforms: [$platform],
-                "cache-from": ["type=registry,ref=ghcr.io/dhhyi/recipe-db-migrator-" + $migrator.directory + "-cache" + $cacheSuffix],
                 args: {},
                 labels: {
                   "org.opencontainers.image.revision": $revision,
@@ -164,6 +170,9 @@ jq -n \
                   "io.dhhyi.recipe-db.migration.to-version": ($migrator.toVersion | tostring)
                 }
               }
+              + if $buildCacheMode == "pr" then {} else {
+                  "cache-from": ["type=registry,ref=ghcr.io/dhhyi/recipe-db-migrator-" + $migrator.directory + "-cache" + $cacheSuffix]
+                } end
               + if $writeCache then {
                   "cache-to": ["type=registry,mode=max,ignore-error=true,ref=ghcr.io/dhhyi/recipe-db-migrator-" + $migrator.directory + "-cache" + $cacheSuffix]
                 } else {} end

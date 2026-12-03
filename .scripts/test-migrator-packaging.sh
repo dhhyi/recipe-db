@@ -109,7 +109,8 @@ EOF
   PATH="$work/bin:$PATH" sh "$project_root/.scripts/create-production-release-inventory.sh" \
     "$test_revision" "$work/release.json" "$test_repository"
   jq -e --arg revision "$test_revision" '
-    .schemaVersion == 2 and .revision == $revision
+    .schemaVersion == 3 and .revision == $revision
+    and .smokeTest == "ghcr.io/dhhyi/recipe-db-smoke-test@sha256:" + ("e" * 64)
     and .migrations == [{
       service:"images",fromVersion:1,toVersion:2,timeoutSeconds:300,
       image:"ghcr.io/dhhyi/recipe-db-migrator-soup-1-to-2@sha256:" +
@@ -134,7 +135,7 @@ EOF
   rm -rf -- "$zero_repository/migrators"
   PATH="$work/bin:$PATH" sh "$project_root/.scripts/create-production-release-inventory.sh" \
     "$test_revision" "$work/empty-release.json" "$zero_repository"
-  jq -e '.schemaVersion == 2 and .migrations == []' "$work/empty-release.json" > /dev/null
+  jq -e '.schemaVersion == 3 and .migrations == []' "$work/empty-release.json" > /dev/null
   jq -n --arg revision "$test_revision" '{
     schemaVersion:1,revision:$revision,
     images:{images:"ghcr.io/dhhyi/recipe-db-images@sha256:" + ("e" * 64)}

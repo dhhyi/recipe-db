@@ -183,15 +183,18 @@ load production-k3d-restore-setup
   [ ! -e "$MOCK_LOG.restore-mutation-attempt" ]
   cmp "$FIXTURE_ROOT/tar-data/recipes/nested/data.bin" \
     "$FIXTURE_ROOT/imported/recipes/nested/data.bin"
-  local checked imported last_check reads opening
+  local checked imported last_check reads opening cleanup
   checked=$(grep -c 'exec restore-volume-.*-- sh -ec' "$MOCK_LOG")
   [ "$checked" -ge 11 ]
   imported=$(awk '/exec -i restore-volume-.*tar -xpkf/ {print NR; exit}' "$MOCK_LOG")
   last_check=$(awk '/exec restore-volume-typesense -- sh -ec/ {print NR; exit}' "$MOCK_LOG")
   [ "$last_check" -lt "$imported" ]
-  reads=$(awk '/curl .*recipe\/old/ {n=NR} END {print n}' "$MOCK_LOG")
+  reads=$(awk '/smoke-verifier .* read-only .*private=true/ {n=NR} END {print n}' "$MOCK_LOG")
   opening=$(awk '/from-file=routes.yml=.*restore-final-routes/ {print NR; exit}' "$MOCK_LOG")
+  [ -n "$reads" ]
   [ "$reads" -lt "$opening" ]
+  cleanup=$(awk '/smoke-verifier-cleanup/ {n=NR} END {print n}' "$MOCK_LOG")
+  [ "$opening" -lt "$cleanup" ]
   jq -e '.http.routers["restore-public-barrier"] == null' "$MOCK_LOG.restore-routes"
   jq -e 'any(.items[]; .metadata.name == "browse" and
     any(.spec.template.spec.containers[].env[]; .name == "GRAPHQL_URL"
@@ -249,8 +252,8 @@ load production-k3d-restore-setup
   jq -e '.status == "awaiting-signoff" and .import.status == "complete"
     and .readChecks.status == "passed" and .writesMayHaveOpened == false' \
     "$RESTORE_STATE/restore-state.json"
-  grep -Fq 'searchRecipes' "$MOCK_LOG"
-  grep -Fq 'http://127.0.0.1:18082/' "$MOCK_LOG"
+  grep -Fq 'smoke-verifier ' "$MOCK_LOG"
+  grep -Fq ' read-only  private=true' "$MOCK_LOG"
   run ! grep -Eq 'createRecipe|updateRecipe|deleteRecipe|recipe/probe' "$MOCK_LOG"
   [ ! -e "$MOCK_LOG.restore-mutation-attempt" ]
 }

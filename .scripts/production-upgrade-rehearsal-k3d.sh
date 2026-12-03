@@ -161,6 +161,7 @@ sample_relations_verified=false
 source_package_status='not-checked'
 input_package_validation_status=not-run
 success_upgrade_status=not-started
+candidate_smoke_outcome=not-run
 migration_outcome=not-started
 failure_recovery_status=not-started
 post_backup_id=''
@@ -226,6 +227,7 @@ write_result() {
     --argjson liveStorageWorkloadsReady "$live_storage_workloads_ready" \
     --arg sourcePackageStatus "$source_package_status" \
     --arg successUpgradeStatus "$success_upgrade_status" \
+    --arg candidateSmokeOutcome "$candidate_smoke_outcome" \
     --arg migrationOutcome "$migration_outcome" \
     --argjson sampleRelationsVerified "$sample_relations_verified" \
     --arg failureRecoveryStatus "$failure_recovery_status" \
@@ -272,6 +274,7 @@ write_result() {
         images:$candidateImages,migrations:$candidateMigrations,
         migratorImages:[$candidateMigrations[]?.image]},
       successfulUpgrade:{status:$successUpgradeStatus,migrationOutcome:$migrationOutcome,
+        smokeVerifierOutcome:$candidateSmokeOutcome,
         representativeRecipeLinkedDataVerified:$sampleRelationsVerified,
         actualStorageVersions:$actualVersions,
         finalization:{backupVerification:$postBackupVerificationStatus,
@@ -484,7 +487,8 @@ approve_restore() {
     .savedProgress.status == "awaiting-signoff"
     and .savedProgress.backupId == $id
     and .savedProgress.import.status == "complete"
-    and .savedProgress.readChecks.status == "passed"
+    and (.savedProgress.readChecks.status == "passed"
+      or .savedProgress.readChecks.status == "unavailable")
     and .lease.ownedByRestore
     and .observed.graphql.mode == "maintenance"
     and .observed.graphql.maintenanceQuery == true
@@ -505,7 +509,7 @@ verify_reopened_restore() {
   local values=$1 state=$2 expected_backup=$3 label=$4
   local status_log="$work/logs/$label-reopened-status.log"
   local smoke_result="$work/$label-reopened-smoke.json"
-  local artifact cluster
+  local artifact cluster smoke_outcome
   artifact=$(jq -er .artifact "$state/restore-state.json")
   cluster=$(yq -r '.cluster' "$values")
   run_logged "$status_log" lifecycle "$root" true restore-status "$values" "$state"
@@ -514,7 +518,8 @@ verify_reopened_restore() {
     and .savedProgress.status == "succeeded"
     and .savedProgress.phase == "operator-reopened"
     and .savedProgress.import.status == "complete"
-    and .savedProgress.readChecks.status == "passed"
+    and (.savedProgress.readChecks.status == "passed"
+      or .savedProgress.readChecks.status == "unavailable")
     and .savedProgress.writesMayHaveOpened == true
     and .savedStateMatchesCluster
     and (.lease.present | not) and (.lease.ownedByRestore | not)
@@ -527,19 +532,29 @@ verify_reopened_restore() {
   run_logged "$work/logs/$label-reopened-smoke.log" \
     bash -c 'cd "$1" && mise run --raw production-smoke --release-sources-from-git "$2" "$3" "$4" "$5"' \
     _ "$root" "$values" "$artifact" "$owner_token" "$smoke_result"
-  jq -e --arg artifact "$artifact" '
-    .success and .artifact == $artifact and .cleanupSucceeded
-    and any(.checks[]; . == "recipe-create-read-update")
-    and any(.checks[]; . == "search-and-browse")
-  ' "$smoke_result" > /dev/null \
-    || die "$label reopen did not pass disposable write, read and search propagation checks"
+  smoke_outcome=$(smoke_result_outcome "$smoke_result" "$artifact") || smoke_outcome=failed
+  if [[ $smoke_outcome == failed ]]; then
+    printf '%s\n' "$label reopen smoke checks did not pass" >&2
+    return 1
+  fi
   local_restore_reopens=$(jq -cn \
     --argjson previous "${local_restore_reopens:-[]}" \
     --arg label "$label" --arg id "$expected_backup" \
-    --arg artifact "$artifact" --arg cluster "$cluster" '
+    --arg artifact "$artifact" --arg cluster "$cluster" --arg smokeOutcome "$smoke_outcome" '
     $previous + [{label:$label,backupId:$id,artifact:$artifact,cluster:$cluster,
-      status:"passed",leaseReleased:true,graphqlProduction:true,
-      writeSearchPropagation:"passed"}]')
+      status:$smokeOutcome,verifierOutcome:$smokeOutcome,
+      leaseReleased:true,graphqlProduction:true,
+      writeSearchPropagation:$smokeOutcome}]')
+}
+
+smoke_result_outcome() {
+  jq -er --arg artifact "$2" '
+    if .artifact != $artifact then "failed"
+    elif .outcome == "unavailable" then "unavailable"
+    elif .success == true and .cleanupSucceeded == true
+      and (.outcome == null or .outcome == "passed") then "passed"
+    else "failed" end
+  ' "$1"
 }
 
 create_worktree() {
@@ -565,7 +580,7 @@ validate_release_inventory() {
         bash -c 'cd "$1" && sh .scripts/validate-production-release.sh "$2" "$3"' \
         _ "$checkout" "$release_file" "$revision"
       ;;
-    2)
+    2 | 3)
       run_logged "$work/logs/$label-release-validation.log" \
         bash -c 'cd "$1" && sh .scripts/validate-production-release.sh "$2" "$3" "$1"' \
         _ "$checkout" "$release_file" "$revision"
@@ -574,6 +589,18 @@ validate_release_inventory() {
       die "$label release inventory uses unsupported schema version $schema_version"
       ;;
   esac
+}
+
+candidate_release_schema() {
+  jq -er --arg revision "$2" '
+    select((.schemaVersion == 2 or .schemaVersion == 3)
+      and .revision == $revision and (.migrations | type == "array"))
+    | .schemaVersion
+  ' "$1"
+}
+
+source_release_schema() {
+  jq -er '.schemaVersion | select(. == 1 or . == 2 or . == 3)' "$1"
 }
 
 backup_storage_versions_from_manifest() {
@@ -872,10 +899,22 @@ capture_post_release_backup() {
   local label=$1 candidate_values=$2 state=$3 package_id=$4
   local package_manifest package_archive variable capture="$work/post-release-capture-command"
   local reference="$work/post-release-reference" config="$work/$label-backup-config.json"
+  local website_notes website_confirmation
   phase=post-release-backup-capture
+  if [[ $candidate_smoke_outcome == unavailable ]]; then
+    website_notes='Read-write verifier unavailable; website behavior was not verified'
+    website_confirmation="WEBSITE-$package_id-unavailable"
+  else
+    website_notes='Local rehearsal smoke checks passed'
+    website_confirmation="WEBSITE-$package_id-passed"
+  fi
   run_logged "$work/logs/post-release-website-result.log" lifecycle "$candidate_worktree" true \
-    release-website-result "$candidate_values" "$state" "$candidate" passed \
-    'Local rehearsal smoke checks passed' "WEBSITE-$package_id-passed"
+    release-website-result "$candidate_values" "$state" "$candidate" "$candidate_smoke_outcome" \
+    "$website_notes" "$website_confirmation"
+  if [[ $candidate_smoke_outcome == unavailable ]]; then
+    printf 'Upgrade rehearsal: website behavior was not verified; explicit partial-failure disposition is required\n' >&2
+    return 1
+  fi
   printf '%s\n' "$candidate" > "$reference"
   jq --arg artifact "$candidate" --arg revision "$candidate_revision" \
     '.backupAlignment={artifact:$artifact,revision:$revision}' \
@@ -1035,7 +1074,7 @@ finalize_successful_upgrade() {
 
 run_scenario() {
   local label=$1 source_values=$2 candidate_values=$3
-  local state package_id smoke_script_backup
+  local state package_id
   local package_manifest package_archive migration_digest migration_image job lease transition
   mkdir -p -- "$work/uploader/$label"
   state="$work/uploader/$label/maintenance"
@@ -1090,34 +1129,18 @@ run_scenario() {
     run_logged "$work/logs/success-reopen.log" lifecycle "$candidate_worktree" true \
       release-reopen "$candidate_values" "$state" "$candidate" "OPEN-$package_id"
     verify_sample "$candidate_values" successful-upgrade
-    smoke_script_backup="$work/$label-smoke-script.original"
-    cp --preserve=mode "$candidate_worktree/.scripts/smoke-production-k3d.sh" \
-      "$smoke_script_backup"
-    # Use the current harness without leaving the pinned candidate worktree dirty.
-    if ! cp --preserve=mode "$root/.scripts/smoke-production-k3d.sh" \
-      "$candidate_worktree/.scripts/smoke-production-k3d.sh"; then
-      cp --preserve=mode "$smoke_script_backup" \
-        "$candidate_worktree/.scripts/smoke-production-k3d.sh" \
-        || die 'could not restore the pinned candidate smoke harness'
-      die 'could not stage the current smoke harness in the candidate worktree'
-    fi
     if ! run_logged "$work/logs/success-smoke.log" \
       bash -c 'cd "$1" && mise run --raw production-smoke "$2" "$3" "$4" "$5" --release-state "$6"' \
-      _ "$candidate_worktree" "$candidate_values" "$candidate" "$owner_token" \
+      _ "$root" "$candidate_values" "$candidate" "$owner_token" \
       "$work/success-smoke-result.json" "$state"; then
-      cp --preserve=mode "$smoke_script_backup" \
-        "$candidate_worktree/.scripts/smoke-production-k3d.sh" \
-        || die 'could not restore the pinned candidate smoke harness after failure'
-      rm -f -- "$smoke_script_backup"
       return 1
     fi
-    cp --preserve=mode "$smoke_script_backup" \
-      "$candidate_worktree/.scripts/smoke-production-k3d.sh" \
-      || die 'could not restore the pinned candidate smoke harness'
-    rm -f -- "$smoke_script_backup"
-    jq -e --arg artifact "$candidate" \
-      '.success == true and .artifact == $artifact' "$work/success-smoke-result.json" > /dev/null \
-      || die 'local candidate route and production smoke checks did not pass'
+    candidate_smoke_outcome=$(smoke_result_outcome "$work/success-smoke-result.json" "$candidate") \
+      || candidate_smoke_outcome=failed
+    if [[ $candidate_smoke_outcome == failed ]]; then
+      printf 'local candidate route and production smoke checks did not pass\n' >&2
+      return 1
+    fi
     verify_sample "$candidate_values" successful-upgrade-after-smoke
     jq -e '(.migrationResult.outcome == "no-migration-required"
       or .migrationResult.outcome == "migration-succeeded")
@@ -1312,9 +1335,7 @@ git -C "$root" cat-file -e "$candidate_revision^{commit}" 2> /dev/null \
   || die 'candidate revision is not available in this checkout; fetch it before rehearsing'
 [[ $candidate_revision != "$source_revision" ]] || die 'candidate revision matches the backup source revision'
 run_logged "$work/logs/candidate-pull.log" oras pull "$candidate" --output "$work/candidate-artifact"
-jq -e --arg revision "$candidate_revision" '
-  .schemaVersion == 2 and .revision == $revision and (.migrations | type == "array")
-' "$work/candidate-artifact/release.json" > /dev/null \
+candidate_schema_version=$(candidate_release_schema "$work/candidate-artifact/release.json" "$candidate_revision") \
   || die 'candidate release metadata does not match the immutable artifact'
 candidate_migrations=$(jq -c '.migrations' "$work/candidate-artifact/release.json")
 candidate_migration_count=$(jq 'length' <<< "$candidate_migrations")
@@ -1329,7 +1350,7 @@ candidate_worktree="$work/candidate"
 create_worktree "$source_revision" "$source_worktree" source
 create_worktree "$candidate_revision" "$candidate_worktree" candidate
 validate_release_inventory "$candidate_worktree" "$work/candidate-artifact/release.json" \
-  "$candidate_revision" 2 candidate
+  "$candidate_revision" "$candidate_schema_version" candidate
 application_project_metadata_to_jsonl "$source_worktree" "$work/source-projects.jsonl"
 phase=source-artifact-and-storage-preflight
 run_logged "$work/logs/source-manifest.log" oras manifest fetch "$source_release" \
@@ -1340,8 +1361,7 @@ jq -e --arg revision "$source_revision" \
   || die 'source release artifact does not carry the backup revision'
 run_logged "$work/logs/source-pull.log" oras pull "$source_release" \
   --output "$work/source-artifact"
-source_schema_version=$(jq -er '.schemaVersion | select(. == 1 or . == 2)' \
-  "$work/source-artifact/release.json") \
+source_schema_version=$(source_release_schema "$work/source-artifact/release.json") \
   || die 'source release inventory uses an unsupported schema version'
 jq -e --arg revision "$source_revision" --argjson schema "$source_schema_version" '
   .schemaVersion == $schema and .revision == $revision and (.images | type == "object")

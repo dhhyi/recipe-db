@@ -119,7 +119,7 @@ load production-k3d-backup-helpers
   run bash .scripts/production-k3d.sh release-reopen "$VALUES" "$STATE" \
     "$CANDIDATE" "OPEN-$HOLDER"
   [ "$status" -ne 0 ]
-  [[ $output == *"ready candidate and passed read-only checks"* ]]
+  [[ $output == *"passed or explicitly unavailable read-only result"* ]]
   jq -e '.readOnlyCheck.outcome == "failed"
     and .status == "release-ready" and .phase == "read-only-failed"' \
     "$STATE/backup-state.json" > /dev/null
@@ -129,6 +129,47 @@ load production-k3d-backup-helpers
   jq -e '.items[] | select(.metadata.name == "graphql")
     | .spec.template.spec.containers[0].env[0].value == "maintenance"' \
     "$MOCK_LOG.deployments" > /dev/null
+}
+
+@test "unavailable read-only and website verifiers remain distinct and require explicit operator disposition" {
+  prepare_candidate_release
+  complete_candidate_release no-migration-required
+  run bash .scripts/production-k3d.sh release-start "$VALUES" "$STATE" "$CANDIDATE"
+  [ "$status" -eq 0 ]
+  run bash .scripts/production-k3d.sh release-readonly-result "$VALUES" "$STATE" \
+    "$CANDIDATE" unavailable "Candidate has no read-only verifier" "READONLY-$HOLDER-unavailable"
+  [ "$status" -eq 0 ]
+  [[ $output == *"no checks were performed"* ]]
+  jq -e '.readOnlyCheck.outcome == "unavailable"
+    and .status == "release-ready" and .phase == "read-only-unavailable"' \
+    "$STATE/backup-state.json" > /dev/null
+  jq -e --arg holder "$HOLDER" '.spec.holderIdentity == $holder
+    and .metadata.annotations["recipe-db/phase"] == "read-only-unavailable"' \
+    "$MOCK_LOG.lease" > /dev/null
+
+  run bash .scripts/production-k3d.sh release-reopen "$VALUES" "$STATE" "$CANDIDATE" "OPEN-$HOLDER"
+  [ "$status" -eq 0 ]
+  [[ $output == *"without read-only verification"* ]]
+  run bash .scripts/production-k3d.sh release-website-result "$VALUES" "$STATE" \
+    "$CANDIDATE" unavailable "Candidate has no read-write verifier" "WEBSITE-$HOLDER-unavailable"
+  [ "$status" -eq 0 ]
+  [[ $output == *"website behavior was not verified"* ]]
+  jq -e '.websiteCheck.outcome == "unavailable"
+    and .status == "access-open" and .phase == "website-unavailable"' \
+    "$STATE/backup-state.json" > /dev/null
+
+  run bash .scripts/production-k3d.sh release-backup-capture "$VALUES" "$STATE" "$CANDIDATE"
+  [ "$status" -ne 0 ]
+  [[ $output == *"explicit partial-failure acceptance"* ]]
+  run bash .scripts/production-k3d.sh release-disposition "$VALUES" "$STATE" "$CANDIDATE" \
+    accept-partial-failure "DISPOSITION-wrong-accept-partial-failure"
+  [ "$status" -ne 0 ]
+  run bash .scripts/production-k3d.sh release-disposition "$VALUES" "$STATE" "$CANDIDATE" \
+    accept-partial-failure "DISPOSITION-$HOLDER-accept-partial-failure"
+  [ "$status" -eq 0 ]
+  jq -e '.websiteCheck.outcome == "unavailable"
+    and .postCheckDisposition.choice == "accept-partial-failure"
+    and .status == "post-check-disposition"' "$STATE/backup-state.json" > /dev/null
 }
 
 @test "failed read-only checks permit only an explicit guarded retry without losing migration state" {

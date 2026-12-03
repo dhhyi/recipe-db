@@ -65,3 +65,35 @@ Feature: Rating Progression
     * method get
     * status 200
     * match response == {id: "1", rating: 4, count: 3}
+
+  Scenario: deleting one user's rating preserves the others and is idempotent
+    * path 'ratings/1'
+    * param userId = 'token:v1:user2'
+    * method delete
+    * status 200
+    * match response == {id: "1", rating: 4, count: 2}
+
+    * path 'ratings/1'
+    * param userId = 'token:v1:user2'
+    * method delete
+    * status 200
+    * match response == {id: "1", rating: 4, count: 2}
+
+    * path 'ratings/1'
+    * param userId = 'token:v1:user1'
+    * method get
+    * status 200
+    * match response == {rating: 5}
+
+    * path 'ratings/1'
+    * param userId = 'token:v1:user3'
+    * method get
+    * status 200
+    * match response == {rating: 3}
+
+  Scenario: deleting a missing user's rating returns an empty aggregate
+    * path 'ratings/missing'
+    * param userId = 'token:v1:missing'
+    * method delete
+    * status 200
+    * match response == {id: "missing", rating: 0, count: 0}

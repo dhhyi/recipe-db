@@ -2,6 +2,7 @@
 
 restore_fixture() {
   export MOCK_RESTORE=true MOCK_BACKUP=false
+  export MOCK_RELEASE_SCHEMA_3=true
   export RESTORE_ID=backup-20261031123456-42
   export RESTORE_MANIFEST="$FIXTURE_ROOT/backup-package.json" RESTORE_ARCHIVE="$FIXTURE_ROOT/package.tar"
   export RESTORE_STATE="$FIXTURE_ROOT/backups/restore"

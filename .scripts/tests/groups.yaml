@@ -27,6 +27,7 @@ compose:
       - package.json
 release:
   tests:
+    - .scripts/tests/smoke-kubernetes.bats
     - .scripts/tests/ghcr-housekeeping.bats
     - .scripts/tests/production-release-files.bats
     - .scripts/tests/production-release.bats
@@ -47,6 +48,8 @@ release:
     - .scripts/tests/production-upgrade-rehearsal.bats
     - .scripts/tests/prepare-cutover-backup.bats
   suite_inputs:
+    .scripts/tests/smoke-kubernetes.bats:
+      - .scripts/lib/smoke-kubernetes.sh
     .scripts/tests/ghcr-housekeeping.bats:
       - .github/workflows/ghcr-housekeeping.yaml
       - .scripts/ghcr-housekeeping.py
@@ -192,6 +195,7 @@ deploy:
       - package.json
     .scripts/tests/production-smoke.bats:
       - .scripts/smoke-production-k3d.sh
+      - .scripts/lib/smoke-kubernetes.sh
       - .scripts/production-k3d.sh
       - .scripts/lib/release-data-cache.sh
       - .scripts/lib/production-config.sh
@@ -428,10 +432,13 @@ freshness:
       - ":(glob)*/.project.yaml"
 devcontainer:
   tests:
+    - .scripts/tests/compose-smoke.bats
     - .scripts/tests/run-in-devcontainer.bats
     - .scripts/tests/run-integration-tests.bats
     - .scripts/tests/provisioning-config-paths.bats
   suite_inputs:
+    .scripts/tests/compose-smoke.bats:
+      - .scripts/run-compose-smoke-test.sh
     .scripts/tests/provisioning-config-paths.bats:
       - .scripts/tests/provisioning-config-paths.bats
       - .scripts/tests/test_helper.bash

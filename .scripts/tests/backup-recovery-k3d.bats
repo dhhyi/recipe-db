@@ -1,6 +1,6 @@
 #!/usr/bin/env bats
 # Test-local lifecycle globals are intentionally reused across isolated Bats tests.
-# shellcheck disable=SC2030,SC2031,SC2329
+# shellcheck disable=SC2030,SC2031,SC2034,SC2329
 
 load test_helper
 
@@ -110,73 +110,37 @@ setup() {
   [[ $output == *'did not enter production mode'* ]]
 }
 
-@test "write propagation rejects a stale longer indexed name before accepting the exact token" {
-  # Used by the sourced write-propagation helper.
-  # shellcheck disable=SC2034
-  local response="$result_directory/response.json" recipe_id=recipe-1 attempts=0
-  mkdir -p "$result_directory"
-  sed -n '/^verify_write_propagation() {/,/^}/p' .scripts/backup-recovery-k3d.sh \
-    > write-propagation-function.sh
-  # shellcheck source=/dev/null
-  source ./write-propagation-function.sh
-  die() {
-    printf '%s\n' "$*" >&2
-    exit 1
-  }
-  sleep() { :; }
-  graphql_at() {
-    if [[ $2 == mutation* ]]; then
-      return 0
-    fi
-    jq -e '.options.q == "RecipeName" and .options.query_by == "name"
-      and .options.prefix == false and .options.num_typos == 0
-      and .options.split_join_tokens == "off"' <<< "$3" > /dev/null \
-      || exit 1
-    attempts=$((attempts + 1))
-    if ((attempts == 1)); then
-      printf '%s\n' '{"data":{"searchRecipes":{"recipes":[]}}}' > "$response"
-    else
-      printf '%s\n' '{"data":{"searchRecipes":{"recipes":[{"id":"recipe-1","name":"RecipeName"}]}}}' > "$response"
-    fi
-  }
-  verify_fixture_recipe() { [[ $1 == values.yaml && $2 == RecipeName ]]; }
-  verify_write_propagation values.yaml RecipeName
-  [ "$attempts" -eq 2 ]
-}
-
-@test "each existing-cluster recovery checks write and search propagation after reopening" {
+@test "recovery restorations use the source release verifier before reopening and after writes open" {
   local result_directory="$FIXTURE_ROOT/results" target_values=values.yaml
-  # Used by the sourced recovery phase.
-  # shellcheck disable=SC2034
-  local reset_state=state package_manifest=manifest archive=archive backup_id=backup-123 recipe_name=Recipe
-  local phase label suffix
+  local reset_state=state package_manifest=manifest archive=archive backup_id=backup-123
+  local release=source-release source_inventory=source-inventory preservation_manifest=manifest.json
+  local manifest_seeded=true verifier_last_status=passed
+  local phase label
   mkdir -p "$result_directory/logs"
   run_logged() {
     shift
     "$@"
   }
+  preservation_manifest_argument() { printf '%s' "$preservation_manifest"; }
   release_lifecycle() { printf '%s\n' "$1" >> "$result_directory/calls"; }
   approve_restore() { printf 'approve %s\n' "$4" >> "$result_directory/calls"; }
-  verify_fixture_recipe() { printf 'read %s\n' "$2" >> "$result_directory/calls"; }
-  verify_write_propagation() { printf 'write %s\n' "$2" >> "$result_directory/calls"; }
+  run_release_verifier() {
+    printf '%s %s %s %s\n' "$3" "$1" "$4" "$5" >> "$result_directory/calls"
+    verifier_last_status=passed
+  }
   verify_preserved_storage() { printf 'storage\n' >> "$result_directory/calls"; }
   mark() { printf 'mark\n' >> "$result_directory/calls"; }
   for label in idle-site-recovery reset-again-recovery after-closeout-recovery; do
-    case "$label" in
-      idle-site-recovery) suffix=IdleRecovery ;;
-      reset-again-recovery) suffix=ResetAgain ;;
-      after-closeout-recovery) suffix=CloseoutRecovery ;;
-    esac
     sed -n "/^phase=$label-restore$/,/^mark$/p" .scripts/backup-recovery-k3d.sh > recovery-phase.sh
     : > "$result_directory/calls"
     # shellcheck source=/dev/null
     source ./recovery-phase.sh
     [ "$(cat "$result_directory/calls")" = \
-      "recovery-restore"$'\n'"approve $label"$'\n'"read Recipe"$'\n'"write Recipe$suffix"$'\n'"write Recipe"$'\n'"storage"$'\n'"mark" ]
+      "recovery-restore"$'\n'"read-only source-inventory manifest.json $label"$'\n'"approve $label"$'\n'"read-write source-inventory $result_directory/verifier-manifests/$label.json $label"$'\n'"storage"$'\n'"mark" ]
   done
 }
 
-@test "failed post-reopen propagation stops the recovery phase" {
+@test "failed release-selected read-only stops before restore reopening" {
   mkdir -p "$result_directory/logs"
   sed -n '/^phase=idle-site-recovery-restore$/,/^mark$/p' .scripts/backup-recovery-k3d.sh > recovery-phase.sh
   cat > recovery-failure.sh << 'SH'
@@ -186,26 +150,33 @@ reset_state=state
 package_manifest=manifest
 archive=archive
 backup_id=backup-123
-recipe_name=Recipe
+release=source-release
+source_inventory=source-inventory
+preservation_manifest=manifest.json
+manifest_seeded=true
+preservation_manifest_argument() { printf '%s' "$preservation_manifest"; }
 run_logged() { shift; "$@"; }
 release_lifecycle() { :; }
-approve_restore() { :; }
-verify_fixture_recipe() { :; }
-verify_write_propagation() { printf 'propagation failed\n'; return 1; }
+run_release_verifier() {
+  [[ $3 == read-only ]] || return 1
+  printf 'read-only failed\n'
+  return 1
+}
+approve_restore() { printf 'unexpected reopen\n'; }
 verify_preserved_storage() { printf 'unexpected storage check\n'; }
 mark() { printf 'unexpected completion\n'; }
 source ./recovery-phase.sh
 SH
   run bash recovery-failure.sh
   [ "$status" -ne 0 ]
-  [[ $output == *'propagation failed'* ]]
+  [[ $output == *'read-only failed'* ]]
   [[ $output != *unexpected* ]]
 }
 
 @test "normal source cluster deploy retains its current-checkout contract without immutable-source flag" {
   mkdir -p "$result_directory"
   local driver=driver.sh source_values=source.yaml release=immutable-release
-  sed -n '/^phase=source-cluster/,/^graphql_at() {/p' .scripts/backup-recovery-k3d.sh \
+  sed -n '/^phase=source-cluster/,/^phase=source-verifier-seed$/p' .scripts/backup-recovery-k3d.sh \
     | sed '$d' > source-cluster-steps.sh
   run_logged() {
     shift
@@ -249,8 +220,12 @@ source_http_port=22000
 target_http_port=22001
 source_api_port=32000
 target_api_port=32001
-oras() {
-  printf '{"annotations":{"org.opencontainers.image.revision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}\n' > "${!#}"
+source_inventory="$result_directory/source-inventory.json"
+candidate_inventory="$result_directory/candidate-inventory.json"
+source_artifact_manifest="$result_directory/source-artifact.json"
+candidate_artifact_manifest="$result_directory/candidate-artifact.json"
+fetch_release_inventory() {
+  printf '{"revision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}\n' > "$3"
 }
 bash() {
   case "$2" in
@@ -268,9 +243,13 @@ python3() { return 0; }
 docker() { printf 'disposable-source-container'; }
 mark() { return 0; }
 SH
-  sed -n '/^run_logged() {/,/^}/p' .scripts/backup-recovery-k3d.sh >> preflight-guards.sh
-  sed -n "/^phase='release-preflight'/,/^graphql_at() {/p" .scripts/backup-recovery-k3d.sh \
-    | sed '$d' >> preflight-guards.sh
+  {
+    sed -n '/^run_logged() {/,/^}/p' .scripts/backup-recovery-k3d.sh
+    sed -n "/^phase='release-preflight'/,/^phase=source-cluster$/p" \
+      .scripts/backup-recovery-k3d.sh | sed '$d'
+    sed -n '/^phase=source-cluster$/,/^phase=source-verifier-seed$/p' \
+      .scripts/backup-recovery-k3d.sh | sed '$d'
+  } >> preflight-guards.sh
   SOURCE_METADATA_COMPATIBLE=false run bash preflight-guards.sh
   [ "$status" -ne 0 ]
   [ "$(cat "$result_directory/driver-operations")" = ordinary-source-render ]
@@ -370,26 +349,170 @@ SH
   done
 }
 
-@test "synthetic log privacy verification needs only generated owner-token credentials" {
-  mkdir -p "$result_directory/secrets" "$result_directory/logs"
-  printf 'private-synthetic-owner-token\n' > "$result_directory/secrets/owner-token"
-  printf '{"recipeId":"private-synthetic-record"}\n' > "$result_directory/test-record.json"
-  printf 'safe diagnostic\n' > "$result_directory/logs/restore.log"
-  # shellcheck disable=SC2016
-  sed -n '/^python3 - "\$result_directory\/secrets"/,/^PY$/p' \
-    .scripts/backup-recovery-k3d.sh > privacy-step.sh
-  run bash privacy-step.sh
+@test "release-selected verifiers reuse one unchanged manifest across releases and cleanup" {
+  mkdir -p "$result_directory/verifier-manifests"
+  : > "$result_directory/verifier-results.jsonl"
+  local preservation_manifest="$result_directory/test-manifest.json"
+  local preservation_manifest_digest='' verifier_last_status='' smoke_verifier_secret=secret
+  local smoke_verifier_secret_key=owner source_inventory=source.json candidate_inventory=candidate.json
+  sed -n '/^record_smoke_verifier_result() {/,/^}/p; /^run_release_verifier() {/,/^}/p' \
+    .scripts/backup-recovery-k3d.sh > verifier-functions.sh
+  # shellcheck source=/dev/null
+  source ./verifier-functions.sh
+  smoke_verifier_image() {
+    printf '%s\n' "$1" >> "$result_directory/selected-inventories"
+    printf 'image'
+  }
+  ensure_smoke_verifier_secret() { printf 'secret\n' >> "$result_directory/calls"; }
+  smoke_verifier_run() {
+    printf '%s %s %s\n' "$1" "$2" "$3" >> "$result_directory/calls"
+    if [[ $2 == seed ]]; then
+      printf '{"version":1,"fixture":"same"}\n' > "$3"
+    else
+      cmp "$preservation_manifest" "$result_directory/seed-copy.json"
+    fi
+  }
+  run_release_verifier "$source_inventory" source-release seed "$preservation_manifest" source-seed
+  [ "$verifier_last_status" = passed ]
+  cp "$preservation_manifest" "$result_directory/seed-copy.json"
+  preservation_manifest_digest=$(sha256sum "$preservation_manifest" | cut -d ' ' -f1)
+  run_release_verifier "$source_inventory" source-release read-only "$preservation_manifest" source-read
+  [ "$verifier_last_status" = passed ]
+  run_release_verifier "$candidate_inventory" candidate-release read-only "$preservation_manifest" candidate-read
+  [ "$verifier_last_status" = passed ]
+  run_release_verifier "$source_inventory" source-release unseed "$preservation_manifest" source-unseed
+  [ "$verifier_last_status" = passed ]
+  [ "$(cat "$result_directory/selected-inventories")" = \
+    $'source.json\nsource.json\ncandidate.json\nsource.json' ]
+  [ "$(jq -sc '[.[].status] | unique' "$result_directory/verifier-results.jsonl")" = '["passed"]' ]
+  [ "$(wc -l < "$result_directory/calls")" -eq 6 ]
+  cmp "$preservation_manifest" "$result_directory/seed-copy.json"
+}
+
+@test "missing release verifier is recorded unavailable and never invoked or passed" {
+  mkdir -p "$result_directory"
+  : > "$result_directory/verifier-results.jsonl"
+  exec {report_fd}> "$result_directory/warnings.log"
+  local preservation_manifest="$result_directory/test-manifest.json"
+  local preservation_manifest_digest=known verifier_last_status='' smoke_verifier_secret=secret
+  local smoke_verifier_secret_key=owner
+  printf 'unchanged manifest\n' > "$preservation_manifest"
+  preservation_manifest_digest=$(sha256sum "$preservation_manifest" | cut -d ' ' -f1)
+  sed -n '/^record_smoke_verifier_result() {/,/^}/p; /^run_release_verifier() {/,/^}/p' \
+    .scripts/backup-recovery-k3d.sh > verifier-functions.sh
+  # shellcheck source=/dev/null
+  source ./verifier-functions.sh
+  smoke_verifier_image() { return 2; }
+  smoke_verifier_run() {
+    printf 'unsupported command was invoked\n'
+    return 1
+  }
+  ensure_smoke_verifier_secret() {
+    printf 'unsupported secret was created\n'
+    return 1
+  }
+  run run_release_verifier old-inventory old-release read-only "$preservation_manifest" old-release-read
   [ "$status" -eq 0 ]
-  cat "$result_directory/secrets/owner-token" >> "$result_directory/logs/restore.log"
-  run bash privacy-step.sh
+  [[ $(cat "$result_directory/warnings.log") == *'not exercised'* ]]
+  [ "$(jq -r '.status' "$result_directory/verifier-results.jsonl")" = unavailable ]
+  [ "$(jq -r '.status' "$result_directory/verifier-results.jsonl")" != passed ]
+  cmp "$preservation_manifest" <(printf 'unchanged manifest\n')
+}
+
+@test "source release seeds once before backup and reuses the manifest for both reads" {
+  mkdir -p "$result_directory/logs"
+  local source_values=source-values release=source-release source_inventory=source-inventory
+  local preservation_manifest="$result_directory/test-manifest.json" manifest_seeded=false
+  local verifier_last_status='' source_snapshot=snapshot
+  sed -n '/^phase=source-verifier-seed$/,/^phase=source-snapshot$/p' \
+    .scripts/backup-recovery-k3d.sh | sed '$d; /^source "\$root\/.scripts\/lib\/smoke-kubernetes.sh"$/d' \
+    > source-seed-steps.sh
+  sed -n '/^phase=source-snapshot$/,/^phase=local-fake-remote-upload$/p' \
+    .scripts/backup-recovery-k3d.sh | sed '$d' >> source-seed-steps.sh
+  configure_smoke_verifier_cluster() { printf 'configure %s\n' "$1" >> "$result_directory/calls"; }
+  run_logged() {
+    local log=$1
+    shift
+    "$@"
+  }
+  run_release_verifier() {
+    printf 'verify %s %s\n' "$3" "$5" >> "$result_directory/calls"
+    if [[ $3 == seed ]]; then printf '{"manifest":"same"}\n' > "$4"; fi
+    verifier_last_status=passed
+  }
+  release_lifecycle() { printf 'backup %s\n' "$1" >> "$result_directory/calls"; }
+  mark() { printf 'mark\n' >> "$result_directory/calls"; }
+  # shellcheck source=/dev/null
+  source ./source-seed-steps.sh
+  [ "$manifest_seeded" = true ]
+  [ "$(cat "$result_directory/calls")" = \
+    $'configure source-values\nverify seed source-seed\nverify read-only source-seed-read-only\nmark\nbackup backup-run\nverify read-only source-backup\nmark' ]
+  cmp "$preservation_manifest" <(printf '{"manifest":"same"}\n')
+
+  rm "$preservation_manifest"
+  : > "$result_directory/calls"
+  manifest_seeded=false
+  run_release_verifier() {
+    printf 'verify %s %s\n' "$3" "$5" >> "$result_directory/calls"
+    verifier_last_status=unavailable
+  }
+  # shellcheck source=/dev/null
+  source ./source-seed-steps.sh
+  [ "$manifest_seeded" = false ]
+  [ ! -e "$preservation_manifest" ]
+  [ "$(cat "$result_directory/calls")" = \
+    $'configure source-values\nverify seed source-seed\nmark\nbackup backup-run\nmark' ]
+}
+
+@test "surviving fixture copies unseed only after scenarios and cleanup stops at first failure" {
+  mkdir -p "$result_directory/logs"
+  local source_values=source-values target_values=target-values
+  local release=source-release source_inventory=source-inventory
+  local preservation_manifest=manifest.json manifest_seeded=true verifier_last_status=''
+  sed -n '/^phase=verifier-unseed$/,/^verify_owned_cluster() {/p' \
+    .scripts/backup-recovery-k3d.sh | sed '$d' > verifier-cleanup-steps.sh
+  configure_smoke_verifier_cluster() {
+    smoke_values=$1
+    namespace=recipe-db
+    printf 'configure %s\n' "$1" >> "$result_directory/calls"
+  }
+  run_logged() {
+    local log=$1
+    shift
+    "$@"
+  }
+  run_release_verifier() {
+    printf 'unseed %s\n' "$5" >> "$result_directory/calls"
+    [[ ! -e $result_directory/fail-unseed || $5 != source-unseed ]] || return 1
+    verifier_last_status=passed
+  }
+  smoke_verifier_cleanup_retained() { printf 'jobs %s\n' "$smoke_values" >> "$result_directory/calls"; }
+  kube() { printf 'secret %s %s\n' "$smoke_values" "$namespace" >> "$result_directory/calls"; }
+  mark() { printf 'mark\n' >> "$result_directory/calls"; }
+  # shellcheck source=/dev/null
+  source ./verifier-cleanup-steps.sh
+  [ "$(cat "$result_directory/calls")" = \
+    $'configure source-values\nunseed source-unseed\nconfigure target-values\nunseed target-unseed\nconfigure source-values\njobs source-values\nsecret source-values recipe-db\nconfigure target-values\njobs target-values\nsecret target-values recipe-db\nmark' ]
+  : > "$result_directory/calls"
+  touch "$result_directory/fail-unseed"
+  {
+    printf 'set -e\n'
+    declare -p result_directory source_values target_values release source_inventory
+    declare -p preservation_manifest manifest_seeded verifier_last_status
+    declare -f configure_smoke_verifier_cluster run_logged run_release_verifier \
+      smoke_verifier_cleanup_retained kube mark
+    printf 'source ./verifier-cleanup-steps.sh\n'
+  } > verifier-cleanup-failure.sh
+  run bash verifier-cleanup-failure.sh
   [ "$status" -ne 0 ]
-  [[ $output == *"synthetic credential or test data was written to a log"* ]]
+  [ "$(cat "$result_directory/calls")" = $'configure source-values\nunseed source-unseed' ]
 }
 
 prepare_cleanup_harness() {
   mkdir -p "$result_directory/logs" "$result_directory/secrets" "$result_directory/snapshots" \
     "$result_directory/packages" "$result_directory/fake-remote"
   printf '[]\n' > "$result_directory/phases.json"
+  : > "$result_directory/verifier-results.jsonl"
   printf 'private credential\n' > "$result_directory/secrets/token"
   printf 'private data\n' > "$result_directory/snapshots/data"
   printf 'private package\n' > "$result_directory/packages/data"
@@ -714,117 +837,6 @@ SH
   [ ! -e "$FIXTURE_ROOT/outside" ]
 }
 
-@test "fixture creation and verification follow each release's tag category schema" {
-  local function_name response="$FIXTURE_ROOT/response.json" calls="$FIXTURE_ROOT/graphql-calls"
-  local recipe_id='' tag_id='' image_url='' thumb_url='' graphql_http_status='' wrong_category=false
-  local digest
-  mkdir -p "$result_directory"
-  digest=$(printf image | sha256sum | cut -d ' ' -f1)
-  : > fixture-graphql-functions.sh
-  for function_name in tag_category_shape create_fixture_recipe verify_fixture_recipe; do
-    sed -n "/^${function_name}() {/,/^}/p" .scripts/backup-recovery-k3d.sh >> fixture-graphql-functions.sh
-  done
-  # shellcheck source=/dev/null
-  source fixture-graphql-functions.sh
-  graphql_at() {
-    local values=$1 query=$2 variables=${3:-'{}'}
-    printf '%s %s %s\n' "$values" "$query" "$variables" >> "$calls"
-    if [[ $query == *'@skip'* ]]; then
-      graphql_http_status=200
-      if [[ $values == source ]]; then
-        jq -n '{data:{}}' > "$response"
-      else
-        jq -n '{data:null,errors:[{message:"Field \"category\" of type \"TagCategory\" must have a selection of subfields"}]}' > "$response"
-        return 1
-      fi
-    elif [[ $query == *'createRecipe'* ]]; then
-      jq -n '{data:{createRecipe:{id:"recipe"}}}' > "$response"
-    elif [[ $query == *'createTag'* ]]; then
-      if [[ $values == source ]]; then
-        [[ $query == *"\$category: TagCategory!"* ]] && jq -e '.category == "CUISINE"' <<< "$variables" > /dev/null || return 1
-      else
-        [[ $query == *"\$category: ID!"* ]] && jq -e '.category == "cuisine"' <<< "$variables" > /dev/null || return 1
-      fi
-      jq -n '{data:{createTag:{id:"tag"}}}' > "$response"
-    elif [[ $query == *'addRecipeTag'* ]]; then
-      jq -n '{data:{addRecipeTag:true}}' > "$response"
-    elif [[ $query == *'rate('* ]]; then
-      jq -n '{data:{rate:{count:1}}}' > "$response"
-    elif [[ $query == *'recipe(id:'* ]]; then
-      local category
-      if [[ $values == source ]]; then
-        [[ $query != *'category { id }'* ]] || return 1
-        category='"CUISINE"'
-      else
-        [[ $query == *'category { id }'* ]] || return 1
-        if [[ $wrong_category == true ]]; then category='{"id":"other"}'; else category='{"id":"cuisine"}'; fi
-      fi
-      jq -n --arg digest "$digest" --argjson category "$category" '{
-        data:{recipe:{id:"recipe",name:"Fixture",method:"synthetic backup rehearsal",
-          rating:{count:1,average:5},inspirations:[{url:"https://backup-e2e.invalid/fixture"}],
-          tags:[{id:"tag",category:$category,name:"Fixture"}],
-          image:{url:("/public/x-" + $digest + ".png"),thumbUrl:("/public/x-" + $digest + "-thumb.png")}}}
-      }' > "$response"
-    else
-      return 1
-    fi
-  }
-  yq() { printf 'http://example.invalid'; }
-  curl() {
-    while (($#)); do
-      if [[ $1 == --output ]]; then
-        printf image > "$2"
-        return
-      fi
-      shift
-    done
-    return 1
-  }
-  local curl_config=unused
-  create_fixture_recipe source Fixture https://backup-e2e.invalid/fixture
-  [ "$recipe_id" = recipe ] && [ "$tag_id" = tag ]
-  verify_fixture_recipe source Fixture
-  [ "$image_url" = "/public/x-$digest.png" ]
-  [ "$thumb_url" = "/public/x-$digest-thumb.png" ]
-  verify_fixture_recipe candidate Fixture
-  create_fixture_recipe candidate Fixture https://backup-e2e.invalid/fixture
-  wrong_category=true
-  run verify_fixture_recipe candidate Fixture
-  [ "$status" -ne 0 ]
-}
-
-@test "fixture schema probe rejects unrelated failures before mutation" {
-  local response="$FIXTURE_ROOT/response.json" graphql_http_status='' calls="$FIXTURE_ROOT/graphql-calls"
-  local function_name
-  : > fixture-graphql-functions.sh
-  for function_name in tag_category_shape create_fixture_recipe verify_fixture_recipe; do
-    sed -n "/^${function_name}() {/,/^}/p" .scripts/backup-recovery-k3d.sh >> fixture-graphql-functions.sh
-  done
-  # shellcheck source=/dev/null
-  source fixture-graphql-functions.sh
-  graphql_at() {
-    printf '%s\n' "$2" >> "$calls"
-    graphql_http_status=200
-    jq -n '{data:null,errors:[{message:"service unavailable"}]}' > "$response"
-    return 1
-  }
-  run create_fixture_recipe source Fixture https://backup-e2e.invalid/fixture
-  [ "$status" -ne 0 ]
-  [ "$(wc -l < "$calls")" -eq 1 ]
-  run verify_fixture_recipe source Fixture
-  [ "$status" -ne 0 ]
-  [ "$(wc -l < "$calls")" -eq 2 ]
-  graphql_at() {
-    # Read by the dynamically sourced tag_category_shape function.
-    # shellcheck disable=SC2034
-    graphql_http_status=503
-    jq -n '{data:null,errors:[{message:"Field \"category\" of type \"TagCategory\" must have a selection of subfields"}]}' > "$response"
-    return 1
-  }
-  run tag_category_shape source
-  [ "$status" -ne 0 ]
-}
-
 @test "GraphQL reads retry transient routing failures but mutations never retry" {
   use_mise_tools
   sed -n '/^graphql_at() {/,/^}/p' .scripts/backup-recovery-k3d.sh > graphql-function.sh
@@ -1136,7 +1148,15 @@ SH
     .scripts/backup-recovery-k3d.sh | sed '$d' > retained-release-steps.sh
   cat > retained-release-test.sh << 'SH'
 set -e
-target_values=target.yaml release=source candidate_release=candidate recipe_name=fixture
+target_values=target.yaml release=source candidate_release=candidate
+candidate_inventory=candidate-inventory preservation_manifest=manifest.json
+manifest_seeded=${MANIFEST_SEEDED:-true}
+verifier_last_status=passed
+preservation_manifest_argument() {
+  if $manifest_seeded; then
+    printf '%s' "$preservation_manifest"
+  fi
+}
 upload=upload.py
 root=$PWD driver=driver.sh capture_command="$result_directory/capture-command"
 run_logged() { shift; "$@"; }
@@ -1163,13 +1183,20 @@ release_lifecycle() {
     release-start)
       printf '{"status":"release-ready","phase":"ready"}\n' > "$2/backup-state.json" ;;
     release-readonly-result)
-      [[ $4 == passed && $6 == READONLY-backup-1-2-passed ]]
+      [[ $4 == "${VERIFIER_STATUS:-passed}" && $6 == "READONLY-backup-1-2-$4" ]]
+      [[ $4 != unavailable || $5 == *'not performed'* ]]
       jq -e '.status == "release-ready" and .phase == "ready"' "$2/backup-state.json" > /dev/null
-      grep -Fxq 'fixture-read' "$result_directory/operations"
-      printf '{"readOnlyCheck":{"outcome":"passed"}}\n' > "$2/backup-state.json" ;;
+      grep -Fxq 'verifier read-only retained-candidate-read-only' "$result_directory/operations"
+      jq -nc --arg outcome "$4" '{readOnlyCheck:{outcome:$outcome}}' > "$2/backup-state.json" ;;
     release-reopen)
-      jq -e '.readOnlyCheck.outcome == "passed"' "$2/backup-state.json" > /dev/null ;;
-    release-website-result) : ;;
+      jq -e --arg outcome "${VERIFIER_STATUS:-passed}" '.readOnlyCheck.outcome == $outcome' \
+        "$2/backup-state.json" > /dev/null ;;
+    release-website-result)
+      [[ $4 == "${VERIFIER_STATUS:-passed}" && $6 == "WEBSITE-backup-1-2-$4" ]]
+      [[ $4 != unavailable || $5 == *'not performed'* ]]
+      grep -Fxq 'verifier read-write retained-candidate-read-write' "$result_directory/operations" ;;
+    release-disposition)
+      [[ $4 == accept-partial-failure && $5 == DISPOSITION-backup-1-2-accept-partial-failure ]] ;;
     *) return 1 ;;
   esac
 }
@@ -1180,21 +1207,45 @@ python3() {
   printf '{"backupId":"backup-1-2","status":"captured","phase":"captured"}\n' \
     > "$result_directory/state/maintenance/backup-state.json"
 }
-verify_fixture_recipe() {
-  printf 'fixture-read\n' >> "$result_directory/operations"
-  [[ ${FAIL_READ:-false} != true ]]
+run_release_verifier() {
+  printf 'verifier %s %s\n' "$3" "$5" >> "$result_directory/operations"
+  if [[ $3 == read-only ]]; then
+    if $manifest_seeded; then
+      [[ $4 == "$preservation_manifest" ]]
+    else
+      [[ -z $4 ]]
+    fi
+  fi
+  [[ ${FAIL_READ:-false} != true ]] || return 1
+  verifier_last_status=${VERIFIER_STATUS:-passed}
 }
 source ./retained-release-steps.sh
 SH
   run bash retained-release-test.sh
   [ "$status" -eq 0 ]
-  [ "$(cat "$result_directory/operations")" = $'maintenance-enter\nbackup-capture\nrelease-stage\nrelease-migration-plan\nrelease-start\nfixture-read\nrelease-readonly-result\nrelease-reopen\nfixture-read\nrelease-website-result' ]
+  [ "$(cat "$result_directory/operations")" = $'maintenance-enter\nbackup-capture\nrelease-stage\nrelease-migration-plan\nrelease-start\nverifier read-only retained-candidate-read-only\nrelease-readonly-result\nrelease-reopen\nverifier read-write retained-candidate-read-write\nrelease-website-result' ]
 
   rm -rf "$result_directory/state/maintenance"
   : > "$result_directory/operations"
-  FAIL_READ=true run bash retained-release-test.sh
+  run env MANIFEST_SEEDED=false bash retained-release-test.sh
+  if [ "$status" -ne 0 ]; then
+    printf 'Harness failed without the source manifest: %s\n' "$output" >&2
+    cat "$result_directory/operations" >&2
+  fi
+  [ "$status" -eq 0 ]
+  [ "$(cat "$result_directory/operations")" = $'maintenance-enter\nbackup-capture\nrelease-stage\nrelease-migration-plan\nrelease-start\nverifier read-only retained-candidate-read-only\nrelease-readonly-result\nrelease-reopen\nverifier read-write retained-candidate-read-write\nrelease-website-result' ]
+
+  rm -rf "$result_directory/state/maintenance"
+  : > "$result_directory/operations"
+  run env FAIL_READ=true bash retained-release-test.sh
   [ "$status" -ne 0 ]
   run ! grep -Eq 'release-readonly-result|release-reopen' "$result_directory/operations"
+
+  rm -rf "$result_directory/state/maintenance"
+  : > "$result_directory/operations"
+  run env VERIFIER_STATUS=unavailable bash retained-release-test.sh
+  [ "$status" -eq 0 ]
+  [ "$(cat "$result_directory/operations")" = $'maintenance-enter\nbackup-capture\nrelease-stage\nrelease-migration-plan\nrelease-start\nverifier read-only retained-candidate-read-only\nrelease-readonly-result\nrelease-reopen\nverifier read-write retained-candidate-read-write\nrelease-website-result\nrelease-disposition' ]
 }
 
 @test "closeout recovery ownership checks require the exact retained UID holder operation and phase" {
@@ -1258,11 +1309,13 @@ SH
   [ "$status" -ne 0 ]
 }
 
-@test "retained failed release requires its exact phase and a successful fixture read after the failure" {
+@test "retained failed release requires its exact phase and release-selected read-only preservation check" {
   use_mise_tools
   mkdir -p "$result_directory/logs" "$result_directory/release-state"
-  local driver=driver.sh target_values=target.yaml candidate_release=candidate recipe_name=fixture
+  local driver=driver.sh target_values=target.yaml candidate_release=candidate candidate_inventory=candidate-inventory
+  local preservation_manifest=manifest.json manifest_seeded=true verifier_last_status=''
   local release_state="$result_directory/release-state" release_holder=original-holder
+  preservation_manifest_argument() { printf '%s' "$preservation_manifest"; }
   sed -n '/^phase=retained-failed-release$/,/^phase=retained-failed-release-closeout$/p' \
     .scripts/backup-recovery-k3d.sh | sed '$d' > failed-release-steps.sh
   run_faulted_recovery() {
@@ -1270,22 +1323,31 @@ SH
     jq -nc --arg phase "${FAILED_PHASE:-post-release-backup-failed}" \
       '{status:"recovery-required",phase:$phase}' > "$release_state/backup-state.json"
   }
+  run_logged() {
+    local log=$1
+    shift
+    "$@"
+  }
   verify_preserved_storage() { return 0; }
   bash() { printf '{"metadata":{"uid":"original-uid"},"spec":{"holderIdentity":"original-holder"}}\n'; }
-  verify_fixture_recipe() {
-    printf 'normal-read\n' >> "$result_directory/order"
+  run_release_verifier() {
+    [[ $3 == read-only ]]
+    printf 'read-only %s %s\n' "$2" "$5" >> "$result_directory/order"
     [[ ${READ_FAIL:-false} != true ]]
+    verifier_last_status=passed
   }
   mark() { printf 'verified\n' >> "$result_directory/order"; }
   {
     printf 'set -e\n'
-    declare -p result_directory driver target_values candidate_release recipe_name release_state release_holder
-    declare -f run_faulted_recovery verify_preserved_storage bash verify_fixture_recipe mark
+    declare -p result_directory driver target_values candidate_release candidate_inventory
+    declare -p preservation_manifest manifest_seeded verifier_last_status release_state release_holder
+    declare -f run_faulted_recovery run_logged verify_preserved_storage bash run_release_verifier \
+      preservation_manifest_argument mark
     printf 'source ./failed-release-steps.sh\n'
   } > failed-release-harness.sh
   run command bash failed-release-harness.sh
   [ "$status" -eq 0 ]
-  [ "$(cat "$result_directory/order")" = $'failure\nnormal-read\nverified' ]
+  [ "$(cat "$result_directory/order")" = $'failure\nread-only candidate retained-failed-candidate-read-only\nverified' ]
   FAILED_PHASE=post-release-backup-recovery-required run command bash failed-release-harness.sh
   [ "$status" -ne 0 ]
   READ_FAIL=true run command bash failed-release-harness.sh

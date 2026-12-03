@@ -799,6 +799,7 @@ for stop_signal in (signal.SIGTERM, signal.SIGQUIT):
   jq -er '.items[] | select(.kind == "HelmChartConfig") | .spec.valuesContent' manifests.json > helm.yaml
   mise exec -- yq -e '
     .ports.rest-internal.expose.default == false and
+    .ports.web-internal.port == 3001 and .ports.web-internal.expose.default == false and
     .ports.websecure.expose.default == false and
     .volumes[0].type == "secret" and
     .providers.kubernetesIngress.enabled == false and
@@ -808,6 +809,11 @@ for stop_signal in (signal.SIGTERM, signal.SIGQUIT):
   jq -e '
     all(.items[] | select(.kind == "Service"); .spec.type != "NodePort" and .spec.type != "LoadBalancer")
     and any(.items[]; .kind == "Service" and .metadata.name == "recipe-db-internal" and .metadata.namespace == "kube-system" and .spec.type == "ClusterIP")
+    and any(.items[]; .kind == "Service" and .metadata.name == "recipe-db-internal"
+      and any(.spec.ports[]; .port == 3001 and .targetPort == 3001))
+    and any(.items[]; .kind == "Service" and .metadata.name == "recipe-db-web"
+      and .metadata.namespace == "kube-system"
+      and any(.spec.ports[]; .port == 80 and .targetPort == 8000))
   ' manifests.json
 }
 

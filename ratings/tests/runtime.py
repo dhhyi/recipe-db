@@ -111,6 +111,54 @@ class RatingsRuntimeTest(unittest.TestCase):
         self.assertCountEqual(record[2:], ["2\t6f6e65", "4\t74776f", "1\t7468726565"])
         self.assertEqual(self.request("GET", "/health")[0], 204)
 
+    def test_delete_own_vote_recomputes_aggregate_and_is_idempotent(self):
+        self.seed("recipe", {"one": 5, "two": 1})
+        self.start("production")
+        original = {path.name: path.read_bytes() for path in self.data.iterdir()}
+        status, body, content_type = self.request("DELETE", "/ratings/recipe")
+        self.assertEqual(status, 400)
+        self.assertEqual(content_type, "application/problem+json")
+        self.assertEqual(json.loads(body)["code"], "missing-field")
+        self.assertEqual(json.loads(body)["field"], "userId")
+        self.assertEqual({path.name: path.read_bytes() for path in self.data.iterdir()}, original)
+
+        status, body, _ = self.request("DELETE", "/ratings/recipe?userId=one")
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), {"id": "recipe", "rating": 1, "count": 1})
+        self.assertEqual(json.loads(self.request("GET", "/ratings/recipe?userId=one")[1]),
+                         {"rating": None})
+        self.assertEqual(json.loads(self.request("GET", "/ratings/recipe?userId=two")[1]),
+                         {"rating": 1})
+        self.assertEqual(json.loads(self.request("GET", "/ratings/recipe")[1]),
+                         {"id": "recipe", "rating": 1, "count": 1})
+
+        status, body, _ = self.request("DELETE", "/ratings/recipe?userId=one")
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), {"id": "recipe", "rating": 1, "count": 1})
+        self.assertEqual(self.request("DELETE", "/ratings/recipe?userId=one")[0], 200)
+
+        status, body, _ = self.request("DELETE", "/ratings/recipe?userId=two")
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), {"id": "recipe", "rating": 0, "count": 0})
+        self.assertFalse((self.data / "726563697065.rating").exists())
+
+        status, body, _ = self.request("DELETE", "/ratings/missing?userId=one")
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), {"id": "missing", "rating": 0, "count": 0})
+        self.assertFalse((self.data / "6d697373696e67.rating").exists())
+
+    def test_delete_own_vote_is_denied_during_backup(self):
+        self.seed("recipe", {"one": 5, "two": 1})
+        self.start("backup")
+        original = {path.name: path.read_bytes() for path in self.data.iterdir()}
+        status, body, content_type = self.request("DELETE", "/ratings/recipe?userId=one")
+        self.assertEqual(status, 503)
+        self.assertEqual(content_type, "application/problem+json")
+        self.assertEqual(json.loads(body)["code"], "maintenance-mode")
+        self.assertEqual({path.name: path.read_bytes() for path in self.data.iterdir()}, original)
+        self.assertEqual(json.loads(self.request("GET", "/ratings/recipe")[1]),
+                         {"id": "recipe", "rating": 3, "count": 2})
+
     def test_aggregate_reads_use_only_the_stored_header(self):
         record = self.data / "726563697065.rating"
         record.write_text("3\n2.5\ninvalid vote data\n")

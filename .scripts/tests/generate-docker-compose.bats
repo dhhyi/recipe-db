@@ -405,7 +405,6 @@ assert_compose() {
     all(.services | to_entries[] | select(.value | has("build"));
       .key as $service
       | .value.build.cache_from == [
-          "type=registry,ref=ghcr.io/dhhyi/recipe-db-" + $service + "-cache-arm64",
           "type=gha,scope=pr-42-" + $service + "-arm64"
         ]
       and (

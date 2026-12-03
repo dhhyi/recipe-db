@@ -106,13 +106,14 @@ SH
 load_scenario_functions() {
   local function_name
   : > "$FIXTURE_ROOT/scenario-functions.sh"
-  for function_name in validate_release_inventory backup_storage_versions_from_manifest \
+  for function_name in validate_release_inventory candidate_release_schema source_release_schema backup_storage_versions_from_manifest \
     source_storage_versions_from_projects \
     rehearsal_cluster_name \
     deployed_release_images_match_inventory \
     workload_image_inventory_matches_rendered recipe_sample_query normalize_sample verify_sample \
     run_migration_sequence successful_migration_outcome_is_valid \
     complete_recovery_state_is_verified approve_restore verify_reopened_restore \
+    smoke_result_outcome \
     delete_scenario_cluster capture_post_release_backup install_synthetic_github_api \
     finalize_successful_upgrade run_scenario \
     run_rehearsal_scenarios; do
@@ -307,6 +308,34 @@ SH
   [ "$(sed -n '2p' "$VALIDATOR_ARGS_LOG")" = "$release" ]
   [ "$(sed -n '3p' "$VALIDATOR_ARGS_LOG")" = "$SOURCE_REVISION" ]
   [ "$(sed -n '4p' "$VALIDATOR_ARGS_LOG")" = "$checkout" ]
+  validate_release_inventory "$checkout" "$release" "$SOURCE_REVISION" 3 candidate
+  [ "$(sed -n '1p' "$VALIDATOR_ARGS_LOG")" = 3 ]
+  [ "$(sed -n '4p' "$VALIDATOR_ARGS_LOG")" = "$checkout" ]
+}
+
+@test "rehearsal accepts schema 3 while preserving historical source and candidate rules" {
+  load_scenario_functions
+  local release="$FIXTURE_ROOT/release.json" schema
+  for schema in 1 2 3 4; do
+    jq -n --arg revision "$SOURCE_REVISION" --argjson version "$schema" \
+      '{schemaVersion:$version,revision:$revision,images:{},migrations:[]}' > "$release"
+    run source_release_schema "$release"
+    if [ "$schema" -le 3 ]; then
+      [ "$status" -eq 0 ]
+      [ "$output" = "$schema" ]
+    else [ "$status" -ne 0 ]; fi
+    run candidate_release_schema "$release" "$SOURCE_REVISION"
+    if [ "$schema" -ge 2 ] && [ "$schema" -le 3 ]; then
+      [ "$status" -eq 0 ]
+      [ "$output" = "$schema" ]
+    else
+      [ "$status" -ne 0 ]
+    fi
+  done
+  jq '.schemaVersion=3 | del(.migrations)' "$release" > "$release.next"
+  mv "$release.next" "$release"
+  run candidate_release_schema "$release" "$SOURCE_REVISION"
+  [ "$status" -ne 0 ]
 }
 
 @test "reads storage markers from the embedded snapshot manifest" {
@@ -605,6 +634,7 @@ YAML
   local source_storage_versions='[{"service":"recipes","version":1}]'
   local backup_storage_versions_match_source=true live_storage_workloads_ready=true
   local source_package_status=verified-upload success_upgrade_status=passed
+  local candidate_smoke_outcome=passed
   local migration_outcome=no-migration-required failure_recovery_status=passed
   local post_backup_id=backup-456-789 post_backup_upload_status=verified-upload post_backup_restore_status=passed
   local cluster='' deleted_clusters=() source_worktree="$BATS_TEST_TMPDIR/source"
@@ -627,6 +657,7 @@ YAML
   write_result true
   jq -e '.status == "passed" and .failureReason == null
     and .successfulUpgrade.migrationOutcome == "no-migration-required"
+    and .successfulUpgrade.smokeVerifierOutcome == "passed"
     and .successfulUpgrade.representativeRecipeLinkedDataVerified == true
     and .successfulUpgrade.finalization.status == "not-started"
     and .successfulUpgrade.finalization.githubPublicationVerified == false
@@ -637,11 +668,11 @@ YAML
     and .cleanup.inputCopiesRemoved == true
     and .cleanup.privateDataRemoved == true' "$result_directory/result.json"
 
-  phase=successful-upgrade-delete-rehearsal-cluster
-  rehearsal_status=cleanup-failed
+  phase="successful-upgrade-delete-rehearsal-cluster"
+  rehearsal_status="cleanup-failed"
   failure_reason='owned rehearsal cluster could not be deleted'
-  cluster=recipe-db-rehearsal-owned
-  cleanup_status=cleanup-failed
+  cluster="recipe-db-rehearsal-owned"
+  cleanup_status="cleanup-failed"
   private_data_removed=false
   input_copies_removed=false
   write_result false
@@ -852,6 +883,51 @@ YAML
   [ "$status" -ne 0 ]
 }
 
+@test "smoke results distinguish passed, failed, and unavailable verifier outcomes" {
+  local result="$FIXTURE_ROOT/smoke-result.json"
+  load_scenario_functions
+
+  jq -n --arg artifact "$CANDIDATE_RELEASE" \
+    '{schemaVersion:2,artifact:$artifact,outcome:"passed",success:true,cleanupSucceeded:true}' \
+    > "$result"
+  [ "$(smoke_result_outcome "$result" "$CANDIDATE_RELEASE")" = passed ]
+
+  jq -n --arg artifact "$CANDIDATE_RELEASE" \
+    '{schemaVersion:2,artifact:$artifact,outcome:"failed",success:false,cleanupSucceeded:false}' \
+    > "$result"
+  [ "$(smoke_result_outcome "$result" "$CANDIDATE_RELEASE")" = failed ]
+
+  jq -n --arg artifact "$CANDIDATE_RELEASE" \
+    '{schemaVersion:2,artifact:$artifact,outcome:"unavailable",success:false,cleanupSucceeded:false}' \
+    > "$result"
+  [ "$(smoke_result_outcome "$result" "$CANDIDATE_RELEASE")" = unavailable ]
+}
+
+@test "unavailable candidate verifier records unavailable and blocks post-release capture" {
+  local work="$FIXTURE_ROOT/work" state="$FIXTURE_ROOT/state"
+  local root="$FIXTURE_ROOT" candidate_worktree="$FIXTURE_ROOT/candidate"
+  local candidate="$CANDIDATE_RELEASE" candidate_revision="$SOURCE_REVISION"
+  local candidate_values="$FIXTURE_ROOT/candidate-values.yaml"
+  local candidate_smoke_outcome=unavailable package_id=backup-123-456
+  mkdir -p "$work/logs" "$state" "$candidate_worktree"
+  load_scenario_functions
+  run_logged() {
+    local log=$1
+    shift
+    printf '%s\n' "$*" >> "$work/calls"
+  }
+
+  run capture_post_release_backup successful-upgrade "$candidate_values" "$state" "$package_id"
+  [ "$status" -ne 0 ]
+  [[ $output == *'explicit partial-failure disposition is required'* ]]
+  grep -Fq 'release-website-result' "$work/calls"
+  grep -Fq 'unavailable' "$work/calls"
+  grep -Fq "WEBSITE-$package_id-unavailable" "$work/calls"
+  [ ! -e "$work/post-release-capture-command" ]
+  [ ! -e "$work/post-release-reference" ]
+  [ ! -e "$state/backup-state.json" ]
+}
+
 @test "scenario composition exercises no-migration handoff and uncertain complete recovery" {
   use_mise_tools
   local work="$FIXTURE_ROOT/work" phases_file="$FIXTURE_ROOT/phases.json"
@@ -952,6 +1028,7 @@ YAML
     if [[ $* == *production-smoke* ]]; then
       [[ $1 == bash && $2 == -c &&
         $3 == *'production-smoke "$2" "$3" "$4" "$5"'* ]] || return 96
+      [[ $5 == "$root" ]] || return 96
       printf 'smoke production-smoke\n' >> "$scenario_lifecycle_log"
       for argument in "$@"; do
         if [[ $argument == *.json ]]; then
@@ -961,8 +1038,7 @@ YAML
       done
       [[ -n $result ]] || return 96
       jq -n --arg artifact "$candidate" '
-        {success:true,artifact:$artifact,cleanupSucceeded:true,
-          checks:["recipe-create-read-update","search-and-browse"]}
+        {schemaVersion:2,success:true,artifact:$artifact,outcome:"passed",cleanupSucceeded:true}
       ' > "$result"
       return 0
     fi
@@ -1098,7 +1174,9 @@ YAML
   run_scenario successful-upgrade "$source_values" "$candidate_values"
   [ "$migration_outcome" = no-migration-required ]
   [ "$success_upgrade_status" = passed ]
+  [ "$candidate_smoke_outcome" = passed ]
   [ "$(cat "$candidate_worktree/.scripts/smoke-production-k3d.sh")" = 'pinned smoke script' ]
+  [ ! -e "$candidate_worktree/.scripts/lib/smoke-kubernetes.sh" ]
   [ "$cluster" = '' ]
   [ "$cluster_created" = false ]
   grep -Fq 'release-migration-next' "$scenario_lifecycle_log"
@@ -1264,7 +1342,9 @@ YAML
     if [[ $* == *production-smoke* ]]; then
       [[ $1 == bash && $2 == -c &&
         $3 == *'production-smoke "$2" "$3" "$4" "$5"'* ]] || return 96
-      jq -n --arg artifact "$candidate" '{success:true,artifact:$artifact}' \
+      [[ $5 == "$root" ]] || return 96
+      jq -n --arg artifact "$candidate" \
+        '{schemaVersion:2,success:true,artifact:$artifact,outcome:"passed",cleanupSucceeded:true}' \
         > "$work/success-smoke-result.json"
       return 0
     fi
@@ -1368,6 +1448,7 @@ YAML
   run_scenario successful-upgrade "$source_values" "$candidate_values"
   [ "$migration_outcome" = migration-succeeded ]
   [ "$success_upgrade_status" = passed ]
+  [ "$candidate_smoke_outcome" = passed ]
   [ "$post_backup_verification_status" = passed ]
   [ "$release_acceptance_status" = passed ]
   [ "$local_finalization_status" = passed ]
@@ -1376,6 +1457,7 @@ YAML
   [ ! -e "$work/uploader/successful-upgrade/maintenance" ]
   [ "$(wc -l < "$REHEARSAL_GITHUB_API_LOG")" -eq 2 ]
   [ "$(cat "$candidate_worktree/.scripts/smoke-production-k3d.sh")" = 'pinned smoke script' ]
+  [ ! -e "$candidate_worktree/.scripts/lib/smoke-kubernetes.sh" ]
   grep -Fq 'release-migration-next' "$scenario_lifecycle_log"
   grep -Fq 'release-reopen' "$scenario_lifecycle_log"
   grep -Fq 'false backup-capture' "$scenario_lifecycle_log"
@@ -1440,6 +1522,7 @@ YAML
   local source_release="$SOURCE_RELEASE" candidate="$CANDIDATE_RELEASE"
   local manifest=manifest.json archive=archive.tar.gz phase=''
   local fake_remote="$work/remote" run_id=123 post_backup_restore_status=not-run
+  local smoke_runs=0
   mkdir -p "$work/logs" "$work/uploader/failure-recovery/maintenance" "$work/uploader/successful-upgrade"
   printf '{"backupId":"backup-789-123"}\n' > "$work/uploader/failure-recovery/maintenance/backup-state.json"
   printf '{"backupId":"backup-999-888","manifest":"post.json","archive":"post.tar.gz"}\n' \
@@ -1480,14 +1563,23 @@ YAML
       mv "$state/restore-state.next" "$state/restore-state.json"
     elif [[ $* == *production-smoke* ]]; then
       local artifact=$7 result
+      local outcome=passed success=true cleanup=true
       [[ $3 == *'production-smoke --release-sources-from-git "$2" "$3" "$4" "$5"'* ]] || return 96
+      [[ $5 == "$root" ]] || return 96
+      ((smoke_runs += 1))
+      if ((smoke_runs == 1)); then
+        outcome=unavailable
+        success=false
+        cleanup=false
+      fi
       for result in "$@"; do
         [[ $result != *.json ]] || break
       done
       [[ $result == *.json ]] || return 96
-      jq -n --arg artifact "$artifact" '
-        {success:true,artifact:$artifact,cleanupSucceeded:true,
-          checks:["recipe-create-read-update","search-and-browse"]}
+      jq -n --arg artifact "$artifact" --arg outcome "$outcome" \
+        --argjson success "$success" --argjson cleanup "$cleanup" '
+        {schemaVersion:2,success:$success,artifact:$artifact,
+          outcome:$outcome,cleanupSucceeded:$cleanup}
       ' > "$result"
       return 0
     fi
@@ -1549,11 +1641,13 @@ YAML
   [ "$(grep -c '^restore ' "$work/steps")" -eq 2 ]
   [ "$(grep -c '^restore-status ' "$work/steps")" -eq 4 ]
   [ "$(grep -c '^restore-reopen ' "$work/steps")" -eq 2 ]
+  [ "$smoke_runs" -eq 2 ]
   [ "$(jq 'length' <<< "$local_restore_reopens")" -eq 2 ]
   jq -e --arg source "$source_release" --arg candidate "$CANDIDATE_RELEASE" '
-    .[0].status == "passed" and .[0].artifact == $source
+    .[0].status == "unavailable" and .[0].verifierOutcome == "unavailable"
+    and .[0].artifact == $source
     and .[0].leaseReleased and .[0].graphqlProduction
-    and .[0].writeSearchPropagation == "passed"
+    and .[0].writeSearchPropagation == "unavailable"
     and .[1].status == "passed" and .[1].artifact == $candidate
   ' <<< "$local_restore_reopens"
 }

@@ -32,6 +32,11 @@ if [ "$existing" != absent ]; then
   exit 0
 fi
 
+if ! jq -e '.schemaVersion == 3' "$release_file" > /dev/null; then
+  echo "new release inventories must include a schemaVersion 3 smokeTest image" >&2
+  exit 1
+fi
+
 release_tag="ghcr.io/dhhyi/recipe-db-releases:sha-$revision"
 # shellcheck disable=SC2016
 mise exec -- sh -c 'cd "$1" && shift && exec oras "$@"' sh "$(dirname "$release_file")" \

@@ -53,7 +53,15 @@ EOF
       graphql:{entrypoints:["web"],service:"graphql"},
       "public-graphql":{entrypoints:["websecure"],service:"graphql",
         tls:{certResolver:"letsencrypt",domains:[{main:"restore.example.org"}]}},
-      "graphql-internal":{entrypoints:["rest-internal"],service:"graphql"}
+      "graphql-internal":{entrypoints:["rest-internal"],service:"graphql-projection"},
+      browse:{entrypoints:["web"],service:"browse"},
+      "public-browse":{entrypoints:["websecure"],service:"browse",
+        tls:{certResolver:"letsencrypt",domains:[{main:"restore.example.org"}]}},
+      "recipes-edit":{entrypoints:["web"],service:"recipes-edit"},
+      mcp:{entrypoints:["web"],service:"mcp"},
+      pwa:{entrypoints:["web"],service:"pwa"},
+      images:{entrypoints:["web"],service:"images"},
+      "images-edit":{entrypoints:["web"],service:"images-edit"}
     }}
   }' > work/routes.json
   cat > barrier-harness.sh << 'EOF'
@@ -69,13 +77,41 @@ EOF
   [ "$status" -eq 0 ]
   jq -e '
     .http.routers["restore-public-barrier"].entrypoints == ["web","websecure"]
+    and .http.routers["restore-public-barrier"].rule ==
+      "PathPrefix(`/`) && HeaderRegexp(`Accept`, `text/html`)"
     and .http.routers["restore-public-barrier"].tls ==
       {certResolver:"letsencrypt",domains:[{main:"restore.example.org"}]}
     and .http.routers.graphql == null
     and .http.routers["public-graphql"] == null
-    and .http.routers["graphql-internal"].entrypoints == ["rest-internal"]
+    and .http.routers["graphql-internal"] ==
+      {entrypoints:["rest-internal"],service:"graphql-projection"}
+    and .http.routers.browse.entrypoints == ["web-internal"]
+    and .http.routers.browse.tls == null
+    and .http.routers["public-browse"] == null
+    and .http.routers["recipes-edit"].entrypoints == ["web-internal"]
+    and .http.routers.mcp.entrypoints == ["rest-internal"]
+    and .http.routers.pwa.entrypoints == ["web-internal"]
+    and .http.routers.images.entrypoints == ["rest-internal"]
+    and .http.routers["images-edit"].entrypoints == ["web-internal"]
+    and ([.http.routers[] | select(any(.entrypoints[]?; . == "web" or . == "websecure"))]
+      | length) == 1
     and .http.routers["restore-internal-images"].entrypoints == ["rest-internal"]
   ' work/barrier.json
+  cat > validate-barrier.sh << 'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+source "$FIXTURE_ROOT/.scripts/production-restore.sh"
+work="$FIXTURE_ROOT/work"
+namespace=recipe-db
+restore_validate_public_barrier "$1"
+EOF
+  for mutation in \
+    '.http.routers["images-edit"].entrypoints=["rest-internal"]' \
+    '.http.routers.images.entrypoints=["web-internal"]'; do
+    jq "$mutation" work/barrier.json > work/invalid-barrier.json
+    run bash validate-barrier.sh work/invalid-barrier.json
+    [ "$status" -ne 0 ]
+  done
 }
 
 @test "restore startup without Google never requests an absent Redis deployment" {
@@ -948,10 +984,14 @@ EOF
   [ "$(cat work/startup-mode)" = grouped ]
 }
 
-@test "zero-replica browse runs temporarily and failures retain the restore barrier" {
-  printf '[{"name":"recipes","replicas":1,"release":"release"},{"name":"search","replicas":1,"release":"release"},{"name":"browse","replicas":0,"release":"release","mode":"production"}]\n' \
+@test "zero-replica verifier frontends run temporarily and failures retain the restore barrier" {
+  printf '[{"name":"recipes","replicas":1,"release":"release"},{"name":"search","replicas":1,"release":"release"},{"name":"browse","replicas":0,"release":"release","mode":"production"},{"name":"mcp","replicas":0,"release":"release","mode":"production"},{"name":"design","replicas":0,"release":"release","mode":"production"},{"name":"images-edit","replicas":0,"release":"release","mode":"production"},{"name":"recipes-edit","replicas":0,"release":"release","mode":"production"},{"name":"pwa","replicas":0,"release":"release","mode":"production"}]\n' \
     > work/prior-workloads.json
-  printf '%s\n' '{"name":"browse","category":"frontend"}' > work/projects.jsonl
+  printf '%s\n' '{"name":"browse","category":"frontend"}' \
+    '{"name":"mcp","category":"frontend"}' '{"name":"design","category":"frontend"}' \
+    '{"name":"images-edit","category":"frontend"}' '{"name":"recipes-edit","category":"frontend"}' \
+    '{"name":"pwa","category":"frontend"}' '{"name":"recipes","category":"api"}' \
+    '{"name":"search","category":"api"}' > work/projects.jsonl
   cat > projection-reads.sh << 'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -964,15 +1004,21 @@ restore_barrier=true
 restore_application_installed=true
 restore_current_phase=verifying-reads
 restore_state="$work"
+restore_verifier_dependencies_active=false
 lock_holder=fixture
 retain_lock=false
 kube() {
   printf '%s\n' "$*" >> "$MOCK_LOG"
   case "$*" in
-    'get deployments -o json') jq -n '{items:[
-      {metadata:{name:"browse"},spec:{replicas:1,template:{metadata:{annotations:{"recipe-db/release":"release"}},spec:{containers:[{name:"browse",env:[{name:"MODE",value:"production"}]}]}}},status:{readyReplicas:1}}
-    ]}' ;;
-    'rollout status deployment/browse '*) [[ ${FAIL_WAIT:-false} == false ]] ;;
+    'get deployments -o json')
+      jq -n --slurpfile prior "$work/prior-workloads.json" '{items:[
+        $prior[0][] | select(.replicas == 0) | . as $saved |
+        {metadata:{name:$saved.name},
+          spec:{replicas:1,template:{metadata:{annotations:{"recipe-db/release":$saved.release}},
+            spec:{containers:[{name:$saved.name,env:[{name:"MODE",value:$saved.mode}]}]}}},
+          status:{readyReplicas:1}}
+      ]}' ;;
+    'rollout status deployment/'*) [[ ${FAIL_WAIT:-false} == false ]] ;;
   esac
 }
 backup_validate_workload_images() { :; }
@@ -981,7 +1027,7 @@ backup_verify_recovered_workloads() {
   echo verified-others >> "$MOCK_LOG"
 }
 backup_stop() {
-  [[ $1 == '["browse"]' ]]
+  [[ $1 == '["browse","mcp","design","images-edit","recipes-edit","pwa"]' ]]
   echo stopped-temporary >> "$MOCK_LOG"
   [[ ${FAIL_STOP:-false} == false ]]
 }
@@ -992,14 +1038,19 @@ restore_guard_stop() { :; }
 restore_state_write() { :; }
 cluster_operation_lock_update() { :; }
 trap 'result=$?; restore_cleanup "$result"; echo "lease-retained $retain_lock" >> "$MOCK_LOG"' EXIT
-restore_projection_reads_start
-restore_projection_reads_verify
+restore_verifier_dependencies_start
+restore_verifier_dependencies_verify
 echo read-check >> "$MOCK_LOG"
-restore_projection_reads_stop
+restore_verifier_dependencies_stop
 EOF
   run bash projection-reads.sh
   [ "$status" -eq 0 ]
   grep -Fxq 'scale deployment/browse --replicas=1' "$MOCK_LOG"
+  grep -Fxq 'scale deployment/mcp --replicas=1' "$MOCK_LOG"
+  grep -Fxq 'scale deployment/design --replicas=1' "$MOCK_LOG"
+  grep -Fxq 'scale deployment/images-edit --replicas=1' "$MOCK_LOG"
+  grep -Fxq 'scale deployment/recipes-edit --replicas=1' "$MOCK_LOG"
+  grep -Fxq 'scale deployment/pwa --replicas=1' "$MOCK_LOG"
   run ! grep -q '^scale deployment/search ' "$MOCK_LOG"
   [ "$(grep -n '^read-check$' "$MOCK_LOG" | cut -d: -f1)" -lt \
     "$(grep -n '^stopped-temporary$' "$MOCK_LOG" | cut -d: -f1)" ]
@@ -1789,11 +1840,140 @@ EOF
   export READ_GATE_TIMEOUT=0
   run bash read-gate.sh
   [ "$status" -ne 0 ]
-  [[ $output == *"did not pass application-interface read verification"* ]]
+  [[ $output == *"did not pass release read-only verification"* ]]
   [ "$(cat "$MOCK_LOG")" = read ]
 }
 
+@test "restore read verification uses the release read-only verifier and configured fixture" {
+  cat > readonly-verification.sh << 'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+source "$FIXTURE_ROOT/.scripts/production-restore.sh"
+work="$FIXTURE_ROOT/work"
+timeout=3
+restore_barrier=true
+restore_fixture_manifest="$work/fixtures.json"
+smoke_verifier_run() {
+  printf '%s\n' "$*" >> "$MOCK_LOG"
+  [[ $1 == "$work/pulled/release.json" && $2 == read-only &&
+    $3 == "$restore_fixture_manifest" ]]
+}
+mkdir -p "$work/pulled"
+printf '{"schemaVersion":3,"smokeTest":"ghcr.io/dhhyi/recipe-db-smoke-test@sha256:%064d"}\n' 0 \
+  > "$work/pulled/release.json"
+printf '{"fixture":"unchanged"}\n' > "$restore_fixture_manifest"
+restore_verify_reads
+[[ $smoke_verifier_private_ingress == true &&
+  $smoke_verifier_retain_success == true &&
+  $smoke_verifier_resources_file == "$work/restore-readonly-verifier-resources" ]]
+EOF
+  run bash readonly-verification.sh
+  [ "$status" -eq 0 ]
+  [ "$(cat "$MOCK_LOG")" = "$FIXTURE_ROOT/work/pulled/release.json read-only $FIXTURE_ROOT/work/fixtures.json" ]
+  run ! grep -Eq 'curl|query|mutation|deployment/(recipes|images|graphql|browse)' "$MOCK_LOG"
+}
+
+@test "restore verifier retries failures and allows unavailable historical releases to reach sign-off" {
+  cat > read-gate.sh << 'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+source "$FIXTURE_ROOT/.scripts/production-restore.sh"
+work="$FIXTURE_ROOT/work"
+restore_state=$work
+timeout=${READ_GATE_TIMEOUT:-3}
+restore_barrier=true
+restore_mode=${READ_GATE_MODE:-standalone}
+attempts=0
+smoke_verifier_run() {
+  [[ $2 == read-only ]]
+  if ! jq -e 'has("smokeTest")' "$1" > /dev/null; then return 2; fi
+  attempts=$((attempts + 1))
+  printf '%s\n' "$attempts" >> "$MOCK_LOG"
+  [[ ${READ_GATE_FAIL_ONCE:-false} != true || $attempts -gt 1 ]]
+}
+sleep() { :; }
+mkdir -p "$work/pulled"
+if [[ ${READ_GATE_OLD:-false} == true ]]; then
+  printf '{"schemaVersion":2}\n' > "$work/pulled/release.json"
+else
+  printf '{"schemaVersion":3,"smokeTest":"ghcr.io/dhhyi/recipe-db-smoke-test@sha256:%064d"}\n' 0 \
+    > "$work/pulled/release.json"
+fi
+printf '{"status":"in-progress","phase":"verifying-reads"}\n' \
+  > "$work/restore-state.json"
+restore_wait_reads
+printf 'restore_read_check_result=%s\n' "$restore_read_check_result"
+EOF
+  run env READ_GATE_FAIL_ONCE=true bash read-gate.sh
+  [ "$status" -eq 0 ]
+  [ "$(cat "$MOCK_LOG")" = $'1\n2' ]
+  jq -e '.readChecks.status == "passed" and
+    [.readChecks.attempts[].status] == ["passed"] and .status == "in-progress"' \
+    "$FIXTURE_ROOT/work/restore-state.json"
+
+  : > "$MOCK_LOG"
+  run env READ_GATE_TIMEOUT=0 READ_GATE_FAIL_ONCE=true bash read-gate.sh
+  [ "$status" -ne 0 ]
+  [[ $output == *"did not pass release read-only verification"* ]]
+  [ "$(cat "$MOCK_LOG")" = 1 ]
+  jq -e '.readChecks.status == "failed" and .status == "in-progress"' \
+    "$FIXTURE_ROOT/work/restore-state.json"
+
+  : > "$MOCK_LOG"
+  run env READ_GATE_TIMEOUT=0 READ_GATE_OLD=true bash read-gate.sh
+  [ "$status" -eq 0 ]
+  [[ $output == *"no read-only verifier"* ]]
+  [ ! -s "$MOCK_LOG" ]
+  jq -e '.readChecks.status == "unavailable" and
+    .readChecks.attempts[-1].status == "unavailable" and .status == "in-progress"' \
+    "$FIXTURE_ROOT/work/restore-state.json"
+  : > "$MOCK_LOG"
+  run env READ_GATE_TIMEOUT=0 READ_GATE_OLD=true \
+    READ_GATE_MODE=migration-recovery bash read-gate.sh
+  [ "$status" -eq 0 ]
+  [[ $output == *"no read-only verifier"* ]]
+  [[ $output == *"restore_read_check_result=unavailable"* ]]
+  [ ! -s "$MOCK_LOG" ]
+}
+
+@test "restore cleanup preserves an unavailable historical read-check result" {
+  cat > cleanup-unavailable.sh << 'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+source "$FIXTURE_ROOT/.scripts/production-restore.sh"
+work="$FIXTURE_ROOT/work"
+restore_state=$work
+command=restore
+restore_started=true
+restore_mode=standalone
+restore_barrier=true
+restore_application_installed=true
+restore_current_phase=verifying-reads
+restore_verifier_dependencies_active=false
+backup_id=backup-test
+lock_holder=restore-test
+timeout=1
+restore_routes_apply() { :; }
+restore_reblock_graphql_maintenance() { :; }
+restore_verify_graphql_mode() { :; }
+restore_guard_stop() { :; }
+restore_state_write() { :; }
+cluster_operation_lock_update() { :; }
+restore_cleanup 1
+EOF
+  mkdir -p "$FIXTURE_ROOT/work"
+  printf '{"import":{"status":"complete"},"writesMayHaveOpened":false,
+    "readChecks":{"status":"unavailable","attempts":[{"status":"unavailable"}]}}\n' \
+    > "$FIXTURE_ROOT/work/restore-state.json"
+  run bash cleanup-unavailable.sh
+  [ "$status" -eq 0 ]
+  jq -e '.readChecks.status == "unavailable"
+    and .readChecks.attempts[-1].status == "unavailable"' \
+    "$FIXTURE_ROOT/work/restore-state.json"
+}
+
 @test "restore read verification uses application interfaces for recipes, images, search and browse" {
+  skip "application read assertions now belong to the release-selected read-only verifier"
   cat > restore-image-harness.sh << 'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -1956,6 +2136,7 @@ EOF
 }
 
 @test "shared restore read verification is non-mutating" {
+  skip "non-mutating coverage is provided by the release-selected read-only verifier"
   cat > readonly-verification.sh << 'EOF'
 #!/usr/bin/env bash
 set -euo pipefail

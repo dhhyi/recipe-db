@@ -456,19 +456,28 @@ def collect_manifest_graph(registry, repository, root_digest, require_multiarch=
 
 
 def inventory_references(inventory):
+    schema_version = inventory.get("schemaVersion") if isinstance(inventory, dict) else None
     if (
         not isinstance(inventory, dict)
-        or type(inventory.get("schemaVersion")) is not int
-        or inventory.get("schemaVersion") not in (1, 2)
+        or type(schema_version) is not int
+        or schema_version not in (1, 2, 3)
     ):
         raise HousekeepingError("release inventory has an unsupported schema")
     images = inventory.get("images")
     migrations = inventory.get("migrations", [])
-    if inventory["schemaVersion"] == 2 and "migrations" not in inventory:
-        raise HousekeepingError("schema-2 release inventory is missing migration metadata")
+    if schema_version in (2, 3) and "migrations" not in inventory:
+        raise HousekeepingError(f"schema-{schema_version} release inventory is missing migration metadata")
     if not isinstance(images, dict) or not isinstance(migrations, list):
         raise HousekeepingError("release inventory has invalid image references")
     references = list(images.values())
+    if schema_version == 3:
+        smoke_test = inventory.get("smokeTest")
+        if not isinstance(smoke_test, str) or not re.fullmatch(
+            r"ghcr\.io/dhhyi/recipe-db-smoke-test@sha256:[0-9a-f]{64}",
+            smoke_test,
+        ):
+            raise HousekeepingError("schema-3 release inventory has an invalid smoke-test image")
+        references.append(smoke_test)
     for migration in migrations:
         if not isinstance(migration, dict):
             raise HousekeepingError("release inventory has invalid migration metadata")

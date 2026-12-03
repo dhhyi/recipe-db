@@ -119,6 +119,24 @@ EOF
   [ ! -e "$MOCK_LOG.lease" ]
 }
 
+@test "historical restore with unavailable verifier requires the explicit reopen command" {
+  restore_fixture
+  unset MOCK_RELEASE_SCHEMA_3
+  run_restore
+  [ "$status" -eq 0 ]
+  jq -e '.status == "awaiting-signoff" and .readChecks.status == "unavailable"
+    and .writesMayHaveOpened == false' "$RESTORE_STATE/restore-state.json"
+  local holder
+  holder=$(jq -r .holder "$RESTORE_STATE/restore-state.json")
+  run bash .scripts/production-k3d.sh restore-reopen "$VALUES" "$RESTORE_STATE" \
+    "OPEN-RESTORE-$RESTORE_ID-$holder"
+  [ "$status" -eq 0 ]
+  jq -e '.status == "succeeded" and .readChecks.status == "unavailable"
+    and .writesMayHaveOpened == true' "$RESTORE_STATE/restore-state.json"
+  run bash .scripts/production-k3d.sh deploy "$VALUES" "$ARTIFACT"
+  [ "$status" -eq 0 ]
+}
+
 @test "failed reopening records possible writes and retains ownership behind maintenance" {
   restore_fixture
   run_restore
@@ -175,8 +193,19 @@ EOF
     fi
     sleep 0.1
   done
-  jq -e '.http.routers["restore-public-barrier"].entrypoints == ["web"]
-    and .http.routers["graphql-internal"].entrypoints == ["rest-internal"]' "$MOCK_LOG.restore-routes"
+  deadline=$((SECONDS + 20))
+  while [[ ! -f $MOCK_LOG.restore-routes ]] || ! jq -e '
+    .http.routers["restore-public-barrier"].entrypoints == ["web"]
+    and .http.routers["graphql-internal"].entrypoints == ["rest-internal"]
+  ' "$MOCK_LOG.restore-routes" > /dev/null 2>&1; do
+    if ((SECONDS >= deadline)); then
+      kill "$pid" 2> /dev/null || true
+      wait "$pid" 2> /dev/null || true
+      cat term-output
+      return 1
+    fi
+    sleep 0.1
+  done
   kill -TERM "$pid"
   if wait "$pid"; then result=0; else result=$?; fi
   [ "$result" -eq 143 ]

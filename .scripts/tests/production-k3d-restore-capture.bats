@@ -77,18 +77,16 @@ load production-k3d-restore-setup
   [ -n "$copy" ]
   [ "$cleanup" -lt "$copy" ]
   [ "$(jq -r '.metadata.annotations["recipe-db/phase"]' "$MOCK_LOG.lease")" = awaiting-signoff ]
-  [ "$(wc -l < "$MOCK_LOG.forward-pids-traefik")" -eq 3 ]
-  [ "$(cat "$MOCK_LOG.latest-forward-target-traefik")" = 8000 ]
+  [ "$(grep -c 'smoke-verifier .* read-only .*private=true' "$MOCK_LOG")" -eq 1 ]
+  [ "$(grep -c 'smoke-verifier .* read-only .*private=false' "$MOCK_LOG")" -eq 2 ]
   [ -e "$MOCK_LOG.post-route-transient" ]
-  [ "$(grep -c '/public/' "$MOCK_LOG")" -eq 4 ]
+  [ "$(grep -c 'smoke-verifier-cleanup' "$MOCK_LOG")" -eq 1 ]
   [ ! -e "$MOCK_LOG.traefik-forward-overlap" ]
   local forward_pid
   while IFS= read -r forward_pid; do
     run ! kill -0 "$forward_pid" 2> /dev/null
   done < "$MOCK_LOG.forward-pids-traefik"
-  while IFS= read -r forward_pid; do
-    run ! kill -0 "$forward_pid" 2> /dev/null
-  done < "$MOCK_LOG.forward-pids-browse"
+  run ! grep -q 'port-forward service/browse' "$MOCK_LOG"
 }
 
 @test "post-route image read failure retains the captured snapshot and restore Lease" {
@@ -507,8 +505,7 @@ EOF
   [ "$(cat "$FIXTURE_ROOT/read-phase")" = restore-backup-capture-failed ]
 }
 
-@test "pending restore backup reads use web for public images and still reject an empty thumbnail" {
-  export MOCK_RESTORE_IMAGE=true
+@test "pending restore backup reads use the private shared verifier" {
   restore_fixture
   sed -n '/^restore_backup_verify_pending_reads() {/,/^}/p' \
     .scripts/production-k3d.sh > pending-read-function.sh
@@ -524,28 +521,16 @@ EOF
       publicRoutes:{normalRoutesObserved:true}},
     savedStateMatchesCluster:true,writesMayHaveOpened:false
   }' > pending-status.json
-  mv bin/kubectl bin/kubectl-base
-  cat > bin/kubectl << 'EOF'
-#!/usr/bin/env bash
-if [[ $* == *"port-forward "*"deployment/traefik "* ]]; then
-  printf '%s\n' "${*: -1}" > "$MOCK_LOG.traefik-target"
-fi
-exec "$FIXTURE_ROOT/bin/kubectl-base" "$@"
-EOF
-  mv bin/curl bin/curl-base
-  cat > bin/curl << 'EOF'
-#!/usr/bin/env bash
-if [[ $* == *"/public/"* && $(cat "$MOCK_LOG.traefik-target") != :8000 ]]; then
-  printf 'curl: (22) The requested URL returned error: 404\n' >&2
-  exit 22
-fi
-exec "$FIXTURE_ROOT/bin/curl-base" "$@"
-EOF
-  chmod +x bin/kubectl bin/curl
   cat > pending-reads.sh << 'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 source .scripts/lib/production-restore.sh
+smoke_verifier_run() {
+  printf 'smoke-verifier %s %s %s private=%s\n' "$1" "$2" "$3" \
+    "${smoke_verifier_private_ingress:-false}" >> "$MOCK_LOG"
+  [[ ${MOCK_RESTORE_READ_UNAVAILABLE:-false} != true ]] || return 2
+  [[ ${MOCK_RESTORE_READ_FAIL:-false} != true ]]
+}
 source pending-read-function.sh
 root=$FIXTURE_ROOT
 work="$FIXTURE_ROOT/pending-read-work"
@@ -557,12 +542,7 @@ context=$(jq -r .context "$work/config.json")
 namespace=$(jq -r .namespace "$work/config.json")
 timeout=30
 restore_backup_restore_id=$RESTORE_ID
-trap 'for pid in "${restore_forward_pid:-}" "${restore_browse_pid:-}"; do
-  if [[ -n $pid ]]; then
-    kill "$pid" 2>/dev/null || true
-    wait "$pid" 2>/dev/null || true
-  fi
-done' EXIT
+restore_barrier=true
 restore_backup_verify_pending_reads "$VALUES" restore-backup-capture-failed "$work/status.json"
 EOF
 
@@ -571,28 +551,25 @@ EOF
     printf '%s\n' "$output"
     return 1
   }
-  grep -Fq '/public/full.bin' "$MOCK_LOG"
-  grep -Fq '/public/thumb.bin' "$MOCK_LOG"
-  [ ! -e "$MOCK_LOG.restore-mutation-attempt" ]
+  grep -Fq 'smoke-verifier ' "$MOCK_LOG"
+  grep -Fq ' read-only  private=true' "$MOCK_LOG"
 
-  : > "$FIXTURE_ROOT/tar-data/images/public/thumb.bin"
+  export MOCK_RESTORE_READ_FAIL=true
   : > "$MOCK_LOG"
   run bash pending-reads.sh
   [ "$status" -ne 0 ]
-  grep -Fq '/public/thumb.bin' "$MOCK_LOG" || {
-    printf 'The thumbnail read was not reached:\n%s\n' "$output"
-    return 1
-  }
-  [ -f "$FIXTURE_ROOT/pending-read-work/restore-image.bin" ]
-  [ ! -s "$FIXTURE_ROOT/pending-read-work/restore-image.bin" ]
-  [ ! -e "$MOCK_LOG.traefik-forward-overlap" ]
-  local pid name
-  for name in traefik browse; do
-    while IFS= read -r pid; do
-      run kill -0 "$pid" 2> /dev/null
-      [ "$status" -ne 0 ]
-    done < "$MOCK_LOG.forward-pids-$name"
-  done
+  grep -Fq ' read-only  private=true' "$MOCK_LOG"
+
+  unset MOCK_RESTORE_READ_FAIL
+  export MOCK_RESTORE_READ_UNAVAILABLE=true
+  : > "$MOCK_LOG"
+  run bash pending-reads.sh
+  [ "$status" -ne 0 ]
+  jq '.savedProgress.readChecks.status="unavailable"' pending-status.json > pending-status.next
+  mv pending-status.next pending-status.json
+  run bash pending-reads.sh
+  [ "$status" -eq 0 ]
+  jq -e '.savedProgress.readChecks.status == "unavailable"' pending-status.json
 }
 
 @test "restore-owned completion records read evidence before the final Lease transition" {

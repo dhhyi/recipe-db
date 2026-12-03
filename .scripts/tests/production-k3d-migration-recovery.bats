@@ -8,6 +8,7 @@ load production-k3d-backup-helpers
 
 @test "complete recovery failure retains diagnostics and requires a fresh retry approval" {
   export MOCK_MIGRATIONS=true MOCK_MULTI_MIGRATIONS=true MOCK_MIGRATION_INFRASTRUCTURE=true
+  export MOCK_RELEASE_SCHEMA_3=true
   set_value '.timeoutSeconds=8'
   printf '{"anonymous":{"role":"anonymous"},"tokens":[{"role":"owner","secret":"recovery-test-token"}],"googleAccounts":{}}\n' \
     > auth-accounts.json

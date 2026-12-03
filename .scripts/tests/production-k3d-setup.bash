@@ -20,6 +20,33 @@ setup() {
   cp "$BATS_TEST_DIRNAME/../lib/release-data-cache.sh" .scripts/lib/
   cp "$BATS_TEST_DIRNAME/../validate-production-image-index.sh" .scripts/
   cp "$BATS_TEST_DIRNAME/../validate-backup-snapshot.py" .scripts/
+  cat > .scripts/lib/smoke-kubernetes.sh << 'EOF'
+smoke_verifier_run() {
+  printf 'smoke-verifier %s %s %s private=%s\n' "$1" "$2" "$3" \
+    "${smoke_verifier_private_ingress:-false}" >> "$MOCK_LOG"
+  jq -e 'has("smokeTest")' "$1" > /dev/null || return 2
+  if [[ ${smoke_verifier_private_ingress:-false} != true ]]; then
+    [[ ${MOCK_RESTORE_POST_ROUTE_FAIL:-false} != true ]] || return 1
+    if [[ ${MOCK_RESTORE_POST_ROUTE_TRANSIENT:-false} == true &&
+      ! -e $MOCK_LOG.post-route-transient ]]; then
+      touch "$MOCK_LOG.post-route-transient"
+      return 1
+    fi
+  fi
+  [[ ${MOCK_RESTORE_READ_FAIL:-false} != true &&
+    ${MOCK_RESTORE_HTTP_FAIL:-false} != true ]] || return 1
+  if [[ ${MOCK_RESTORE_PAUSE_READS:-false} == true ]]; then
+    touch "$MOCK_LOG.reads-paused"
+    sleep 2
+  fi
+  printf 'job\tsmoke-000000000000000000000001\n' \
+    >> "$smoke_verifier_resources_file"
+}
+smoke_verifier_cleanup_retained() {
+  printf 'smoke-verifier-cleanup\n' >> "$MOCK_LOG"
+  : > "$smoke_verifier_resources_file"
+}
+EOF
   use_mise_tools
   setup_mock_bin
   export XDG_CACHE_HOME="$BATS_TEST_TMPDIR/cache"
@@ -152,7 +179,7 @@ application_project_metadata_to_jsonl() {
 EOF
   cat > .scripts/validate-production-release.sh << 'EOF'
 #!/bin/sh
-  jq -e --arg revision "$2" '(.schemaVersion == 1 or .schemaVersion == 2) and .revision == $revision' "$1" > /dev/null
+  jq -e --arg revision "$2" '(.schemaVersion == 1 or .schemaVersion == 2 or .schemaVersion == 3) and .revision == $revision' "$1" > /dev/null
 EOF
   printf 'test\n' > message-bus/nats.conf
   printf 'test\n' > browse-maintenance/nginx.conf
@@ -1615,6 +1642,10 @@ EOF
     search:("ghcr.io/dhhyi/recipe-db-search@sha256:"+("b"*64)),
     browse:("ghcr.io/dhhyi/recipe-db-browse@sha256:"+("b"*64))},migrations:[]}' > "$output"
   fi
+  if [[ ${MOCK_RELEASE_SCHEMA_3:-false} == true ]]; then
+    jq '.schemaVersion=3 | .smokeTest=("ghcr.io/dhhyi/recipe-db-smoke-test@sha256:"+("f"*64))' "$output" > "$output.next"
+    mv "$output.next" "$output"
+  fi
 }
 if [[ $1 == manifest && $2 == fetch ]]; then
   [[ ${MOCK_IMAGE_INDEX_FAIL:-false} != true ||
@@ -1635,7 +1666,9 @@ if [[ $1 == manifest && $2 == fetch ]]; then
       layers:[{mediaType:"application/json",digest:$digest,size:$size,
         annotations:{"org.opencontainers.image.title":(if $shape == "true" then "../escape" else "release.json" end)}}]}'
   else
-    jq -n --arg incomplete "$MOCK_INCOMPLETE_INDEX" '{schemaVersion:2,manifests:(
+    incomplete=$MOCK_INCOMPLETE_INDEX
+    [[ ${MOCK_SMOKE_INCOMPLETE_INDEX:-false} != true || $3 != *recipe-db-smoke-test@* ]] || incomplete=true
+    jq -n --arg incomplete "$incomplete" '{schemaVersion:2,manifests:(
       [{platform:{os:"linux",architecture:"amd64"},digest:("sha256:"+("c"*64))},
        {platform:{os:"unknown",architecture:"unknown"},digest:("sha256:"+("d"*64))}] +
       (if $incomplete == "true" then [] else

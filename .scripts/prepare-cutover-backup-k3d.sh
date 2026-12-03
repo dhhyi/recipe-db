@@ -461,7 +461,8 @@ run_production_capture "$private/source-restore-status.json" "$private/logs/sour
 jq -e '.savedProgress.status == "awaiting-signoff"
   and .savedProgress.phase == "pending-signoff"
   and .savedProgress.writesMayHaveOpened == false
-  and .savedProgress.readChecks.status == "passed"
+  and (.savedProgress.readChecks.status == "passed"
+    or .savedProgress.readChecks.status == "unavailable")
   and .savedProgress.publicRoutesMayBeOpen == true
   and .writesMayHaveOpened == false
   and .lease.ownedByRestore == true and .lease.phase == "awaiting-signoff"
@@ -469,7 +470,7 @@ jq -e '.savedProgress.status == "awaiting-signoff"
   and .observed.graphql.maintenanceQuery == true
   and .observed.publicRoutes.normalRoutesObserved == true' \
   "$private/source-restore-status.json" > /dev/null \
-  || fail 'cutover restore did not complete read-only verification under the retained write barrier'
+  || fail 'cutover restore did not reach safe pending sign-off under the retained write barrier'
 
 phase=package-cutover-backup
 run_active_capture "$private/cutover-package.json" "$private/logs/cutover-package.log" \
@@ -508,7 +509,8 @@ run_production_capture "$private/target-restore-status.json" "$private/logs/targ
 jq -e '.savedProgress.status == "awaiting-signoff"
   and .savedProgress.phase == "pending-signoff"
   and .savedProgress.writesMayHaveOpened == false
-  and .savedProgress.readChecks.status == "passed"
+  and (.savedProgress.readChecks.status == "passed"
+    or .savedProgress.readChecks.status == "unavailable")
   and .savedProgress.publicRoutesMayBeOpen == true
   and .writesMayHaveOpened == false
   and .lease.ownedByRestore == true and .lease.phase == "awaiting-signoff"
@@ -516,7 +518,7 @@ jq -e '.savedProgress.status == "awaiting-signoff"
   and .observed.graphql.maintenanceQuery == true
   and .observed.publicRoutes.normalRoutesObserved == true' \
   "$private/target-restore-status.json" > /dev/null \
-  || fail 'new package restore did not complete read-only verification under the retained write barrier'
+  || fail 'new package restore did not reach safe pending sign-off under the retained write barrier'
 
 phase=write-provenance
 run_active_capture "$private/source-manifest-sha256.txt" \

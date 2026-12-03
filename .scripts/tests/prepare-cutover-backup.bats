@@ -282,7 +282,7 @@ case "$operation" in
     fi
     jq -nc --arg bad "$MOCK_BAD_RESTORE_STATUS" '{
       savedProgress:{status:"awaiting-signoff",phase:"pending-signoff",
-        writesMayHaveOpened:false,readChecks:{status:"passed"},
+        writesMayHaveOpened:false,readChecks:{status:(if $bad == "unavailable" then "unavailable" else "passed" end)},
         publicRoutesMayBeOpen:true},
       writesMayHaveOpened:false,
       lease:{present:true,ownedByRestore:true,phase:"awaiting-signoff"},
@@ -572,6 +572,17 @@ SH
   [ "$(grep -c '^delete$' "$MOCK_LOG")" -eq 1 ]
   [ "$(grep -c '^create-new$' "$MOCK_LOG")" -eq 2 ]
   [ -d "$RESULT_DIRECTORY/.private/inputs" ]
+}
+
+@test "preparation accepts unavailable verifier results without rewriting them as passed" {
+  MOCK_BAD_RESTORE_STATUS=unavailable
+  RESULT_DIRECTORY="$RESULT_PARENT/result-unavailable"
+  run bash .scripts/prepare-cutover-backup-k3d.sh "$INPUT_MANIFEST" "$INPUT_ARCHIVE" \
+    "$RETRIEVAL_RECEIPT" "$CANDIDATE_RELEASE" "$RESULT_DIRECTORY"
+  [ "$status" -eq 0 ]
+  jq -e '.status == "passed" and .phase == "complete"' "$RESULT_DIRECTORY/result.json"
+  [ "$(grep -c '^restore-status$' "$MOCK_LOG")" -eq 2 ]
+  [ ! -e "$RESULT_DIRECTORY/.private" ]
 }
 
 @test "preparation retains the source cluster when restore-status lacks barrier evidence" {

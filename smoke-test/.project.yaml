@@ -1,0 +1,35 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/dhhyi/devcontainer-creator/dist/language_schema.json
+extends: dcc://debian
+devcontainer:
+  name: recipe-db-smoke-test
+  publish:
+    image: ghcr.io/dhhyi/recipe-db-devcontainer-smoke-test
+    labels:
+      org.opencontainers.image.source: https://github.com/dhhyi/recipe-db
+  build:
+    args:
+      PYTHON_VERSION: "3.14"
+    user:
+      - RUN mise use -g python@$PYTHON_VERSION
+      - RUN pip install --break-system-packages pytest==9.0.3
+  environment:
+    MISE_IGNORED_CONFIG_PATHS: "/workspaces/*/mise.toml"
+vscode:
+  settings:
+    window.title: "${dirty}${rootName}${separator}${profileName}${separator}"
+    peacock.remoteColor: "#db94a6"
+  extensions:
+    - johnpapa.vscode-peacock
+    - ms-python.python
+extras:
+  - traefik
+traefik:
+  network: intranet
+---
+# yaml-language-server: $schema=../.scripts/project-schema.json
+category: job
+test: mkdir -p target; and python -m pytest -p no:cacheprovider --basetemp=target/pytest
+check: python3 --version
+prettier:
+  ignore:
+    - "*.py"

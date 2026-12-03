@@ -14,6 +14,8 @@ source "$root/.scripts/lib/cluster-operation-lock.sh"
 source "$root/.scripts/lib/production-storage.sh"
 # shellcheck source=.scripts/lib/production-restore.sh
 source "$root/.scripts/lib/production-restore.sh"
+# shellcheck source=.scripts/lib/smoke-kubernetes.sh
+source "$root/.scripts/lib/smoke-kubernetes.sh"
 # shellcheck source=.scripts/lib/production-recovery.sh
 source "$root/.scripts/lib/production-recovery.sh"
 # shellcheck source=.scripts/lib/production-restore-backup.sh
@@ -67,10 +69,10 @@ case "$command" in
     [[ $# = 4 ]] || production_fail "release-migration-result requires the maintenance state directory, candidate artifact, outcome and confirmation"
     ;;
   release-start) [[ $# = 2 ]] || production_fail "release-start requires the maintenance state directory and staged candidate artifact" ;;
-  release-readonly-result) [[ $# = 5 ]] || production_fail "release-readonly-result requires the maintenance state directory, ready candidate artifact, passed|failed result, operator notes and READONLY-<holder>-<result> confirmation (READONLY-RETRY-<holder>-<result> after failure)" ;;
+  release-readonly-result) [[ $# = 5 ]] || production_fail "release-readonly-result requires the maintenance state directory, ready candidate artifact, passed|failed|unavailable result, operator notes and READONLY-<holder>-<result> confirmation (READONLY-RETRY-<holder>-<result> after failure)" ;;
   release-reopen) [[ $# = 3 ]] || production_fail "release-reopen requires the maintenance state directory, ready candidate artifact and OPEN-<holder> confirmation" ;;
   release-disposition) [[ $# = 4 ]] || production_fail "release-disposition requires the maintenance state directory, candidate artifact, disposition and DISPOSITION-<holder>-<choice> confirmation" ;;
-  release-website-result) [[ $# = 5 ]] || production_fail "release-website-result requires the maintenance state directory, candidate artifact, passed|failed result, operator notes and WEBSITE-<holder>-<result> confirmation" ;;
+  release-website-result) [[ $# = 5 ]] || production_fail "release-website-result requires the maintenance state directory, candidate artifact, passed|failed|unavailable result, operator notes and WEBSITE-<holder>-<result> confirmation" ;;
   release-backup-capture) [[ $# = 2 ]] || production_fail "release-backup-capture requires the maintenance state directory and accepted candidate artifact" ;;
   release-backup-verify) [[ $# = 4 ]] || production_fail "release-backup-verify requires the maintenance state directory, candidate artifact, verified-upload status and UPLOADED-<backup-id>-verified-upload confirmation" ;;
   release-accept) [[ $# = 3 ]] || production_fail "release-accept requires the maintenance state directory, candidate artifact and ACCEPT-<holder> confirmation" ;;
@@ -148,6 +150,12 @@ cleanup() {
   restore_cleanup "$result"
   recovery_cleanup "$result"
   restore_backup_record_cleanup_failure "$result"
+  if ((result == 0)) && [[ -s ${smoke_verifier_resources_file:-} ]]; then
+    smoke_verifier_cleanup_retained || {
+      printf 'production: successful restore verifier resources could not be cleaned up\n' >&2
+      result=1
+    }
+  fi
   if ! recovery_command_release; then
     printf 'production: recovery command claim could not be released; inspect it after its 45-second heartbeat expires\n' >&2
     result=1
@@ -358,7 +366,7 @@ pull_release() {
     if [[ $cache_image_index == true ]]; then
       release_data_cache_put image-indexes "${image##*@}" "$work/image-index.json"
     fi
-  done < <(jq -r '(.images[]), (.migrations[]?.image)' "$work/pulled/release.json")
+  done < <(jq -r '(.images[]), (.migrations[]?.image), (.smokeTest // empty)' "$work/pulled/release.json")
 }
 
 render() {
@@ -551,7 +559,8 @@ ensure_namespace() {
       jq -e '.data["restore-state.json"] | fromjson |
       (.status == "succeeded" and .phase == "complete")
       or (.status == "succeeded" and .phase == "operator-reopened"
-        and .import.status == "complete" and .readChecks.status == "passed"
+        and .import.status == "complete"
+        and (.readChecks.status == "passed" or .readChecks.status == "unavailable")
         and .writesMayHaveOpened == true)' \
         "$work/existing-restore-state.json" > /dev/null \
         || production_fail "target has unresolved or abandoned restore state; keep it isolated and select a new empty target"
@@ -2097,7 +2106,7 @@ maintenance_restore() {
 }
 
 restore_backup_verify_pending_reads() {
-  local config_file=$1 expected_lease_phase=$2 status_file=$3
+  local config_file=$1 expected_lease_phase=$2 status_file=$3 verifier_rc
   restore_state=$work/restore-backup-state
   mkdir -p "$restore_state" || return 1
   jq -er '.data["restore-state.json"]' "$work/restore-backup-configmap.json" \
@@ -2117,7 +2126,8 @@ restore_backup_verify_pending_reads() {
     and .savedProgress.status == "awaiting-signoff"
     and .savedProgress.phase == "pending-signoff"
     and .savedProgress.import.status == "complete"
-    and .savedProgress.readChecks.status == "passed"
+    and (.savedProgress.readChecks.status == "passed"
+      or .savedProgress.readChecks.status == "unavailable")
     and .lease.ownedByRestore
     and .lease.phase == $phase
     and .observed.graphql.mode == "maintenance"
@@ -2126,12 +2136,12 @@ restore_backup_verify_pending_reads() {
     and .savedStateMatchesCluster
     and (.writesMayHaveOpened | not)
   ' "$status_file" > /dev/null || return 1
-  # Normal routes serve public images on web, not rest-internal.
-  restore_forward deployment/traefik 8000 "$work/restore-backup-graphql-forward.log" > /dev/null \
-    || return 1
-  restore_forward service/browse 3000 "$work/restore-backup-browse-forward.log" > /dev/null \
-    || return 1
-  restore_verify_reads || return 1
+  if restore_verify_reads; then
+    return 0
+  else
+    verifier_rc=$?
+  fi
+  ((verifier_rc == 2)) && [[ $(jq -r '.savedProgress.readChecks.status' "$status_file") == unavailable ]]
 }
 
 restore_backup_prepare_snapshot() {
@@ -3710,9 +3720,9 @@ release_migration_require_staged() {
 release_migration_load_metadata() {
   local candidate=$1
   # TODO remove storageVersion.value compatibility after historical release metadata is retired.
-  jq -e '.schemaVersion == 2 and (.migrations | type == "array")' \
+  jq -e '(.schemaVersion == 2 or .schemaVersion == 3) and (.migrations | type == "array")' \
     "$work/pulled/release.json" > /dev/null \
-    || production_fail "migration execution requires schema-2 candidate metadata; missing migration metadata cannot prove no work is required"
+    || production_fail "migration execution requires schema-2 or schema-3 candidate metadata; missing migration metadata cannot prove no work is required"
   project_metadata_to_jsonl "$release_root" "$work/migration-projects.jsonl" \
     || production_fail "candidate storage-version requirements cannot be read from its pinned source"
   jq -s -e '
@@ -4793,10 +4803,20 @@ release_readonly_result() {
         fi
       fi
       ;;
+    release-ready/read-only-unavailable)
+      jq -e '.readOnlyCheck.outcome == "unavailable"' "$snapshot/backup-state.json" > /dev/null \
+        || production_fail "read-only reconciliation requires a recorded unavailable check"
+      release_require_lease_phase read-only-unavailable
+      jq -e --arg result "$result" --arg notes "$notes" \
+        '.readOnlyCheck.outcome == $result and .readOnlyCheck.notes == $notes' \
+        "$snapshot/backup-state.json" > /dev/null \
+        || production_fail "unavailable read-only result can only be reconciled with its original outcome and notes"
+      reconcile=true
+      ;;
     *) production_fail "read-only checks require a ready candidate" ;;
   esac
-  [[ $result == passed || $result == failed ]] \
-    || production_fail "read-only result must be passed or failed"
+  [[ $result == passed || $result == failed || $result == unavailable ]] \
+    || production_fail "read-only result must be passed, failed or unavailable"
   [[ -n $notes && ${#notes} -le 1000 && $notes != *$'\n'* ]] \
     || production_fail "read-only notes must be a non-empty single line of at most 1000 characters"
   if $reconcile; then
@@ -4839,6 +4859,9 @@ release_readonly_result() {
   if [[ $result == failed ]]; then
     phase=read-only-failed
     lease_phase=read-only-failed
+  elif [[ $result == unavailable ]]; then
+    phase=read-only-unavailable
+    lease_phase=read-only-unavailable
   fi
   if $reconcile; then
     cluster_operation_lock_update "$lease_phase" \
@@ -4857,6 +4880,8 @@ release_readonly_result() {
   cluster_operation_lock_update "$lease_phase" || return 1
   if [[ $result == failed ]]; then
     printf 'production: read-only checks failed; access remains in maintenance and reopening is refused\n'
+  elif [[ $result == unavailable ]]; then
+    printf 'production: read-only verifier unavailable; no checks were performed; explicit operator sign-off is required before reopening\n'
   else
     printf 'production: read-only checks passed; guarded reopening remains a separate operator action\n'
   fi
@@ -4887,10 +4912,16 @@ release_reblock_graphql_maintenance() {
 release_reopen() {
   local candidate=$2 confirmation=$3
   release_load_operation "$1" "$candidate"
-  [[ $(jq -r '.status + "/" + .phase' "$snapshot/backup-state.json") == "release-ready/ready" ]] \
-    && [[ $(jq -r '.readOnlyCheck.outcome' "$snapshot/backup-state.json") == passed ]] \
-    || production_fail "reopening requires a ready candidate and passed read-only checks"
-  release_require_lease_phase read-only-passed
+  if ! [[ $(jq -r '.status + "/" + .phase' "$snapshot/backup-state.json") == "release-ready/ready" ||
+  $(jq -r '.status + "/" + .phase' "$snapshot/backup-state.json") == "release-ready/read-only-unavailable" ]] \
+    || ! jq -e '.readOnlyCheck.outcome == "passed" or .readOnlyCheck.outcome == "unavailable"' \
+      "$snapshot/backup-state.json" > /dev/null; then
+    production_fail "reopening requires a ready candidate and a passed or explicitly unavailable read-only result"
+  fi
+  case "$(jq -r '.readOnlyCheck.outcome' "$snapshot/backup-state.json")" in
+    passed) release_require_lease_phase read-only-passed ;;
+    unavailable) release_require_lease_phase read-only-unavailable ;;
+  esac
   [[ $confirmation == "OPEN-$backup_id" ]] \
     || production_fail "reopening requires the operator's OPEN-<holder> confirmation"
   release_assert_candidate "$candidate"
@@ -4931,17 +4962,22 @@ release_reopen() {
     "$(jq -cn --arg openedAt "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '{accessOpenedAt:$openedAt}')" \
     || return 1
   cluster_operation_lock_update operator-reopened || return 1
-  printf 'production: application access reopened by operator instruction; run write checks and record their result\n'
+  if jq -e '.readOnlyCheck.outcome == "unavailable"' "$snapshot/backup-state.json" > /dev/null; then
+    printf 'production: application access reopened by explicit operator sign-off without read-only verification; run write checks and record their result\n'
+  else
+    printf 'production: application access reopened by operator instruction; run write checks and record their result\n'
+  fi
 }
 
 release_disposition() {
   local candidate=$2 disposition=$3 confirmation=$4
   release_load_operation "$1" "$candidate"
   jq -e '.status == "access-open"
-    and (.phase == "operator-reopened" or .phase == "website-passed" or .phase == "website-failed")
+    and (.phase == "operator-reopened" or .phase == "website-passed"
+      or .phase == "website-failed" or .phase == "website-unavailable")
     and .postCheckDisposition == null' "$snapshot/backup-state.json" > /dev/null \
     || production_fail "post-check disposition requires operator-reopened access"
-  release_require_lease_phase operator-reopened website-passed website-failed
+  release_require_lease_phase operator-reopened website-passed website-failed website-unavailable
   [[ $disposition == close-access || $disposition == temporary-fix || $disposition == accept-partial-failure ]] \
     || production_fail "disposition must be close-access, temporary-fix or accept-partial-failure"
   [[ $confirmation == "DISPOSITION-$backup_id-$disposition" ]] \
@@ -4986,8 +5022,8 @@ release_website_result() {
   [[ $(jq -r '.status + "/" + .phase' "$snapshot/backup-state.json") == "access-open/operator-reopened" ]] \
     || production_fail "website result requires reopened candidate access"
   release_require_lease_phase operator-reopened
-  [[ $result == passed || $result == failed ]] \
-    || production_fail "website result must be passed or failed"
+  [[ $result == passed || $result == failed || $result == unavailable ]] \
+    || production_fail "website result must be passed, failed or unavailable"
   [[ -n $notes && ${#notes} -le 1000 && $notes != *$'\n'* ]] \
     || production_fail "website notes must be a non-empty single line of at most 1000 characters"
   [[ $confirmation == "WEBSITE-$backup_id-$result" ]] \
@@ -5003,6 +5039,8 @@ release_website_result() {
   cluster_operation_lock_update "website-$result" || return 1
   if [[ $result == failed ]]; then
     printf 'production: website check failed; no post-release backup or schedule enablement is allowed; choose an operator-directed disposition\n'
+  elif [[ $result == unavailable ]]; then
+    printf 'production: read-write verifier unavailable; website behavior was not verified; explicit partial-failure disposition is required before post-release backup or acceptance\n'
   else
     printf 'production: operator recorded website acceptance; backup alignment and verified-upload are still required\n'
   fi
@@ -5018,10 +5056,10 @@ release_backup_capture() {
       and .websiteCheck.outcome == "passed"
     ) or (
       .status == "post-check-disposition" and .phase == "accept-partial-failure"
-      and .websiteCheck.outcome == "failed"
+      and (.websiteCheck.outcome == "failed" or .websiteCheck.outcome == "unavailable")
       and .postCheckDisposition.choice == "accept-partial-failure"
     )) and .postReleaseBackup == null' "$snapshot/backup-state.json" > /dev/null \
-    || production_fail "post-release backup requires a passed website check or explicit partial-failure acceptance"
+    || production_fail "post-release backup requires a passed website check or explicit partial-failure acceptance of a failed or unavailable check"
   release_require_lease_phase website-passed post-check-accept-partial-failure
   release_assert_candidate "$candidate"
   render
@@ -5162,12 +5200,12 @@ release_accept() {
   jq -e '.status == "access-open" and .phase == "post-release-backup-verified"
     and (
       .websiteCheck.outcome == "passed"
-      or (.websiteCheck.outcome == "failed"
+      or ((.websiteCheck.outcome == "failed" or .websiteCheck.outcome == "unavailable")
         and .postCheckDisposition.choice == "accept-partial-failure")
     )
     and .postReleaseBackup.status == "verified-upload"
     and (.acceptedAt == null)' "$snapshot/backup-state.json" > /dev/null \
-    || production_fail "release acceptance requires a passed website check and verified-upload post-release backup"
+    || production_fail "release acceptance requires a passed website check or explicit partial-failure acceptance, plus verified-upload post-release backup"
   release_require_lease_phase post-release-backup-verified
   [[ $confirmation == "ACCEPT-$backup_id" ]] \
     || production_fail "release acceptance requires ACCEPT-<holder> confirmation"
@@ -5318,7 +5356,7 @@ release_finalize() {
     .candidate.artifact == $candidate
     and (
       .websiteCheck.outcome == "passed"
-      or (.websiteCheck.outcome == "failed"
+      or ((.websiteCheck.outcome == "failed" or .websiteCheck.outcome == "unavailable")
         and .postCheckDisposition.choice == "accept-partial-failure")
     )
     and .postReleaseBackup.status == "verified-upload"
@@ -5477,11 +5515,12 @@ cutover_capture_snapshot() {
   jq -e --arg artifact "$target_artifact" --arg revision "$target_revision" '
     .target == "local" and .artifact == $artifact and .revision == $revision
     and .status == "awaiting-signoff" and .phase == "pending-signoff"
-    and .import.status == "complete" and .readChecks.status == "passed"
+    and .import.status == "complete"
+    and (.readChecks.status == "passed" or .readChecks.status == "unavailable")
     and .writesMayHaveOpened == false
     and .cutover.sourceRelease != null and .cutover.sourceRevision != null
   ' "$state/restore-state.json" > /dev/null \
-    || production_fail "cutover capture requires a complete, verified read-only import"
+    || production_fail "cutover capture requires a complete import with passed or unavailable read checks"
   original_backup_id=$(jq -er .backupId "$state/restore-state.json")
   lock_holder=$(jq -er .holder "$state/restore-state.json")
   cluster_operation_lock_holder=$lock_holder
@@ -5501,7 +5540,8 @@ cutover_capture_snapshot() {
     .savedProgress.status == "awaiting-signoff"
     and .savedProgress.backupId == $id
     and .savedProgress.import.status == "complete"
-    and .savedProgress.readChecks.status == "passed"
+    and (.savedProgress.readChecks.status == "passed"
+      or .savedProgress.readChecks.status == "unavailable")
     and .lease.ownedByRestore and .lease.phase == "awaiting-signoff"
     and .observed.graphql.mode == "maintenance"
     and .observed.graphql.maintenanceQuery == true
@@ -5549,13 +5589,7 @@ cutover_capture_snapshot() {
   restore_expose_readonly_routes \
     || production_fail "captured cluster could not retain read-only public routes"
   restore_stop_forwards
-  restore_forward deployment/traefik 8000 "$work/cutover-capture-graphql-forward.log" \
-    > "$work/cutover-capture-graphql-port" \
-    || production_fail "captured cluster GraphQL normal-route port-forward could not be established"
-  restore_forward service/browse 3000 "$work/cutover-capture-browse-forward.log" \
-    > "$work/cutover-capture-browse-port" \
-    || production_fail "captured cluster browse normal-route port-forward could not be established"
-  restore_require_image_reads=true
+  restore_barrier=false
   restore_wait_reads \
     || production_fail "captured cluster failed full application reads after normal public routes were installed"
   restore_stop_forwards
