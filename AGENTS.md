@@ -168,6 +168,12 @@ Every REST backend must provide a non-mutating `GET /health` endpoint in every s
 
 When a cheap availability check is the intent, a service may additionally provide a minimal `HEAD` response on its root resource, enabled only with `MODE=testing`. Return an empty `204` without loading data, rendering content, mutating state, or calling dependencies; implement an explicit method route rather than relying on a GET handler with its body discarded. This supplements rather than replaces `GET /health`, and does not prove dependency readiness or functional correctness. Do not install the testing override in production, including when `MODE` is unset, or in backup mode; preserve framework-supported HEAD behavior there. Do not add nginx configuration solely for these probes, or replace checks that verify actual resources or functionality, especially shared design assets and fixtures.
 
+## Production image health checks
+
+Every production application service image must declare a bounded, non-mutating Docker health check against its own health endpoint, appropriate to its runtime mode. Verify healthy and unavailable behavior in the built image.
+
+Reuse an existing curl or wget. Otherwise, prefer BusyBox wget; for scratch images, copy a pinned, static multi-architecture BusyBox binary into the runtime image.
+
 ## REST API error responses
 
 Every REST backend must report errors as [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) Problem Details: `Content-Type: application/problem+json`, body `{ "type": "about:blank", "title", "status", "detail", "code", "field"? }`. `code` is a stable, dash-cased machine-readable identifier (`field` is set only for errors tied to a specific input field); `title`/`detail` are human-readable. See [`recipes/lib/recipes/problem.ex`](recipes/lib/recipes/problem.ex) for the canonical implementation. `graphql` forwards `code`/`field`/`status` from any backend's Problem Details response into GraphQL error `extensions` generically (see `graphql/src/rest_client.rs`'s `RestError::into_error`), so a new `code` automatically reaches GraphQL clients without any graphql-side change.
