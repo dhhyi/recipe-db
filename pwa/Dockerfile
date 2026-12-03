@@ -10,3 +10,5 @@ FROM nginx:stable-alpine@sha256:0e52bd054126cdc040b1276c0af347aeb02a41b9cfe305d6
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 COPY manifest.webmanifest /usr/share/nginx/html/pwa/manifest.webmanifest
 COPY --from=icon-builder /pwa/icons/ /usr/share/nginx/html/pwa/icons/
+HEALTHCHECK --interval=5s --timeout=2s --retries=5 \
+  CMD ["busybox", "wget", "-q", "-T", "1", "-Y", "off", "-O", "/dev/null", "http://127.0.0.1/health"]
