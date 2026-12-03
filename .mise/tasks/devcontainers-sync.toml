@@ -358,6 +358,17 @@ outputs = [
   "search-test/.update_devcontainer.sh",
 ]
 
+["sync-devcontainer:smoke-test"]
+description = "Synchronize the smoke-test devcontainer"
+shell = "bash -o pipefail -c"
+run = "curl -fsSL https://raw.githubusercontent.com/dhhyi/devcontainer-creator/dist/bundle.js | node - smoke-test/.project.yaml smoke-test"
+sources = ["smoke-test/.project.yaml"]
+outputs = [
+  "smoke-test/.devcontainer/devcontainer.json",
+  "smoke-test/.devcontainer/Dockerfile",
+  "smoke-test/.update_devcontainer.sh",
+]
+
 ["sync-devcontainer:tags"]
 description = "Synchronize the tags devcontainer"
 shell = "bash -o pipefail -c"

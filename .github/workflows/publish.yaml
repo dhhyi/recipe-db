@@ -75,7 +75,9 @@ jobs:
         # The generator's shared cache directory creation is not concurrency-safe.
         env:
           MISE_JOBS: "1"
-        run: mise install
+        run: |
+          mise install
+          mise run sync-devcontainers
 
       - name: report versions
         run: |
@@ -498,7 +500,6 @@ jobs:
             --output "$GITHUB_OUTPUT"
 
       - name: login to ghcr.io for ARM64 build cache
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: docker/login-action@v4
         with:
           registry: ghcr.io
