@@ -28,6 +28,7 @@ compose:
 release:
   tests:
     - .scripts/tests/smoke-kubernetes.bats
+    - .scripts/tests/ghcr-housekeeping.bats
     - .scripts/tests/production-release-files.bats
     - .scripts/tests/production-release.bats
     - .scripts/tests/production-upgrade-rehearsal.bats
@@ -49,6 +50,10 @@ release:
   suite_inputs:
     .scripts/tests/smoke-kubernetes.bats:
       - .scripts/lib/smoke-kubernetes.sh
+    .scripts/tests/ghcr-housekeeping.bats:
+      - .github/workflows/ghcr-housekeeping.yaml
+      - .scripts/ghcr-housekeeping.py
+      - .scripts/tests/ghcr-housekeeping.py
     .scripts/tests/production-release-files.bats:
       - .scripts/production-release.py
       - .scripts/retrieve-verified-backup.py

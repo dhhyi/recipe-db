@@ -45,8 +45,8 @@ test("recipe navigation isolates the selected card and home links fade the page"
   const fragments = detailFragments(id);
   await graphqlMocks.add([
     ...listing,
-    recipe,
     ...Array.from({ length: 2 }, () => [
+      recipe,
       identity("owner"),
       ...fragments,
       fragments[2],

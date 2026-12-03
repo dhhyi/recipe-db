@@ -194,6 +194,7 @@ test("lazy similarity loads and appends cards only on explicit actions", async (
 
     await graphqlMocks.add([
       browseIdentity(),
+      recipeById(sourceId, "Mock similar source"),
       ...detailFragments(sourceId),
       recipeInspirations(sourceId),
     ]);
@@ -229,6 +230,7 @@ test("reload refreshes similar results and cards navigate to recipes", async ({
 
   await graphqlMocks.add([
     browseIdentity(),
+    recipeById(sourceId, "Source recipe"),
     ...detailFragments(sourceId),
     recipeInspirations(sourceId),
     ...similarResults(sourceId, [replacement]),
@@ -254,6 +256,7 @@ test("reload refreshes similar results and cards navigate to recipes", async ({
 
   await graphqlMocks.add([
     browseIdentity(),
+    recipeById(replacement, "Selected recipe"),
     ...detailFragments(replacement),
     recipeInspirations(replacement),
     ...similarResults(replacement, []),
@@ -265,6 +268,7 @@ test("reload refreshes similar results and cards navigate to recipes", async ({
 
   await graphqlMocks.add([
     browseIdentity(),
+    recipeById(sourceId, "Source recipe"),
     ...detailFragments(sourceId),
     recipeInspirations(sourceId),
     ...similarResults(sourceId, [replacement]),

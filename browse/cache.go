@@ -106,7 +106,11 @@ func (c *pageCache) get(ctx context.Context, id string) (cachedPage, error) {
 			flight = &renderFlight{done: make(chan struct{})}
 			c.flights[id] = flight
 			log.Printf("cache miss recipe=%q", id)
-			go c.fill(id, flight)
+			fillCtx := context.Background()
+			if client := ctx.Value(publicClientKey{}); client != nil {
+				fillCtx = context.WithValue(fillCtx, publicClientKey{}, client)
+			}
+			go c.fill(fillCtx, id, flight)
 		}
 		c.mu.Unlock()
 		select {
@@ -121,8 +125,8 @@ func (c *pageCache) get(ctx context.Context, id string) (cachedPage, error) {
 	}
 }
 
-func (c *pageCache) fill(id string, flight *renderFlight) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+func (c *pageCache) fill(parent context.Context, id string, flight *renderFlight) {
+	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
 	defer cancel()
 	// Starting the clock before fetching is conservative, even for a slow upstream response.
 	fetched := c.now()

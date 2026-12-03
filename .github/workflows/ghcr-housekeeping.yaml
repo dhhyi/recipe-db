@@ -1,0 +1,23 @@
+name: GHCR housekeeping
+on:
+  schedule:
+    - cron: "0 3 * * 0"
+      timezone: Europe/Berlin
+permissions:
+  contents: read
+
+jobs:
+  clean-ghcr:
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      packages: write
+    runs-on: ubuntu-24.04
+    steps:
+      - name: checkout
+        uses: actions/checkout@v7
+
+      - name: clean up GHCR versions
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 .scripts/ghcr-housekeeping.py

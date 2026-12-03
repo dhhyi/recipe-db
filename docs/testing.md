@@ -16,6 +16,7 @@ Related reading: [Project checks, tests, and formatting](../CONTRIBUTING.md#proj
   - [Checking and updating mocks](#checking-and-updating-mocks)
   - [Revisiting existing tests](#revisiting-existing-tests)
 - [Script testing](#script-testing)
+- [Infrastructure and operational testing](#infrastructure-and-operational-testing)
 - [Test infrastructure](#test-infrastructure)
 - [Test credentials](#test-credentials)
 
@@ -26,10 +27,13 @@ Related reading: [Project checks, tests, and formatting](../CONTRIBUTING.md#proj
 | **Service-local tests** | Verify internal implementation details, such as helper logic or behavior under an injected database failure. |
 | **REST integration tests** | Verify the service's observable API contract, including validation, errors, persistence and edge cases. |
 | **GraphQL tests** | Verify GraphQL's glue and its own behavior, such as mapping, authorization, error translation and integration between services. |
+| **MCP tests** | Verify tool mapping and error conversion locally with mocked GraphQL; use real MCP clients for protocol, session and authorization integration. |
 
 Put service contract cases at the REST boundary rather than repeating them in service-local tests. For example, test tag-name collisions through the REST API, while testing rollback after an injected database failure locally.
 
 GraphQL should not repeat the full REST contract matrix. Keep tests for its distinct responsibilities, including representative real-provider checks for error codes, nullability and partial responses where those are part of the integration. Keep frontend-specific behavior at the frontend boundary and representative cross-service journeys in end-to-end tests.
+
+Likewise, MCP tests protect its adapter and protocol contracts rather than repeating GraphQL or REST business-rule matrices.
 
 ## Frontend testing
 
@@ -47,7 +51,7 @@ Choose the lowest boundary that reliably protects the intended behavior. Do not 
 
 The bucket describes what a test verifies, not merely how its environment starts. A mocked browser suite may use an application served by the running stack while intercepting its backend requests.
 
-Keep coverage with the application or component that owns the behavior. Shared-component internals belong with the shared component; application wiring belongs with the application.
+Keep coverage with the application or component that owns the behavior. Shared-component internals belong with the shared component; application wiring belongs with the application. Follow the [Design testing guidance](../design/README.md#storybook) for Storybook and standalone component-browser tests.
 
 ### Choosing where a test belongs
 
@@ -217,6 +221,21 @@ Measure each affected suite's wall-clock time with a complete, uncached run usin
 ```
 
 Use the reported `real` time, not a cached Bazel result or a subset of tests. Record the command, elapsed time, result, and skipped or opt-in tests in the validation evidence. A failed run or missing timing does not establish compliance. Report over-limit or unverified suites as unresolved; do not claim the limit is met.
+
+## Infrastructure and operational testing
+
+Classify tests by the boundary they verify, not their runner. Shell or Bats orchestration can exercise real infrastructure; stubbing commands does not prove that infrastructure works.
+
+| Boundary | Responsibility |
+| --- | --- |
+| **Script regression tests** | Verify guards, sequencing and failure cleanup with controlled command responses. |
+| **Real infrastructure integration** | Use real dependencies when routing, protocol behavior, event delivery or outage recovery is the contract. See the [validation tasks](../.mise/tasks/validation.toml) and [authentication verification](browser-authentication.md#session-lifecycle-and-verification-status). |
+| **Image and migration contracts** | Verify the built image and data transformation. Keep migration behavior with its migrator, separate from generic synthetic packaging checks; see [production image releases](production-releases.md). |
+| **Operational rehearsals** | Verify deployed wiring, persistence, upgrades and recovery with real workloads. Follow the [protocol smoke](production-kubernetes.md#what-the-protocol-smoke-verifies) and [backup/recovery rehearsal](production-kubernetes.md#end-to-end-backup-and-recovery-rehearsal) contracts. |
+
+Use the smallest real environment that proves the contract. Reserve full rehearsals for risks lower-level tests cannot establish, rather than repeating their exhaustive cases. Use owned, isolated test resources, bound waits and report cleanup failures.
+
+Asset and configuration checks, such as PWA icon dimensions or provisioning input validation, belong in their owning project's local tests; they do not require another testing layer.
 
 ## Test infrastructure
 

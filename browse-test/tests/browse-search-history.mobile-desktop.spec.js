@@ -70,6 +70,7 @@ for (const cacheSize of [10, 0]) {
         ...detailLazy(id),
         ...restoredBrowse,
         identity("owner"),
+        recipeWithImage(id),
         ...detailFragments(id),
         ...detailLazy(id),
         ...restoredBrowse,

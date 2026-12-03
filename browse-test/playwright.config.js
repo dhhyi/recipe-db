@@ -6,8 +6,7 @@ export default defineConfig({
   testDir: "./tests",
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 1 : 0,
-  workers: 1,
-  fullyParallel: false,
+  fullyParallel: true,
   timeout: 45_000,
   expect: {
     timeout: 15_000,

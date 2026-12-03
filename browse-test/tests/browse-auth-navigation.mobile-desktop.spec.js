@@ -241,6 +241,7 @@ test("login return URL follows overview and recipe navigation", async ({
     ...detailLazy(id),
     ...overview("anonymous", null, [id]),
     identity("anonymous"),
+    recipeById(id, []),
     ...detailFragments(id),
     ...detailLazy(id),
   ]);

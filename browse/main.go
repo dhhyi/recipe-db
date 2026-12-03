@@ -31,6 +31,7 @@ var errOptionalServicesUnavailable = errors.New("optional recipe services unavai
 const maintenanceMessage = "Wartungsarbeiten: Lesen bleibt verfügbar; Bearbeiten ist vorübergehend deaktiviert. Es kann zu Unterbrechungen kommen."
 
 func renderRecipe(ctx context.Context, client graphql.Client, id string) ([]byte, error) {
+	client = clientFromContext(ctx, client)
 	resp, err := gql.RecipeById(ctx, client, id)
 	optionalOnly := optionalServiceErrors(err)
 	if err != nil && !optionalOnly {
@@ -178,7 +179,9 @@ func newHandlerWithEndpoint(client graphql.Client, cache *pageCache, endpoint st
 			w.WriteHeader(http.StatusNoContent)
 		})
 	}
-	mux.HandleFunc("GET /{$}", browseHandler(client))
+	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
+		browseHandler(publicClient(client, endpoint, r, testingMode))(w, r)
+	})
 	mux.HandleFunc("GET /recipe/{id}/tags", recipeTagsHandler(endpoint))
 	mux.HandleFunc("GET /recipe/{id}/tags/options", recipeTagOptionsHandler(endpoint))
 	mux.HandleFunc("POST /recipe/{id}/tags", recipeTagMutationHandler(endpoint, cache, false))
@@ -276,7 +279,7 @@ func newHandlerWithEndpoint(client graphql.Client, cache *pageCache, endpoint st
 			http.Error(w, "missing id", http.StatusBadRequest)
 			return
 		}
-		resp, err := gql.RecipeInspirations(r.Context(), client, id)
+		resp, err := gql.RecipeInspirations(r.Context(), publicClient(client, endpoint, r, testingMode), id)
 		if err != nil && !optionalServiceErrors(err) {
 			log.Printf("failed to fetch recipe inspirations: %v", err)
 			http.Error(w, "failed to fetch recipe inspirations", http.StatusInternalServerError)
@@ -318,7 +321,21 @@ func newHandlerWithEndpoint(client graphql.Client, cache *pageCache, endpoint st
 			return
 		}
 		w.Header().Set("Cache-Control", "private, no-store")
-		page, err := cache.get(r.Context(), id)
+		ctx := r.Context()
+		if testingMode {
+			if scoped := publicClient(client, endpoint, r, true); scoped != nil {
+				ctx = context.WithValue(ctx, publicClientKey{}, scoped)
+			}
+		}
+		var page cachedPage
+		var err error
+		if bypassPageCache(r, testingMode) {
+			var html []byte
+			html, err = cache.render(ctx, id)
+			page = pageFromHTML(html)
+		} else {
+			page, err = cache.get(ctx, id)
+		}
 		if err != nil {
 			if errors.Is(err, errTagsUnavailable) || errors.Is(err, errOptionalServicesUnavailable) {
 				w.Header().Set("Cache-Control", "no-store")
@@ -380,6 +397,7 @@ func newHandlerWithEndpoint(client graphql.Client, cache *pageCache, endpoint st
 	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
+		r = r.WithContext(context.WithValue(r.Context(), testingModeKey{}, testingMode))
 		mux.ServeHTTP(w, r)
 	})
 }
