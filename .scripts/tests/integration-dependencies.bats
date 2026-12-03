@@ -30,6 +30,7 @@ metadata_file() {
   expected_declarations=$(
     cat << 'EOF'
 {
+  "browse-test": ["browse"],
   "e2e-test": ["browse", "recipes-edit", "images-edit"],
   "graphql-test": ["graphql", "fixtures"],
   "image-inline-test": ["image-inline", "fixtures"],
@@ -68,9 +69,70 @@ EOF
   jq -e '.resolved["graphql-test"].projects | length == (unique | length)' <<< "$graph"
   jq -e '.resolved["recipe-edit-test"].projects == ["design", "recipes-edit"]' <<< "$graph"
   jq -e '.resolved["recipe-edit-test"].synthetic == []' <<< "$graph"
+  jq -e '.resolved["browse-test"] == {
+    projects: ["browse", "design", "graphql-mock"], synthetic: []
+  }' <<< "$graph"
   jq -e '.resolved["e2e-test"].projects | index("graphql") != null' <<< "$graph"
   jq -e '.resolved["e2e-test"].projects | index("design") != null' <<< "$graph"
   jq -e '.resolved["e2e-test"].synthetic == ["nats"]' <<< "$graph"
+}
+
+@test "GraphQL mocking prunes only the real GraphQL branch and is suite-local" {
+  metadata="$BATS_TEST_TMPDIR/projects.jsonl"
+  metadata_file "$metadata" \
+    '{"name":"mocked","category":"test","graphqlMock":true,"integrationDependencies":["app","ratings"]}' \
+    '{"name":"real","category":"test","integrationDependencies":["app","ratings"]}' \
+    '{"name":"disabled","category":"test","graphqlMock":false,"integrationDependencies":["app","ratings"]}' \
+    '{"name":"app","category":"frontend","integrationDependencies":["graphql","design"]}' \
+    '{"name":"design","category":"static"}' \
+    '{"name":"graphql-mock","category":"test"}' \
+    '{"name":"graphql","category":"api","integrationDependencies":["backend","search","nats"]}' \
+    '{"name":"search","category":"api","integrationDependencies":["graphql"]}' \
+    '{"name":"ratings","category":"backend","integrationDependencies":["shared"]}' \
+    '{"name":"private-backend","category":"backend"}' \
+    '{"name":"shared","category":"static"}'
+
+  run python3 "$RESOLVER" --metadata "$metadata" --schema "$SCHEMA"
+
+  [ "$status" -eq 0 ]
+  jq -e '.resolved.mocked == {
+    projects: ["app", "design", "graphql-mock", "ratings", "shared"], synthetic: []
+  }' <<< "$output"
+  jq -e '.resolved.real == {
+    projects: ["app", "design", "graphql", "private-backend", "ratings", "search", "shared"],
+    synthetic: ["nats"]
+  }' <<< "$output"
+  jq -e '.resolved.disabled == .resolved.real' <<< "$output"
+}
+
+@test "GraphQL mocking includes the mock without a real GraphQL dependency and deduplicates it" {
+  metadata="$BATS_TEST_TMPDIR/projects.jsonl"
+  metadata_file "$metadata" \
+    '{"name":"implicit","category":"test","graphqlMock":true}' \
+    '{"name":"explicit","category":"test","graphqlMock":true,"integrationDependencies":["graphql-mock","api"]}' \
+    '{"name":"graphql-mock","category":"test"}' \
+    '{"name":"graphql","category":"api","integrationDependencies":["nats"]}'
+
+  run python3 "$RESOLVER" --metadata "$metadata" --schema "$SCHEMA"
+
+  [ "$status" -eq 0 ]
+  jq -e '.resolved.implicit == {projects: ["graphql-mock"], synthetic: []}' <<< "$output"
+  jq -e '.resolved.explicit == .resolved.implicit' <<< "$output"
+}
+
+@test "GraphQL mocking rejects invalid flags and a missing mock project" {
+  for project in \
+    '{"name":"suite","category":"test","graphqlMock":"true"}' \
+    '{"name":"suite","category":"backend","graphqlMock":true}' \
+    '{"name":"suite","category":"test","graphqlMock":true}'; do
+    metadata="$BATS_TEST_TMPDIR/projects.jsonl"
+    metadata_file "$metadata" "$project"
+
+    run python3 "$RESOLVER" --metadata "$metadata" --schema "$SCHEMA"
+
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"Invalid integration dependency graph:"* ]]
+  done
 }
 
 @test "category expansion includes new projects and known empty categories" {

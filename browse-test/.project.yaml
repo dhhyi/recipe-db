@@ -56,4 +56,3 @@ integration: pnpm integration
 graphqlMock: true
 integrationDependencies:
   - browse
-  - graphql-mock

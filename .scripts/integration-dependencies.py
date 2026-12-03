@@ -47,9 +47,15 @@ def load_metadata(path, schema_path):
             )
         if len(set(declarations)) != len(declarations):
             raise MetadataError(f"project {name} integrationDependencies contains duplicates")
+        graphql_mock = project.get("graphqlMock", False)
+        if not isinstance(graphql_mock, bool):
+            raise MetadataError(f"project {name} graphqlMock must be a boolean")
+        if graphql_mock and category != "test":
+            raise MetadataError(f"project {name} graphqlMock requires category test")
         projects[name] = {
             "category": category,
             "integrationDependencies": declarations,
+            "graphqlMock": graphql_mock,
         }
 
     collisions = (set(projects) & set(categories)) | (set(projects) & SYNTHETIC_DEPENDENCIES)
@@ -66,6 +72,10 @@ def load_metadata(path, schema_path):
 
     valid_names = set(projects) | set(categories) | SYNTHETIC_DEPENDENCIES
     for name, project in projects.items():
+        if project["graphqlMock"] and "graphql-mock" not in projects:
+            raise MetadataError(
+                f"project {name} enables graphqlMock but graphql-mock project is missing"
+            )
         for dependency in project["integrationDependencies"]:
             if dependency not in valid_names:
                 raise MetadataError(
@@ -75,12 +85,14 @@ def load_metadata(path, schema_path):
     return categories, projects
 
 
-def resolve(start_names, categories, projects):
+def resolve(start_names, categories, projects, graphql_mock=False):
     visited = set()
     reached_projects = set()
     reached_synthetic = set()
 
     def visit(name):
+        if graphql_mock and name == "graphql":
+            return
         if name in visited:
             return
         visited.add(name)
@@ -103,6 +115,8 @@ def resolve(start_names, categories, projects):
         for dependency in sorted(project["integrationDependencies"]):
             visit(dependency)
 
+    if graphql_mock:
+        visit("graphql-mock")
     for name in sorted(start_names):
         visit(name)
 
@@ -115,7 +129,10 @@ def resolve(start_names, categories, projects):
 def graph(path, schema_path):
     categories, projects = load_metadata(path, schema_path)
     resolved = {
-        name: resolve(project["integrationDependencies"], categories, projects)
+        name: resolve(
+            project["integrationDependencies"], categories, projects,
+            graphql_mock=project["graphqlMock"],
+        )
         for name, project in sorted(projects.items())
     }
     return {
