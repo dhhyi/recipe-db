@@ -8,40 +8,44 @@ import { controls, identity } from "./degraded.helpers.js";
 
 test.use({ reducedMotion: "reduce" });
 
-test("native filter URLs preserve grouped tag expressions and text inputs", async ({
-  page,
-  graphqlMocks,
-}) => {
-  await manualSentinel(page);
-  await page.addInitScript(() => {
-    document.startViewTransition = undefined;
-  });
-  const course = 'tag_ids:="course-tag"';
-  const cuisine = 'tag_ids:="cuisine-tag"';
-  const matches = Array.from({ length: 25 }, (_, index) => `match-${index}`);
-  for (const { filterBy, query, ids, found, heading } of [
-    {
-      filterBy: `${course} && ${cuisine}`,
-      query: "",
-      ids: [matches[0]],
-      found: 1,
-      heading: "Gefilterte Suchergebnisse",
-    },
-    {
-      filterBy: `${course} || ${cuisine}`,
-      query: "",
-      ids: [...matches.slice(0, 23), "unrelated"],
-      found: 26,
-      heading: "Gefilterte Suchergebnisse",
-    },
-    {
-      filterBy: `id:=${matches[0]}`,
-      query: "E2E Milchreis",
-      ids: [matches[0]],
-      found: 1,
-      heading: "1 Rezept für 'E2E Milchreis'",
-    },
-  ]) {
+const course = 'tag_ids:="course-tag"';
+const cuisine = 'tag_ids:="cuisine-tag"';
+const matches = Array.from({ length: 25 }, (_, index) => `match-${index}`);
+
+for (const { name, filterBy, query, ids, found, heading } of [
+  {
+    name: "AND tag expression",
+    filterBy: `${course} && ${cuisine}`,
+    query: "",
+    ids: [matches[0]],
+    found: 1,
+    heading: "Gefilterte Suchergebnisse",
+  },
+  {
+    name: "OR tag expression",
+    filterBy: `${course} || ${cuisine}`,
+    query: "",
+    ids: [...matches.slice(0, 23), "unrelated"],
+    found: 26,
+    heading: "Gefilterte Suchergebnisse",
+  },
+  {
+    name: "ID filter and text query",
+    filterBy: `id:=${matches[0]}`,
+    query: "E2E Milchreis",
+    ids: [matches[0]],
+    found: 1,
+    heading: "1 Rezept für 'E2E Milchreis'",
+  },
+]) {
+  test(`native filter URLs preserve ${name}`, async ({
+    page,
+    graphqlMocks,
+  }) => {
+    await manualSentinel(page);
+    await page.addInitScript(() => {
+      document.startViewTransition = undefined;
+    });
     const results = searchResults(query || "*", 1, found, ids);
     results.variables.options.filter_by = filterBy;
     await graphqlMocks.add([
@@ -70,5 +74,5 @@ test("native filter URLs preserve grouped tag expressions and text inputs", asyn
     const url = new URL(page.url());
     expect(url.searchParams.get("filter_by")).toBe(filterBy);
     expect(url.searchParams.get("q")).toBe(query || null);
-  }
-});
+  });
+}
