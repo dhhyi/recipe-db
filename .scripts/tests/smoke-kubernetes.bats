@@ -1,4 +1,5 @@
 #!/usr/bin/env bats
+# shellcheck disable=SC2030,SC2031
 
 setup() {
   bats_require_minimum_version 1.5.0
@@ -9,6 +10,7 @@ setup() {
   export smoke_verifier_storage_class=local-path
   image="ghcr.io/dhhyi/recipe-db-smoke-test@sha256:$(printf 'a%.0s' {1..64})"
   jq -n --arg image "$image" '{schemaVersion:3,smokeTest:$image}' > "$CASE_DIR/inventory.json"
+  # shellcheck disable=SC1091
   source "$BATS_TEST_DIRNAME/../lib/smoke-kubernetes.sh"
 }
 

@@ -776,7 +776,7 @@ verify_preserved_storage reset-again
 mark
 
 for restore_fault in fail term; do
-  if [[ $restore_fault == fail ]]; then phase=failed-restore; else phase=interrupted-restore; fi
+  if [[ $restore_fault == fail ]]; then phase="failed-restore"; else phase="interrupted-restore"; fi
   run_faulted_recovery restore "$restore_fault" "$result_directory/logs/$phase.log" \
     recovery-restore "$target_values" "$reset_state" "$package_manifest" "$archive" "$backup_id" "RESTORE-$backup_id"
   verify_recovery_isolation "$reset_state"

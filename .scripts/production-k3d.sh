@@ -4905,11 +4905,12 @@ release_reblock_graphql_maintenance() {
 release_reopen() {
   local candidate=$2 confirmation=$3
   release_load_operation "$1" "$candidate"
-  [[ $(jq -r '.status + "/" + .phase' "$snapshot/backup-state.json") == "release-ready/ready" ||
+  if ! [[ $(jq -r '.status + "/" + .phase' "$snapshot/backup-state.json") == "release-ready/ready" ||
   $(jq -r '.status + "/" + .phase' "$snapshot/backup-state.json") == "release-ready/read-only-unavailable" ]] \
-    && jq -e '.readOnlyCheck.outcome == "passed" or .readOnlyCheck.outcome == "unavailable"' \
-      "$snapshot/backup-state.json" > /dev/null \
-    || production_fail "reopening requires a ready candidate and a passed or explicitly unavailable read-only result"
+    || ! jq -e '.readOnlyCheck.outcome == "passed" or .readOnlyCheck.outcome == "unavailable"' \
+      "$snapshot/backup-state.json" > /dev/null; then
+    production_fail "reopening requires a ready candidate and a passed or explicitly unavailable read-only result"
+  fi
   case "$(jq -r '.readOnlyCheck.outcome' "$snapshot/backup-state.json")" in
     passed) release_require_lease_phase read-only-passed ;;
     unavailable) release_require_lease_phase read-only-unavailable ;;

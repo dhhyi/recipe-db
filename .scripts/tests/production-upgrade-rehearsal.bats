@@ -668,11 +668,11 @@ YAML
     and .cleanup.inputCopiesRemoved == true
     and .cleanup.privateDataRemoved == true' "$result_directory/result.json"
 
-  phase=successful-upgrade-delete-rehearsal-cluster
-  rehearsal_status=cleanup-failed
+  phase="successful-upgrade-delete-rehearsal-cluster"
+  rehearsal_status="cleanup-failed"
   failure_reason='owned rehearsal cluster could not be deleted'
-  cluster=recipe-db-rehearsal-owned
-  cleanup_status=cleanup-failed
+  cluster="recipe-db-rehearsal-owned"
+  cleanup_status="cleanup-failed"
   private_data_removed=false
   input_copies_removed=false
   write_result false

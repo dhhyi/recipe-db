@@ -1,4 +1,5 @@
 #!/usr/bin/env bats
+# shellcheck disable=SC2030,SC2031
 
 load test_helper
 
@@ -22,7 +23,8 @@ secrets:
   auth-accounts.json: $FIXTURE_ROOT/.secrets/accounts.json
 EOF
   export REVISION=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
-  export IMAGE="ghcr.io/dhhyi/recipe-db-smoke-test@sha256:$(printf 'c%.0s' {1..64})"
+  export IMAGE
+  IMAGE="ghcr.io/dhhyi/recipe-db-smoke-test@sha256:$(printf 'c%.0s' {1..64})"
   jq -n --arg revision "$REVISION" --arg image "$IMAGE" '{revision:$revision,smokeTest:$image}' > inventory.json
   export INVENTORY_DIGEST
   INVENTORY_DIGEST=$(sha256sum inventory.json | cut -d ' ' -f 1)
@@ -31,7 +33,8 @@ EOF
     '{schemaVersion:2,artifactType:"application/vnd.dhhyi.recipe-db.release.v1+json",
       annotations:{"org.opencontainers.image.source":"https://github.com/dhhyi/recipe-db","org.opencontainers.image.revision":$revision},
       layers:[{mediaType:"application/json",digest:$digest,size:$size,annotations:{"org.opencontainers.image.title":"release.json"}}]}' > artifact.json
-  export ARTIFACT="ghcr.io/dhhyi/recipe-db-releases@sha256:$(sha256sum artifact.json | cut -d ' ' -f 1)"
+  export ARTIFACT
+  ARTIFACT="ghcr.io/dhhyi/recipe-db-releases@sha256:$(sha256sum artifact.json | cut -d ' ' -f 1)"
   cat > .scripts/lib/smoke-kubernetes.sh << 'EOF'
 smoke_verifier_image() {
   if ! jq -e 'has("smokeTest")' "$1" > /dev/null; then return 2; fi

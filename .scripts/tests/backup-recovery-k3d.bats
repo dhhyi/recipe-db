@@ -456,6 +456,7 @@ SH
     printf 'verify %s %s\n' "$3" "$5" >> "$result_directory/calls"
     verifier_last_status=unavailable
   }
+  # shellcheck source=/dev/null
   source ./source-seed-steps.sh
   [ "$manifest_seeded" = false ]
   [ ! -e "$preservation_manifest" ]
