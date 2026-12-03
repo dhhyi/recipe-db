@@ -11,7 +11,7 @@ FROM alpine:3@sha256:be2656061b536c1883c4034790e21d0a09c5aaaf51968b89368a3c0371e
 RUN apk --no-cache add ca-certificates gc libcrypto3 libevent libssl3 libxml2 pcre2 tini
 COPY --from=builder /link-extract/link-extract /
 EXPOSE 8081
-HEALTHCHECK --start-period=15s --interval=15s --timeout=10s --retries=5 \
-  CMD ["busybox", "wget", "-q", "-T", "10", "-Y", "off", "-O", "/dev/null", "http://127.0.0.1:8081/health"]
+HEALTHCHECK --interval=60s --timeout=20s --retries=3 \
+  CMD ["busybox", "wget", "-q", "-T", "20", "-Y", "off", "-O", "/dev/null", "http://127.0.0.1:8081/health"]
 ENTRYPOINT [ "tini", "--" ]
 CMD [ "/link-extract" ]

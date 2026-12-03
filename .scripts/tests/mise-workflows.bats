@@ -537,7 +537,7 @@ Closes #42
 #!/bin/sh
 printf '%s\n' "docker $*" >> "$MOCK_LOG"
 case "$*" in
-  "compose up --pull never --no-build -d --wait --wait-timeout 120") exit "${UP_STATUS:-0}" ;;
+  "compose up --pull never --no-build -d --wait --wait-timeout 300") exit "${UP_STATUS:-0}" ;;
   "compose ps") exit 0 ;;
   *) exit 99 ;;
 esac

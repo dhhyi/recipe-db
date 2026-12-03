@@ -34,7 +34,7 @@ ENV DATA_LOCATION=/data \
 
 EXPOSE 8900
 
-HEALTHCHECK --start-period=15s --interval=15s --timeout=10s --retries=5 \
-  CMD ["sh", "-c", "exec busybox wget -q -T 10 -Y off -O /dev/null \"http://127.0.0.1:${PORT-8900}/health\""]
+HEALTHCHECK --interval=60s --timeout=20s --retries=3 \
+  CMD ["sh", "-c", "exec busybox wget -q -T 20 -Y off -O /dev/null \"http://127.0.0.1:${PORT-8900}/health\""]
 
 CMD ["/app/tags"]

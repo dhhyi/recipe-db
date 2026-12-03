@@ -38,6 +38,6 @@ COPY --from=builder /app/output/graphql /app/graphql
 COPY --from=healthcheck /bin/busybox /bin/busybox
 
 EXPOSE 4000
-HEALTHCHECK --start-period=15s --interval=15s --timeout=10s --retries=5 \
-  CMD ["/bin/busybox", "wget", "-q", "-T", "10", "-Y", "off", "-O", "/dev/null", "http://127.0.0.1:4000/health"]
+HEALTHCHECK --interval=60s --timeout=20s --retries=3 \
+  CMD ["/bin/busybox", "wget", "-q", "-T", "20", "-Y", "off", "-O", "/dev/null", "http://127.0.0.1:4000/health"]
 ENTRYPOINT ["/app/graphql"]
