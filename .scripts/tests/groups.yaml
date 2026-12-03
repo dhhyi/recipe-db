@@ -27,6 +27,7 @@ compose:
       - package.json
 release:
   tests:
+    - .scripts/tests/ghcr-housekeeping.bats
     - .scripts/tests/production-release-files.bats
     - .scripts/tests/production-release.bats
     - .scripts/tests/production-upgrade-rehearsal.bats
@@ -46,6 +47,10 @@ release:
     - .scripts/tests/production-upgrade-rehearsal.bats
     - .scripts/tests/prepare-cutover-backup.bats
   suite_inputs:
+    .scripts/tests/ghcr-housekeeping.bats:
+      - .github/workflows/ghcr-housekeeping.yaml
+      - .scripts/ghcr-housekeeping.py
+      - .scripts/tests/ghcr-housekeeping.py
     .scripts/tests/production-release-files.bats:
       - .scripts/production-release.py
       - .scripts/retrieve-verified-backup.py

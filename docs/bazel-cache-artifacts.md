@@ -1,6 +1,6 @@
 # Bazel disk-cache workflow artifacts
 
-This guide describes the Bazel disk-cache artifact lifecycle for maintainers of the Publish workflow and CI. It covers artifact selection, validation, cleanup, and cache-miss behavior; the [production release guide](production-releases.md) describes the separate immutable application release artifacts.
+This guide describes the Bazel disk-cache artifact lifecycle for maintainers of the Publish workflow and CI. It covers artifact selection, validation, cleanup, and cache-miss behavior; it does not cover GHCR image or build-cache version cleanup, which is handled by the [GHCR housekeeping workflow](../.github/workflows/ghcr-housekeeping.yaml). The [production release guide](production-releases.md) describes the separate immutable application release artifacts.
 
 **Table of contents**
 
