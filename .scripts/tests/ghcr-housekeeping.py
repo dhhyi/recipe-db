@@ -362,6 +362,7 @@ class GhcrHousekeepingTests(unittest.TestCase):
                 for line in messages
             )
         )
+        self.assertNotIn(("linked-package", 7001), deleted)
         self.assertTrue(
             any("REVIEW package=recipe-db-retired-project" in line for line in messages)
         )

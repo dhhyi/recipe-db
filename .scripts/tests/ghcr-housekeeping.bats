@@ -30,8 +30,11 @@
 }
 
 @test "workflow invokes housekeeping without image builds or pulls" {
-  grep -Fq 'python3 .scripts/ghcr-housekeeping.py' \
+  run yq -r '.jobs.clean-ghcr.steps[] | select(.name == "clean up GHCR versions") | .run' \
     .github/workflows/ghcr-housekeeping.yaml
+  [ "$status" -eq 0 ]
+  [ "$output" = "python3 .scripts/ghcr-housekeeping.py" ]
+
   ! grep -Eq 'docker (build|pull)|buildx|oras pull|--dry-run' \
     .github/workflows/ghcr-housekeeping.yaml
 }
