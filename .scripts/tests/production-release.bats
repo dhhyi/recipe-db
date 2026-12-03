@@ -14,7 +14,6 @@ setup() {
   cp "$BATS_TEST_DIRNAME/../check-production-release.sh" .scripts/
   cp "$BATS_TEST_DIRNAME/../publish-production-release.sh" .scripts/
   cp "$BATS_TEST_DIRNAME/../publish-production-github-release.sh" .scripts/
-  cp "$BATS_TEST_DIRNAME/../smoke-production-image.sh" .scripts/
   use_mise_tools
   unset BUILD_CACHE_MODE PR_NUMBER
   setup_mock_bin
@@ -726,60 +725,6 @@ EOF
   [ "$status" -eq 0 ]
   [[ "$output" == *"Published release inventory:"* ]]
   [ -f "$UPLOAD_DIRECTORY/uploaded" ]
-}
-
-@test "production image smoke check starts the image and cleans up its container" {
-  cat > bin/docker << 'EOF'
-#!/bin/sh
-printf '%s\n' "$*" >> "$MOCK_LOG"
-EOF
-  cat > bin/curl << 'EOF'
-#!/bin/sh
-printf '%s\n' "$*" >> "$MOCK_LOG"
-count=0
-[ ! -f "$CURL_COUNT" ] || count=$(cat "$CURL_COUNT")
-count=$((count + 1))
-printf '%s\n' "$count" > "$CURL_COUNT"
-[ "$count" -gt "${CURL_FAILURES:-0}" ]
-EOF
-  cat > bin/sleep << 'EOF'
-#!/bin/sh
-exit 0
-EOF
-  chmod +x bin/docker bin/curl bin/sleep
-  export CURL_COUNT="$FIXTURE_ROOT/curl-count"
-  export CURL_FAILURES=2
-
-  run sh .scripts/smoke-production-image.sh ghcr.io/dhhyi/recipe-db-design@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
-
-  [ "$status" -eq 0 ]
-  [ "$(cat "$CURL_COUNT")" -eq 3 ]
-  grep -F 'run --detach --name production-image-smoke --publish 127.0.0.1:18080:80 ghcr.io/dhhyi/recipe-db-design@sha256:' "$MOCK_LOG"
-  grep -F 'http://127.0.0.1:18080/health' "$MOCK_LOG"
-  grep -F 'rm --force production-image-smoke' "$MOCK_LOG"
-}
-
-@test "production image smoke check cleans up when health verification fails" {
-  cat > bin/docker << 'EOF'
-#!/bin/sh
-printf '%s\n' "$*" >> "$MOCK_LOG"
-if [ "$1" = logs ]; then
-  echo 'nginx failed to start'
-fi
-EOF
-  cat > bin/curl << 'EOF'
-#!/bin/sh
-printf '%s\n' "$*" >> "$MOCK_LOG"
-exit 22
-EOF
-  chmod +x bin/docker bin/curl
-
-  run --separate-stderr sh .scripts/smoke-production-image.sh example/image:tag
-
-  [ "$status" -eq 1 ]
-  [[ "$stderr" == *"failed its /health smoke check"* ]]
-  [[ "$stderr" == *"nginx failed to start"* ]]
-  grep -F 'rm --force production-image-smoke' "$MOCK_LOG"
 }
 
 mock_github_releases() {

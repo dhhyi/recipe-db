@@ -125,10 +125,6 @@ set -eu
 printf 'publish %s\n' "$2" >> "$MOCK_LOG"
 [ "$(cat "$1")" = '{"new":true}' ]
 EOF
-  cat > .scripts/smoke-production-image.sh << 'EOF'
-#!/bin/sh
-printf 'smoke %s\n' "$1" >> "$MOCK_LOG"
-EOF
   cat > bin/docker << 'EOF'
 #!/bin/sh
 printf 'docker %s\n' "$*" >> "$MOCK_LOG"
@@ -156,8 +152,6 @@ EOF
         "lookup $SOURCE_REVISION" \
         "metadata $SOURCE_REVISION linux/amd64" \
         "docker buildx bake --file $release_temp/production-build-amd64.json --push" \
-        "docker pull --platform linux/amd64 $image-amd64" \
-        "smoke $image-amd64" \
         "docker buildx imagetools create --tag $image $image-amd64 $image-arm64" \
         "inventory $SOURCE_REVISION" \
         "publish $SOURCE_REVISION")

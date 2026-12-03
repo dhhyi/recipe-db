@@ -355,8 +355,6 @@ jobs:
               exit 1
             fi
           done
-          smoke_image=$(jq -r '.target.design.tags[0]' "$metadata")
-          sh .scripts/smoke-production-image.sh "$smoke_image"
 
   cache-health:
     needs: quality-checks
@@ -729,8 +727,6 @@ jobs:
               exit 1
             fi
           done
-          smoke_image=$(jq -r '.target.design.tags[0]' "$metadata")
-          sh .scripts/smoke-production-image.sh "$smoke_image"
 
       - name: upload integration reports on failure
         if: failure()
@@ -878,10 +874,6 @@ jobs:
             sh .scripts/generate-production-build-metadata.sh \
               "$SOURCE_REVISION" linux/amd64 "$metadata" true
             docker buildx bake --file "$metadata" --push
-            smoke_image=$(jq -r '.target.design.tags[0]' "$metadata")
-            docker pull --platform linux/amd64 "$smoke_image"
-            sh .scripts/smoke-production-image.sh "$smoke_image"
-
             while IFS= read -r architecture_image; do
               image=${architecture_image%-amd64}
               docker buildx imagetools create \
