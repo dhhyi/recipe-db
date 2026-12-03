@@ -85,8 +85,17 @@ test("concurrent sessions isolate matching, failures, verification, and cleanup"
 
     await post(route(a, "expectations"), { expectations: [expectation(false)] });
     assert.equal(
-      (await post("/graphql", { ...operation, query: "query Probe { bad }" }, a))
-        .status,
+      (
+        await post(
+          "/graphql",
+          {
+            ...operation,
+            operationName: "Other",
+            query: "query Other { maintenance }",
+          },
+          a,
+        )
+      ).status,
       502,
     );
     const [verifyA, verifyB] = await Promise.all(
@@ -95,6 +104,7 @@ test("concurrent sessions isolate matching, failures, verification, and cleanup"
     assert.equal(verifyA.status, 409);
     const failure = await verifyA.json();
     assert.equal(failure.unexpected.length, 1);
+    assert.match(failure.unexpected[0].message, /no expectation for Other/);
     assert.deepEqual(failure.unconsumed, [
       { operationName: "Probe", variables: {} },
     ]);
@@ -106,6 +116,69 @@ test("concurrent sessions isolate matching, failures, verification, and cleanup"
     assert.equal((await post("/graphql", operation, a)).status, 401);
     assert.equal((await post(route(b, "verify"))).status, 200);
   } finally {
+    await Promise.all([removeSession(a), removeSession(b)]);
+  }
+});
+
+test("verifying and deleting one session preserves another session's pending expectations", async () => {
+  const [a, b] = await Promise.all([createSession(), createSession()]);
+  try {
+    await post(route(a, "expectations"), { expectations: [expectation(false)] });
+    await post(route(b, "expectations"), { expectations: [expectation(true)] });
+    assert.equal((await post(route(a, "verify"))).status, 409);
+    assert.equal((await removeSession(a)).status, 204);
+    const result = await post("/graphql", operation, b);
+    assert.equal(result.status, 200);
+    assert.deepEqual(await result.json(), expectation(true).response);
+    assert.equal((await post(route(b, "verify"))).status, 200);
+  } finally {
+    await Promise.all([removeSession(a), removeSession(b)]);
+  }
+});
+
+test("verification reports a GraphQL request still reading its body", async () => {
+  const [a, b] = await Promise.all([createSession(), createSession()]);
+  const received = new Promise((resolve) => {
+    server.once("request", (incoming) => incoming.once("data", resolve));
+  });
+  let request;
+  const result = new Promise((resolve, reject) => {
+    request = httpRequest(
+      `${origin}/graphql`,
+      {
+        method: "POST",
+        headers: { Cookie: `recipe_db_mock_session=${a}` },
+      },
+      (response) => {
+        response.resume();
+        response.on("end", () => resolve(response.statusCode));
+      },
+    );
+    request.on("error", reject);
+    request.write("{");
+  });
+  try {
+    await received;
+    const verification = await post(route(a, "verify"));
+    assert.equal(verification.status, 409);
+    assert.deepEqual(await verification.json(), {
+      unexpected: [
+        { message: "1 GraphQL request(s) still in flight", path: "/graphql" },
+      ],
+      unconsumed: [],
+    });
+    assert.equal((await post(route(b, "verify"))).status, 200);
+    request.end(JSON.stringify(operation).slice(1));
+    assert.equal(await result, 502);
+    const completed = await post(route(a, "verify"));
+    assert.equal(completed.status, 409);
+    assert.match(
+      (await completed.json()).unexpected[0].message,
+      /no expectation/,
+    );
+    assert.equal((await post(route(a, "verify"))).status, 200);
+  } finally {
+    request.destroy();
     await Promise.all([removeSession(a), removeSession(b)]);
   }
 });

@@ -145,7 +145,7 @@ function createServer(schema) {
 
     if (request.method === "POST" && path === "/__mock/sessions") {
       const id = randomUUID();
-      sessions.set(id, { expectations: [], unexpected: [] });
+      sessions.set(id, { expectations: [], unexpected: [], inFlight: 0 });
       sendJson(response, 201, { id });
       return;
     }
@@ -196,6 +196,12 @@ function createServer(schema) {
           unexpected: session.unexpected.splice(0),
           unconsumed,
         };
+        if (session.inFlight > 0) {
+          result.unexpected.push({
+            message: `${session.inFlight} GraphQL request(s) still in flight`,
+            path: "/graphql",
+          });
+        }
         session.expectations.length = 0;
         sendJson(
           response,
@@ -230,6 +236,7 @@ function createServer(schema) {
         sendJson(response, 405, { errors: [{ message }] });
         return;
       }
+      session.inFlight++;
       try {
         const body = await readJson(request);
         if (sessions.get(id) !== session) {
@@ -270,6 +277,8 @@ function createServer(schema) {
           path,
         });
         sendJson(response, 502, { errors: [{ message: error.message }] });
+      } finally {
+        session.inFlight--;
       }
       return;
     }
