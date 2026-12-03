@@ -229,7 +229,7 @@
       "type": "string"
     },
     "graphqlMock": {
-      "description": "Enable fail-closed GraphQL mock routing while this integration suite runs.",
+      "description": "Enable fail-closed GraphQL mock routing and automatically include graphql-mock instead of traversing real graphql integration dependencies for this suite.",
       "type": "boolean"
     },
     "integrationDependencies": {

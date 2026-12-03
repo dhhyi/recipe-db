@@ -222,6 +222,8 @@ Use the reported `real` time, not a cached Bazel result or a subset of tests. Re
 
 Keep fixtures and test tooling simple. Prefer application tests that exercise them over separate tests of test infrastructure. Add focused infrastructure tests only when they protect a meaningful risk not already covered by application tests; avoid exhaustive meta-testing.
 
+Set `graphqlMock: true` for fail-closed GraphQL mock routing; this also replaces the real GraphQL branch with `graphql-mock` in that suite's integration cache dependencies.
+
 ## Test credentials
 
 Use generated credentials dedicated to isolated test clusters, never production credentials. Test credentials may appear in local and CI logs or artifacts; do not add redaction machinery or disable useful diagnostics solely to hide them. This does not apply to production or shared-environment credentials.
