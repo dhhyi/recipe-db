@@ -6,7 +6,8 @@ description: Implement a GitHub issue or story, validate it, and obtain independ
 # Implement an issue
 
 - Follow [repository instructions](../../../AGENTS.md) and [issue completion rules](../../../CONTRIBUTING.md#hierarchy-dependencies-and-completion).
-- Read the issue, discussion, applicable decisions, parent contract, and blockers. Implement only an authorized, settled `spec` with resolved blockers.
+- Read the issue, discussion, decisions, parent contract, and blockers.
+- Resolve blockers before implementing. Follow authorized, settled `spec`s, or work on `manual` issues one operator-approved step at a time; leave human-only actions to the operator.
 - Track every requirement and acceptance criterion; inspect relevant code and preserve unrelated changes. Ask the user about serious conflicts, unresolved decisions, or blockers.
 - Implement the agreed scope and run targeted checks using repository/project instructions. Delegate other work when useful. Update documentation only as needed and follow the [documentation guidelines](../../../CONTRIBUTING.md#documentation).
 - When backend behavior changes, check and update affected mocks using the [mock guidance](../../../docs/testing.md#checking-and-updating-mocks). Supply reviewers with the updates or explain why existing fixtures remain valid.
