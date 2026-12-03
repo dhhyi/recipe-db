@@ -24,113 +24,113 @@ function overview(ids, withAssets) {
   return [services, search, controls("owner"), identity("owner")];
 }
 
-test("recipe navigation isolates the selected card and home links fade the page", async ({
-  page,
-  graphqlMocks,
-}) => {
-  const ids = [randomUUID(), randomUUID()];
-  const id = ids[0];
-  const listing = overview(ids, true);
-  const recipe = recipeById(id, []);
-  recipe.response.data.recipe.image =
-    listing[1].response.data.searchRecipes.recipes[0].image;
-  recipe.response.data.recipe.images = [
-    { id: "image", url: recipe.response.data.recipe.image.url },
-  ];
-  recipe.response.data.recipe.rating = {
-    recipeId: id,
-    average: 5,
-    count: 1,
-  };
-  const fragments = detailFragments(id);
-  await graphqlMocks.add([
-    ...listing,
-    ...Array.from({ length: 2 }, () => [
+for (const home of ["detail", "header"]) {
+  test(`recipe navigation isolates the selected card and the ${home} home link fades the page`, async ({
+    page,
+    graphqlMocks,
+  }) => {
+    const ids = [randomUUID(), randomUUID()];
+    const id = ids[0];
+    const listing = overview(ids, true);
+    const recipe = recipeById(id, []);
+    recipe.response.data.recipe.image =
+      listing[1].response.data.searchRecipes.recipes[0].image;
+    recipe.response.data.recipe.images = [
+      { id: "image", url: recipe.response.data.recipe.image.url },
+    ];
+    recipe.response.data.recipe.rating = {
+      recipeId: id,
+      average: 5,
+      count: 1,
+    };
+    const fragments = detailFragments(id);
+    await graphqlMocks.add([
+      ...listing,
       recipe,
       identity("owner"),
       ...fragments,
       fragments[2],
       ...listing,
-    ]).flat(),
-  ]);
-  await manualSentinel(page);
-  await page.emulateMedia({ reducedMotion: "no-preference" });
-  await page.addInitScript(() => {
-    window.recipeTransitions = [];
-    const start = document.startViewTransition.bind(document);
-    const names = () => ({
-      tiles: [...document.querySelectorAll("recipe-tile-component")].map(
-        (tile) => ({
-          id: tile.dataset.recipeId,
-          selected: tile.hasAttribute("data-transition-selected"),
-          tile: getComputedStyle(tile).viewTransitionName,
-          image: tile.querySelector("img")
-            ? getComputedStyle(tile.querySelector("img")).viewTransitionName
-            : null,
-          rating: tile.querySelector('a[slot="rating"]')
-            ? getComputedStyle(tile.querySelector('a[slot="rating"]'))
-                .viewTransitionName
-            : null,
-        }),
-      ),
-      detail: [
-        ...document.querySelectorAll(".recipe-image, .recipe-rating"),
-      ].map((element) => getComputedStyle(element).viewTransitionName),
+    ]);
+    await manualSentinel(page);
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await page.addInitScript(() => {
+      window.recipeTransitions = [];
+      const start = document.startViewTransition.bind(document);
+      const names = () => ({
+        tiles: [...document.querySelectorAll("recipe-tile-component")].map(
+          (tile) => ({
+            id: tile.dataset.recipeId,
+            selected: tile.hasAttribute("data-transition-selected"),
+            tile: getComputedStyle(tile).viewTransitionName,
+            image: tile.querySelector("img")
+              ? getComputedStyle(tile.querySelector("img")).viewTransitionName
+              : null,
+            rating: tile.querySelector('a[slot="rating"]')
+              ? getComputedStyle(tile.querySelector('a[slot="rating"]'))
+                  .viewTransitionName
+              : null,
+          }),
+        ),
+        detail: [
+          ...document.querySelectorAll(".recipe-image, .recipe-rating"),
+        ].map((element) => getComputedStyle(element).viewTransitionName),
+      });
+      document.startViewTransition = (update) => {
+        const record = {};
+        window.recipeTransitions.push(record);
+        const transition = start(async () => {
+          record.old = names();
+          record.selected = document.querySelector(
+            "[data-transition-selected]",
+          );
+          await update();
+        });
+        transition.ready.then(async () => {
+          record.types = [...transition.types];
+          record.new = names();
+          if (record.types.includes("recipe-open")) {
+            const selected = record.old.tiles.find((tile) => tile.selected);
+            const animations = document
+              .getAnimations()
+              .filter((animation) =>
+                [selected.image, selected.rating].some(
+                  (name) =>
+                    name &&
+                    animation.effect?.pseudoElement ===
+                      `::view-transition-group(${name})`,
+                ),
+              );
+            for (const animation of animations) {
+              animation.pause();
+              animation.currentTime = 100;
+            }
+            const wrapper = document.querySelector(".recipe-rating");
+            const widget = wrapper?.firstElementChild;
+            if (widget) {
+              await window.htmx.ajax("GET", `/recipe/${selected.id}/rating`, {
+                target: widget,
+                swap: "outerHTML",
+              });
+            }
+            record.refresh = {
+              replaced: !!widget && !widget.isConnected && wrapper.isConnected,
+              frames: animations.map((animation) => ({
+                pseudo: animation.effect.pseudoElement,
+                time: animation.currentTime,
+                state: animation.playState,
+              })),
+            };
+            for (const animation of animations) animation.play();
+          }
+        });
+        transition.finished.then(() => {
+          record.finished = true;
+        });
+        return transition;
+      };
     });
-    document.startViewTransition = (update) => {
-      const record = {};
-      window.recipeTransitions.push(record);
-      const transition = start(async () => {
-        record.old = names();
-        record.selected = document.querySelector("[data-transition-selected]");
-        await update();
-      });
-      transition.ready.then(async () => {
-        record.types = [...transition.types];
-        record.new = names();
-        if (record.types.includes("recipe-open")) {
-          const selected = record.old.tiles.find((tile) => tile.selected);
-          const animations = document
-            .getAnimations()
-            .filter((animation) =>
-              [selected.image, selected.rating].some(
-                (name) =>
-                  name &&
-                  animation.effect?.pseudoElement ===
-                    `::view-transition-group(${name})`,
-              ),
-            );
-          for (const animation of animations) {
-            animation.pause();
-            animation.currentTime = 100;
-          }
-          const wrapper = document.querySelector(".recipe-rating");
-          const widget = wrapper?.firstElementChild;
-          if (widget) {
-            await window.htmx.ajax("GET", `/recipe/${selected.id}/rating`, {
-              target: widget,
-              swap: "outerHTML",
-            });
-          }
-          record.refresh = {
-            replaced: !!widget && !widget.isConnected && wrapper.isConnected,
-            frames: animations.map((animation) => ({
-              pseudo: animation.effect.pseudoElement,
-              time: animation.currentTime,
-              state: animation.playState,
-            })),
-          };
-          for (const animation of animations) animation.play();
-        }
-      });
-      transition.finished.then(() => {
-        record.finished = true;
-      });
-      return transition;
-    };
-  });
-  await page.goto("/");
-  for (const home of ["detail", "header"]) {
+    await page.goto("/");
     const tile = page.locator(`recipe-tile-component[data-recipe-id="${id}"]`);
     await expect(tile.locator('a[slot="image"] img')).toBeVisible();
     await expect(tile.locator('a[slot="rating"]')).toBeVisible();
@@ -197,8 +197,8 @@ test("recipe navigation isolates the selected card and home links fade the page"
       if (item.image) expect(item.image).toBe("none");
       if (item.rating) expect(item.rating).toBe("none");
     }
-  }
-});
+  });
+}
 
 test("navigation works without an image or rating under reduced motion", async ({
   page,
