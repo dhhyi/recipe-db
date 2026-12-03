@@ -155,7 +155,11 @@ test("carousel survives swaps, reinsertion, and history restoration", async ({
     "second-image",
   );
 
-  await graphqlMocks.add([...detailFragments(id), ...detailLazy(id)]);
+  await graphqlMocks.add([
+    recipeById(id, images),
+    ...detailFragments(id),
+    ...detailLazy(id),
+  ]);
   const lazyResponses = ["inspirations", "similar"].map((suffix) =>
     page.waitForResponse(
       (response) =>
@@ -220,6 +224,7 @@ test("carousel survives swaps, reinsertion, and history restoration", async ({
   await expect(page.locator("#browse-controls")).not.toHaveAttribute("hx-get");
   await graphqlMocks.add([
     browseIdentity(),
+    recipeById(id, images),
     ...detailFragments(id),
     ...detailLazy(id),
   ]);
