@@ -460,6 +460,9 @@ def cleanup(client, manifest):
         require(isinstance(rating, dict) and rating.get("count") == 0 and rating.get("average") == 0 and rating.get("myRating") is None, "rating cleanup failed; recipe retained")
         recipe = get_recipe(client, recipe_id)
         require(isinstance(recipe, dict) and isinstance(recipe.get("rating"), dict) and recipe["rating"].get("count") == 0, "rating cleanup incomplete")
+        if tag_id:
+            detached = mutation(client, "mutation($recipe: ID!, $tag: ID!) { removeRecipeTag(recipeId: $recipe, tagId: $tag) }", {"recipe": recipe_id, "tag": tag_id})
+            require(detached.get("removeRecipeTag") is True, "tag detach before recipe cleanup failed")
         result = mutation(client, "mutation($id: ID!) { deleteRecipe(id: $id) }", {"id": recipe_id})
         require(result.get("deleteRecipe") is True and get_recipe(client, recipe_id) is None, "recipe cleanup incomplete")
     if owned_tag:

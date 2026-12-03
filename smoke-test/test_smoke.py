@@ -237,6 +237,8 @@ def test_cleanup_only_manifest_ids_and_repeatable(monkeypatch):
                 return {"tags": [{"id": id, "name": "Smoke" + "a" * 32 if id == "tag-1" else "other"} for id in objects["tags"]]}
             if "deleteMyRating" in query:
                 return {"deleteMyRating": {"average": 0, "count": 0, "myRating": None}}
+            if "removeRecipeTag" in query:
+                return {"removeRecipeTag": True}
             if "deleteRecipe" in query:
                 objects["recipes"].remove(variables["id"])
                 return {"deleteRecipe": True}
@@ -294,6 +296,8 @@ def test_cleanup_removes_image_inspiration_and_own_rating_before_recipe(monkeypa
             if "deleteMyRating" in query:
                 value["rating"] = {"average": 0, "count": 0}
                 return {"deleteMyRating": {"average": 0, "count": 0, "myRating": None}}
+            if "removeRecipeTag" in query:
+                return {"removeRecipeTag": True}
             if "deleteRecipe" in query:
                 removed["recipe"] = True
                 return {"deleteRecipe": True}
