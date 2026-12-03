@@ -2109,7 +2109,7 @@ restore_wait_reads() {
     else
       rc=$?
     fi
-    if (( rc == 2 )); then
+    if ((rc == 2)); then
       result=unavailable
       printf 'production: release has no read-only verifier; application reads were not verified\n' >&2
       break

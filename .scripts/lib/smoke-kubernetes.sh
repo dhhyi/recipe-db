@@ -58,11 +58,11 @@ smoke_verifier_image() {
 smoke_verifier_recover() {
   local inventory=$1 job=$2 output=$3 image response pods node deadline next
   [[ $job =~ ^smoke-[a-f0-9]{24}$ && -n $output && ! -e $output && ! -e $output.next &&
-     ${smoke_verifier_timeout:-} =~ ^[1-9][0-9]*$ && $smoke_verifier_timeout -le 86400 ]] || return 1
+    ${smoke_verifier_timeout:-} =~ ^[1-9][0-9]*$ && $smoke_verifier_timeout -le 86400 ]] || return 1
   image=$(smoke_verifier_image "$inventory") || return $?
   deadline=$((SECONDS + smoke_verifier_timeout))
   node=
-  while (( SECONDS < deadline )); do
+  while ((SECONDS < deadline)); do
     pods=$(kube --namespace "$namespace" --request-timeout=30s get pods -l "job-name=$job" -o json) || return 1
     node=$(jq -r '
       if (.items | length) == 1 and
@@ -76,13 +76,16 @@ smoke_verifier_recover() {
     echo "smoke verifier: verifier Pod did not terminate; PVC $job-manifest retained" >&2
     return 1
   fi
-  response=$(set -o pipefail; jq -nc --arg prefix "$job-recover-" --arg image "$image" --arg claim "$job-manifest" --arg node "$node" '
+  response=$(
+    set -o pipefail
+    jq -nc --arg prefix "$job-recover-" --arg image "$image" --arg claim "$job-manifest" --arg node "$node" '
     {apiVersion:"v1",kind:"Pod",metadata:{generateName:$prefix},
      spec:{nodeName:$node,restartPolicy:"Never",automountServiceAccountToken:false,
        containers:[{name:"reader",image:$image,command:["python","-c","import time; time.sleep(86400)"],
          volumeMounts:[{name:"manifest",mountPath:"/manifest",readOnly:true}]}],
-       volumes:[{name:"manifest",persistentVolumeClaim:{claimName:$claim,readOnly:true}}]}}' |
-    kube --namespace "$namespace" --request-timeout=30s create -f - -o json) || {
+       volumes:[{name:"manifest",persistentVolumeClaim:{claimName:$claim,readOnly:true}}]}}' \
+      | kube --namespace "$namespace" --request-timeout=30s create -f - -o json
+  ) || {
     echo "smoke verifier: recovery Pod creation failed; PVC $job-manifest retained" >&2
     return 1
   }
@@ -90,9 +93,12 @@ smoke_verifier_recover() {
   echo "smoke verifier: recovery Pod $smoke_verifier_recovery_pod; PVC $job-manifest retained" >&2
   kube --namespace "$namespace" --request-timeout="$((smoke_verifier_timeout + 30))s" \
     wait --for=condition=Ready "pod/$smoke_verifier_recovery_pod" --timeout="${smoke_verifier_timeout}s" >&2 || return 1
-  (set -o noclobber; kube --namespace "$namespace" --request-timeout=30s \
-    exec "$smoke_verifier_recovery_pod" -c reader -- python -c \
-    'import sys; sys.stdout.buffer.write(open("/manifest/manifest.json", "rb").read())' > "$output") || {
+  (
+    set -o noclobber
+    kube --namespace "$namespace" --request-timeout=30s \
+      exec "$smoke_verifier_recovery_pod" -c reader -- python -c \
+      'import sys; sys.stdout.buffer.write(open("/manifest/manifest.json", "rb").read())' > "$output"
+  ) || {
     echo "smoke verifier: manifest copy failed; inspect PVC $job-manifest and $output" >&2
     return 1
   }
@@ -101,10 +107,14 @@ smoke_verifier_recover() {
   case $next in
     absent) ;;
     present)
-      (set -o noclobber; kube --namespace "$namespace" --request-timeout=30s \
-        exec "$smoke_verifier_recovery_pod" -c reader -- python -c \
-        'import sys; sys.stdout.buffer.write(open("/manifest/manifest.json.next", "rb").read())' > "$output.next") || return 1
-      echo "smoke verifier: interrupted update retained at $output.next; inspect both files" >&2 ;;
+      (
+        set -o noclobber
+        kube --namespace "$namespace" --request-timeout=30s \
+          exec "$smoke_verifier_recovery_pod" -c reader -- python -c \
+          'import sys; sys.stdout.buffer.write(open("/manifest/manifest.json.next", "rb").read())' > "$output.next"
+      ) || return 1
+      echo "smoke verifier: interrupted update retained at $output.next; inspect both files" >&2
+      ;;
     *) return 1 ;;
   esac
 }
@@ -124,7 +134,10 @@ smoke_verifier_cleanup_retained() {
       job) [[ $name =~ ^smoke-[a-f0-9]{24}$ ]] || return 1 ;;
       configmap) [[ $name =~ ^smoke-[a-f0-9]{24}-input$ ]] || return 1 ;;
       pvc) [[ $name =~ ^smoke-[a-f0-9]{24}-manifest$ ]] || return 1 ;;
-      *) echo "smoke verifier: refusing unknown retained resource type" >&2; return 1 ;;
+      *)
+        echo "smoke verifier: refusing unknown retained resource type" >&2
+        return 1
+        ;;
     esac
     kube --namespace "$namespace" --request-timeout=30s \
       get "$kind/$name" --ignore-not-found -o json > "$work/smoke-cleanup-resource.json" || {
@@ -132,8 +145,8 @@ smoke_verifier_cleanup_retained() {
       failed=true
       continue
     }
-    if [[ ! -s $work/smoke-cleanup-resource.json ]] ||
-      jq -e '.metadata == null' "$work/smoke-cleanup-resource.json" > /dev/null; then
+    if [[ ! -s $work/smoke-cleanup-resource.json ]] \
+      || jq -e '.metadata == null' "$work/smoke-cleanup-resource.json" > /dev/null; then
       continue
     fi
     if ! jq -e --arg name "$name" --arg run "$run_id" '
@@ -165,17 +178,25 @@ smoke_verifier_cleanup_retained() {
 
 smoke_verifier_run() (
   set -o pipefail
-  if [[ $# != 3 ]]; then echo "smoke verifier: expected inventory, command and manifest path" >&2; return 1; fi
+  if [[ $# != 3 ]]; then
+    echo "smoke verifier: expected inventory, command and manifest path" >&2
+    return 1
+  fi
   local inventory=$1 op=$2 manifest=$3 image job rc=0 config_created=false
   local retain_success=${smoke_verifier_retain_success:-false}
   local private_ingress=${smoke_verifier_private_ingress:-false}
   local resources_file=${smoke_verifier_resources_file:-} run_id=${smoke_verifier_run_id:-}
   local smoke_verifier_recovery_pod=
   [[ -n ${namespace:-} && -d ${work:-} && ${smoke_verifier_timeout:-} =~ ^[1-9][0-9]*$ &&
-     $smoke_verifier_timeout -le 86400 ]] || {
-    echo "smoke verifier: namespace, work and bounded timeout are required" >&2; return 1;
+    $smoke_verifier_timeout -le 86400 ]] || {
+    echo "smoke verifier: namespace, work and bounded timeout are required" >&2
+    return 1
   }
-  case $op in read-only|unseed|seed|read-write) ;; *) echo "smoke verifier: invalid operation" >&2; return 1 ;; esac
+  case $op in read-only | unseed | seed | read-write) ;; *)
+    echo "smoke verifier: invalid operation" >&2
+    return 1
+    ;;
+  esac
   [[ $retain_success == true || $retain_success == false ]] || {
     echo "smoke verifier: invalid successful-resource retention setting" >&2
     return 1
@@ -195,19 +216,22 @@ smoke_verifier_run() (
   case $op in
     read-only) [[ -z $manifest || -f $manifest ]] || return 1 ;;
     unseed) [[ -n $manifest && -f $manifest ]] || return 1 ;;
-    seed|read-write)
-      [[ -n $manifest && ! -e $manifest && ! -e $manifest.next && -n ${smoke_verifier_storage_class:-} ]] || return 1 ;;
+    seed | read-write)
+      [[ -n $manifest && ! -e $manifest && ! -e $manifest.next && -n ${smoke_verifier_storage_class:-} ]] || return 1
+      ;;
   esac
   if [[ $op != read-only ]]; then
     [[ -n ${smoke_verifier_secret:-} && -n ${smoke_verifier_secret_key:-} ]] || {
-      echo "smoke verifier: Secret name and key are required for writes" >&2; return 1;
+      echo "smoke verifier: Secret name and key are required for writes" >&2
+      return 1
     }
   fi
   if [[ $op == seed || $op == read-write ]]; then
-    kube --namespace "$namespace" --request-timeout=30s get storageclass "$smoke_verifier_storage_class" -o json |
-      jq -e '(.reclaimPolicy // "Delete") == "Delete"' > /dev/null || {
-        echo "smoke verifier: storage class must exist and reclaim volumes on deletion" >&2; return 1;
-      }
+    kube --namespace "$namespace" --request-timeout=30s get storageclass "$smoke_verifier_storage_class" -o json \
+      | jq -e '(.reclaimPolicy // "Delete") == "Delete"' > /dev/null || {
+      echo "smoke verifier: storage class must exist and reclaim volumes on deletion" >&2
+      return 1
+    }
   fi
   job="smoke-$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')"
   [[ $job =~ ^smoke-[a-f0-9]{24}$ ]] || return 1
@@ -215,7 +239,7 @@ smoke_verifier_run() (
   if [[ $retain_success == true ]]; then
     {
       printf 'job\t%s\n' "$job"
-      if [[ -n $manifest && ( $op == read-only || $op == unseed ) ]]; then
+      if [[ -n $manifest && ($op == read-only || $op == unseed) ]]; then
         printf 'configmap\t%s-input\n' "$job"
       fi
       if [[ $op == seed || $op == read-write ]]; then
@@ -223,12 +247,12 @@ smoke_verifier_run() (
       fi
     } >> "$resources_file" || return 1
   fi
-  if [[ -n $manifest && ( $op == read-only || $op == unseed ) ]]; then
+  if [[ -n $manifest && ($op == read-only || $op == unseed) ]]; then
     jq -nc --arg name "$job-input" --arg run "$run_id" --rawfile manifest "$manifest" \
       '{apiVersion:"v1",kind:"ConfigMap",metadata:{name:$name,labels:{
         "app.kubernetes.io/part-of":"recipe-db","recipe-db/smoke-run":$run
-      }},data:{"manifest.json":$manifest}}' |
-      kube --namespace "$namespace" --request-timeout=30s create -f - >&2 || return 1
+      }},data:{"manifest.json":$manifest}}' \
+      | kube --namespace "$namespace" --request-timeout=30s create -f - >&2 || return 1
     config_created=true
   fi
   if [[ $op == seed || $op == read-write ]]; then
@@ -236,8 +260,8 @@ smoke_verifier_run() (
       {apiVersion:"v1",kind:"PersistentVolumeClaim",metadata:{name:$name,labels:{
         "app.kubernetes.io/part-of":"recipe-db","recipe-db/smoke-run":$run
       }},
-       spec:{accessModes:["ReadWriteOnce"],storageClassName:$class,resources:{requests:{storage:"1Gi"}}}}' |
-      kube --namespace "$namespace" --request-timeout=30s create -f - >&2 || return 1
+       spec:{accessModes:["ReadWriteOnce"],storageClassName:$class,resources:{requests:{storage:"1Gi"}}}}' \
+      | kube --namespace "$namespace" --request-timeout=30s create -f - >&2 || return 1
   fi
   jq -nc --arg name "$job" --arg image "$image" --arg op "$op" --arg run "$run_id" \
     --arg base "$(if [[ $private_ingress == true ]]; then printf '%s' http://traefik:3000; else printf '%s' http://traefik; fi)" \
@@ -256,14 +280,17 @@ smoke_verifier_run() (
          volumeMounts:(if $op == "seed" or $op == "read-write" then [{name:"output",mountPath:"/output"}]
            elif $manifest != "" then [{name:"input",mountPath:"/input",readOnly:true}] else [] end)}],
        volumes:(if $op == "seed" or $op == "read-write" then [{name:"output",persistentVolumeClaim:{claimName:($name+"-manifest")}}]
-         elif $manifest != "" then [{name:"input",configMap:{name:($name+"-input")}}] else [] end)}}}}' |
-    kube --namespace "$namespace" --request-timeout=30s create -f - >&2 || return 1
+         elif $manifest != "" then [{name:"input",configMap:{name:($name+"-input")}}] else [] end)}}}}' \
+    | kube --namespace "$namespace" --request-timeout=30s create -f - >&2 || return 1
   kube --namespace "$namespace" --request-timeout="$((smoke_verifier_timeout + 30))s" \
     wait --for=condition=complete "job/$job" --timeout="${smoke_verifier_timeout}s" >&2 || rc=1
-  if (set -o noclobber; kube --namespace "$namespace" --request-timeout=30s \
-      logs "job/$job" -c verifier > "$work/$job.log"); then
+  if (
+    set -o noclobber
+    kube --namespace "$namespace" --request-timeout=30s \
+      logs "job/$job" -c verifier > "$work/$job.log"
+  ); then
     cat "$work/$job.log"
-    if (( rc == 0 )) && ! grep -Fxq "$op: passed" "$work/$job.log"; then
+    if ((rc == 0)) && ! grep -Fxq "$op: passed" "$work/$job.log"; then
       echo "smoke verifier: Job $job produced no successful result" >&2
       rc=1
     fi
@@ -271,10 +298,10 @@ smoke_verifier_run() (
     echo "smoke verifier: could not retrieve Job $job results; resources retained" >&2
     rc=1
   fi
-  if [[ $op == seed || ( $op == read-write && $rc != 0 ) ]]; then
+  if [[ $op == seed || ($op == read-write && $rc != 0) ]]; then
     smoke_verifier_recover "$inventory" "$job" "$manifest" || rc=1
   fi
-  if (( rc != 0 )); then
+  if ((rc != 0)); then
     echo "smoke verifier: Job $job failed; PVC $job-manifest and other resources retained" >&2
     return 1
   fi

@@ -392,7 +392,7 @@ SH
 @test "missing release verifier is recorded unavailable and never invoked or passed" {
   mkdir -p "$result_directory"
   : > "$result_directory/verifier-results.jsonl"
-  exec {report_fd}>"$result_directory/warnings.log"
+  exec {report_fd}> "$result_directory/warnings.log"
   local preservation_manifest="$result_directory/test-manifest.json"
   local preservation_manifest_digest=known verifier_last_status='' smoke_verifier_secret=secret
   local smoke_verifier_secret_key=owner
@@ -403,8 +403,14 @@ SH
   # shellcheck source=/dev/null
   source ./verifier-functions.sh
   smoke_verifier_image() { return 2; }
-  smoke_verifier_run() { printf 'unsupported command was invoked\n'; return 1; }
-  ensure_smoke_verifier_secret() { printf 'unsupported secret was created\n'; return 1; }
+  smoke_verifier_run() {
+    printf 'unsupported command was invoked\n'
+    return 1
+  }
+  ensure_smoke_verifier_secret() {
+    printf 'unsupported secret was created\n'
+    return 1
+  }
   run run_release_verifier old-inventory old-release read-only "$preservation_manifest" old-release-read
   [ "$status" -eq 0 ]
   [[ $(cat "$result_directory/warnings.log") == *'not exercised'* ]]
@@ -424,7 +430,11 @@ SH
   sed -n '/^phase=source-snapshot$/,/^phase=local-fake-remote-upload$/p' \
     .scripts/backup-recovery-k3d.sh | sed '$d' >> source-seed-steps.sh
   configure_smoke_verifier_cluster() { printf 'configure %s\n' "$1" >> "$result_directory/calls"; }
-  run_logged() { local log=$1; shift; "$@"; }
+  run_logged() {
+    local log=$1
+    shift
+    "$@"
+  }
   run_release_verifier() {
     printf 'verify %s %s\n' "$3" "$5" >> "$result_directory/calls"
     if [[ $3 == seed ]]; then printf '{"manifest":"same"}\n' > "$4"; fi
@@ -465,7 +475,11 @@ SH
     namespace=recipe-db
     printf 'configure %s\n' "$1" >> "$result_directory/calls"
   }
-  run_logged() { local log=$1; shift; "$@"; }
+  run_logged() {
+    local log=$1
+    shift
+    "$@"
+  }
   run_release_verifier() {
     printf 'unseed %s\n' "$5" >> "$result_directory/calls"
     [[ ! -e $result_directory/fail-unseed || $5 != source-unseed ]] || return 1
@@ -1207,7 +1221,7 @@ run_release_verifier() {
 source ./retained-release-steps.sh
 SH
   run bash retained-release-test.sh
-[ "$status" -eq 0 ]
+  [ "$status" -eq 0 ]
   [ "$(cat "$result_directory/operations")" = $'maintenance-enter\nbackup-capture\nrelease-stage\nrelease-migration-plan\nrelease-start\nverifier read-only retained-candidate-read-only\nrelease-readonly-result\nrelease-reopen\nverifier read-write retained-candidate-read-write\nrelease-website-result' ]
 
   rm -rf "$result_directory/state/maintenance"
@@ -1308,7 +1322,11 @@ SH
     jq -nc --arg phase "${FAILED_PHASE:-post-release-backup-failed}" \
       '{status:"recovery-required",phase:$phase}' > "$release_state/backup-state.json"
   }
-  run_logged() { local log=$1; shift; "$@"; }
+  run_logged() {
+    local log=$1
+    shift
+    "$@"
+  }
   verify_preserved_storage() { return 0; }
   bash() { printf '{"metadata":{"uid":"original-uid"},"spec":{"holderIdentity":"original-holder"}}\n'; }
   run_release_verifier() {

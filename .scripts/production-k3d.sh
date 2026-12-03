@@ -150,7 +150,7 @@ cleanup() {
   restore_cleanup "$result"
   recovery_cleanup "$result"
   restore_backup_record_cleanup_failure "$result"
-  if (( result == 0 )) && [[ -s ${smoke_verifier_resources_file:-} ]]; then
+  if ((result == 0)) && [[ -s ${smoke_verifier_resources_file:-} ]]; then
     smoke_verifier_cleanup_retained || {
       printf 'production: successful restore verifier resources could not be cleaned up\n' >&2
       result=1
@@ -4906,7 +4906,7 @@ release_reopen() {
   local candidate=$2 confirmation=$3
   release_load_operation "$1" "$candidate"
   [[ $(jq -r '.status + "/" + .phase' "$snapshot/backup-state.json") == "release-ready/ready" ||
-    $(jq -r '.status + "/" + .phase' "$snapshot/backup-state.json") == "release-ready/read-only-unavailable" ]] \
+  $(jq -r '.status + "/" + .phase' "$snapshot/backup-state.json") == "release-ready/read-only-unavailable" ]] \
     && jq -e '.readOnlyCheck.outcome == "passed" or .readOnlyCheck.outcome == "unavailable"' \
       "$snapshot/backup-state.json" > /dev/null \
     || production_fail "reopening requires a ready candidate and a passed or explicitly unavailable read-only result"

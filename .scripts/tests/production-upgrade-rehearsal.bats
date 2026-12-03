@@ -320,10 +320,14 @@ SH
     jq -n --arg revision "$SOURCE_REVISION" --argjson version "$schema" \
       '{schemaVersion:$version,revision:$revision,images:{},migrations:[]}' > "$release"
     run source_release_schema "$release"
-    if [ "$schema" -le 3 ]; then [ "$status" -eq 0 ]; [ "$output" = "$schema" ]; else [ "$status" -ne 0 ]; fi
+    if [ "$schema" -le 3 ]; then
+      [ "$status" -eq 0 ]
+      [ "$output" = "$schema" ]
+    else [ "$status" -ne 0 ]; fi
     run candidate_release_schema "$release" "$SOURCE_REVISION"
     if [ "$schema" -ge 2 ] && [ "$schema" -le 3 ]; then
-      [ "$status" -eq 0 ]; [ "$output" = "$schema" ]
+      [ "$status" -eq 0 ]
+      [ "$output" = "$schema" ]
     else
       [ "$status" -ne 0 ]
     fi

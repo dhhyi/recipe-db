@@ -21,43 +21,53 @@ kube() {
       printf '%s\n' "$body" > "$CASE_DIR/$kind.json"
       if [[ $kind == Pod ]]; then
         printf '{"metadata":{"name":"recovery-pod"}}\n'
-      fi ;;
+      fi
+      ;;
     *" wait --for=condition=complete "*)
       if [[ ${INTERRUPT_JOB:-0} == 1 ]]; then kill -TERM "$BASHPID"; fi
-      [[ ${FAIL_JOB:-0} == 0 ]] ;;
+      [[ ${FAIL_JOB:-0} == 0 ]]
+      ;;
     *" wait --for=condition=Ready "*) : ;;
     *" get storageclass "*)
-      printf '{"reclaimPolicy":"%s"}\n' "${RECLAIM_POLICY:-Delete}" ;;
+      printf '{"reclaimPolicy":"%s"}\n' "${RECLAIM_POLICY:-Delete}"
+      ;;
     *" get job/smoke-"*)
       [[ ${FAIL_GET_RESOURCE:-} != job ]] || return 1
       if [[ ${MISSING_RESOURCE:-} == job ]]; then return 0; fi
-      cat "$CASE_DIR/Job.json" ;;
+      cat "$CASE_DIR/Job.json"
+      ;;
     *" get configmap/smoke-"*)
       [[ ${FAIL_GET_RESOURCE:-} != configmap ]] || return 1
       if [[ ${MISSING_RESOURCE:-} == configmap ]]; then return 0; fi
-      cat "$CASE_DIR/ConfigMap.json" ;;
+      cat "$CASE_DIR/ConfigMap.json"
+      ;;
     *" get pvc/smoke-"*)
       [[ ${FAIL_GET_RESOURCE:-} != pvc ]] || return 1
       if [[ ${MISSING_RESOURCE:-} == pvc ]]; then return 0; fi
-      cat "$CASE_DIR/PersistentVolumeClaim.json" ;;
+      cat "$CASE_DIR/PersistentVolumeClaim.json"
+      ;;
     *" logs "*)
       [[ ${FAIL_LOGS:-0} == 0 ]] || return 1
       if [[ ${FAIL_JOB:-0} != 0 ]]; then
         printf 'verifier failed\n'
       elif [[ ${EMPTY_LOGS:-0} == 0 ]]; then
         printf 'NOT EXERCISED: sample\n%s: passed\n' "$(jq -r '.spec.template.spec.containers[0].args[0]' "$CASE_DIR/Job.json")"
-      fi ;;
+      fi
+      ;;
     *" get pods "*)
-      printf '%s\n' '{"items":[{"spec":{"nodeName":"test-node"},"status":{"phase":"Failed"}}]}' ;;
+      printf '%s\n' '{"items":[{"spec":{"nodeName":"test-node"},"status":{"phase":"Failed"}}]}'
+      ;;
     *" exec "*)
       if [[ $* == *'pathlib.Path'* ]]; then
         printf '%s\n' "${NEXT_STATE:-absent}"
       else
         [[ ${FAIL_COPY:-0} == 0 ]] || return 1
         printf '%s\n' '{"opaque":"incremental state"}'
-      fi ;;
+      fi
+      ;;
     *" delete "*)
-      [[ ${FAIL_DELETE_RESOURCE:-} != yes ]] ;;
+      [[ ${FAIL_DELETE_RESOURCE:-} != yes ]]
+      ;;
     *) return 1 ;;
   esac
 }

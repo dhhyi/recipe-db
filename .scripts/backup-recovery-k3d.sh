@@ -97,7 +97,7 @@ fetch_release_inventory() {
     oras blob fetch --output "$inventory" \
     "${artifact%@*}@$(jq -er '.layers[0].digest' "$artifact_manifest")"
   [[ $(wc -c < "$inventory") == "$(jq -er '.layers[0].size' "$artifact_manifest")" &&
-    $(sha256sum "$inventory" | cut -d ' ' -f1) == "$(jq -er '.layers[0].digest' "$artifact_manifest" | cut -d ':' -f2)" ]] \
+  $(sha256sum "$inventory" | cut -d ' ' -f1) == "$(jq -er '.layers[0].digest' "$artifact_manifest" | cut -d ':' -f2)" ]] \
     || die 'release inventory digest or size mismatch'
   jq -e --arg revision "$expected_revision" '.revision == $revision' "$inventory" > /dev/null \
     || die 'release inventory revision mismatch'
@@ -119,8 +119,8 @@ configure_smoke_verifier_cluster() {
 ensure_smoke_verifier_secret() {
   kube --namespace "$namespace" create secret generic "$smoke_verifier_secret" \
     "--from-file=$smoke_verifier_secret_key=$owner_token_file" \
-    --dry-run=client -o yaml |
-    kube --namespace "$namespace" apply -f - > /dev/null
+    --dry-run=client -o yaml \
+    | kube --namespace "$namespace" apply -f - > /dev/null
 }
 
 record_smoke_verifier_result() {
@@ -147,14 +147,14 @@ run_release_verifier() {
   else
     rc=$?
   fi
-  if (( rc == 2 )); then
+  if ((rc == 2)); then
     printf 'Backup recovery rehearsal: %s has no smoke verifier; %s not exercised.\n' \
       "$artifact" "$scenario" >&"$report_fd"
     verifier_last_status=unavailable
     record_smoke_verifier_result "$artifact" "$operation" "$scenario" unavailable
     return 0
   fi
-  (( rc == 0 )) || return "$rc"
+  ((rc == 0)) || return "$rc"
   if [[ $operation != read-only ]]; then
     ensure_smoke_verifier_secret || return 1
   fi
@@ -168,14 +168,14 @@ run_release_verifier() {
   else
     rc=$?
   fi
-  if (( rc == 2 )); then
+  if ((rc == 2)); then
     printf 'Backup recovery rehearsal: %s has no smoke verifier; %s not exercised.\n' \
       "$artifact" "$scenario" >&"$report_fd"
     verifier_last_status=unavailable
     record_smoke_verifier_result "$artifact" "$operation" "$scenario" unavailable
     return 0
   fi
-  (( rc == 0 )) || return "$rc"
+  ((rc == 0)) || return "$rc"
   if [[ $operation == seed ]]; then
     [[ -s $manifest ]] || return 1
     preservation_manifest_digest=$(sha256sum "$manifest" | cut -d ' ' -f1) || return 1

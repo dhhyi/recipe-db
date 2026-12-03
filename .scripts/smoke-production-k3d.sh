@@ -7,7 +7,10 @@ root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 driver="$root/.scripts/production-k3d.sh"
 # shellcheck source=.scripts/lib/smoke-kubernetes.sh
 source "$root/.scripts/lib/smoke-kubernetes.sh"
-die() { printf 'Production smoke: %s\n' "$*" >&2; exit 1; }
+die() {
+  printf 'Production smoke: %s\n' "$*" >&2
+  exit 1
+}
 if [[ ${1:-} == --release-sources-from-git ]]; then shift; fi
 [[ $# == 4 || $# == 6 ]] || die 'usage: smoke-production-k3d.sh [--release-sources-from-git] <absolute values.yaml> <release-artifact@sha256:digest> <absolute bearer-token-file> <absolute result.json> [--release-state <state-directory>]'
 values=$1 artifact=$2 token_file=$3 result=$4
@@ -55,7 +58,7 @@ finish() {
   local rc=$?
   trap - EXIT INT TERM
   rm -f -- "$work/token"
-  if (( rc != 0 )); then
+  if ((rc != 0)); then
     printf 'Production smoke failed during %s; fixtures, manifests, Jobs and cluster retained in %s.\n' "$phase" "$work" >&2
   fi
   jq -n --arg artifact "$artifact" --arg revision "$revision" --arg phase "$phase" --arg outcome "$outcome" --arg work "$work" \
@@ -90,7 +93,7 @@ if smoke_verifier_image "$work/inventory.json" > /dev/null; then
   :
 else
   rc=$?
-  if (( rc == 2 )); then
+  if ((rc == 2)); then
     outcome=unavailable
     phase=complete
     printf 'Production smoke: release has no verifier; checks not exercised.\n' >&2

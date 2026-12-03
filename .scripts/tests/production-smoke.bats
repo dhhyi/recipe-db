@@ -10,7 +10,7 @@ setup() {
   printf 'test-owner-token\n' > .secrets/token
   jq -n --rawfile token .secrets/token \
     '{tokens:[{role:"owner",secret:($token | rtrimstr("\n"))}]}' > .secrets/accounts.json
-  cat > values.yaml <<EOF
+  cat > values.yaml << EOF
 target: local
 origin: http://127.0.0.1:8080
 httpPort: 8080
@@ -31,7 +31,7 @@ EOF
       annotations:{"org.opencontainers.image.source":"https://github.com/dhhyi/recipe-db","org.opencontainers.image.revision":$revision},
       layers:[{mediaType:"application/json",digest:$digest,size:$size,annotations:{"org.opencontainers.image.title":"release.json"}}]}' > artifact.json
   export ARTIFACT="ghcr.io/dhhyi/recipe-db-releases@sha256:$(sha256sum artifact.json | cut -d ' ' -f 1)"
-  cat > .scripts/lib/smoke-kubernetes.sh <<'EOF'
+  cat > .scripts/lib/smoke-kubernetes.sh << 'EOF'
 smoke_verifier_image() {
   if ! jq -e 'has("smokeTest")' "$1" > /dev/null; then return 2; fi
   jq -er '.smokeTest | select(test("^ghcr[.]io/dhhyi/recipe-db-smoke-test@sha256:[0-9a-f]{64}$"))' "$1"
@@ -49,7 +49,7 @@ smoke_verifier_cleanup_retained() {
   [[ ${FAIL_RESOURCE_CLEANUP:-} != yes ]]
 }
 EOF
-  cat > .scripts/production-k3d.sh <<'EOF'
+  cat > .scripts/production-k3d.sh << 'EOF'
 #!/usr/bin/env bash
 set -e
 command=$1; shift 2
@@ -73,7 +73,7 @@ case "$command" in
   *) exit 99 ;;
 esac
 EOF
-  cat > bin/oras <<'EOF'
+  cat > bin/oras << 'EOF'
 #!/usr/bin/env bash
 set -e
 case "$1 $2" in
