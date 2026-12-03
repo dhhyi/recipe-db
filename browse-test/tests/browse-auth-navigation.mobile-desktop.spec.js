@@ -86,28 +86,27 @@ test("screenshot styling hides auth controls only in captured images", async ({
   }
 });
 
-test("profile menu stays accessible and contained at responsive widths", async ({
-  page,
-  graphqlMocks,
-}) => {
-  const email = `${"long".repeat(18)}.account@example.example`;
-  await graphqlMocks.add(overview("owner", email));
-  try {
-    await page.setViewportSize({ width: 320, height: 800 });
-    await page.goto("/");
-    await enableAuthControls(page, "owner");
-    const header = page.locator("header-component > header");
-    const details = header.locator("details");
-    await expect(page.locator("header-component")).toHaveAttribute(
-      "auth-email",
-      email,
-    );
-    const summary = header.locator("details.dropdown > summary");
-    await expect(summary).toBeVisible();
-    await expect(page.getByRole("link", { name: "Anmelden" })).toHaveCount(0);
-
-    for (const width of [320, 575, 576, 1280]) {
+for (const width of [320, 575, 576, 1280]) {
+  test(`profile menu stays accessible and contained at ${width}px`, async ({
+    page,
+    graphqlMocks,
+  }) => {
+    const email = `${"long".repeat(18)}.account@example.example`;
+    await graphqlMocks.add(overview("owner", email));
+    try {
       await page.setViewportSize({ width, height: 800 });
+      await page.goto("/");
+      await enableAuthControls(page, "owner");
+      const header = page.locator("header-component > header");
+      const details = header.locator("details");
+      await expect(page.locator("header-component")).toHaveAttribute(
+        "auth-email",
+        email,
+      );
+      const summary = header.locator("details.dropdown > summary");
+      await expect(summary).toBeVisible();
+      await expect(page.getByRole("link", { name: "Anmelden" })).toHaveCount(0);
+
       const presentation = await summary.evaluate((trigger) => {
         const caption = trigger.querySelector(".profile-caption");
         const icon = trigger.querySelector(".profile-icon");
@@ -222,11 +221,11 @@ test("profile menu stays accessible and contained at responsive widths", async (
       await details.evaluate((element) => {
         element.open = false;
       });
+    } finally {
+      await page.close();
     }
-  } finally {
-    await page.close();
-  }
-});
+  });
+}
 
 test("login return URL follows overview and recipe navigation", async ({
   page,
