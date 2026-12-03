@@ -29,7 +29,9 @@
   [ "$output" = "false" ]
 }
 
-@test "workflow uses registry metadata without image builds or pulls" {
+@test "workflow invokes housekeeping without image builds or pulls" {
+  grep -Fq 'python3 .scripts/ghcr-housekeeping.py' \
+    .github/workflows/ghcr-housekeeping.yaml
   ! grep -Eq 'docker (build|pull)|buildx|oras pull|--dry-run' \
     .github/workflows/ghcr-housekeeping.yaml
 }

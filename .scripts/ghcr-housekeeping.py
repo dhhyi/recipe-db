@@ -577,7 +577,18 @@ class Housekeeper:
                     "GitHub package inventory contains a malformed package entry"
                 )
             name = row.get("name")
-            if not isinstance(name, str) or not name.startswith("recipe-db-"):
+            if not isinstance(name, str) or not name:
+                raise HousekeepingError(
+                    "GitHub package inventory contains an entry without a package name"
+                )
+            if not name.startswith("recipe-db-"):
+                if package_is_linked(row, self.owner, self.repository):
+                    self.output(
+                        f"UNKNOWN package={name} action=untouched manual-review=required"
+                    )
+                    self._inventory_unmanaged_package(
+                        name, "package-name-not-recognized"
+                    )
                 continue
             classification = classify_package(name)
             if classification is None:
@@ -859,7 +870,11 @@ class Housekeeper:
             return 1
 
         self.output(f"INVENTORY packages-returned={len(package_rows)}")
-        self._record_package_inventory(package_rows)
+        try:
+            self._record_package_inventory(package_rows)
+        except HousekeepingError as error:
+            self.fail(f"could not classify complete GHCR package inventory: {error}")
+            return 1
         self._protect_release_inventories(self.packages)
 
         cache_records = [

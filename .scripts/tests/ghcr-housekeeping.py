@@ -118,6 +118,7 @@ def build_fixture():
     migrator_package = "dhhyi/recipe-db-migrator-recipes-1-to-2"
     cache_package = "dhhyi/recipe-db-recipes-cache"
     retired_package = "dhhyi/recipe-db-retired-project"
+    unknown_package = "dhhyi/linked-package"
 
     app_versions = []
     release_rows = []
@@ -229,6 +230,7 @@ def build_fixture():
         version(5001, 900, NOW - timedelta(days=2000), ["sha-retired"])
     ]
     registry.add_manifest(retired_package, 900, {"manifests": []})
+    registry.add_manifest(unknown_package, 902, {"manifests": []})
 
     package_rows = [
         package("recipe-db-releases"),
@@ -237,6 +239,7 @@ def build_fixture():
         package("recipe-db-recipes-cache"),
         package("recipe-db-retired-project"),
         package("recipe-db-devcontainer-recipes"),
+        package("linked-package"),
         {"name": "other-owner-package"},
     ]
     versions = {
@@ -248,6 +251,7 @@ def build_fixture():
         "recipe-db-devcontainer-recipes": [
             version(6001, 901, NOW - timedelta(days=1), ["latest"])
         ],
+        "linked-package": [version(7001, 902, NOW - timedelta(days=10), ["latest"])],
     }
     return FakeAPI(package_rows, versions, release_rows), registry
 
@@ -350,6 +354,15 @@ class GhcrHousekeepingTests(unittest.TestCase):
             )
         )
         self.assertTrue(
+            any("UNKNOWN package=linked-package" in line for line in messages)
+        )
+        self.assertTrue(
+            any(
+                "UNRECOGNIZED-VERSION package=linked-package version=7001" in line
+                for line in messages
+            )
+        )
+        self.assertTrue(
             any("REVIEW package=recipe-db-retired-project" in line for line in messages)
         )
         self.assertTrue(any("storage-reclaimed=not-measured" in line for line in messages))
@@ -410,6 +423,20 @@ class GhcrHousekeepingTests(unittest.TestCase):
         self.assertFalse(any(item[0] == "recipe-db-recipes" for item in api.deleted))
         self.assertIn(("recipe-db-recipes-cache", 4003), api.deleted)
         self.assertTrue(any("could not inventory recipe-db-recipes" in line for line in messages))
+
+    def test_malformed_package_inventory_prevents_all_deletion(self):
+        api, registry = build_fixture()
+        api.packages.append({"repository": {"full_name": "dhhyi/recipe-db"}})
+        messages = []
+        result = HOUSEKEEPING.Housekeeper(
+            api, registry, "dhhyi", "recipe-db", now=NOW, output=messages.append
+        ).run()
+
+        self.assertEqual(result, 1)
+        self.assertEqual(api.deleted, [])
+        self.assertTrue(
+            any("without a package name" in line for line in messages)
+        )
 
     def test_retained_manifest_graph_includes_all_architecture_descriptors(self):
         registry = FakeRegistry()
