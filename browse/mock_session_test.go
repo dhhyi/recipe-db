@@ -151,9 +151,15 @@ func TestTestingCacheBypassConcurrentSessionsAndExistingCache(t *testing.T) {
 	if w := request("", ""); w.Code != 200 || !strings.Contains(w.Body.String(), "cached") {
 		t.Fatal("failed to populate cache")
 	}
-	results := make(chan *httptest.ResponseRecorder, 2)
+	type result struct {
+		session  string
+		response *httptest.ResponseRecorder
+	}
+	results := make(chan result, 2)
 	for _, session := range []string{"session-one", "session-two"} {
-		go func() { results <- request(session, "max-age=0, NO-CACHE, no-store") }()
+		go func() {
+			results <- result{session, request(session, "max-age=0, NO-CACHE, no-store")}
+		}()
 	}
 	for range 2 {
 		select {
@@ -164,16 +170,15 @@ func TestTestingCacheBypassConcurrentSessionsAndExistingCache(t *testing.T) {
 		}
 	}
 	close(release)
-	bodies := ""
 	for range 2 {
-		w := <-results
+		got := <-results
+		w := got.response
 		if w.Code != 200 {
 			t.Fatalf("bypass response status=%d", w.Code)
 		}
-		bodies += w.Body.String()
-	}
-	if !strings.Contains(bodies, "session-one") || !strings.Contains(bodies, "session-two") {
-		t.Fatal("concurrent sessions did not receive their own responses")
+		if !strings.Contains(w.Body.String(), "<h1 itemprop=\"name\">"+got.session+"</h1>") {
+			t.Errorf("session %q received another session's response", got.session)
+		}
 	}
 	if w := request("", ""); w.Code != 200 || !strings.Contains(w.Body.String(), "cached") || calls.Load() != 3 {
 		t.Fatalf("bypass changed existing cached page or call count: %d", calls.Load())
@@ -183,6 +188,89 @@ func TestTestingCacheBypassConcurrentSessionsAndExistingCache(t *testing.T) {
 	}
 	if w := request("", ""); w.Code != 200 || calls.Load() != 4 {
 		t.Fatal("ordinary request did not repopulate cache")
+	}
+}
+
+func TestTestingCacheBypassDoesNotPopulateEmptyCache(t *testing.T) {
+	t.Setenv("MODE", "testing")
+	var calls atomic.Int32
+	cache := testCache(t, func(context.Context, string) ([]byte, error) {
+		return []byte(fmt.Sprintf("render-%d", calls.Add(1))), nil
+	})
+	handler := newHandlerWithEndpoint(nil, cache, "")
+	request := func(control string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("GET", "/recipe/42", nil)
+		r.Header.Set("Cache-Control", control)
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		return w
+	}
+	if w := request("no-store"); w.Code != 200 || w.Body.String() != "render-1" {
+		t.Fatal("bypass did not render the first response")
+	}
+	if w := request(""); w.Code != 200 || w.Body.String() != "render-2" || calls.Load() != 2 {
+		t.Fatal("ordinary request read the bypassed response from an initially empty cache")
+	}
+	if w := request(""); w.Code != 200 || w.Body.String() != "render-2" || calls.Load() != 2 {
+		t.Fatal("ordinary request did not cache its own response")
+	}
+}
+
+func TestMockSessionWithCookieAuthentication(t *testing.T) {
+	for _, mode := range []string{"testing", "production", "backup", ""} {
+		t.Run("mode="+mode, func(t *testing.T) {
+			t.Setenv("MODE", mode)
+			var calls atomic.Int32
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				var request struct{ OperationName string }
+				if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+					t.Error(err)
+					return
+				}
+				if r.Header.Get("Authorization") != "" {
+					t.Error("unexpected authorization")
+				}
+				wantCookie := "_oauth2_proxy=session; _oauth2_proxy_0=chunk; recipe_db_test_auth=member"
+				if request.OperationName == "RecipeInspirations" {
+					wantCookie = ""
+				}
+				if mode == "testing" {
+					if wantCookie != "" {
+						wantCookie += "; "
+					}
+					wantCookie += "recipe_db_mock_session=mock"
+				}
+				if got := r.Header.Get("Cookie"); got != wantCookie {
+					t.Errorf("%s cookie = %q, want %q", request.OperationName, got, wantCookie)
+				}
+				var data any
+				switch request.OperationName {
+				case "BrowseIdentity":
+					data = map[string]any{"myCapabilities": map[string]any{"role": "member"}}
+				case "RecipeInspirations":
+					data = map[string]any{"recipe": map[string]any{"id": "42", "inspirations": []any{}}, "inspirationsOnline": true}
+				default:
+					t.Errorf("unexpected operation %s", request.OperationName)
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"data": data})
+			}))
+			defer upstream.Close()
+			client := graphql.NewClient(upstream.URL, upstream.Client())
+			handler := newHandlerWithEndpoint(client, nil, upstream.URL)
+			for _, path := range []string{"/identity", "/recipe/42/inspirations"} {
+				r := httptest.NewRequest("GET", path, nil)
+				r.Header.Set("Cookie", "other=private; _oauth2_proxy=session; recipe_db_mock_session=mock; _oauth2_proxy_0=chunk; recipe_db_test_auth=member")
+				w := httptest.NewRecorder()
+				handler.ServeHTTP(w, r)
+				if w.Code != http.StatusOK {
+					t.Errorf("%s: status=%d", path, w.Code)
+				}
+			}
+			if calls.Load() != 2 {
+				t.Fatalf("GraphQL calls = %d, want 2", calls.Load())
+			}
+		})
 	}
 }
 

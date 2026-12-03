@@ -106,3 +106,32 @@ test("closes a failed context before verification and deletion", async () => {
     "delete",
   ]);
 });
+
+test("each attempt creates and deletes a fresh session", async () => {
+  const request = mockRequest();
+  const post = request.post;
+  let next = 0;
+  request.post = async (url, options) => {
+    if (url.endsWith("/__mock/sessions")) {
+      request.events.push("create");
+      return response(201, JSON.stringify({ id: `session-${++next}` }));
+    }
+    return post(url.replace(/session-\d+/, "session"), options);
+  };
+  const remove = request.delete;
+  request.delete = async (url) =>
+    remove(url.replace(/session-\d+$/, "session"));
+  const ids = [];
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await withMockSession(request, async ({ id }) => ids.push(id));
+  }
+  assert.deepEqual(ids, ["session-1", "session-2"]);
+  assert.deepEqual(request.events, [
+    "create",
+    "verify",
+    "delete",
+    "create",
+    "verify",
+    "delete",
+  ]);
+});
