@@ -225,21 +225,20 @@ EOF
 
   [ "$status" -eq 0 ]
   jq -e '
-    all(.target | to_entries[] | select(.key != "migrator-images-copy");
+    all(.target | to_entries[] | select(.key | startswith("migrator-") | not);
       . as $target
       | $target.value["cache-from"] == [
-          "type=registry,ref=ghcr.io/dhhyi/recipe-db-" + $target.key + "-cache-arm64",
           "type=gha,scope=pr-42-" + $target.key + "-arm64"
         ]
       and $target.value["cache-to"] == [
           "type=gha,mode=max,ignore-error=true,scope=pr-42-" + $target.key + "-arm64"
         ]
     )
-    and .target["migrator-images-copy"]["cache-from"] == [
-      "type=registry,ref=ghcr.io/dhhyi/recipe-db-migrator-images-copy-cache-arm64"
-    ]
-    and (.target["migrator-images-copy"] | has("cache-to") | not)
-    and all(.target | to_entries[] | select(.key != "migrator-images-copy") | .value["cache-to"][];
+    and all(.target | to_entries[] | select(.key | startswith("migrator-"));
+      (.value | has("cache-from") | not)
+      and (.value | has("cache-to") | not)
+    )
+    and all(.target | to_entries[] | select(.key | startswith("migrator-") | not) | .value["cache-to"][];
       startswith("type=gha,") and (startswith("type=registry,") | not)
     )
   ' metadata.json

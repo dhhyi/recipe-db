@@ -140,7 +140,14 @@ class Client:
             result = json.loads(response)
         except ValueError as error:
             raise Failure("invalid GraphQL JSON") from error
-        require(isinstance(result, dict) and not result.get("errors") and isinstance(result.get("data"), dict), "GraphQL request failed or returned errors")
+        require(isinstance(result, dict) and isinstance(result.get("data"), dict), "invalid GraphQL response")
+        if result.get("errors"):
+            messages = [
+                error.get("message")
+                for error in result["errors"]
+                if isinstance(error, dict) and string(error.get("message"))
+            ]
+            raise Failure("GraphQL request returned errors" + (": " + "; ".join(messages) if messages else ""))
         return result["data"]
 
 
