@@ -30,11 +30,17 @@ RUN --mount=type=cache,id=browse-go-mod,target=/go/pkg/mod,sharing=locked \
   --mount=type=cache,id=browse-go-build-${TARGETARCH},target=/root/.cache/go-build,sharing=locked \
   CGO_ENABLED=0 GOOS=linux go build -a -installsuffix cgo -o main .
 
+FROM busybox:1.37.0-musl@sha256:f6a95d611e0a8780fabdb2aec43e31275b2720dfefa3e41b16835bfc42454478 AS healthcheck
+
 FROM scratch
 
 WORKDIR /app
 COPY --from=builder /ws/main /app/
+COPY --from=healthcheck /bin/busybox /bin/busybox
 
 EXPOSE 3000
+
+HEALTHCHECK --interval=5s --timeout=2s --retries=5 \
+  CMD ["/bin/busybox", "wget", "-q", "-T", "1", "-Y", "off", "-O", "/dev/null", "http://127.0.0.1:3000/health"]
 
 CMD ["/app/main"]
