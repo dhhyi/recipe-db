@@ -1,69 +1,23 @@
-FROM debian:trixie-slim@sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4 AS builder
-
-ARG PCRE_VERSION
-RUN apt-get update \
-  && apt-get install -y build-essential git cmake wget pkg-config libevent-dev libmarkdown2-dev libsqlite3-dev \
+FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+RUN apt-get update && apt-get install -y --no-install-recommends apache2 python3 ca-certificates curl xz-utils \
   && rm -rf /var/lib/apt/lists/*
-
-ARG IO_VERSION
-ENV HOME=/root
-
-RUN test -n "$IO_VERSION" && git clone --branch native --recursive https://github.com/IoLanguage/io.git /tmp/io
-RUN cd /tmp/io && git checkout $IO_VERSION
-RUN git clone https://github.com/IoLanguage/Markdown.git /opt/Markdown-patched \
-  && sed -i 's/mkd_flag_t \*flags/mkd_flag_t flags/' /opt/Markdown-patched/source/IoMarkdown.c \
-  && git -C /opt/Markdown-patched -c user.email=devcontainer@example.com -c user.name=devcontainer commit -am "patch for discount 2.2 mkd_flag_t API" \
-  && git config --system url."file:///opt/Markdown-patched".insteadOf "https://github.com/IoLanguage/Markdown.git"
-# Use glibc's ucontext on Linux ARM64; Io's custom ARM64 assembly is macOS-only.
-RUN sed -i 's/^#if !defined(__arm64__) \&\& !defined(__aarch64__)$/#if defined(__linux__) || (!defined(__arm64__) \&\& !defined(__aarch64__))/' /tmp/io/libs/coroutine/source/Coro.c \
-  && sed -i 's/^#if defined(__arm64__) || defined(__aarch64__)$/#if !defined(__linux__) \&\& (defined(__arm64__) || defined(__aarch64__))/' /tmp/io/libs/coroutine/source/Coro_arm64.c
-RUN cd /tmp/io && mkdir build && cd build \
-  && cmake -DCMAKE_BUILD_TYPE=release -DCMAKE_INSTALL_PREFIX=${HOME}/.local .. \
-  && make && make install
-
-ENV PATH=${PATH}:${HOME}/.local/bin:${HOME}/.eerie/base/bin
-ENV LD_LIBRARY_PATH=${HOME}/.local/lib
-ENV EERIEDIR=${HOME}/.eerie
-
-RUN cd /tmp/io/build && io setup.io
-WORKDIR ${HOME}
-
-RUN test -n "$PCRE_VERSION" \
-  && wget -q "https://sourceforge.net/projects/pcre/files/pcre/${PCRE_VERSION}/pcre-${PCRE_VERSION}.tar.gz/download" -O /tmp/pcre.tar.gz \
-  && tar -xzf /tmp/pcre.tar.gz -C /tmp \
-  && cd "/tmp/pcre-${PCRE_VERSION}" \
-  && ./configure --prefix=/usr/local \
-  && make && make install
-RUN eerie install https://github.com/IoLanguage/Regex.git
-RUN eerie install https://github.com/IoLanguage/CGI.git
-RUN eerie install https://github.com/IoLanguage/Socket.git
-RUN eerie install https://github.com/IoLanguage/SQLite3.git
-RUN eerie pkg:list > /installed_packages
-
-RUN find ${HOME}/.eerie -type d -name .git -print -exec rm -rf {} +
-RUN rm -rf ${HOME}/.eerie/env/_base
-RUN apt-get clean && rm -rf /var/lib/apt/lists/*
-
-FROM scratch AS minimal
-COPY --from=builder /root/.local/bin /usr/bin
-COPY --from=builder /root/.local/lib /usr/lib
-COPY --from=builder /root/.eerie /root/.eerie
-COPY --from=builder /installed_packages /installed_packages
-COPY *.io /app/
-COPY lib /app/lib
-
-FROM debian:trixie-slim@sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4
-RUN apt-get update \
-  && apt-get install -y libevent-2.1-7t64 \
-  && apt-get install -y libsqlite3-0 \
-  && apt-get clean && rm -rf /var/lib/apt/lists/*
-
-COPY --from=minimal / /
-COPY --from=builder /usr/local/lib/libpcre.so* /usr/lib/
-
+RUN sh -c 'case "$(dpkg --print-architecture)" in \
+      amd64) arch=x86_64; checksum=a18020674fac4107f329bc9ed720ea9c88e4b30a61e8a527787bcce051123d32 ;; \
+      arm64) arch=aarch64; checksum=a263f34aefad1b24ba4d9ca635ddfea415f4acfe3f3f1bb6d4525c34fc6a7397 ;; \
+      *) echo "Unsupported Wasmtime architecture" >&2; exit 1 ;; \
+    esac \
+    && curl -fsSL "https://github.com/bytecodealliance/wasmtime/releases/download/v51.0.0/wasmtime-v51.0.0-${arch}-linux.tar.xz" -o /tmp/wasmtime.tar.xz \
+    && echo "$checksum  /tmp/wasmtime.tar.xz" | sha256sum -c - \
+    && tar -xJf /tmp/wasmtime.tar.xz -C /tmp \
+    && cp "/tmp/wasmtime-v51.0.0-${arch}-linux/wasmtime" /usr/local/bin/wasmtime \
+    && rm -r /tmp/wasmtime.tar.xz "/tmp/wasmtime-v51.0.0-${arch}-linux"'
+ADD --chmod=644 --checksum=sha256:4b8a1c54fcb97a8ea3534ada815a25459c42073f30aa226bce87a621fd8046aa https://github.com/IoLanguage/io/releases/download/2026.11.30/io_static.wasm /opt/io.wasm
+RUN wasmtime compile --target "$(uname -m)-unknown-linux-gnu" -O opt-level=2 -o /opt/io.cwasm /opt/io.wasm
 WORKDIR /app
+COPY lib lib
+COPY main.io apache.conf request.cgi start.py ./
+RUN chmod 755 request.cgi
 ENV DATA_LOCATION=/data
-
-ENTRYPOINT [ "io" ]
-
+STOPSIGNAL SIGTERM
+ENTRYPOINT ["/usr/bin/python3", "/app/start.py"]
 EXPOSE 8456

@@ -1,15 +1,10 @@
-Regex clone
-
 RESTAPI := Object clone
-
-RESTAPI validRuntimeMode := method(mode,
-    mode == "production" or mode == "testing" or mode == "backup"
-)
 
 RESTAPI get := method(request,
     path := request at("path")
 
     if (path at(0) == "health",
+        db checkReady
         return request sendNoContent
     )
 
@@ -20,10 +15,6 @@ RESTAPI get := method(request,
         )
         if (path size == 2 and path at(1) == "recipe-ids",
             recipeIds := db getAllRecipeIds
-            if (recipeIds type != "List",
-                writeln("Rating maintenance enumeration failed")
-                return request errorStorage
-            )
             return request sendData("{\"recipeIds\":" .. recipeIds asJson .. "}")
         )
         return request errorNotFound
@@ -94,30 +85,11 @@ RESTAPI post := method(request,
         return request errorUnsupportedContentType
     )
     payload := nil
-    parseError := try(payload = request at("rawPayload") parseJson)
+    parseError := try(payload = MaintenanceJson clone parse(request at("rawPayload")))
     if (parseError != nil,
         return request errorBadRequest("Invalid JSON", "invalid-input", nil)
     )
-    if (payload == nil or payload type != "Map",
-        return request errorBadRequest("Expected a JSON object", "invalid-input", nil)
-    )
-    if (payload at("recipeId") == nil or payload at("recipeId") type != "Sequence" or
-        payload at("recipeId") size == 0,
-        return request errorBadRequest("Expected a non-empty recipeId", "invalid-input", "recipeId")
-    )
-    if (payload at("recipeId") containsSeq("\0"),
-        return request errorBadRequest("Invalid recipeId", "invalid-input", "recipeId")
-    )
-    payload keys foreach(key,
-        if (key != "recipeId",
-            return request errorBadRequest("Unknown field", "invalid-input", key)
-        )
-    )
-    error := db deleteRecipeRatings(payload at("recipeId"))
-    if (error,
-        writeln("Rating maintenance purge failed")
-        return request errorStorage
-    )
+    db deleteRecipeRatings(payload at("recipeId"))
     return request sendNoContent
 )
 
@@ -128,11 +100,7 @@ RESTAPI delete := method(request,
     if (runtimeMode == "testing",
     if (collection,
     if (path at(0) == "ratings",
-        error := db clear
-        if (error,
-            writeln("Rating reset failed: ", error)
-            return request errorInternalServerError
-        )
+        db clear
         return request sendNoContent
     )))
 
@@ -147,70 +115,3 @@ RESTAPI routeRequest := method(request,
     )
 )
 
-RESTAPI parseRequest := method(aSocket,
-    requestData := aSocket readUntilSeq("\r\n\r\n")
-
-    header := requestData split("\r\n") at(0) split(" ")
-    httpMethod := header at(0)
-
-    request := Request clone
-    request setMethod (httpMethod)
-    request setTarget (header at(1))
-
-    headers := Map clone
-    headerRegex := "([^:\r\n]+):\\s*([^\r\n]*)" asRegex
-    requestData split("\r\n") foreach(line,
-        matches := line allMatchesOfRegex(headerRegex)
-        if (matches size > 0,
-            values := matches at(0)
-            headers atPut(values at(1) asLowercase, values at(2))
-        )
-    )
-    request setHeaders(headers)
-
-    contentLength := self contentLength(headers)
-    if (contentLength != nil,
-        payload := aSocket readBytes(contentLength)
-        request setPayload (payload asString)
-    )
-
-    return request
-)
-
-RESTAPI contentLength := method(headers,
-    value := headers at("content-length")
-    if (value == nil, return nil)
-    matches := value allMatchesOfRegex("^\\s*(\\d+)\\s*$" asRegex)
-    if (matches size == 0, return nil)
-    matches at(0) at(1) asNumber
-)
-
-RESTAPI verbose := System getEnvironmentVariable("VERBOSE") == "true"
-
-RESTAPI handleSocketFromServer := method(aSocket, aServer, db,
-    self db := db
-
-    db formatSingle := method(id, rating, count,
-        roundedRating := ((rating * 2) round) / 2
-        return Map clone atPut("id", id) atPut("rating", roundedRating) atPut("count", count)
-    )
-
-    while(aSocket isOpen,
-        request := parseRequest(aSocket)
-        if (verbose,
-            writeln(request at("method") .. " " .. request prettyPath)
-        )
-
-        e := try(
-            data := routeRequest(request)
-            if (data != nil, aSocket write(data))
-        )
-        e catch(Exception,
-            writeln("Exception: " .. e showStack)
-            aSocket write(Request errorInternalServerError)
-        )
-
-        aSocket readBuffer empty
-        aSocket close
-    )
-)

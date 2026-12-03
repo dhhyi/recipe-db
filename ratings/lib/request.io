@@ -1,22 +1,22 @@
 Request := Map clone
 
 Request setMethod := method(method,
-    self atPut("method", method)
+    return self atPut("method", method)
 )
 
 Request setPath := method(path,
-    self atPut("path", path split("/") slice(1))
+    return self atPut("path", path split("/") exSlice(1))
 )
 
 Request setQuery := method(query,
-    self atPut("query", CGI parseString(query))
+    return self atPut("query", CGI parseString(query))
 )
 
 Request setTarget := method(target,
     separator := target findSeq("?")
-    if (separator,
-        setPath(target slice(0, separator))
-        setQuery(target slice(separator + 1)),
+    return if (separator,
+        setPath(target exSlice(0, separator))
+        setQuery(target exSlice(separator + 1)),
         setPath(target)
         setQuery("")
     )
@@ -24,11 +24,11 @@ Request setTarget := method(target,
 
 Request setPayload := method(payload,
     self atPut("rawPayload", payload)
-    self atPut("payload", CGI parseString(payload))
+    return self atPut("payload", CGI parseString(payload))
 )
 
 Request setHeaders := method(headers,
-    self atPut("headers", headers)
+    return self atPut("headers", headers)
 )
 
 Request prettyPath := method(
@@ -40,11 +40,12 @@ Request verbose := System getEnvironmentVariable("VERBOSE") == "true"
 
 Request send := method(code, message, data, contentType,
     if (verbose,
-        writeln((self at("method")) .. " " .. (self prettyPath) .. " ".. code .. " " .. message)
+        File standardError write((self at("method")), " ", self prettyPath, " ", code, " ", message, "\n")
     )
 
-    ct := if (contentType == nil, "application/json", contentType)
-    return "HTTP/1.1 " .. code .. " " .. message .. "\r\nConnection: close\r\n" .. if (data == nil, "\r\n", "Content-type: " .. ct .. "\r\nContent-Length: " .. data size .. "\r\n\r\n" .. data)
+    return "Status: " .. code .. " " .. message .. "\r\nContent-Type: " ..
+        if(contentType == nil, "application/json", contentType) .. "\r\n\r\n" ..
+        if(data == nil, "", data)
 )
 
 Request sendData := method(data,
@@ -56,7 +57,7 @@ Request sendNoContent := method(
 )
 
 Request error := method(code, message,
-    self send(code, message, nil)
+    return self send(code, message, nil)
 )
 
 Request errorBadRequest := method(detail, code, field,

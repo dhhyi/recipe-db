@@ -1,131 +1,132 @@
-DB := SQLite3 clone
+DB := Object clone
+DB directory := "/data"
 
-DB clone := DB
-
-DB checkNoError := method(
-    if (error,
-        writeln("ERROR " .. error)
-        System exit(1)
-    )
+DB path := method(id,
+    return directory .. "/" .. id asHex .. ".rating"
 )
 
-DB databaseLocation := method(
-    location := System getEnvironmentVariable("DATA_LOCATION")
-    if (location,
-        if (location endsWithSeq(".sqlite"), return location)
-        return location .. "/db.sqlite"
+DB read := method(id,
+    file := File with(path(id))
+    if(file exists not, return Map clone)
+    contents := file contents
+    if(contents endsWithSeq("\n") not, Exception raise("Invalid rating file"))
+    lines := contents split("\n")
+    if(lines size < 2, Exception raise("Invalid rating file"))
+    entries := Map clone
+    for(index, 2, lines size - 1,
+        line := lines at(index)
+        separator := line findSeq("\t")
+        if(separator != 1 or list("1", "2", "3", "4", "5") contains(line exSlice(0, 1)) not,
+            Exception raise("Invalid rating entry")
+        )
+        encoded := line exSlice(2)
+        user := Encoding fromHex(encoded)
+        if(Encoding validUtf8(user) not or user asHex != encoded or entries hasKey(encoded),
+            Exception raise("Invalid rating identity")
+        )
+        entries atPut(encoded, line exSlice(0, 1) asNumber)
     )
-    return "data/db.sqlite"
-)
-
-DB shellQuote := method(value,
-    "'" .. value asString asMutable replaceSeq("'", "'\\''") .. "'"
-)
-
-DB openOrCreate := method(
-    location := databaseLocation
-
-    dbFile := File clone setPath(location)
-
-    writeln("DB Location: " .. dbFile path)
-
-    if (System getEnvironmentVariable("MODE") == "backup",
-        if (dbFile exists == false,
-            writeln("ERROR database missing; backup mode cannot initialize")
-            System exit(1)
-        )
-    ,
-        if (dbFile exists,
-            writeln("Found existing database")
-        ,
-            writeln("Creating new database")
-            Directory with(dbFile parentDirectory path) createIfAbsent
-        )
+    if(entries size asString != lines at(0), Exception raise("Invalid rating count"))
+    average := roundedAverage(entries)
+    storedAverage := lines at(1) asNumber
+    if(storedAverage isNan or storedAverage != average,
+        Exception raise("Invalid rating average")
     )
-
-    setPath(dbFile path)
-    open
-    checkNoError
-)
-
-DB initialize := method(
-    openOrCreate
-
-    tables := exec("SELECT name FROM sqlite_master WHERE type='table' AND name='Ratings';")
-    checkNoError
-    if (tables size > 0,
-        hasUserId := false
-        exec("PRAGMA table_info(Ratings);") foreach(row,
-            if (row at("name") == "userId", hasUserId = true)
-        )
-        checkNoError
-        if (hasUserId == false,
-            writeln("ERROR incompatible Ratings schema: missing userId")
-            System exit(1)
-        )
-    )
-    if (tables size == 0,
-        if (System getEnvironmentVariable("MODE") == "backup",
-            writeln("ERROR Ratings table missing; backup mode cannot initialize")
-            System exit(1)
-        )
-        exec("CREATE TABLE Ratings (
-                key varchar(100) NOT NULL,
-                userId varchar(500) NOT NULL,
-                value int NOT NULL,
-                CONSTRAINT pk PRIMARY KEY (key, userId)
-        );")
-        checkNoError
-    )
-)
-
-DB clear := method(
-    exec("DELETE FROM Ratings;")
-    if (error, return error)
-    return nil
+    return entries
 )
 
 DB getAllRecipeIds := method(
-    result := exec("SELECT DISTINCT key FROM Ratings ORDER BY key;")
-    if (error, return error)
-    return result map(row, row at("key"))
+    ids := list()
+    Directory with(directory) files foreach(file,
+        name := file name
+        if(name endsWithSeq(".rating"),
+            encoded := name exSlice(0, name size - 7)
+            id := Encoding fromHex(encoded)
+            if(Encoding validUtf8(id) not or id asHex != encoded,
+                Exception raise("Invalid rating filename")
+            )
+            ids append(id)
+        )
+    )
+    return ids sort
 )
 
-DB deleteRecipeRatings := method(id,
-    safeId := id asString asMutable replaceSeq("'", "''")
-    exec("DELETE FROM Ratings WHERE key='" .. safeId .. "';")
-    return error
+DB checkReady := method(
+    getAllRecipeIds foreach(id, read(id))
+    return nil
+)
+
+DB roundedAverage := method(entries,
+    return if(entries size == 0, 0, ((entries values sum / entries size * 2) round) / 2)
+)
+
+DB formatSingle := method(id, average, count,
+    return Map clone atPut("id", id) atPut("rating", average) atPut("count", count)
 )
 
 DB getAverageRating := method(id,
-    safeId := id asString asMutable replaceSeq("'", "''")
-    result := exec("SELECT AVG(value), COUNT(value) FROM Ratings WHERE key='" .. safeId .. "';") at(0)
-    checkNoError
-    count := result at("COUNT(value)") asNumber
-    rawRating := result at("AVG(value)")
-    average := if (rawRating == "NULL", 0, rawRating asNumber)
+    file := File with(path(id))
+    if(file exists not, return formatSingle(id, 0, 0))
+    countText := nil
+    averageText := nil
+    complete := false
+    failure := try(
+        file openForReading
+        countText = file readLine
+        averageText = file readLine
+        complete = file isAtEnd not
+    )
+    file close
+    if(failure, failure pass)
+    if(countText == nil or averageText == nil or complete not,
+        Exception raise("Invalid rating header")
+    )
+    count := countText asNumber
+    average := averageText asNumber
+    if(count isNan or count == Number constants inf or count < 0 or
+       count floor != count or count asString != countText,
+        Exception raise("Invalid rating count")
+    )
+    if(average isNan or average asString != averageText or
+       (average * 2) floor != average * 2 or
+       (count == 0 and average != 0) or
+       (count > 0 and (average < 1 or average > 5)),
+        Exception raise("Invalid rating average")
+    )
     return formatSingle(id, average, count)
 )
 
 DB getAllAverageRatings := method(
-    result := exec("SELECT key, AVG(value), COUNT(value) FROM Ratings GROUP BY key;")
-    checkNoError
-    return result map(row, formatSingle(row at("key"), row at("AVG(value)") asNumber, row at("COUNT(value)") asNumber))
+    return getAllRecipeIds map(id, getAverageRating(id))
 )
 
 DB getUserRating := method(id, userId,
-    safeId := id asString asMutable replaceSeq("'", "''")
-    safeUserId := userId asString asMutable replaceSeq("'", "''")
-    result := exec("SELECT value FROM Ratings WHERE key='" .. safeId .. "' AND userId='" .. safeUserId .. "';")
-    checkNoError
-    return if (result size == 0, nil, result at(0) at("value") asNumber)
+    return read(id) at(userId asHex)
 )
 
 DB addRating := method(id, rating, userId,
-    safeId := id asString asMutable replaceSeq("'", "''")
-    safeUserId := userId asString asMutable replaceSeq("'", "''")
-    exec("INSERT OR REPLACE INTO Ratings (key, userId, value)
-          VALUES ('" .. safeId .. "', '" .. safeUserId .. "', " .. rating .. ");")
-    checkNoError
-    return getAverageRating(id)
+    entries := read(id)
+    entries atPut(userId asHex, rating)
+    average := roundedAverage(entries)
+    output := (entries size asString .. "\n" .. average asString .. "\n") asMutable
+    entries foreach(user, value,
+        output appendSeq(value asString .. "\t" .. user .. "\n")
+    )
+    temporary := File with("/transaction/" .. id asHex .. ".rating")
+    temporary openForUpdating
+    temporary write(output)
+    temporary flush
+    temporary close
+    return formatSingle(id, average, entries size)
+)
+
+DB deleteRecipeRatings := method(id,
+    file := File with(path(id))
+    if(file exists, file remove)
+    return nil
+)
+
+DB clear := method(
+    getAllRecipeIds foreach(id, deleteRecipeRatings(id))
+    return nil
 )
