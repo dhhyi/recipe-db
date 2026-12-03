@@ -11,24 +11,46 @@ test.use({
   returnDocument,
 });
 
-test("unsaved changes require confirmation before leaving the editor", async ({
-  page,
-}) => {
-  const scenarios = [
-    {
-      route: "/edit/recipe-1",
-      returnName: "Zurück zum Rezept",
-      destination: "/recipe/recipe-1",
-    },
-    {
-      route: "/edit/new",
-      returnName: "Zurück zur Übersicht",
-      destination: "/",
-    },
-  ];
+async function respondToConfirmation(page, link, decision) {
+  const dialogs = [];
+  const listener = (dialog) => {
+    dialogs.push(dialog.type());
+    if (dialogs.length > 1) return dialog.dismiss();
+  };
+  page.on("dialog", listener);
+  try {
+    const dialogPromise = page.waitForEvent("dialog");
+    const click = link.click();
+    const dialog = await dialogPromise;
+    expect(dialog.type()).toBe("confirm");
+    if (decision === "dismiss") {
+      await dialog.dismiss();
+    } else {
+      await dialog.accept();
+    }
+    await click;
+    expect(dialogs).toEqual(["confirm"]);
+  } finally {
+    page.off("dialog", listener);
+  }
+}
 
-  for (const scenario of scenarios) {
-    for (const linkType of ["return", "header"]) {
+for (const scenario of [
+  {
+    route: "/edit/recipe-1",
+    returnName: "Zurück zum Rezept",
+    destination: "/recipe/recipe-1",
+  },
+  {
+    route: "/edit/new",
+    returnName: "Zurück zur Übersicht",
+    destination: "/",
+  },
+]) {
+  for (const linkType of ["return", "header"]) {
+    test(`unsaved changes require confirmation from ${scenario.route} via ${linkType}`, async ({
+      page,
+    }) => {
       await page.goto(scenario.route);
       const name = page.getByRole("textbox", { name: "Name", exact: true });
       await expect(name).toBeVisible();
@@ -42,40 +64,16 @@ test("unsaved changes require confirmation before leaving the editor", async ({
           : page.locator("header-component a[href='/']");
       const destination = linkType === "return" ? scenario.destination : "/";
 
-      for (const decision of ["dismiss", "accept"]) {
-        const dialogs = [];
-        const listener = (dialog) => {
-          dialogs.push(dialog.type());
-          if (dialogs.length > 1) return dialog.dismiss();
-        };
-        page.on("dialog", listener);
-        try {
-          const dialogPromise = page.waitForEvent("dialog");
-          const click = link.click();
-          const dialog = await dialogPromise;
-          expect(dialog.type()).toBe("confirm");
-          if (decision === "dismiss") {
-            await dialog.dismiss();
-          } else {
-            await dialog.accept();
-          }
-          await click;
+      await respondToConfirmation(page, link, "dismiss");
+      await expect(page).toHaveURL(scenario.route);
+      await expect(name).toHaveValue("Unsaved recipe");
+      await expect(page.getByRole("status")).toHaveText(
+        "Ungespeicherte Änderungen.",
+      );
 
-          if (decision === "dismiss") {
-            await expect(page).toHaveURL(scenario.route);
-            await expect(name).toHaveValue("Unsaved recipe");
-            await expect(page.getByRole("status")).toHaveText(
-              "Ungespeicherte Änderungen.",
-            );
-          } else {
-            await expect(page).toHaveURL(destination);
-            await expect(page).toHaveTitle("Return destination");
-          }
-          expect(dialogs).toEqual(["confirm"]);
-        } finally {
-          page.off("dialog", listener);
-        }
-      }
-    }
+      await respondToConfirmation(page, link, "accept");
+      await expect(page).toHaveURL(destination);
+      await expect(page).toHaveTitle("Return destination");
+    });
   }
-});
+}
