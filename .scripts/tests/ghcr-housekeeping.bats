@@ -1,0 +1,35 @@
+#!/usr/bin/env bats
+
+@test "GHCR housekeeping retention tests pass" {
+  run python3 .scripts/tests/ghcr-housekeeping.py
+  [ "$status" -eq 0 ]
+}
+
+@test "workflow schedules Berlin housekeeping with package write only" {
+  local workflow=.github/workflows/ghcr-housekeeping.yaml
+
+  run yq -r '.on.schedule[0].cron + "|" + .on.schedule[0].timezone' "$workflow"
+  [ "$status" -eq 0 ]
+  [ "$output" = "0 3 * * 0|Europe/Berlin" ]
+
+  run yq -r '.permissions.contents + "|" + .jobs.clean-ghcr.permissions.packages' "$workflow"
+  [ "$status" -eq 0 ]
+  [ "$output" = "read|write" ]
+
+  run yq -r '.jobs.clean-ghcr.permissions | keys | join(",")' "$workflow"
+  [ "$status" -eq 0 ]
+  [ "$output" = "contents,packages" ]
+
+  run yq -r '.jobs.clean-ghcr.permissions.packages' "$workflow"
+  [ "$status" -eq 0 ]
+  [ "$output" = "write" ]
+
+  run yq -r 'has("workflow_dispatch")' "$workflow"
+  [ "$status" -eq 0 ]
+  [ "$output" = "false" ]
+}
+
+@test "workflow uses registry metadata without image builds or pulls" {
+  ! grep -Eq 'docker (build|pull)|buildx|oras pull|--dry-run' \
+    .github/workflows/ghcr-housekeeping.yaml
+}
