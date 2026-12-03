@@ -9,6 +9,7 @@ import {
 } from "graphql";
 import { createServer as createHttpServer } from "node:http";
 import { readFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 
 function isRecord(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -133,8 +134,7 @@ function normalizeExpectation(expectation) {
 }
 
 function createServer(schema) {
-  const expectations = [];
-  const unexpected = [];
+  const sessions = new Map();
 
   const server = createHttpServer(async (request, response) => {
     const path = new URL(request.url, "http://localhost").pathname;
@@ -143,58 +143,103 @@ function createServer(schema) {
       return;
     }
 
-    if (request.method === "POST" && path === "/__mock/reset") {
-      expectations.length = 0;
-      unexpected.length = 0;
-      response.writeHead(204).end();
+    if (request.method === "POST" && path === "/__mock/sessions") {
+      const id = randomUUID();
+      sessions.set(id, { expectations: [], unexpected: [] });
+      sendJson(response, 201, { id });
       return;
     }
 
-    if (request.method === "POST" && path === "/__mock/expectations") {
-      try {
-        const body = await readJson(request);
-        if (!isRecord(body) || !Array.isArray(body.expectations)) {
-          throw new Error("expectations must be an array");
-        }
-        const additions = body.expectations.map(normalizeExpectation);
-        expectations.push(...additions);
-        sendJson(response, 201, { added: additions.length });
-      } catch (error) {
-        sendJson(response, 400, { error: error.message });
+    const sessionRoute = path.match(
+      /^\/__mock\/sessions\/([^/]+)(?:\/(expectations|verify))?$/,
+    );
+    if (sessionRoute) {
+      const [, id, action] = sessionRoute;
+      const session = sessions.get(id);
+      if (!session) {
+        sendJson(response, 404, { error: "Unknown session" });
+        return;
       }
-      return;
-    }
+      if (request.method === "DELETE" && !action) {
+        sessions.delete(id);
+        response.writeHead(204).end();
+        return;
+      }
+      if (request.method === "POST" && action === "expectations") {
+        try {
+          const body = await readJson(request);
+          if (sessions.get(id) !== session) {
+            sendJson(response, 404, { error: "Unknown session" });
+            return;
+          }
+          if (!isRecord(body) || !Array.isArray(body.expectations)) {
+            throw new Error("expectations must be an array");
+          }
+          const additions = body.expectations.map(normalizeExpectation);
+          session.expectations.push(...additions);
+          sendJson(response, 201, { added: additions.length });
+        } catch (error) {
+          if (sessions.get(id) !== session) {
+            sendJson(response, 404, { error: "Unknown session" });
+            return;
+          }
+          sendJson(response, 400, { error: error.message });
+        }
+        return;
+      }
 
-    if (request.method === "POST" && path === "/__mock/verify") {
-      const unconsumed = expectations
-        .filter((expectation) => !expectation.consumed)
-        .map(({ operationName, variables }) => ({ operationName, variables }));
-      const result = {
-        unexpected: unexpected.splice(0),
-        unconsumed,
-      };
-      expectations.length = 0;
-      sendJson(
-        response,
-        result.unexpected.length === 0 && result.unconsumed.length === 0
-          ? 200
-          : 409,
-        result,
-      );
-      return;
+      if (request.method === "POST" && action === "verify") {
+        const unconsumed = session.expectations
+          .filter((expectation) => !expectation.consumed)
+          .map(({ operationName, variables }) => ({ operationName, variables }));
+        const result = {
+          unexpected: session.unexpected.splice(0),
+          unconsumed,
+        };
+        session.expectations.length = 0;
+        sendJson(
+          response,
+          result.unexpected.length === 0 && result.unconsumed.length === 0
+            ? 200
+            : 409,
+          result,
+        );
+        return;
+      }
     }
 
     if (path.startsWith("/graphql")) {
+      const cookies = (request.headers.cookie ?? "")
+        .split(";")
+        .map((cookie) => cookie.trim())
+        .filter((cookie) => cookie.startsWith("recipe_db_mock_session="));
+      const id =
+        cookies.length === 1
+          ? cookies[0].slice("recipe_db_mock_session=".length)
+          : undefined;
+      const session = sessions.get(id);
+      if (!session) {
+        sendJson(response, 401, {
+          errors: [{ message: "Missing or unknown mock session" }],
+        });
+        return;
+      }
       if (request.method !== "POST" || path !== "/graphql") {
         const message = "GraphQL mock only accepts POST /graphql";
-        unexpected.push({ message, method: request.method, path });
+        session.unexpected.push({ message, method: request.method, path });
         sendJson(response, 405, { errors: [{ message }] });
         return;
       }
       try {
         const body = await readJson(request);
+        if (sessions.get(id) !== session) {
+          sendJson(response, 401, {
+            errors: [{ message: "Missing or unknown mock session" }],
+          });
+          return;
+        }
         const operation = validateOperation(schema, body);
-        const expectation = expectations.find(
+        const expectation = session.expectations.find(
           (item) =>
             !item.consumed &&
             item.operationName === operation.operationName &&
@@ -214,7 +259,13 @@ function createServer(schema) {
         expectation.consumed = true;
         sendJson(response, 200, expectation.response);
       } catch (error) {
-        unexpected.push({
+        if (sessions.get(id) !== session) {
+          sendJson(response, 401, {
+            errors: [{ message: "Missing or unknown mock session" }],
+          });
+          return;
+        }
+        session.unexpected.push({
           message: error.message,
           path,
         });
