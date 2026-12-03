@@ -75,22 +75,7 @@ for (const role of ["anonymous", "member", "owner"]) {
       name: "Mehr anzeigen",
       exact: true,
     });
-    await expect(cards).toHaveCount(3);
-    await expect(button).toBeVisible();
-    await expect(section.locator('input[name="remainingId"]')).toHaveCount(2);
-    const url = page.url();
-    for (const count of [3, 5]) {
-      if (count === 5) {
-        while (await button.count()) {
-          const previousCount = await cards.count();
-          await button.scrollIntoViewIfNeeded();
-          await button.click();
-          await expect(cards).toHaveCount(Math.min(previousCount + 3, 5));
-          await expect(page).toHaveURL(url);
-        }
-        await expect(button).toHaveCount(0);
-        await expect(section.locator("form")).toHaveCount(0);
-      }
+    const captureRelatedRecipes = async (count) => {
       await expect(cards).toHaveCount(count);
       expect(
         await cards.evaluateAll((elements) =>
@@ -118,6 +103,20 @@ for (const role of ["anonymous", "member", "owner"]) {
         await screenshot(page, role, `recipe-related-${count}.png`),
         { fullPage: true },
       );
-    }
+    };
+
+    await expect(cards).toHaveCount(3);
+    await expect(button).toBeVisible();
+    await expect(section.locator('input[name="remainingId"]')).toHaveCount(2);
+    await captureRelatedRecipes(3);
+
+    const url = page.url();
+    await button.scrollIntoViewIfNeeded();
+    await button.click();
+    await expect(cards).toHaveCount(5);
+    await expect(page).toHaveURL(url);
+    await expect(button).toHaveCount(0);
+    await expect(section.locator("form")).toHaveCount(0);
+    await captureRelatedRecipes(5);
   });
 }
