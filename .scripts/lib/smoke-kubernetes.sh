@@ -127,6 +127,7 @@ smoke_verifier_cleanup_retained() {
     echo "smoke verifier: retained-resource ownership state is unavailable" >&2
     return 1
   }
+  # shellcheck disable=SC2154 # work is supplied by the sourcing orchestrator.
   : > "$work/smoke-cleanup-resources.jsonl" || return 1
   while IFS=$'\t' read -r kind name; do
     [[ -n $kind && -n $name ]] || continue

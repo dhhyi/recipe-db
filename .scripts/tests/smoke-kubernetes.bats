@@ -1,6 +1,7 @@
 #!/usr/bin/env bats
 
 setup() {
+  bats_require_minimum_version 1.5.0
   export CASE_DIR="$BATS_TEST_TMPDIR/case"
   mkdir -p "$CASE_DIR"
   export namespace=recipe-db work="$CASE_DIR" smoke_verifier_timeout=2
@@ -112,7 +113,7 @@ kube() {
 
 @test "read-only uses the release image and never receives owner Secret" {
   printf '{"opaque":"unchanged"}\n' > "$CASE_DIR/input.json"
-  smoke_verifier_private_ingress=true
+  export smoke_verifier_private_ingress=true
   run smoke_verifier_run "$CASE_DIR/inventory.json" read-only "$CASE_DIR/input.json"
   [ "$status" -eq 0 ]
   [[ $output == *"NOT EXERCISED: sample"* ]]
@@ -134,7 +135,7 @@ kube() {
     rm -f "$CASE_DIR/calls"
     run smoke_verifier_run "$CASE_DIR/inventory.json" read-only ""
     [ "$status" -eq 1 ]
-    ! grep -q ' delete ' "$CASE_DIR/calls"
+    run ! grep -q ' delete ' "$CASE_DIR/calls"
     unset "$failure"
   done
 }
@@ -161,8 +162,8 @@ kube() {
   run smoke_verifier_run "$CASE_DIR/inventory.json" seed "$CASE_DIR/seed.json"
   [ "$status" -eq 0 ]
   [ "$(wc -l < "$smoke_verifier_resources_file")" -eq 2 ]
-  ! grep -q ' delete job/' "$CASE_DIR/calls"
-  ! grep -q ' delete pvc/' "$CASE_DIR/calls"
+  run ! grep -q ' delete job/' "$CASE_DIR/calls"
+  run ! grep -q ' delete pvc/' "$CASE_DIR/calls"
   jq -e --arg run "$smoke_verifier_run_id" '.metadata.labels["recipe-db/smoke-run"] == $run' "$CASE_DIR/Job.json"
   jq -e --arg run "$smoke_verifier_run_id" '.metadata.labels["recipe-db/smoke-run"] == $run' "$CASE_DIR/PersistentVolumeClaim.json"
   run smoke_verifier_cleanup_retained
@@ -184,7 +185,7 @@ kube() {
   mv "$CASE_DIR/Job.next.json" "$CASE_DIR/Job.json"
   run smoke_verifier_cleanup_retained
   [ "$status" -eq 1 ]
-  ! grep -q ' delete ' "$CASE_DIR/calls"
+  run ! grep -q ' delete ' "$CASE_DIR/calls"
   jq '.metadata.labels["recipe-db/smoke-run"]="0123456789abcdef01234567"' "$CASE_DIR/Job.json" > "$CASE_DIR/Job.next.json"
   mv "$CASE_DIR/Job.next.json" "$CASE_DIR/Job.json"
   export FAIL_DELETE_RESOURCE=yes
@@ -210,8 +211,8 @@ kube() {
     [ "$status" -eq 1 ]
     [ "$(cat "$CASE_DIR/$op.json")" = '{"opaque":"incremental state"}' ]
     jq -e --arg op "$op" '.spec.template.spec.containers[0].args == [$op,"--manifest","/output/manifest.json"]' "$CASE_DIR/Job.json"
-    ! grep -q ' delete ' "$CASE_DIR/calls"
     [[ $output == *"retained"* ]]
+    run ! grep -q ' delete ' "$CASE_DIR/calls"
   done
 }
 
@@ -219,7 +220,7 @@ kube() {
   export INTERRUPT_JOB=1
   run smoke_verifier_run "$CASE_DIR/inventory.json" seed "$CASE_DIR/seed.json"
   [ "$status" -ne 0 ]
-  ! grep -q ' delete ' "$CASE_DIR/calls"
+  run ! grep -q ' delete ' "$CASE_DIR/calls"
   [ -f "$CASE_DIR/PersistentVolumeClaim.json" ]
   job=$(jq -r '.metadata.name' "$CASE_DIR/Job.json")
   unset INTERRUPT_JOB
@@ -228,7 +229,7 @@ kube() {
   [ "$status" -eq 0 ]
   [ "$(cat "$CASE_DIR/recovered.json")" = '{"opaque":"incremental state"}' ]
   [ "$(cat "$CASE_DIR/recovered.json.next")" = '{"opaque":"incremental state"}' ]
-  ! grep -q ' delete ' "$CASE_DIR/calls"
+  run ! grep -q ' delete ' "$CASE_DIR/calls"
 }
 
 @test "failed manifest copy retains the Job PVC and recovery Pod" {
@@ -236,7 +237,7 @@ kube() {
   run smoke_verifier_run "$CASE_DIR/inventory.json" seed "$CASE_DIR/seed.json"
   [ "$status" -eq 1 ]
   [ -f "$CASE_DIR/Pod.json" ]
-  ! grep -q ' delete ' "$CASE_DIR/calls"
+  run ! grep -q ' delete ' "$CASE_DIR/calls"
 }
 
 @test "unseed passes unchanged input and refuses missing credentials" {

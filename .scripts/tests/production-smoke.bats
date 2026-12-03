@@ -3,6 +3,7 @@
 load test_helper
 
 setup() {
+  bats_require_minimum_version 1.5.0
   setup_fixture smoke-production-k3d.sh
   setup_mock_bin
   mkdir -p .scripts/lib .secrets
@@ -103,7 +104,7 @@ run_smoke() {
   grep -F "read-only $IMAGE $work/manifest.json" "$MOCK_LOG"
   grep -F "read-write $IMAGE $work/read-write-manifest.json" "$MOCK_LOG"
   grep -F "unseed $IMAGE $work/manifest.json" "$MOCK_LOG"
-  ! grep -F 'test-owner-token' "$MOCK_LOG"
+  run ! grep -F 'test-owner-token' "$MOCK_LOG"
   secret_cleanup=$(grep -n 'delete secret/smoke-owner-' "$MOCK_LOG" | cut -d: -f1)
   verifier_cleanup=$(grep -n 'cleanup retained successful verifier resources' "$MOCK_LOG" | cut -d: -f1)
   [ "$secret_cleanup" -lt "$verifier_cleanup" ]
@@ -116,7 +117,7 @@ run_smoke() {
   jq -e '.outcome == "failed" and .phase == "read-only"' result.json
   work=$(jq -r .workDirectory result.json)
   [ "$(cat "$work/manifest.json")" = opaque-manifest ]
-  ! grep -E '^(unseed|driver kubectl .*delete secret/)' "$MOCK_LOG"
+  run ! grep -E '^(unseed|driver kubectl .*delete secret/)' "$MOCK_LOG"
   unset FAIL_PHASE
   export INTERRUPT_PHASE=read-write
   : > "$MOCK_LOG"
@@ -125,7 +126,7 @@ run_smoke() {
   jq -e '.outcome == "failed" and .phase == "read-write"' result.json
   work=$(jq -r .workDirectory result.json)
   [ "$(cat "$work/manifest.json")" = opaque-manifest ]
-  ! grep -E '^(unseed|driver kubectl .*delete secret/)' "$MOCK_LOG"
+  run ! grep -E '^(unseed|driver kubectl .*delete secret/)' "$MOCK_LOG"
 }
 
 @test "partial seed and cleanup failures stay failed and retain evidence" {
@@ -135,13 +136,13 @@ run_smoke() {
   jq -e '.outcome == "failed" and .phase == "seed"' result.json
   work=$(jq -r .workDirectory result.json)
   [ "$(cat "$work/manifest.json")" = opaque-manifest ]
-  ! grep -E '^(read-only|read-write|unseed|driver kubectl .*delete secret/)' "$MOCK_LOG"
+  run ! grep -E '^(read-only|read-write|unseed|driver kubectl .*delete secret/)' "$MOCK_LOG"
   : > "$MOCK_LOG"
   export FAIL_PHASE=unseed
   run_smoke
   [ "$status" -ne 0 ]
   jq -e '.outcome == "failed" and .phase == "unseed"' result.json
-  ! grep -E '^driver kubectl .*delete secret/' "$MOCK_LOG"
+  run ! grep -E '^driver kubectl .*delete secret/' "$MOCK_LOG"
   : > "$MOCK_LOG"
   unset FAIL_PHASE
   export FAIL_SECRET_DELETE=yes
@@ -162,7 +163,7 @@ run_smoke() {
   [ "$status" -eq 0 ]
   jq -e '.outcome == "unavailable" and (.success | not)' result.json
   [[ $output == *'checks not exercised'* ]]
-  ! grep -E '^(seed|read-only|read-write|unseed) ' "$MOCK_LOG"
+  run ! grep -E '^(seed|read-only|read-write|unseed) ' "$MOCK_LOG"
   jq '.smokeTest = "invalid"' inventory.json > next && mv next inventory.json
   refresh_artifact
   run_smoke
@@ -188,26 +189,26 @@ refresh_artifact() {
   export RUNNING_ARTIFACT=wrong
   run_smoke
   [ "$status" -ne 0 ]
-  ! grep -E '(create secret|^(seed|read-only|read-write|unseed) )' "$MOCK_LOG"
+  run ! grep -E '(create secret|^(seed|read-only|read-write|unseed) )' "$MOCK_LOG"
 }
 
 @test "verification, readiness and owner-policy guards prevent verifier writes" {
   export FAIL_VERIFY=yes
   run_smoke
   [ "$status" -ne 0 ]
-  ! grep -E '(create secret|^(seed|read-only|read-write|unseed) )' "$MOCK_LOG"
+  run ! grep -E '(create secret|^(seed|read-only|read-write|unseed) )' "$MOCK_LOG"
   unset FAIL_VERIFY
   : > "$MOCK_LOG"
   export FAIL_READY=yes
   run_smoke
   [ "$status" -ne 0 ]
-  ! grep -E '(create secret|^(seed|read-only|read-write|unseed) )' "$MOCK_LOG"
+  run ! grep -E '(create secret|^(seed|read-only|read-write|unseed) )' "$MOCK_LOG"
   unset FAIL_READY
   : > "$MOCK_LOG"
   printf '{"tokens":[]}\n' > .secrets/accounts.json
   run_smoke
   [ "$status" -ne 0 ]
-  ! grep -E '(create secret|^(seed|read-only|read-write|unseed) )' "$MOCK_LOG"
+  run ! grep -E '(create secret|^(seed|read-only|read-write|unseed) )' "$MOCK_LOG"
 }
 
 @test "release operation ownership is checked before mutation and between phases" {
@@ -218,7 +219,7 @@ refresh_artifact() {
   printf '{}\n' > lease.json
   run_smoke --release-state "$FIXTURE_ROOT/release-state"
   [ "$status" -ne 0 ]
-  ! grep -E '(create secret|^(seed|read-only|read-write|unseed) )' "$MOCK_LOG"
+  run ! grep -E '(create secret|^(seed|read-only|read-write|unseed) )' "$MOCK_LOG"
   jq -n '{metadata:{name:"recipe-db-deploy",namespace:"kube-system",
     labels:{"app.kubernetes.io/part-of":"recipe-db"},
     annotations:{"recipe-db/operation":"backup","recipe-db/phase":"operator-reopened",
@@ -230,5 +231,5 @@ refresh_artifact() {
   jq -e '.outcome == "failed" and .phase == "read-only"' result.json
   work=$(jq -r .workDirectory result.json)
   [ "$(cat "$work/manifest.json")" = opaque-manifest ]
-  ! grep -E '^(read-only|read-write|unseed|driver kubectl .*delete secret/)' "$MOCK_LOG"
+  run ! grep -E '^(read-only|read-write|unseed|driver kubectl .*delete secret/)' "$MOCK_LOG"
 }

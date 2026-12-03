@@ -3,6 +3,7 @@
 load test_helper
 
 setup() {
+  bats_require_minimum_version 1.5.0
   setup_fixture run-compose-smoke-test.sh
   setup_mock_bin
   mkdir -p e2e-test/.secrets smoke-test/target
@@ -48,7 +49,7 @@ EOF
   grep -E '^read-only token= .* read-only --manifest /manifest/fixtures.json$' "$MOCK_LOG"
   grep -E '^read-write token=present .* read-write --manifest /manifest/write.json$' "$MOCK_LOG"
   grep -E '^unseed token=present .* unseed --manifest /manifest/fixtures.json$' "$MOCK_LOG"
-  ! grep -F 'fixture-owner' "$MOCK_LOG"
+  run ! grep -F 'fixture-owner' "$MOCK_LOG"
   [ ! -e smoke-test/target/compose-smoke/fixtures.json ]
 }
 
@@ -63,7 +64,7 @@ EOF
   run env FAIL_COMMAND=read-write bash .scripts/run-compose-smoke-test.sh --development
   [ "$status" -ne 0 ]
   [ -f smoke-test/target/compose-smoke/fixtures.json ]
-  ! grep -E '^(unseed|removed)' "$MOCK_LOG"
+  run ! grep -E '^(unseed|removed)' "$MOCK_LOG"
   run bash .scripts/run-compose-smoke-test.sh --development
   [ "$status" -ne 0 ]
   [[ "$output" == *"Smoke manifests already exist"* ]]
