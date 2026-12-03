@@ -298,16 +298,27 @@ def read_only(client, isolation, manifest=None):
         require(isinstance(tag, dict) and string(tag.get("id")) and string(tag.get("name")) and isinstance(tag.get("category"), dict) and string(tag["category"].get("id")) and string(tag["category"].get("name")), "invalid tag")
     search(client, "*")
     image_found = False
+    tag_found = False
+    inspiration_found = False
+    populated_rating_found = False
     for entry in recipes:
         recipe = get_recipe(client, entry["id"])
         validate_recipe(recipe)
-        if recipe["image"] is not None:
+        tag_found = tag_found or bool(recipe["tags"])
+        inspiration_found = inspiration_found or bool(recipe["inspirations"])
+        populated_rating_found = populated_rating_found or recipe["rating"]["count"] > 0
+        if not image_found and recipe["image"] is not None:
             image_check(client, recipe["image"])
             image_found = True
-            break
     if recipes:
         headers, body = client.request("/recipe/" + quote(recipes[0]["id"], safe=""))
         require(headers.get_content_type() == "text/html" and bool(body), "invalid Browse detail")
+        if not tag_found:
+            print("NOT EXERCISED: recipe tags (no tagged recipe)")
+        if not inspiration_found:
+            print("NOT EXERCISED: recipe inspirations (none available)")
+        if not populated_rating_found:
+            print("NOT EXERCISED: populated ratings (no rated recipe)")
     else:
         print("NOT EXERCISED: recipe detail, ratings, relations, Browse detail and MCP recipe (no recipes)")
     if not image_found:
@@ -355,10 +366,34 @@ def rate(client, recipe_id, rating):
     require(isinstance(result, dict) and result.get("count") == 1 and result.get("average") == rating, "rating write mismatch")
 
 
-def upload(client, recipe_id):
-    result = client.graphql("mutation($id: ID!, $file: Upload!) { addImage(recipeId: $id, file: $file) { id url thumbUrl } }", {"id": recipe_id, "file": None}, write=True, upload=True)
-    image = result.get("addImage")
-    require(isinstance(image, dict) and string(image.get("id")), "upload image failed")
+def recipe_image_ids(recipe):
+    require(isinstance(recipe, dict) and isinstance(recipe.get("images"), list), "cannot inspect recipe images")
+    require(all(isinstance(image, dict) and string(image.get("id")) for image in recipe["images"]), "cannot inspect recipe image identities")
+    return {image["id"] for image in recipe["images"]}
+
+
+def upload(client, recipe_id, on_created=None):
+    before = recipe_image_ids(get_recipe(client, recipe_id))
+    try:
+        result = client.graphql("mutation($id: ID!, $file: Upload!) { addImage(recipeId: $id, file: $file) { id url thumbUrl } }", {"id": recipe_id, "file": None}, write=True, upload=True)
+        image = result.get("addImage")
+        require(isinstance(image, dict) and string(image.get("id")), "upload image failed")
+    except Failure as error:
+        try:
+            after = recipe_image_ids(get_recipe(client, recipe_id))
+        except Failure as reconcile_error:
+            raise Failure(f"image upload response was lost and could not be reconciled: {reconcile_error}") from error
+        added = after - before
+        if len(added) == 1:
+            image_id = next(iter(added))
+            if on_created:
+                on_created(image_id)
+            raise Failure(f"image upload response was lost; recorded {image_id} for unseed") from error
+        if added:
+            raise Failure("image upload response was lost and multiple new images prevent safe reconciliation") from error
+        raise
+    if on_created:
+        on_created(image["id"])
     return image
 
 
@@ -374,9 +409,10 @@ def seed(client, path):
     save_manifest(path, manifest)
     attach(client, manifest["recipeId"], manifest["tagId"], True)
     rate(client, manifest["recipeId"], 5)
-    image = upload(client, manifest["recipeId"])
-    manifest["imageId"] = image["id"]
-    save_manifest(path, manifest)
+    def record_image(image_id):
+        manifest["imageId"] = image_id
+        save_manifest(path, manifest)
+    image = upload(client, manifest["recipeId"], record_image)
     image_check(client, image)
     wait_propagation(client, manifest["recipeId"], name)
     preservation(client, manifest)
@@ -413,7 +449,10 @@ def cleanup(client, manifest):
             mutation(client, "mutation($id: ID!, $value: RecipeInput!) { updateRecipe(id: $id, value: $value) { id } }", {"id": recipe_id, "value": {"inspirations": []}})
             recipe = get_recipe(client, recipe_id)
             require(isinstance(recipe, dict) and recipe.get("inspirations") == [], "inspiration cleanup incomplete")
-        require(isinstance(recipe.get("rating"), dict) and recipe["rating"].get("count") == 0, "rating cleanup unavailable through GraphQL; recipe retained")
+        rating = mutation(client, "mutation($id: ID!) { deleteMyRating(id: $id) { average count myRating } }", {"id": recipe_id}).get("deleteMyRating")
+        require(isinstance(rating, dict) and rating.get("count") == 0 and rating.get("average") == 0 and rating.get("myRating") is None, "rating cleanup failed; recipe retained")
+        recipe = get_recipe(client, recipe_id)
+        require(isinstance(recipe, dict) and isinstance(recipe.get("rating"), dict) and recipe["rating"].get("count") == 0, "rating cleanup incomplete")
         result = mutation(client, "mutation($id: ID!) { deleteRecipe(id: $id) }", {"id": recipe_id})
         require(result.get("deleteRecipe") is True and get_recipe(client, recipe_id) is None, "recipe cleanup incomplete")
     if owned_tag:
@@ -451,9 +490,13 @@ def read_write(client, path=None):
     rate(client, recipe_id, 2)
     rate(client, recipe_id, 5)
     require(get_recipe(client, recipe_id)["rating"]["average"] == 5 and get_recipe(client, recipe_id)["rating"]["count"] == 1, "rating read mismatch")
-    image = upload(client, recipe_id)
-    manifest["imageId"] = image["id"]
-    save_manifest(path, manifest)
+    rating = mutation(client, "mutation($id: ID!) { deleteMyRating(id: $id) { average count myRating } }", {"id": recipe_id}).get("deleteMyRating")
+    require(isinstance(rating, dict) and rating.get("average") == 0 and rating.get("count") == 0 and rating.get("myRating") is None, "rating delete mismatch")
+    require(get_recipe(client, recipe_id)["rating"] == {"count": 0, "average": 0}, "rating delete read mismatch")
+    def record_image(image_id):
+        manifest["imageId"] = image_id
+        save_manifest(path, manifest)
+    image = upload(client, recipe_id, record_image)
     image_check(client, image)
     image_check(client, get_recipe(client, recipe_id)["image"])
     mutation(client, "mutation($id: ID!, $value: RecipeInput!) { updateRecipe(id: $id, value: $value) { id } }", {"id": recipe_id, "value": {"inspirations": []}})

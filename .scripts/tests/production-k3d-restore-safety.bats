@@ -85,7 +85,7 @@ load production-k3d-restore-setup
   jq -e 'all(.items[]; .metadata.name != "redis" and .metadata.name != "oauth2-proxy")' \
     "$MOCK_LOG.restore-deployments"
   local reads opening
-  reads=$(awk '/curl .*recipe\/old/ {n=NR} END {print n}' "$MOCK_LOG")
+  reads=$(awk '/smoke-verifier .* read-only .*private=true/ {n=NR} END {print n}' "$MOCK_LOG")
   opening=$(awk '/from-file=routes.yml=.*restore-final-routes/ {print NR; exit}' "$MOCK_LOG")
   [ "$reads" -lt "$opening" ]
   [ -e "$MOCK_LOG.lease" ]
@@ -97,7 +97,7 @@ load production-k3d-restore-setup
   run_restore
   [ "$status" -eq 0 ]
   local reads transition rollout name container helper_transition
-  reads=$(awk '/curl .*recipe\/old/ {print NR; exit}' "$MOCK_LOG")
+  reads=$(awk '/smoke-verifier .* read-only .*private=true/ {print NR; exit}' "$MOCK_LOG")
   [ -n "$reads" ]
   for name in recipes images tags; do
     transition=$(awk -v name="$name" '$0 ~ "set env deployment/" name " MODE=production --containers=" {print NR; exit}' "$MOCK_LOG")
@@ -138,7 +138,7 @@ load production-k3d-restore-setup
   local redis_ready oauth_start reads opening
   redis_ready=$(awk '/rollout status deployment\/redis / {print NR; exit}' "$MOCK_LOG")
   oauth_start=$(awk '/scale deployment\/oauth2-proxy / {print NR; exit}' "$MOCK_LOG")
-  reads=$(awk '/curl .*recipe\/old/ {n=NR; exit} END {print n}' "$MOCK_LOG")
+  reads=$(awk '/smoke-verifier .* read-only .*private=true/ {n=NR; exit} END {print n}' "$MOCK_LOG")
   opening=$(awk '/from-file=routes.yml=.*restore-final-routes/ {print NR; exit}' "$MOCK_LOG")
   [ -n "$redis_ready" ] && [ -n "$oauth_start" ]
   [ "$redis_ready" -lt "$oauth_start" ]
@@ -266,12 +266,12 @@ load production-k3d-restore-setup
   jq -e '.http.routers["restore-public-barrier"] != null' "$MOCK_LOG.restore-routes"
 }
 
-@test "restore verifies restored full image and thumbnail bytes only on the private static ingress" {
-  export MOCK_RESTORE_IMAGE=true
+@test "restore invokes the shared read-only verifier through private ingress" {
   restore_fixture
   run_restore
   [ "$status" -eq 0 ]
-  [ "$(grep -c 'curl .*18081/public/\(full\|thumb\)\.bin' "$MOCK_LOG")" -eq 2 ]
+  [ "$(grep -c 'smoke-verifier .* read-only .*private=true' "$MOCK_LOG")" -eq 1 ]
+  [ "$(grep -c 'smoke-verifier .* read-only .*private=false' "$MOCK_LOG")" -eq 0 ]
   jq -e '.status == "awaiting-signoff"' "$RESTORE_STATE/restore-state.json"
 }
 

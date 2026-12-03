@@ -38,14 +38,15 @@ Feature: Write authorization and browser-origin guards
     * match response.data == before
 
     Examples:
-      | role      | operation | authorization          | query                                                                        | code                    | status |
-      | anonymous | create    | null                   | mutation { createRecipe(value: {name: "Denied access recipe"}) { id } }      | authentication-required | 401    |
-      | anonymous | update    | null                   | mutation($id: ID!) { updateRecipe(id: $id, value: {name: "Denied"}) { id } } | authentication-required | 401    |
-      | anonymous | delete    | null                   | mutation($id: ID!) { deleteRecipe(id: $id) }                                 | authentication-required | 401    |
-      | anonymous | rate      | null                   | mutation($id: ID!) { rate(id: $id, rating: 1) { count } }                    | authentication-required | 401    |
-      | member    | create    | memberOneAuthorization | mutation { createRecipe(value: {name: "Denied access recipe"}) { id } }      | forbidden               | 403    |
-      | member    | update    | memberOneAuthorization | mutation($id: ID!) { updateRecipe(id: $id, value: {name: "Denied"}) { id } } | forbidden               | 403    |
-      | member    | delete    | memberOneAuthorization | mutation($id: ID!) { deleteRecipe(id: $id) }                                 | forbidden               | 403    |
+      | role      | operation         | authorization          | query                                                                        | code                    | status |
+      | anonymous | create            | null                   | mutation { createRecipe(value: {name: "Denied access recipe"}) { id } }      | authentication-required | 401    |
+      | anonymous | update            | null                   | mutation($id: ID!) { updateRecipe(id: $id, value: {name: "Denied"}) { id } } | authentication-required | 401    |
+      | anonymous | delete            | null                   | mutation($id: ID!) { deleteRecipe(id: $id) }                                 | authentication-required | 401    |
+      | anonymous | rate              | null                   | mutation($id: ID!) { rate(id: $id, rating: 1) { count } }                    | authentication-required | 401    |
+      | anonymous | delete own rating | null                   | mutation($id: ID!) { deleteMyRating(id: $id) { count } }                     | authentication-required | 401    |
+      | member    | create            | memberOneAuthorization | mutation { createRecipe(value: {name: "Denied access recipe"}) { id } }      | forbidden               | 403    |
+      | member    | update            | memberOneAuthorization | mutation($id: ID!) { updateRecipe(id: $id, value: {name: "Denied"}) { id } } | forbidden               | 403    |
+      | member    | delete            | memberOneAuthorization | mutation($id: ID!) { deleteRecipe(id: $id) }                                 | forbidden               | 403    |
 
   Scenario Outline: <role> multipart upload denial leaves stored recipe data unchanged
     * def authorization = <authorization>

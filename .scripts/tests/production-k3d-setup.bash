@@ -20,6 +20,29 @@ setup() {
   cp "$BATS_TEST_DIRNAME/../lib/release-data-cache.sh" .scripts/lib/
   cp "$BATS_TEST_DIRNAME/../validate-production-image-index.sh" .scripts/
   cp "$BATS_TEST_DIRNAME/../validate-backup-snapshot.py" .scripts/
+  cat > .scripts/lib/smoke-kubernetes.sh << 'EOF'
+smoke_verifier_run() {
+  printf 'smoke-verifier %s %s %s private=%s\n' "$1" "$2" "$3" \
+    "${smoke_verifier_private_ingress:-false}" >> "$MOCK_LOG"
+  jq -e 'has("smokeTest")' "$1" > /dev/null || return 2
+  if [[ ${smoke_verifier_private_ingress:-false} != true ]]; then
+    [[ ${MOCK_RESTORE_POST_ROUTE_FAIL:-false} != true ]] || return 1
+    if [[ ${MOCK_RESTORE_POST_ROUTE_TRANSIENT:-false} == true &&
+      ! -e $MOCK_LOG.post-route-transient ]]; then
+      touch "$MOCK_LOG.post-route-transient"
+      return 1
+    fi
+  fi
+  [[ ${MOCK_RESTORE_READ_FAIL:-false} != true &&
+    ${MOCK_RESTORE_HTTP_FAIL:-false} != true ]] || return 1
+  printf 'job\tsmoke-000000000000000000000001\n' \
+    >> "$smoke_verifier_resources_file"
+}
+smoke_verifier_cleanup_retained() {
+  printf 'smoke-verifier-cleanup\n' >> "$MOCK_LOG"
+  : > "$smoke_verifier_resources_file"
+}
+EOF
   use_mise_tools
   setup_mock_bin
   export XDG_CACHE_HOME="$BATS_TEST_TMPDIR/cache"

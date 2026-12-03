@@ -161,6 +161,7 @@ sample_relations_verified=false
 source_package_status='not-checked'
 input_package_validation_status=not-run
 success_upgrade_status=not-started
+candidate_smoke_outcome=not-run
 migration_outcome=not-started
 failure_recovery_status=not-started
 post_backup_id=''
@@ -226,6 +227,7 @@ write_result() {
     --argjson liveStorageWorkloadsReady "$live_storage_workloads_ready" \
     --arg sourcePackageStatus "$source_package_status" \
     --arg successUpgradeStatus "$success_upgrade_status" \
+    --arg candidateSmokeOutcome "$candidate_smoke_outcome" \
     --arg migrationOutcome "$migration_outcome" \
     --argjson sampleRelationsVerified "$sample_relations_verified" \
     --arg failureRecoveryStatus "$failure_recovery_status" \
@@ -272,6 +274,7 @@ write_result() {
         images:$candidateImages,migrations:$candidateMigrations,
         migratorImages:[$candidateMigrations[]?.image]},
       successfulUpgrade:{status:$successUpgradeStatus,migrationOutcome:$migrationOutcome,
+        smokeVerifierOutcome:$candidateSmokeOutcome,
         representativeRecipeLinkedDataVerified:$sampleRelationsVerified,
         actualStorageVersions:$actualVersions,
         finalization:{backupVerification:$postBackupVerificationStatus,
@@ -505,7 +508,7 @@ verify_reopened_restore() {
   local values=$1 state=$2 expected_backup=$3 label=$4
   local status_log="$work/logs/$label-reopened-status.log"
   local smoke_result="$work/$label-reopened-smoke.json"
-  local artifact cluster
+  local artifact cluster smoke_outcome
   artifact=$(jq -er .artifact "$state/restore-state.json")
   cluster=$(yq -r '.cluster' "$values")
   run_logged "$status_log" lifecycle "$root" true restore-status "$values" "$state"
@@ -527,19 +530,29 @@ verify_reopened_restore() {
   run_logged "$work/logs/$label-reopened-smoke.log" \
     bash -c 'cd "$1" && mise run --raw production-smoke --release-sources-from-git "$2" "$3" "$4" "$5"' \
     _ "$root" "$values" "$artifact" "$owner_token" "$smoke_result"
-  jq -e --arg artifact "$artifact" '
-    .success and .artifact == $artifact and .cleanupSucceeded
-    and any(.checks[]; . == "recipe-create-read-update")
-    and any(.checks[]; . == "search-and-browse")
-  ' "$smoke_result" > /dev/null \
-    || die "$label reopen did not pass disposable write, read and search propagation checks"
+  smoke_outcome=$(smoke_result_outcome "$smoke_result" "$artifact") || smoke_outcome=failed
+  if [[ $smoke_outcome == failed ]]; then
+    printf '%s\n' "$label reopen smoke checks did not pass" >&2
+    return 1
+  fi
   local_restore_reopens=$(jq -cn \
     --argjson previous "${local_restore_reopens:-[]}" \
     --arg label "$label" --arg id "$expected_backup" \
-    --arg artifact "$artifact" --arg cluster "$cluster" '
+    --arg artifact "$artifact" --arg cluster "$cluster" --arg smokeOutcome "$smoke_outcome" '
     $previous + [{label:$label,backupId:$id,artifact:$artifact,cluster:$cluster,
-      status:"passed",leaseReleased:true,graphqlProduction:true,
-      writeSearchPropagation:"passed"}]')
+      status:$smokeOutcome,verifierOutcome:$smokeOutcome,
+      leaseReleased:true,graphqlProduction:true,
+      writeSearchPropagation:$smokeOutcome}]')
+}
+
+smoke_result_outcome() {
+  jq -er --arg artifact "$2" '
+    if .artifact != $artifact then "failed"
+    elif .outcome == "unavailable" then "unavailable"
+    elif .success == true and .cleanupSucceeded == true
+      and (.outcome == null or .outcome == "passed") then "passed"
+    else "failed" end
+  ' "$1"
 }
 
 create_worktree() {
@@ -1047,7 +1060,7 @@ finalize_successful_upgrade() {
 
 run_scenario() {
   local label=$1 source_values=$2 candidate_values=$3
-  local state package_id smoke_script_backup
+  local state package_id
   local package_manifest package_archive migration_digest migration_image job lease transition
   mkdir -p -- "$work/uploader/$label"
   state="$work/uploader/$label/maintenance"
@@ -1102,34 +1115,18 @@ run_scenario() {
     run_logged "$work/logs/success-reopen.log" lifecycle "$candidate_worktree" true \
       release-reopen "$candidate_values" "$state" "$candidate" "OPEN-$package_id"
     verify_sample "$candidate_values" successful-upgrade
-    smoke_script_backup="$work/$label-smoke-script.original"
-    cp --preserve=mode "$candidate_worktree/.scripts/smoke-production-k3d.sh" \
-      "$smoke_script_backup"
-    # Use the current harness without leaving the pinned candidate worktree dirty.
-    if ! cp --preserve=mode "$root/.scripts/smoke-production-k3d.sh" \
-      "$candidate_worktree/.scripts/smoke-production-k3d.sh"; then
-      cp --preserve=mode "$smoke_script_backup" \
-        "$candidate_worktree/.scripts/smoke-production-k3d.sh" \
-        || die 'could not restore the pinned candidate smoke harness'
-      die 'could not stage the current smoke harness in the candidate worktree'
-    fi
     if ! run_logged "$work/logs/success-smoke.log" \
       bash -c 'cd "$1" && mise run --raw production-smoke "$2" "$3" "$4" "$5" --release-state "$6"' \
-      _ "$candidate_worktree" "$candidate_values" "$candidate" "$owner_token" \
+      _ "$root" "$candidate_values" "$candidate" "$owner_token" \
       "$work/success-smoke-result.json" "$state"; then
-      cp --preserve=mode "$smoke_script_backup" \
-        "$candidate_worktree/.scripts/smoke-production-k3d.sh" \
-        || die 'could not restore the pinned candidate smoke harness after failure'
-      rm -f -- "$smoke_script_backup"
       return 1
     fi
-    cp --preserve=mode "$smoke_script_backup" \
-      "$candidate_worktree/.scripts/smoke-production-k3d.sh" \
-      || die 'could not restore the pinned candidate smoke harness'
-    rm -f -- "$smoke_script_backup"
-    jq -e --arg artifact "$candidate" \
-      '.success == true and .artifact == $artifact' "$work/success-smoke-result.json" > /dev/null \
-      || die 'local candidate route and production smoke checks did not pass'
+    candidate_smoke_outcome=$(smoke_result_outcome "$work/success-smoke-result.json" "$candidate") \
+      || candidate_smoke_outcome=failed
+    if [[ $candidate_smoke_outcome == failed ]]; then
+      printf 'local candidate route and production smoke checks did not pass\n' >&2
+      return 1
+    fi
     verify_sample "$candidate_values" successful-upgrade-after-smoke
     jq -e '(.migrationResult.outcome == "no-migration-required"
       or .migrationResult.outcome == "migration-succeeded")

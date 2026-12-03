@@ -88,6 +88,26 @@ impl RatingsApi {
             count: Some(result.count),
         })
     }
+
+    pub async fn delete_my_rating(
+        &self,
+        id: &str,
+        user_id: &str,
+        publisher: &EventPublisher,
+    ) -> Result<Rating, Error> {
+        let path = RestClient::encode_path_segment(id);
+        let result: RestRating = self
+            .client
+            .delete_with_query(&path, &[("userId", user_id)])
+            .await
+            .map_err(RestError::into_error)?;
+        publisher.notify(id, EventKind::RatingChanged).await;
+        Ok(Rating {
+            recipe_id: ID::from(id.to_string()),
+            average: Some(result.rating),
+            count: Some(result.count),
+        })
+    }
 }
 
 #[derive(Default)]
@@ -121,6 +141,20 @@ impl RatingsMutation {
             .add_rating(
                 id.as_str(),
                 rating,
+                request.principal().id().as_str(),
+                ctx.data::<EventPublisher>()?,
+            )
+            .await
+    }
+
+    async fn delete_my_rating(&self, ctx: &Context<'_>, id: ID) -> Result<Rating, Error> {
+        let request = ctx.data::<crate::auth::RequestContext>()?;
+        request
+            .require(crate::auth::Capability::WriteRatings)
+            .map_err(crate::auth::AuthorizationError::into_graphql_error)?;
+        ctx.data::<RatingsApi>()?
+            .delete_my_rating(
+                id.as_str(),
                 request.principal().id().as_str(),
                 ctx.data::<EventPublisher>()?,
             )

@@ -44,6 +44,10 @@ smoke_verifier_run() {
   if [[ ${INTERRUPT_PHASE:-} == "$2" ]]; then kill -TERM "$$"; fi
   [[ ${FAIL_PHASE:-} != "$2" ]]
 }
+smoke_verifier_cleanup_retained() {
+  echo 'cleanup retained successful verifier resources' >> "$MOCK_LOG"
+  [[ ${FAIL_RESOURCE_CLEANUP:-} != yes ]]
+}
 EOF
   cat > .scripts/production-k3d.sh <<'EOF'
 #!/usr/bin/env bash
@@ -100,7 +104,9 @@ run_smoke() {
   grep -F "read-write $IMAGE $work/read-write-manifest.json" "$MOCK_LOG"
   grep -F "unseed $IMAGE $work/manifest.json" "$MOCK_LOG"
   ! grep -F 'test-owner-token' "$MOCK_LOG"
-  grep -F 'delete secret/smoke-owner-' "$MOCK_LOG"
+  secret_cleanup=$(grep -n 'delete secret/smoke-owner-' "$MOCK_LOG" | cut -d: -f1)
+  verifier_cleanup=$(grep -n 'cleanup retained successful verifier resources' "$MOCK_LOG" | cut -d: -f1)
+  [ "$secret_cleanup" -lt "$verifier_cleanup" ]
 }
 
 @test "failure and interruption retain the manifest and Secret without unseed" {
@@ -142,6 +148,11 @@ run_smoke() {
   run_smoke
   [ "$status" -ne 0 ]
   jq -e '.outcome == "failed" and .phase == "cleanup"' result.json
+  unset FAIL_SECRET_DELETE
+  export FAIL_RESOURCE_CLEANUP=yes
+  run_smoke
+  [ "$status" -ne 0 ]
+  jq -e '.outcome == "failed" and .phase == "cleanup" and (.cleanupSucceeded | not)' result.json
 }
 
 @test "missing older verifier is unavailable but a declared malformed verifier fails" {

@@ -37,11 +37,16 @@ namespace=$(yq -r '.namespace' "$values")
 # Consumed by smoke_verifier_run.
 # shellcheck disable=SC2034
 smoke_verifier_storage_class=$(yq -r '.storageClass' "$values")
+smoke_verifier_retain_success=true
 [[ $http_port =~ ^[0-9]+$ && $http_port -gt 1024 && $http_port -le 65535 && $origin == "http://127.0.0.1:$http_port" ]] || die 'smoke only supports the configured managed loopback rehearsal origin'
 [[ $smoke_verifier_timeout =~ ^[1-9][0-9]*$ && $smoke_verifier_timeout -le 3600 ]] || die 'timeoutSeconds must be between 1 and 3600'
 mkdir -p "$root/.secrets"
 work="$root/.secrets/production-smoke-$$-$RANDOM"
 mkdir -m 700 "$work"
+smoke_verifier_resources_file="$work/retained-resources.tsv"
+: > "$smoke_verifier_resources_file"
+smoke_verifier_run_id=$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')
+[[ $smoke_verifier_run_id =~ ^[a-f0-9]{24}$ ]] || die 'could not create smoke resource identity'
 kube() { bash "$driver" kubectl "$values" "$@"; }
 phase=initialization
 outcome=failed
@@ -121,6 +126,7 @@ done
 phase=cleanup
 verify_release_operation
 kube --namespace "$namespace" delete "secret/$smoke_verifier_secret" --wait=true > /dev/null
+smoke_verifier_cleanup_retained || die 'could not clean up successful verifier resources'
 phase=complete
 outcome=passed
 printf 'Production smoke passed; cluster retained. Result: %s\n' "$result"

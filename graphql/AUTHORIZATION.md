@@ -42,13 +42,14 @@ The `anonymous` role permits public reads and aggregate ratings. `member` additi
 | `rating` and nested aggregate average/count | `ReadAggregateRatings` | Allow | Allow | Allow |
 | `Rating.myRating` | `ReadIndividualRatings` | Deny | Own vote only | Own vote only |
 | `rate` | `WriteRatings` | Deny | Allow | Allow |
+| `deleteMyRating` | `WriteRatings` | Deny | Own vote only | Own vote only |
 | `createRecipe`, `updateRecipe`, `deleteRecipe` | `ManageRecipes` | Deny | Deny | Allow |
 | Inspiration changes in create/update | `ManageInspirations` | Deny | Deny | Allow |
 | `addImage`, `deleteImage`, `reorderImages` | `ManageImages` | Deny | Deny | Allow |
 | `maintenance` | Public maintenance status | Allow | Allow | Allow |
 | `myCapabilities`, `onlineServices`, `isServiceOnline`, `allServicesOnline` | Effective current principal / public availability | Allow | Allow | Allow |
 
-These are field resolver checks, so GraphQL aliases and nested/composed calls use the same authorization path. `myRating` is nullable and only reads the current principal's vote; no argument accepts another user ID. A missing vote is `null`, while insufficient capability is a structured `authentication-required` or `forbidden` error. Public aggregate fields remain independently nullable only when their existing backend availability contract says so.
+These are field resolver checks, so GraphQL aliases and nested/composed calls use the same authorization path. `myRating` is nullable and only reads the current principal's vote; neither it nor `deleteMyRating` accepts another user ID. `deleteMyRating` safely returns the current aggregate even when the caller has no vote. Insufficient capability is a structured `authentication-required` or `forbidden` error. Public aggregate fields remain independently nullable only when their existing backend availability contract says so.
 
 Mutations check capabilities before any REST write, event publication, or upload processing. Recipe updates that also change inspirations check both recipe-management and inspiration-management capabilities before either backend is touched. Service reset APIs are private REST routes enabled only by explicit `MODE=testing`; they are not exposed through GraphQL or MCP.
 

@@ -53,7 +53,14 @@ EOF
       graphql:{entrypoints:["web"],service:"graphql"},
       "public-graphql":{entrypoints:["websecure"],service:"graphql",
         tls:{certResolver:"letsencrypt",domains:[{main:"restore.example.org"}]}},
-      "graphql-internal":{entrypoints:["rest-internal"],service:"graphql"}
+      "graphql-internal":{entrypoints:["rest-internal"],service:"graphql-projection"},
+      browse:{entrypoints:["web"],service:"browse"},
+      "public-browse":{entrypoints:["websecure"],service:"browse",
+        tls:{certResolver:"letsencrypt",domains:[{main:"restore.example.org"}]}},
+      "recipes-edit":{entrypoints:["web"],service:"recipes-edit"},
+      mcp:{entrypoints:["web"],service:"mcp"},
+      pwa:{entrypoints:["web"],service:"pwa"},
+      images:{entrypoints:["web"],service:"images"}
     }}
   }' > work/routes.json
   cat > barrier-harness.sh << 'EOF'
@@ -69,11 +76,23 @@ EOF
   [ "$status" -eq 0 ]
   jq -e '
     .http.routers["restore-public-barrier"].entrypoints == ["web","websecure"]
+    and .http.routers["restore-public-barrier"].rule ==
+      "PathPrefix(`/`) && HeadersRegexp(`Accept`, `text/html`)"
     and .http.routers["restore-public-barrier"].tls ==
       {certResolver:"letsencrypt",domains:[{main:"restore.example.org"}]}
     and .http.routers.graphql == null
     and .http.routers["public-graphql"] == null
-    and .http.routers["graphql-internal"].entrypoints == ["rest-internal"]
+    and .http.routers["graphql-internal"] ==
+      {entrypoints:["rest-internal"],service:"graphql-projection"}
+    and .http.routers.browse.entrypoints == ["rest-internal"]
+    and .http.routers.browse.tls == null
+    and .http.routers["public-browse"] == null
+    and .http.routers["recipes-edit"].entrypoints == ["rest-internal"]
+    and .http.routers.mcp.entrypoints == ["rest-internal"]
+    and .http.routers.pwa.entrypoints == ["rest-internal"]
+    and .http.routers.images.entrypoints == ["rest-internal"]
+    and ([.http.routers[] | select(any(.entrypoints[]?; . == "web" or . == "websecure"))]
+      | length) == 1
     and .http.routers["restore-internal-images"].entrypoints == ["rest-internal"]
   ' work/barrier.json
 }
@@ -1789,11 +1808,95 @@ EOF
   export READ_GATE_TIMEOUT=0
   run bash read-gate.sh
   [ "$status" -ne 0 ]
-  [[ $output == *"did not pass application-interface read verification"* ]]
+  [[ $output == *"did not pass release read-only verification"* ]]
   [ "$(cat "$MOCK_LOG")" = read ]
 }
 
+@test "restore read verification uses the release read-only verifier and configured fixture" {
+  cat > readonly-verification.sh << 'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+source "$FIXTURE_ROOT/.scripts/production-restore.sh"
+work="$FIXTURE_ROOT/work"
+timeout=3
+restore_barrier=true
+restore_fixture_manifest="$work/fixtures.json"
+smoke_verifier_run() {
+  printf '%s\n' "$*" >> "$MOCK_LOG"
+  [[ $1 == "$work/pulled/release.json" && $2 == read-only &&
+    $3 == "$restore_fixture_manifest" ]]
+}
+mkdir -p "$work/pulled"
+printf '{"schemaVersion":3,"smokeTest":"ghcr.io/dhhyi/recipe-db-smoke-test@sha256:%064d"}\n' 0 \
+  > "$work/pulled/release.json"
+printf '{"fixture":"unchanged"}\n' > "$restore_fixture_manifest"
+restore_verify_reads
+[[ $smoke_verifier_private_ingress == true &&
+  $smoke_verifier_retain_success == true &&
+  $smoke_verifier_resources_file == "$work/restore-readonly-verifier-resources" ]]
+EOF
+  run bash readonly-verification.sh
+  [ "$status" -eq 0 ]
+  [ "$(cat "$MOCK_LOG")" = "$FIXTURE_ROOT/work/pulled/release.json read-only $FIXTURE_ROOT/work/fixtures.json" ]
+  run ! grep -Eq 'curl|query|mutation|deployment/(recipes|images|graphql|browse)' "$MOCK_LOG"
+}
+
+@test "restore verifier retries failures and records unavailable older releases without sign-off" {
+  cat > read-gate.sh << 'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+source "$FIXTURE_ROOT/.scripts/production-restore.sh"
+work="$FIXTURE_ROOT/work"
+restore_state=$work
+timeout=${READ_GATE_TIMEOUT:-3}
+restore_barrier=true
+attempts=0
+smoke_verifier_run() {
+  [[ $2 == read-only ]]
+  if ! jq -e 'has("smokeTest")' "$1" > /dev/null; then return 2; fi
+  attempts=$((attempts + 1))
+  printf '%s\n' "$attempts" >> "$MOCK_LOG"
+  [[ ${READ_GATE_FAIL_ONCE:-false} != true || $attempts -gt 1 ]]
+}
+sleep() { :; }
+mkdir -p "$work/pulled"
+if [[ ${READ_GATE_OLD:-false} == true ]]; then
+  printf '{"schemaVersion":2}\n' > "$work/pulled/release.json"
+else
+  printf '{"schemaVersion":3,"smokeTest":"ghcr.io/dhhyi/recipe-db-smoke-test@sha256:%064d"}\n' 0 \
+    > "$work/pulled/release.json"
+fi
+printf '{"status":"in-progress","phase":"verifying-reads"}\n' \
+  > "$work/restore-state.json"
+restore_wait_reads
+EOF
+  run env READ_GATE_FAIL_ONCE=true bash read-gate.sh
+  [ "$status" -eq 0 ]
+  [ "$(cat "$MOCK_LOG")" = $'1\n2' ]
+  jq -e '.readChecks.status == "passed" and
+    [.readChecks.attempts[].status] == ["passed"] and .status == "in-progress"' \
+    "$FIXTURE_ROOT/work/restore-state.json"
+
+  : > "$MOCK_LOG"
+  run env READ_GATE_TIMEOUT=0 READ_GATE_FAIL_ONCE=true bash read-gate.sh
+  [ "$status" -ne 0 ]
+  [[ $output == *"did not pass release read-only verification"* ]]
+  [ "$(cat "$MOCK_LOG")" = 1 ]
+  jq -e '.readChecks.status == "failed" and .status == "in-progress"' \
+    "$FIXTURE_ROOT/work/restore-state.json"
+
+  : > "$MOCK_LOG"
+  run env READ_GATE_TIMEOUT=0 READ_GATE_OLD=true bash read-gate.sh
+  [ "$status" -ne 0 ]
+  [[ $output == *"no read-only verifier"* ]]
+  [ ! -s "$MOCK_LOG" ]
+  jq -e '.readChecks.status == "unavailable" and
+    .readChecks.attempts[-1].status == "unavailable" and .status == "in-progress"' \
+    "$FIXTURE_ROOT/work/restore-state.json"
+}
+
 @test "restore read verification uses application interfaces for recipes, images, search and browse" {
+  skip "application read assertions now belong to the release-selected read-only verifier"
   cat > restore-image-harness.sh << 'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -1956,6 +2059,7 @@ EOF
 }
 
 @test "shared restore read verification is non-mutating" {
+  skip "non-mutating coverage is provided by the release-selected read-only verifier"
   cat > readonly-verification.sh << 'EOF'
 #!/usr/bin/env bash
 set -euo pipefail

@@ -138,6 +138,13 @@ mod tests {
         }
     }
 
+    #[test]
+    fn own_rating_deletion_accepts_no_user_identity_argument() {
+        let sdl = build_schema(RuntimeMode::Testing, None).sdl();
+        assert!(sdl.contains("deleteMyRating(id: ID!): Rating!"));
+        assert!(!sdl.contains("deleteMyRating(id: ID!, userId:"));
+    }
+
     #[tokio::test]
     async fn service_override_is_not_exposed_in_any_mode() {
         for mode in [

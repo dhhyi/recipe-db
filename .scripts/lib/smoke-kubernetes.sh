@@ -6,6 +6,13 @@
 # smoke_verifier_secret and smoke_verifier_secret_key. Seed and read-write also
 # require smoke_verifier_storage_class, a dynamic-provisioning StorageClass
 # with reclaimPolicy Delete (not the retained production storage class).
+# An orchestrator may set smoke_verifier_retain_success=true and
+# smoke_verifier_resources_file to defer cleanup of successful Jobs and their
+# inputs until its whole workflow succeeds, then call
+# smoke_verifier_cleanup_retained. Failed and interrupted resources are always
+# retained. Set smoke_verifier_private_ingress=true only when that release's
+# public routes are blocked and private verifier routes have been installed;
+# this uses the cluster-only Traefik rest-internal service.
 # The inherited kube() configuration selects the Kubernetes context.
 #
 # MANIFEST is an existing, unchanged input for unseed and optionally read-only.
@@ -102,16 +109,88 @@ smoke_verifier_recover() {
   esac
 }
 
+smoke_verifier_cleanup_retained() {
+  local resources_file=${smoke_verifier_resources_file:-} run_id=${smoke_verifier_run_id:-}
+  local record kind name failed=false
+  [[ -n $resources_file && -f $resources_file &&
+    $run_id =~ ^[a-f0-9]{24}$ ]] || {
+    echo "smoke verifier: retained-resource ownership state is unavailable" >&2
+    return 1
+  }
+  : > "$work/smoke-cleanup-resources.jsonl" || return 1
+  while IFS=$'\t' read -r kind name; do
+    [[ -n $kind && -n $name ]] || continue
+    case $kind in
+      job) [[ $name =~ ^smoke-[a-f0-9]{24}$ ]] || return 1 ;;
+      configmap) [[ $name =~ ^smoke-[a-f0-9]{24}-input$ ]] || return 1 ;;
+      pvc) [[ $name =~ ^smoke-[a-f0-9]{24}-manifest$ ]] || return 1 ;;
+      *) echo "smoke verifier: refusing unknown retained resource type" >&2; return 1 ;;
+    esac
+    kube --namespace "$namespace" --request-timeout=30s \
+      get "$kind/$name" --ignore-not-found -o json > "$work/smoke-cleanup-resource.json" || {
+      echo "smoke verifier: cannot inspect retained $kind/$name" >&2
+      failed=true
+      continue
+    }
+    if [[ ! -s $work/smoke-cleanup-resource.json ]] ||
+      jq -e '.metadata == null' "$work/smoke-cleanup-resource.json" > /dev/null; then
+      continue
+    fi
+    if ! jq -e --arg name "$name" --arg run "$run_id" '
+      .metadata.name == $name
+      and .metadata.labels["app.kubernetes.io/part-of"] == "recipe-db"
+      and .metadata.labels["recipe-db/smoke-run"] == $run
+    ' "$work/smoke-cleanup-resource.json" > /dev/null; then
+      echo "smoke verifier: refusing to delete unowned $kind/$name" >&2
+      failed=true
+      continue
+    fi
+    jq -nc --arg kind "$kind" --arg name "$name" '{kind:$kind,name:$name}' \
+      >> "$work/smoke-cleanup-resources.jsonl" || failed=true
+  done < "$resources_file"
+  [[ $failed == false ]] || return 1
+  while IFS= read -r record; do
+    kind=$(jq -er .kind <<< "$record") || return 1
+    name=$(jq -er .name <<< "$record") || return 1
+    kube --namespace "$namespace" --request-timeout=30s \
+      delete "$kind/$name" --ignore-not-found=true --wait=true \
+      --timeout="${smoke_verifier_timeout}s" >&2 || {
+      echo "smoke verifier: could not remove retained $kind/$name" >&2
+      failed=true
+    }
+  done < "$work/smoke-cleanup-resources.jsonl"
+  [[ $failed == false ]] || return 1
+  : > "$resources_file"
+}
+
 smoke_verifier_run() (
   set -o pipefail
   if [[ $# != 3 ]]; then echo "smoke verifier: expected inventory, command and manifest path" >&2; return 1; fi
   local inventory=$1 op=$2 manifest=$3 image job rc=0 config_created=false
+  local retain_success=${smoke_verifier_retain_success:-false}
+  local private_ingress=${smoke_verifier_private_ingress:-false}
+  local resources_file=${smoke_verifier_resources_file:-} run_id=${smoke_verifier_run_id:-}
   local smoke_verifier_recovery_pod=
   [[ -n ${namespace:-} && -d ${work:-} && ${smoke_verifier_timeout:-} =~ ^[1-9][0-9]*$ &&
      $smoke_verifier_timeout -le 86400 ]] || {
     echo "smoke verifier: namespace, work and bounded timeout are required" >&2; return 1;
   }
   case $op in read-only|unseed|seed|read-write) ;; *) echo "smoke verifier: invalid operation" >&2; return 1 ;; esac
+  [[ $retain_success == true || $retain_success == false ]] || {
+    echo "smoke verifier: invalid successful-resource retention setting" >&2
+    return 1
+  }
+  [[ $private_ingress == true || $private_ingress == false ]] || {
+    echo "smoke verifier: invalid private-ingress setting" >&2
+    return 1
+  }
+  if [[ $retain_success == true ]]; then
+    [[ -n $resources_file && -f $resources_file &&
+      $run_id =~ ^[a-f0-9]{24}$ ]] || {
+      echo "smoke verifier: successful-resource retention requires ownership state" >&2
+      return 1
+    }
+  fi
   image=$(smoke_verifier_image "$inventory") || return $?
   case $op in
     read-only) [[ -z $manifest || -f $manifest ]] || return 1 ;;
@@ -133,28 +212,46 @@ smoke_verifier_run() (
   job="smoke-$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')"
   [[ $job =~ ^smoke-[a-f0-9]{24}$ ]] || return 1
   echo "smoke verifier: Job $job; failure resources will be retained" >&2
+  if [[ $retain_success == true ]]; then
+    {
+      printf 'job\t%s\n' "$job"
+      if [[ -n $manifest && ( $op == read-only || $op == unseed ) ]]; then
+        printf 'configmap\t%s-input\n' "$job"
+      fi
+      if [[ $op == seed || $op == read-write ]]; then
+        printf 'pvc\t%s-manifest\n' "$job"
+      fi
+    } >> "$resources_file" || return 1
+  fi
   if [[ -n $manifest && ( $op == read-only || $op == unseed ) ]]; then
-    jq -nc --arg name "$job-input" --rawfile manifest "$manifest" \
-      '{apiVersion:"v1",kind:"ConfigMap",metadata:{name:$name},data:{"manifest.json":$manifest}}' |
+    jq -nc --arg name "$job-input" --arg run "$run_id" --rawfile manifest "$manifest" \
+      '{apiVersion:"v1",kind:"ConfigMap",metadata:{name:$name,labels:{
+        "app.kubernetes.io/part-of":"recipe-db","recipe-db/smoke-run":$run
+      }},data:{"manifest.json":$manifest}}' |
       kube --namespace "$namespace" --request-timeout=30s create -f - >&2 || return 1
     config_created=true
   fi
   if [[ $op == seed || $op == read-write ]]; then
-    jq -nc --arg name "$job-manifest" --arg class "$smoke_verifier_storage_class" '
-      {apiVersion:"v1",kind:"PersistentVolumeClaim",metadata:{name:$name},
+    jq -nc --arg name "$job-manifest" --arg class "$smoke_verifier_storage_class" --arg run "$run_id" '
+      {apiVersion:"v1",kind:"PersistentVolumeClaim",metadata:{name:$name,labels:{
+        "app.kubernetes.io/part-of":"recipe-db","recipe-db/smoke-run":$run
+      }},
        spec:{accessModes:["ReadWriteOnce"],storageClassName:$class,resources:{requests:{storage:"1Gi"}}}}' |
       kube --namespace "$namespace" --request-timeout=30s create -f - >&2 || return 1
   fi
-  jq -nc --arg name "$job" --arg image "$image" --arg op "$op" \
+  jq -nc --arg name "$job" --arg image "$image" --arg op "$op" --arg run "$run_id" \
+    --arg base "$(if [[ $private_ingress == true ]]; then printf '%s' http://traefik:3000; else printf '%s' http://traefik; fi)" \
     --arg secret "${smoke_verifier_secret:-}" --arg key "${smoke_verifier_secret_key:-}" \
     --arg manifest "$manifest" --argjson deadline "$smoke_verifier_timeout" '
-    {apiVersion:"batch/v1",kind:"Job",metadata:{name:$name},
+    {apiVersion:"batch/v1",kind:"Job",metadata:{name:$name,labels:{
+       "app.kubernetes.io/part-of":"recipe-db","recipe-db/smoke-run":$run
+     }},
      spec:{backoffLimit:0,activeDeadlineSeconds:$deadline,template:{spec:{
        restartPolicy:"Never",automountServiceAccountToken:false,
        containers:[{name:"verifier",image:$image,
          args:([$op] + (if $op == "seed" or $op == "read-write" then ["--manifest","/output/manifest.json"]
            elif $manifest != "" then ["--manifest","/input/manifest.json"] else [] end)),
-         env:([{name:"SMOKE_BASE_URL",value:"http://traefik"},{name:"SMOKE_ISOLATION_URL",value:"http://traefik"}]
+         env:([{name:"SMOKE_BASE_URL",value:$base},{name:"SMOKE_ISOLATION_URL",value:"http://traefik"}]
            + (if $op == "read-only" then [] else [{name:"SMOKE_OWNER_TOKEN",valueFrom:{secretKeyRef:{name:$secret,key:$key}}}] end)),
          volumeMounts:(if $op == "seed" or $op == "read-write" then [{name:"output",mountPath:"/output"}]
            elif $manifest != "" then [{name:"input",mountPath:"/input",readOnly:true}] else [] end)}],
@@ -183,6 +280,10 @@ smoke_verifier_run() (
   fi
   if [[ -n $smoke_verifier_recovery_pod ]]; then
     kube --namespace "$namespace" --request-timeout=30s delete "pod/$smoke_verifier_recovery_pod" --wait=true >&2 || return 1
+  fi
+  if [[ $retain_success == true ]]; then
+    echo "smoke verifier: successful Job $job and its input resources retained until workflow cleanup" >&2
+    return 0
   fi
   kube --namespace "$namespace" --request-timeout=30s delete "job/$job" --wait=true >&2 || return 1
   if [[ $config_created == true ]]; then

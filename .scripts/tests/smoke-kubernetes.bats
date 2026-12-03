@@ -28,6 +28,18 @@ kube() {
     *" wait --for=condition=Ready "*) : ;;
     *" get storageclass "*)
       printf '{"reclaimPolicy":"%s"}\n' "${RECLAIM_POLICY:-Delete}" ;;
+    *" get job/smoke-"*)
+      [[ ${FAIL_GET_RESOURCE:-} != job ]] || return 1
+      if [[ ${MISSING_RESOURCE:-} == job ]]; then return 0; fi
+      cat "$CASE_DIR/Job.json" ;;
+    *" get configmap/smoke-"*)
+      [[ ${FAIL_GET_RESOURCE:-} != configmap ]] || return 1
+      if [[ ${MISSING_RESOURCE:-} == configmap ]]; then return 0; fi
+      cat "$CASE_DIR/ConfigMap.json" ;;
+    *" get pvc/smoke-"*)
+      [[ ${FAIL_GET_RESOURCE:-} != pvc ]] || return 1
+      if [[ ${MISSING_RESOURCE:-} == pvc ]]; then return 0; fi
+      cat "$CASE_DIR/PersistentVolumeClaim.json" ;;
     *" logs "*)
       [[ ${FAIL_LOGS:-0} == 0 ]] || return 1
       if [[ ${FAIL_JOB:-0} != 0 ]]; then
@@ -44,7 +56,8 @@ kube() {
         [[ ${FAIL_COPY:-0} == 0 ]] || return 1
         printf '%s\n' '{"opaque":"incremental state"}'
       fi ;;
-    *" delete "*) : ;;
+    *" delete "*)
+      [[ ${FAIL_DELETE_RESOURCE:-} != yes ]] ;;
     *) return 1 ;;
   esac
 }
@@ -89,6 +102,7 @@ kube() {
 
 @test "read-only uses the release image and never receives owner Secret" {
   printf '{"opaque":"unchanged"}\n' > "$CASE_DIR/input.json"
+  smoke_verifier_private_ingress=true
   run smoke_verifier_run "$CASE_DIR/inventory.json" read-only "$CASE_DIR/input.json"
   [ "$status" -eq 0 ]
   [[ $output == *"NOT EXERCISED: sample"* ]]
@@ -96,6 +110,8 @@ kube() {
   jq -e --arg image "$image" '
     .spec.template.spec.containers[0] |
     .image == $image and .args == ["read-only","--manifest","/input/manifest.json"] and
+    any(.env[]; .name == "SMOKE_BASE_URL" and .value == "http://traefik:3000") and
+    any(.env[]; .name == "SMOKE_ISOLATION_URL" and .value == "http://traefik") and
     all(.env[]; .name != "SMOKE_OWNER_TOKEN")' "$CASE_DIR/Job.json"
   [ "$(jq -r '.data["manifest.json"]' "$CASE_DIR/ConfigMap.json")" = '{"opaque":"unchanged"}' ]
   grep -q 'delete job/' "$CASE_DIR/calls"
@@ -125,6 +141,55 @@ kube() {
   grep -q 'delete pod/recovery-pod' "$CASE_DIR/calls"
   grep -q 'delete job/' "$CASE_DIR/calls"
   grep -q 'delete pvc/' "$CASE_DIR/calls"
+}
+
+@test "workflow can retain successful resources and clean them explicitly afterward" {
+  export smoke_verifier_retain_success=true
+  smoke_verifier_run_id=0123456789abcdef01234567
+  smoke_verifier_resources_file="$CASE_DIR/retained.tsv"
+  : > "$smoke_verifier_resources_file"
+  run smoke_verifier_run "$CASE_DIR/inventory.json" seed "$CASE_DIR/seed.json"
+  [ "$status" -eq 0 ]
+  [ "$(wc -l < "$smoke_verifier_resources_file")" -eq 2 ]
+  ! grep -q ' delete job/' "$CASE_DIR/calls"
+  ! grep -q ' delete pvc/' "$CASE_DIR/calls"
+  jq -e --arg run "$smoke_verifier_run_id" '.metadata.labels["recipe-db/smoke-run"] == $run' "$CASE_DIR/Job.json"
+  jq -e --arg run "$smoke_verifier_run_id" '.metadata.labels["recipe-db/smoke-run"] == $run' "$CASE_DIR/PersistentVolumeClaim.json"
+  run smoke_verifier_cleanup_retained
+  [ "$status" -eq 0 ]
+  [ ! -s "$smoke_verifier_resources_file" ]
+  grep -q 'delete job/' "$CASE_DIR/calls"
+  grep -q 'delete pvc/' "$CASE_DIR/calls"
+}
+
+@test "retained cleanup refuses unowned resources and remains repeatable after failure" {
+  smoke_verifier_run_id=0123456789abcdef01234567
+  smoke_verifier_resources_file="$CASE_DIR/retained.tsv"
+  printf 'job\tsmoke-0123456789abcdef01234567\n' > "$smoke_verifier_resources_file"
+  jq -n --arg run "$smoke_verifier_run_id" \
+    '{metadata:{name:"smoke-0123456789abcdef01234567",
+      labels:{"app.kubernetes.io/part-of":"recipe-db","recipe-db/smoke-run":$run}}}' \
+    > "$CASE_DIR/Job.json"
+  jq '.metadata.labels["recipe-db/smoke-run"]="another-run"' "$CASE_DIR/Job.json" > "$CASE_DIR/Job.next.json"
+  mv "$CASE_DIR/Job.next.json" "$CASE_DIR/Job.json"
+  run smoke_verifier_cleanup_retained
+  [ "$status" -eq 1 ]
+  ! grep -q ' delete ' "$CASE_DIR/calls"
+  jq '.metadata.labels["recipe-db/smoke-run"]="0123456789abcdef01234567"' "$CASE_DIR/Job.json" > "$CASE_DIR/Job.next.json"
+  mv "$CASE_DIR/Job.next.json" "$CASE_DIR/Job.json"
+  export FAIL_DELETE_RESOURCE=yes
+  run smoke_verifier_cleanup_retained
+  [ "$status" -eq 1 ]
+  [ -s "$smoke_verifier_resources_file" ]
+  unset FAIL_DELETE_RESOURCE
+  run smoke_verifier_cleanup_retained
+  [ "$status" -eq 0 ]
+  [ ! -s "$smoke_verifier_resources_file" ]
+  printf 'job\tsmoke-0123456789abcdef01234567\n' > "$smoke_verifier_resources_file"
+  export MISSING_RESOURCE=job
+  run smoke_verifier_cleanup_retained
+  [ "$status" -eq 0 ]
+  [ ! -s "$smoke_verifier_resources_file" ]
 }
 
 @test "failed seed and read-write retain resources and recover separate manifests" {

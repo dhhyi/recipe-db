@@ -96,6 +96,14 @@ RESTAPI post := method(request,
 RESTAPI delete := method(request,
     path := request at("path")
     if (runtimeMode == "backup", return request errorMaintenanceMode)
+    if (path at(0) == "ratings" and path size == 2 and path at(1) != "",
+        userId := request at("query") at("userId")
+        if (userId == nil,
+            return request errorBadRequest("Missing userId", "missing-field", "userId")
+        )
+        data := db deleteRating(path at(1), userId) asJson
+        return request sendData(data)
+    )
     collection := path size == 1 or (path size == 2 and path at(1) == "")
     if (runtimeMode == "testing",
     if (collection,
@@ -114,4 +122,3 @@ RESTAPI routeRequest := method(request,
         return self getSlot(httpMethod) call(request)
     )
 )
-

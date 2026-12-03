@@ -89,6 +89,47 @@ Feature: ratings
     * status 200
     * match response.data == { rating: { average: 3, count: 3, myRating: 4 } }
 
+  Scenario: deleting a vote removes only the authenticated member's rating
+    * def ownRatingQuery = 'query($id: ID!) { rating(id: $id) { average count myRating } }'
+    * def deleteOwnRating = 'mutation($id: ID!) { deleteMyRating(id: $id) { recipeId average count myRating } }'
+    * configure headers = { Authorization: '#(memberOneAuthorization)' }
+    * request { query: 'mutation($id: ID!) { rate(id: $id, rating: 5) { count } }', variables: { id: '1' } }
+    * method post
+    * status 200
+    * match response.errors == '#notpresent'
+    * configure headers = { Authorization: '#(memberTwoAuthorization)' }
+    * request { query: 'mutation($id: ID!) { rate(id: $id, rating: 2) { count } }', variables: { id: '1' } }
+    * method post
+    * status 200
+    * match response.errors == '#notpresent'
+
+    * configure headers = { Authorization: '#(memberOneAuthorization)' }
+    * request { query: '#(deleteOwnRating)', variables: { id: '1' } }
+    * method post
+    * status 200
+    * match response.errors == '#notpresent'
+    * match response.data.deleteMyRating == { recipeId: '1', average: 2, count: 1, myRating: null }
+
+    * request { query: '#(deleteOwnRating)', variables: { id: '1' } }
+    * method post
+    * status 200
+    * match response.errors == '#notpresent'
+    * match response.data.deleteMyRating == { recipeId: '1', average: 2, count: 1, myRating: null }
+
+    * configure headers = { Authorization: '#(memberTwoAuthorization)' }
+    * request { query: '#(ownRatingQuery)', variables: { id: '1' } }
+    * method post
+    * status 200
+    * match response.errors == '#notpresent'
+    * match response.data.rating == { average: 2, count: 1, myRating: 2 }
+
+    * configure headers = { Authorization: '#(memberTwoAuthorization)' }
+    * request { query: '#(ownRatingQuery)', variables: { id: '1' } }
+    * method post
+    * status 200
+    * match response.errors == '#notpresent'
+    * match response.data.rating == { average: 2, count: 1, myRating: 2 }
+
   Scenario: concurrent member ratings retain separate identities and exact aggregates
     * request { query: '#(read("graphql/create-recipe.graphql"))', variables: { value: { name: 'Concurrent ratings' } } }
     * method post

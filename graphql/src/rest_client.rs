@@ -386,6 +386,22 @@ impl RestClient {
         self.send_no_body(Method::DELETE, path).await
     }
 
+    pub async fn delete_with_query<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        query: &[(&str, &str)],
+    ) -> Result<T, RestError> {
+        let url = self.url(path);
+        let response = self
+            .client
+            .delete(url)
+            .query(query)
+            .send()
+            .await
+            .map_err(|err| RestError::transport(err, &self.service, true))?;
+        Self::parse_response(response, &self.service, true).await
+    }
+
     async fn send_no_body(&self, method: Method, path: &str) -> Result<(), RestError> {
         let is_write = method != Method::GET;
         let url = self.url(path);

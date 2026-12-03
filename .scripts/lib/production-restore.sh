@@ -174,11 +174,19 @@ restore_build_public_barrier_routes() {
   hostname=$(jq -r '.https.hostname // empty' "$work/config.json")
   jq --arg ns "$namespace" --argjson port "$image_port" \
     --argjson https "$https" --arg hostname "$hostname" '
+    .http.routers |= with_entries(
+      if ((.value.entrypoints // ["web"]) | any(. == "web" or . == "websecure"))
+        and (.key | startswith("public-") | not)
+        and .key != "graphql"
+        and .key != "oauth2-public"
+      then .value.entrypoints = ["rest-internal"] | .value |= del(.tls)
+      else .
+      end
+    ) |
     .http.routers |= with_entries(select(
-      [(.value.entrypoints // ["web"])[] |
-        select(. == "web" or . == "websecure")] | length == 0)) |
+      all((.value.entrypoints // ["web"])[]; . == "rest-internal"))) |
     .http.routers["restore-public-barrier"] = {
-      rule:"PathPrefix(`/`)",
+      rule:"PathPrefix(`/`) && HeadersRegexp(`Accept`, `text/html`)",
       entrypoints:(if $https then ["web","websecure"] else ["web"] end),
       priority:2147482647,service:"restore-maintenance"
     } |
@@ -202,7 +210,8 @@ restore_validate_public_barrier() {
   https=$(jq 'has("https")' "$work/config.json")
   hostname=$(jq -r '.https.hostname // empty' "$work/config.json")
   jq -e --arg ns "$namespace" --argjson https "$https" --arg hostname "$hostname" '
-    .http.routers["restore-public-barrier"].rule == "PathPrefix(`/`)"
+    (.http.routers["restore-public-barrier"].rule == "PathPrefix(`/`) && HeadersRegexp(`Accept`, `text/html`)"
+      or .http.routers["restore-public-barrier"].rule == "PathPrefix(`/`)")
     and .http.routers["restore-public-barrier"].priority == 2147482647
     and .http.routers["restore-public-barrier"].entrypoints ==
       (if $https then ["web","websecure"] else ["web"] end)
@@ -214,6 +223,9 @@ restore_validate_public_barrier() {
       [{url:"http://browse-maintenance.recipe-db.svc.cluster.local:80"}]
     and ([.http.routers[] | select(any((.entrypoints // ["web"])[];
       . == "web" or . == "websecure"))] | length) == 1
+    and all(.http.routers | to_entries[];
+      .key == "restore-public-barrier"
+      or (.value.entrypoints == ["rest-internal"] and (.value.tls // null) == null))
     and ((.tcp.routers // {}) | length) == 0
     and ((.udp.routers // {}) | length) == 0
   ' "$routes" > /dev/null
@@ -2076,123 +2088,43 @@ restore_graphql() {
     "$work/restore-response.json" > /dev/null
 }
 
-restore_image_url() {
-  local origin
-  origin=$(jq -er '.origin | strings' "$work/config.json") || return 1
-  python3 - "$origin" "$restore_graphql_port" "$1" << 'PY'
-import sys
-from urllib.parse import urljoin, urlsplit, urlunsplit
-
-origin, port, reference = sys.argv[1:]
-try:
-    if any(ord(char) <= 32 or ord(char) == 127 for char in reference):
-        raise ValueError("invalid URL characters")
-    base = urlsplit(origin)
-    target = urlsplit(urljoin(origin + "/", reference))
-    def identity(url):
-        default_port = 443 if url.scheme.lower() == "https" else 80
-        return (url.scheme.lower(), url.hostname, url.port if url.port is not None else default_port)
-    if (target.scheme not in ("http", "https") or not target.hostname
-            or target.username is not None or target.password is not None
-            or identity(target) != identity(base)):
-        raise ValueError("URL is not on the configured origin")
-    print(urlunsplit(("http", "127.0.0.1:" + port, target.path, target.query, "")))
-except ValueError:
-    print("production: restore image URL is invalid or outside the configured origin", file=sys.stderr)
-    sys.exit(1)
-PY
-}
-
-# black-box only; use application interfaces, not stored data formats or application internals
 restore_verify_reads() {
-  local recipe candidate id name encoded url request_url status
-  local image_recipe=false
-  local require_image_reads=${restore_require_image_reads:-false}
-  restore_graphql 'query { maintenance recipes { id name } }' || return 1
-  jq -e '.data.maintenance == true and (.data.recipes | type == "array" and
-    all(.[]; (.id | type == "string" and length > 0) and (.name | type == "string")))' \
-    "$work/restore-response.json" > /dev/null || return 1
-  jq -c '.data.recipes | sort_by(.id) | .[:10][]' "$work/restore-response.json" \
-    > "$work/restore-recipe-sample.jsonl" || return 1
-  recipe=
-  while IFS= read -r candidate; do
-    [[ -n $recipe ]] || recipe=$candidate
-    id=$(jq -r .id <<< "$candidate")
-    restore_graphql 'query($id: ID!) { recipe(id:$id) { id image { url thumbUrl } } }' \
-      "$(jq -cn --arg id "$id" '{id:$id}')" || return 1
-    jq -e --arg id "$id" '.data.recipe.id == $id and (.data.recipe | has("image"))' \
-      "$work/restore-response.json" > /dev/null || return 1
-    if jq -e '.data.recipe.image != null' "$work/restore-response.json" > /dev/null; then
-      recipe=$candidate
-      image_recipe=true
-      break
-    fi
-  done < "$work/restore-recipe-sample.jsonl"
-  if [[ ${restore_require_image_reads:-false} == true && $image_recipe != true ]]; then
-    printf 'production: image-bearing recipe was not found in the restored read sample\n' >&2
-    return 1
+  smoke_verifier_timeout=${smoke_verifier_timeout:-$timeout}
+  smoke_verifier_retain_success=true
+  smoke_verifier_resources_file=${smoke_verifier_resources_file:-"$work/restore-readonly-verifier-resources"}
+  if [[ -z ${smoke_verifier_run_id:-} ]]; then
+    smoke_verifier_run_id=$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')
   fi
-  if [[ -z $recipe ]]; then
-    restore_graphql 'query($options: JSON!) { searchRecipes(options:$options) { recipes { id } found } }' \
-      '{"options":{"q":"*","query_by":"name","per_page":1}}' || return 1
-    jq -e '.data.searchRecipes.found == 0
-      and (.data.searchRecipes.recipes | type == "array" and length == 0)' \
-      "$work/restore-response.json" > /dev/null || return 1
-    curl --silent --show-error --fail --connect-timeout 5 --max-time "$timeout" \
-      "http://127.0.0.1:$restore_browse_port/" \
-      > "$work/restore-browse.html" 2> "$work/restore-request-error" || return 1
-    [[ -s $work/restore-browse.html ]]
-    return
-  fi
-  id=$(jq -r .id <<< "$recipe")
-  name=$(jq -r .name <<< "$recipe")
-  restore_graphql 'query($id: ID!) { recipe(id:$id) { id name image { url thumbUrl } rating { count } } }' \
-    "$(jq -cn --arg id "$id" '{id:$id}')" || return 1
-  jq -e --arg id "$id" --arg name "$name" --arg requireImageReads "$require_image_reads" '
-    .data.recipe.id == $id and .data.recipe.name == $name
-    and .data.recipe.rating != null
-    and (.data.recipe.image != null or $requireImageReads != "true")
-    and (.data.recipe.image == null or
-      ((.data.recipe.image.url | type == "string" and length > 0) and
-       (.data.recipe.image.thumbUrl | type == "string" and length > 0)))' \
-    "$work/restore-response.json" > /dev/null || return 1
-  while IFS= read -r url; do
-    [[ -n $url ]] || continue
-    request_url=$(restore_image_url "$url") || return 1
-    status=$(curl --silent --show-error --fail --globoff --connect-timeout 5 --max-time "$timeout" \
-      --output "$work/restore-image.bin" --write-out '%{http_code}' \
-      "$request_url" \
-      2> "$work/restore-request-error") || return 1
-    [[ $status == 200 && -s $work/restore-image.bin ]] || return 1
-  done < <(jq -r '.data.recipe.image.url // empty, .data.recipe.image.thumbUrl // empty' \
-    "$work/restore-response.json")
-  restore_graphql 'query($options: JSON!) { searchRecipes(options:$options) { recipes { id name } found } }' \
-    "$(jq -cn --arg id "$id" '{options:{q:"*",query_by:"name",filter_by:("id:=`"+$id+"`")}}')" || return 1
-  jq -e --arg id "$id" 'any(.data.searchRecipes.recipes[]; .id == $id)' \
-    "$work/restore-response.json" > /dev/null || return 1
-  encoded=$(jq -rn --arg id "$id" '$id | @uri')
-  curl --silent --show-error --fail --connect-timeout 5 --max-time "$timeout" \
-    "http://127.0.0.1:$restore_browse_port/recipe/$encoded" \
-    > "$work/restore-browse.html" 2> "$work/restore-request-error" || return 1
+  [[ -f $smoke_verifier_resources_file ]] || : > "$smoke_verifier_resources_file" || return 1
+  smoke_verifier_private_ingress=${restore_barrier:-false}
+  smoke_verifier_run "$work/pulled/release.json" read-only "${restore_fixture_manifest:-}"
 }
 
 restore_wait_reads() {
-  local deadline=$((SECONDS + timeout))
-  until restore_verify_reads; do
+  local deadline=$((SECONDS + timeout)) result=failed rc
+  while :; do
+    if restore_verify_reads; then
+      result=passed
+      break
+    else
+      rc=$?
+    fi
+    if (( rc == 2 )); then
+      result=unavailable
+      printf 'production: release has no read-only verifier; application reads were not verified\n' >&2
+      break
+    fi
     if ((SECONDS >= deadline)); then
-      printf 'production: restored data did not pass application-interface read verification\n' >&2
-      if [[ ${restore_mode:-standalone} != migration-recovery &&
-        -f ${restore_state:-}/restore-state.json ]]; then
-        restore_record_read_check failed || return 1
-      fi
-      return 1
+      printf 'production: restored data did not pass release read-only verification\n' >&2
+      break
     fi
     sleep 2
   done
   if [[ ${restore_mode:-standalone} != migration-recovery &&
     -f ${restore_state:-}/restore-state.json ]]; then
-    restore_record_read_check passed
+    restore_record_read_check "$result" || return 1
   fi
+  [[ $result == passed ]]
 }
 
 restore_wait_public_routes() {
@@ -2545,6 +2477,8 @@ restore_recheck() {
     || production_fail "read-only recheck requires the exact recovery-required Lease phase"
   restore_prepare_saved_release
   restore_verify_installed_public_barrier
+  restore_routes_apply "$work/restore-barrier-routes.json" \
+    || production_fail "private application routes could not be restored behind the public barrier"
   restore_verify_graphql_mode maintenance \
     || production_fail "GraphQL is not ready in maintenance mode; preserve the barrier and investigate"
   backup_verify_recovered_workloads "$(jq -c '[.[].name]' "$work/prior-workloads.json")" maintenance \
@@ -2561,8 +2495,6 @@ restore_recheck() {
     || production_fail "temporary read projections or restored workloads are not ready"
   restore_forward deployment/traefik 3000 "$work/restore-forward.log" > "$work/restore-port"
   restore_graphql_port=$(cat "$work/restore-port")
-  restore_forward service/browse 3000 "$work/restore-browse-forward.log" > "$work/restore-browse-port"
-  restore_browse_port=$(cat "$work/restore-browse-port")
   restore_mode=$(jq -er .restoreMode "$restore_state/restore-state.json")
   restore_current_phase=verifying-reads
   restore_wait_reads || production_fail "read-only recheck failed; restore remains blocked and requires operator investigation"
@@ -3119,8 +3051,6 @@ restore_run() {
   # Store PIDs in this shell rather than a command-substitution subshell.
   restore_forward deployment/traefik 3000 "$work/restore-forward.log" > "$work/restore-port"
   restore_graphql_port=$(cat "$work/restore-port")
-  restore_forward service/browse 3000 "$work/restore-browse-forward.log" > "$work/restore-browse-port"
-  restore_browse_port=$(cat "$work/restore-browse-port")
   restore_wait_reads
   restore_projection_reads_stop \
     || production_fail "temporary read projections could not be stopped after verification"

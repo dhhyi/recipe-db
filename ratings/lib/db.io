@@ -120,6 +120,28 @@ DB addRating := method(id, rating, userId,
     return formatSingle(id, average, entries size)
 )
 
+DB deleteRating := method(id, userId,
+    entries := read(id)
+    userKey := userId asHex
+    if(entries hasKey(userKey),
+        entries removeAt(userKey)
+        if(entries size == 0,
+            deleteRecipeRatings(id),
+            average := roundedAverage(entries)
+            output := (entries size asString .. "\n" .. average asString .. "\n") asMutable
+            entries foreach(user, value,
+                output appendSeq(value asString .. "\t" .. user .. "\n")
+            )
+            temporary := File with("/transaction/" .. id asHex .. ".rating")
+            temporary openForUpdating
+            temporary write(output)
+            temporary flush
+            temporary close
+        )
+    )
+    return formatSingle(id, roundedAverage(entries), entries size)
+)
+
 DB deleteRecipeRatings := method(id,
     file := File with(path(id))
     if(file exists, file remove)
