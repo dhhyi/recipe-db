@@ -5,6 +5,8 @@ import json
 import math
 import os
 from pathlib import Path
+import shutil
+import signal
 import socket
 import subprocess
 import tempfile
@@ -288,6 +290,40 @@ class RatingsRuntimeTest(unittest.TestCase):
         self.assertEqual(json.loads(self.request("GET", "/ratings/recipe")[1]),
                          {"id": "recipe", "rating": 3, "count": 3})
         self.assertEqual(list(self.data.glob(".transaction-*")), [])
+
+    def test_interrupted_guest_does_not_publish_and_releases_writer_lock(self):
+        self.seed("recipe", {"one": 5})
+        original = (self.data / "726563697065.rating").read_bytes()
+        app = Path(self.directory.name) / "app"
+        app.mkdir()
+        shutil.copyfile(ROOT / "request.cgi", app / "request.cgi")
+        (app / "main.io").write_text(
+            'file := File with("/transaction/726563697065.rating")\n'
+            'file openForUpdating\nfile write("incomplete replacement")\n'
+            'file flush\nfile close\nloop(nil)\n'
+        )
+        guest = subprocess.Popen(
+            ["/usr/bin/python3", str(app / "request.cgi")],
+            env=dict(os.environ, DATA_LOCATION=str(self.data), MODE="testing",
+                     REQUEST_METHOD="PUT", REQUEST_URI="/ratings/recipe", CONTENT_LENGTH="0"),
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        self.addCleanup(self.stop, guest)
+        deadline = time.monotonic() + 10
+        while not list(self.data.glob(".transaction-*/*.rating")):
+            if guest.poll() is not None or time.monotonic() > deadline:
+                self.fail("Io did not stage its replacement before interruption")
+            time.sleep(0.01)
+        guest.send_signal(signal.SIGTERM)
+        response, errors = guest.communicate(timeout=5)
+        self.assertEqual(guest.returncode, 0)
+        self.assertIn(b"Status: 500", response)
+        self.assertIn(b"RequestTerminated", errors)
+        self.assertEqual((self.data / "726563697065.rating").read_bytes(), original)
+        self.assertEqual(list(self.data.glob(".transaction-*")), [])
+        self.start()
+        self.assertEqual(self.put("two", 1)[0], 200)
+        self.assertEqual(json.loads(self.request("GET", "/ratings/recipe")[1])["count"], 2)
 
     def test_startup_rejects_invalid_modes(self):
         for mode in ("", "invalid"):

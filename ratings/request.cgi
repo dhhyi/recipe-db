@@ -14,9 +14,13 @@ ROOT = Path(__file__).resolve().parent
 DATA = Path(os.environ["DATA_LOCATION"])
 
 
+class RequestTerminated(Exception):
+    pass
+
+
 def interrupted(signum, frame):
     # subprocess.run kills/reaps Io before the writer lock is released.
-    raise InterruptedError("CGI request terminated")
+    raise RequestTerminated("CGI request terminated")
 
 
 signal.signal(signal.SIGTERM, interrupted)
@@ -76,7 +80,7 @@ def handle():
 
 try:
     response = handle()
-except (OSError, ValueError, subprocess.SubprocessError) as error:
+except (OSError, ValueError, subprocess.SubprocessError, RequestTerminated) as error:
     print(f"Ratings CGI execution failed: {type(error).__name__}", file=sys.stderr)
     body = json.dumps({
         "type": "about:blank", "title": "Internal Server Error", "status": 500,
