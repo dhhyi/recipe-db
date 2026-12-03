@@ -5,7 +5,8 @@
   "description": "Browse real-stack integration tests with Playwright Chromium",
   "scripts": {
     "check": "for file in playwright.config.js tests/*.js; do node --check \"$file\" || exit; done",
-    "integration": "node --test graphql-mocks.test.js && playwright test"
+    "test": "node --test graphql-mocks.test.js",
+    "integration": "playwright test"
   },
   "license": "MIT",
   "devEngines": {
