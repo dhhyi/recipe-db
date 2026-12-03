@@ -56,6 +56,7 @@
 #@     services["search"].setdefault("depends_on", {}).update({
 #@       "nats-init": {"condition": "service_completed_successfully"},
 #@       "typesense": {"condition": "service_started"},
+#@       "graphql": {"condition": "service_healthy"},
 #@     })
 #@   end
 #@   if "images" in services:
@@ -84,6 +85,14 @@
 #@   end
 #@   graphql["secrets"] = ["auth-accounts.json"]
 #@   graphql.setdefault("depends_on", {})["nats-init"] = {"condition": "service_completed_successfully"}
+#@   for project in projects.backend:
+#@     if project.name != "search":
+#@       graphql["depends_on"][project.name] = {"condition": "service_healthy"}
+#@     end
+#@   end
+#@   for project in projects.frontend:
+#@     services[project.name].setdefault("depends_on", {})["graphql"] = {"condition": "service_healthy"}
+#@   end
 #@   services["traefik"]["networks"] = {
 #@     "intranet": {},
 #@     "auth-ingress": {},

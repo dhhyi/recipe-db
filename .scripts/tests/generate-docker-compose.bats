@@ -472,11 +472,38 @@ assert_compose() {
     and .services.search.environment.STATE_DIRECTORY == "/data"
     and .services.search.depends_on["nats-init"].condition == "service_completed_successfully"
     and .services.search.depends_on.typesense.condition == "service_started"
+    and .services.search.depends_on.graphql.condition == "service_healthy"
     and .services.typesense.volumes == ["typesense-data:/data"]
     and .services.typesense.secrets == ["typesense-api-key"]
     and (.services.typesense | has("ports") | not)
     and .services["nats-init"].depends_on.nats.condition == "service_healthy"
     and .services.graphql.depends_on["nats-init"].condition == "service_completed_successfully"
+    and .services.graphql.depends_on.backend.condition == "service_healthy"
+    and .services.graphql.depends_on.images.condition == "service_healthy"
+    and .services.graphql.depends_on.tags.condition == "service_healthy"
+    and (.services.graphql.depends_on | has("search") | not)
+  '
+}
+
+@test "all frontends wait for the gateway" {
+  for project in mcp images-edit recipes-edit design another-frontend; do
+    mkdir "$project"
+    cat > "$project/.project.yaml" << 'EOF'
+devcontainer:
+  ports: [80]
+traefik: {}
+---
+category: frontend
+EOF
+  done
+  run sh .scripts/generate-docker-compose.sh
+
+  [ "$status" -eq 0 ]
+  # shellcheck disable=SC2016
+  assert_compose '
+    . as $compose
+    | all(["browse", "pwa", "mcp", "images-edit", "recipes-edit", "design", "another-frontend"][];
+        $compose.services[.].depends_on.graphql.condition == "service_healthy")
   '
 }
 
