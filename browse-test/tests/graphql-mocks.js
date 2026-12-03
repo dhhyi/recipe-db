@@ -42,14 +42,25 @@ async function withMockSession(request, use) {
       errors.push(error);
     }
   }
-  if (errors.length) throw new AggregateError(errors, "GraphQL mock session failed");
+  if (errors.length)
+    throw new AggregateError(errors, "GraphQL mock session failed");
 }
 
-async function withMockContext(context, session, baseURL, extraHTTPHeaders, use) {
+async function withMockContext(
+  context,
+  session,
+  baseURL,
+  extraHTTPHeaders,
+  use,
+) {
   const errors = [];
   try {
     await context.addCookies([
-      { name: "recipe_db_mock_session", value: session.id, url: new URL(baseURL).origin },
+      {
+        name: "recipe_db_mock_session",
+        value: session.id,
+        url: new URL(baseURL).origin,
+      },
     ]);
     await context.setExtraHTTPHeaders({
       ...extraHTTPHeaders,
@@ -69,7 +80,10 @@ async function withMockContext(context, session, baseURL, extraHTTPHeaders, use)
 }
 
 const test = base.extend({
-  graphqlMocks: [async ({ request }, use) => withMockSession(request, use), { auto: true }],
+  graphqlMocks: [
+    async ({ request }, use) => withMockSession(request, use),
+    { auto: true },
+  ],
   context: async ({ context, graphqlMocks, baseURL, extraHTTPHeaders }, use) =>
     withMockContext(context, graphqlMocks, baseURL, extraHTTPHeaders, use),
 });

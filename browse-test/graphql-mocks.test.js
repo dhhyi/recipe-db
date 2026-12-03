@@ -39,10 +39,16 @@ test("creates before use, then verifies and deletes after browser activity stops
       setExtraHTTPHeaders: async () => request.events.push("install headers"),
       close: async () => request.events.push("stop browser"),
     };
-    await withMockContext(context, session, "http://example.test", {}, async () => {
-      await session.add([]);
-      request.events.push("browser activity");
-    });
+    await withMockContext(
+      context,
+      session,
+      "http://example.test",
+      {},
+      async () => {
+        await session.add([]);
+        request.events.push("browser activity");
+      },
+    );
   });
   assert.deepEqual(request.events, [
     "create",
