@@ -124,7 +124,9 @@ kube() {
     .spec.template.spec.containers[0] |
     .image == $image and .args == ["read-only","--manifest","/input/manifest.json"] and
     any(.env[]; .name == "SMOKE_BASE_URL" and .value == "http://traefik:3000") and
-    any(.env[]; .name == "SMOKE_ISOLATION_URL" and .value == "http://traefik") and
+    any(.env[]; .name == "SMOKE_FRONTEND_URL" and .value == "http://traefik:3001") and
+    any(.env[]; .name == "SMOKE_ISOLATION_URL" and
+      .value == "http://recipe-db-web.kube-system.svc.cluster.local") and
     all(.env[]; .name != "SMOKE_OWNER_TOKEN")' "$CASE_DIR/Job.json"
   [ "$(jq -r '.data["manifest.json"]' "$CASE_DIR/ConfigMap.json")" = '{"opaque":"unchanged"}' ]
   grep -q 'delete job/' "$CASE_DIR/calls"
@@ -150,6 +152,8 @@ kube() {
     any(.env[]; .name == "SMOKE_OWNER_TOKEN" and
       .valueFrom.secretKeyRef == {name:"owner-auth",key:"token"})' "$CASE_DIR/Job.json"
   jq -e '.spec.nodeName == "test-node" and .spec.automountServiceAccountToken == false' "$CASE_DIR/Pod.json"
+  jq -e 'any(.spec.containers[0].command[];
+    contains("signal.signal(signal.SIGTERM"))' "$CASE_DIR/Pod.json"
   [ "$(cat "$CASE_DIR/seed.json")" = '{"opaque":"incremental state"}' ]
   grep -q 'delete pod/recovery-pod' "$CASE_DIR/calls"
   grep -q 'delete job/' "$CASE_DIR/calls"

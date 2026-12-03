@@ -12,7 +12,8 @@
 # smoke_verifier_cleanup_retained. Failed and interrupted resources are always
 # retained. Set smoke_verifier_private_ingress=true only when that release's
 # public routes are blocked and private verifier routes have been installed;
-# this uses the cluster-only Traefik rest-internal service.
+# this uses cluster-only Traefik rest-internal and web-internal services.
+# Isolation probes use the separate service for the actual web entrypoint.
 # The inherited kube() configuration selects the Kubernetes context.
 #
 # MANIFEST is an existing, unchanged input for unseed and optionally read-only.
@@ -81,7 +82,7 @@ smoke_verifier_recover() {
     jq -nc --arg prefix "$job-recover-" --arg image "$image" --arg claim "$job-manifest" --arg node "$node" '
     {apiVersion:"v1",kind:"Pod",metadata:{generateName:$prefix},
      spec:{nodeName:$node,restartPolicy:"Never",automountServiceAccountToken:false,
-       containers:[{name:"reader",image:$image,command:["python","-c","import time; time.sleep(86400)"],
+       containers:[{name:"reader",image:$image,command:["python","-c","import signal,sys,time; signal.signal(signal.SIGTERM, lambda *_: sys.exit(0)); time.sleep(86400)"],
          volumeMounts:[{name:"manifest",mountPath:"/manifest",readOnly:true}]}],
        volumes:[{name:"manifest",persistentVolumeClaim:{claimName:$claim,readOnly:true}}]}}' \
       | kube --namespace "$namespace" --request-timeout=30s create -f - -o json
@@ -266,6 +267,7 @@ smoke_verifier_run() (
   fi
   jq -nc --arg name "$job" --arg image "$image" --arg op "$op" --arg run "$run_id" \
     --arg base "$(if [[ $private_ingress == true ]]; then printf '%s' http://traefik:3000; else printf '%s' http://traefik; fi)" \
+    --arg frontend "$(if [[ $private_ingress == true ]]; then printf '%s' http://traefik:3001; else printf '%s' http://traefik; fi)" \
     --arg secret "${smoke_verifier_secret:-}" --arg key "${smoke_verifier_secret_key:-}" \
     --arg manifest "$manifest" --argjson deadline "$smoke_verifier_timeout" '
     {apiVersion:"batch/v1",kind:"Job",metadata:{name:$name,labels:{
@@ -276,7 +278,8 @@ smoke_verifier_run() (
        containers:[{name:"verifier",image:$image,
          args:([$op] + (if $op == "seed" or $op == "read-write" then ["--manifest","/output/manifest.json"]
            elif $manifest != "" then ["--manifest","/input/manifest.json"] else [] end)),
-         env:([{name:"SMOKE_BASE_URL",value:$base},{name:"SMOKE_ISOLATION_URL",value:"http://traefik"}]
+         env:([{name:"SMOKE_BASE_URL",value:$base},{name:"SMOKE_FRONTEND_URL",value:$frontend},
+           {name:"SMOKE_ISOLATION_URL",value:"http://recipe-db-web.kube-system.svc.cluster.local"}]
            + (if $op == "read-only" then [] else [{name:"SMOKE_OWNER_TOKEN",valueFrom:{secretKeyRef:{name:$secret,key:$key}}}] end)),
          volumeMounts:(if $op == "seed" or $op == "read-write" then [{name:"output",mountPath:"/output"}]
            elif $manifest != "" then [{name:"input",mountPath:"/input",readOnly:true}] else [] end)}],

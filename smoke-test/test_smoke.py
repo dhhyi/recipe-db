@@ -101,12 +101,28 @@ def test_read_only_never_reads_owner_token(monkeypatch):
         def get(self, key, default=None):
             assert key != "SMOKE_OWNER_TOKEN"
             return super().get(key, default)
-    monkeypatch.setattr(smoke.os, "environ", Env(SMOKE_OWNER_TOKEN="secret"))
+    monkeypatch.setattr(
+        smoke.os,
+        "environ",
+        Env(
+            SMOKE_OWNER_TOKEN="secret",
+            SMOKE_BASE_URL="http://api:3000",
+            SMOKE_FRONTEND_URL="http://frontend:3001",
+        ),
+    )
     calls = []
-    monkeypatch.setattr(smoke, "read_only", lambda client, isolation, manifest: calls.append((client, isolation, manifest)))
+    monkeypatch.setattr(
+        smoke,
+        "read_only",
+        lambda client, isolation, manifest, frontend: calls.append(
+            (client, isolation, manifest, frontend)
+        ),
+    )
     smoke.main(["read-only"])
     assert len(calls) == 1
     assert calls[0][0].token is None
+    assert calls[0][0].base == "http://api:3000/"
+    assert calls[0][3].base == "http://frontend:3001/"
 
 
 def test_read_only_only_queries_and_reports_missing_data(monkeypatch, capsys):
@@ -156,6 +172,98 @@ def test_read_only_reports_unavailable_relation_and_populated_rating_paths(monke
     assert "NOT EXERCISED: recipe tags" in output
     assert "NOT EXERCISED: recipe inspirations" in output
     assert "NOT EXERCISED: populated ratings" in output
+
+
+def test_seeded_read_only_requires_recipe_list():
+    class Fake:
+        def graphql(self, query, variables=None, write=False):
+            if "recipes {" in query:
+                return {"recipes": []}
+            raise AssertionError("seeded verification must stop after the empty recipe list")
+    with pytest.raises(smoke.Failure, match="seeded verification found no recipes"):
+        smoke.read_only(Fake(), Fake(), manifest={"seeded": True})
+
+
+def test_read_only_stops_detail_queries_after_coverage(monkeypatch):
+    class Fake:
+        def __init__(self):
+            self.details = []
+        def graphql(self, query, variables=None, write=False):
+            if "searchRecipes" in query:
+                return {"searchRecipes": {"found": 0, "recipes": []}}
+            if "query { recipes" in query:
+                return {"recipes": [{"id": f"recipe-{i}", "name": f"Recipe {i}"} for i in range(150)]}
+            if "tagCategories" in query:
+                return {"tagCategories": [], "tags": []}
+            raise AssertionError(query)
+        def request(self, path, **kwargs):
+            if path.startswith("/recipe/"):
+                return Headers("text/html"), b"<html>Browse detail</html>"
+            return Headers("image/jpeg"), b"image"
+
+    class Headers:
+        def __init__(self, content_type):
+            self.content_type = content_type
+        def get_content_type(self):
+            return self.content_type
+
+    client = Fake()
+    recipe = {
+        "id": "recipe-0", "name": "Recipe 0", "method": "Method",
+        "image": {"url": "/image.jpg", "thumbUrl": "/thumb.jpg"},
+        "tags": [{"id": "tag-1", "name": "Tag", "category": {"id": "category-1", "name": "Category"}}],
+        "inspirations": [{"url": "https://example.test"}],
+        "rating": {"count": 1, "average": 5},
+    }
+
+    def get_recipe(_, recipe_id):
+        client.details.append(recipe_id)
+        return recipe
+
+    monkeypatch.setattr(smoke, "get_recipe", get_recipe)
+    monkeypatch.setattr(smoke, "frontend", lambda _: None)
+    monkeypatch.setattr(smoke, "mcp", lambda *_: None)
+    smoke.read_only(client, client)
+    assert client.details == ["recipe-0"]
+
+
+def test_read_only_caps_discovery_when_paths_remain_unexercised(monkeypatch, capsys):
+    class Fake:
+        def __init__(self):
+            self.details = []
+        def graphql(self, query, variables=None, write=False):
+            if "searchRecipes" in query:
+                return {"searchRecipes": {"found": 0, "recipes": []}}
+            if "query { recipes" in query:
+                return {"recipes": [{"id": f"recipe-{i}", "name": f"Recipe {i}"} for i in range(150)]}
+            if "tagCategories" in query:
+                return {"tagCategories": [], "tags": []}
+            raise AssertionError(query)
+        def request(self, path, **kwargs):
+            return Headers("text/html"), b"<html>Browse detail</html>"
+
+    class Headers:
+        def __init__(self, content_type):
+            self.content_type = content_type
+        def get_content_type(self):
+            return self.content_type
+
+    client = Fake()
+
+    def get_recipe(_, recipe_id):
+        client.details.append(recipe_id)
+        return {
+            "id": recipe_id, "name": "Example", "method": "Method",
+            "image": None, "tags": [], "inspirations": [],
+            "rating": {"count": 0, "average": 0},
+        }
+
+    monkeypatch.setattr(smoke, "get_recipe", get_recipe)
+    monkeypatch.setattr(smoke, "frontend", lambda _: None)
+    monkeypatch.setattr(smoke, "mcp", lambda *_: None)
+    smoke.read_only(client, client)
+    assert len(client.details) == 100
+    assert "NOT EXERCISED: image and thumbnail" in capsys.readouterr().out
 
 
 def test_wait_propagation_retries_transient_browse_statuses(monkeypatch):

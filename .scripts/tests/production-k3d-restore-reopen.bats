@@ -119,6 +119,22 @@ EOF
   [ ! -e "$MOCK_LOG.lease" ]
 }
 
+@test "historical restore with unavailable verifier requires the explicit reopen command" {
+  restore_fixture
+  unset MOCK_RELEASE_SCHEMA_3
+  run_restore
+  [ "$status" -eq 0 ]
+  jq -e '.status == "awaiting-signoff" and .readChecks.status == "unavailable"
+    and .writesMayHaveOpened == false' "$RESTORE_STATE/restore-state.json"
+  local holder
+  holder=$(jq -r .holder "$RESTORE_STATE/restore-state.json")
+  run bash .scripts/production-k3d.sh restore-reopen "$VALUES" "$RESTORE_STATE" \
+    "OPEN-RESTORE-$RESTORE_ID-$holder"
+  [ "$status" -eq 0 ]
+  jq -e '.status == "succeeded" and .readChecks.status == "unavailable"
+    and .writesMayHaveOpened == true' "$RESTORE_STATE/restore-state.json"
+}
+
 @test "failed reopening records possible writes and retains ownership behind maintenance" {
   restore_fixture
   run_restore

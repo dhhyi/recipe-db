@@ -110,6 +110,8 @@ spec:
   ports:
     - name: rest
       port: 3000
+    - name: web-internal
+      port: 3001
     - name: web
       port: 80
 ---
@@ -124,6 +126,21 @@ spec:
     - name: rest
       port: 3000
       targetPort: 3000
+    - name: web
+      port: 80
+      targetPort: 8000
+    - name: web-internal
+      port: 3001
+      targetPort: 3001
+---
+apiVersion: v1
+kind: Service
+metadata: #@ metadata("recipe-db-web", "kube-system")
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: traefik
+  ports:
     - name: web
       port: 80
       targetPort: 8000

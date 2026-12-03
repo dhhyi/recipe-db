@@ -116,6 +116,7 @@ def build_fixture():
     release_package = "dhhyi/recipe-db-releases"
     app_package = "dhhyi/recipe-db-recipes"
     migrator_package = "dhhyi/recipe-db-migrator-recipes-1-to-2"
+    smoke_package = "dhhyi/recipe-db-smoke-test"
     cache_package = "dhhyi/recipe-db-recipes-cache"
     retired_package = "dhhyi/recipe-db-retired-project"
     unknown_package = "dhhyi/linked-package"
@@ -152,11 +153,14 @@ def build_fixture():
         inventory_value = 400 + index
         blob_digest = digest(500 + index)
         inventory = {
-            "schemaVersion": 2,
+            "schemaVersion": 3 if index == 6 else 2,
             "revision": f"{index:040x}",
             "images": {"recipes": f"ghcr.io/dhhyi/recipe-db-recipes@{image_root}"},
             "migrations": [],
         }
+        if index == 6:
+            smoke_root, _, _ = image_graph(registry, smoke_package, 950, 951, 952)
+            inventory["smokeTest"] = f"ghcr.io/dhhyi/recipe-db-smoke-test@{smoke_root}"
         if index == 2:
             migrator_root, _, _ = image_graph(
                 registry, migrator_package, 600, 700, 701
@@ -236,6 +240,7 @@ def build_fixture():
         package("recipe-db-releases"),
         package("recipe-db-recipes"),
         package("recipe-db-migrator-recipes-1-to-2"),
+        package("recipe-db-smoke-test"),
         package("recipe-db-recipes-cache"),
         package("recipe-db-retired-project"),
         package("recipe-db-devcontainer-recipes"),
@@ -246,6 +251,11 @@ def build_fixture():
         "recipe-db-releases": inventory_rows,
         "recipe-db-recipes": app_versions,
         "recipe-db-migrator-recipes-1-to-2": migrator_versions,
+        "recipe-db-smoke-test": [
+            version(8001, 950, NOW - timedelta(days=2000)),
+            version(8002, 951, NOW - timedelta(days=2000)),
+            version(8003, 952, NOW - timedelta(days=2000)),
+        ],
         "recipe-db-recipes-cache": cache_versions,
         "recipe-db-retired-project": retired_versions,
         "recipe-db-devcontainer-recipes": [
@@ -337,6 +347,8 @@ class GhcrHousekeepingTests(unittest.TestCase):
         self.assertNotIn(("recipe-db-migrator-recipes-1-to-2", 3003), deleted)
         self.assertNotIn(("recipe-db-migrator-recipes-1-to-2", 3004), deleted)
         self.assertIn(("recipe-db-migrator-recipes-1-to-2", 3002), deleted)
+        for identifier in (8001, 8002, 8003):
+            self.assertNotIn(("recipe-db-smoke-test", identifier), deleted)
         self.assertIn(("recipe-db-releases", 2001), deleted)
         self.assertNotIn(("recipe-db-releases", 2002), deleted)
         self.assertNotIn(("recipe-db-recipes-cache", 4001), deleted)
@@ -367,6 +379,22 @@ class GhcrHousekeepingTests(unittest.TestCase):
             any("REVIEW package=recipe-db-retired-project" in line for line in messages)
         )
         self.assertTrue(any("storage-reclaimed=not-measured" in line for line in messages))
+
+    def test_schema_three_requires_a_pinned_smoke_test_image(self):
+        image = f"ghcr.io/dhhyi/recipe-db-smoke-test@{digest(950)}"
+        inventory = {
+            "schemaVersion": 3,
+            "images": {"recipes": f"ghcr.io/dhhyi/recipe-db-recipes@{digest(100)}"},
+            "migrations": [],
+            "smokeTest": image,
+        }
+        self.assertIn(("recipe-db-smoke-test", digest(950)), HOUSEKEEPING.inventory_references(inventory))
+        for invalid in (
+            {key: value for key, value in inventory.items() if key != "smokeTest"},
+            {**inventory, "smokeTest": "ghcr.io/dhhyi/recipe-db-recipes@sha256:" + "a" * 64},
+        ):
+            with self.assertRaisesRegex(HOUSEKEEPING.HousekeepingError, "smoke-test image"):
+                HOUSEKEEPING.inventory_references(invalid)
 
     def test_missing_protected_release_inventory_blocks_production_but_not_cache(self):
         api, registry = build_fixture()

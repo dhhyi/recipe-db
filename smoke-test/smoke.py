@@ -292,11 +292,13 @@ def mcp(client, recipe_id):
         require(any(isinstance(value, dict) and value.get("id") == recipe_id for value in values), "MCP recipe mismatch")
 
 
-def read_only(client, isolation, manifest=None):
+def read_only(client, isolation, manifest=None, frontend_client=None):
     recipes = client.graphql("query { recipes { id name } }")["recipes"]
     require(isinstance(recipes, list), "invalid recipe list")
     for recipe in recipes:
         require(isinstance(recipe, dict) and string(recipe.get("id")) and string(recipe.get("name")), "invalid recipe list item")
+    if manifest:
+        require(bool(recipes), "seeded verification found no recipes")
     categories = client.graphql("query { tagCategories { id name } tags { id name category { id name } } }")
     require(isinstance(categories.get("tagCategories"), list) and isinstance(categories.get("tags"), list), "invalid tag inventory")
     for category in categories["tagCategories"]:
@@ -304,21 +306,27 @@ def read_only(client, isolation, manifest=None):
     for tag in categories["tags"]:
         require(isinstance(tag, dict) and string(tag.get("id")) and string(tag.get("name")) and isinstance(tag.get("category"), dict) and string(tag["category"].get("id")) and string(tag["category"].get("name")), "invalid tag")
     search(client, "*")
+    candidates = recipes[:100]
     image_found = False
     tag_found = False
     inspiration_found = False
     populated_rating_found = False
-    for entry in recipes:
+    first_recipe_id = None
+    for entry in candidates:
         recipe = get_recipe(client, entry["id"])
         validate_recipe(recipe)
+        first_recipe_id = first_recipe_id or entry["id"]
         tag_found = tag_found or bool(recipe["tags"])
         inspiration_found = inspiration_found or bool(recipe["inspirations"])
         populated_rating_found = populated_rating_found or recipe["rating"]["count"] > 0
         if not image_found and recipe["image"] is not None:
             image_check(client, recipe["image"])
             image_found = True
+        if image_found and tag_found and inspiration_found and populated_rating_found:
+            break
     if recipes:
-        headers, body = client.request("/recipe/" + quote(recipes[0]["id"], safe=""))
+        detail_client = frontend_client or client
+        headers, body = detail_client.request("/recipe/" + quote(first_recipe_id, safe=""))
         require(headers.get_content_type() == "text/html" and bool(body), "invalid Browse detail")
         if not tag_found:
             print("NOT EXERCISED: recipe tags (no tagged recipe)")
@@ -332,8 +340,8 @@ def read_only(client, isolation, manifest=None):
         print("NOT EXERCISED: image and thumbnail (no image-bearing recipe)")
     if manifest:
         preservation(client, manifest)
-    frontend(client)
-    mcp(client, recipes[0]["id"] if recipes else None)
+    frontend(frontend_client or client)
+    mcp(client, first_recipe_id)
     for path in ("/api/rawdata", "/api/http/routers", "/api/http/services", "/api/http/middlewares", "/dashboard/", "/oauth2/auth", "/recipes", "/ratings", "/inspirations", "/tags", "/search/reindex", "/varz", "/jsz", "/collections", "/metrics", "/healthz", "/api/v1/namespaces"):
         isolation.request(path, status=404)
 
@@ -529,7 +537,12 @@ def main(argv=None):
     client = Client(os.environ.get("SMOKE_BASE_URL", "http://traefik"), token)
     if args.command == "read-only":
         manifest = load_manifest(args.manifest, complete=True) if args.manifest else None
-        read_only(client, Client(os.environ.get("SMOKE_ISOLATION_URL", "http://traefik")), manifest)
+        read_only(
+            client,
+            Client(os.environ.get("SMOKE_ISOLATION_URL", "http://traefik")),
+            manifest,
+            Client(os.environ.get("SMOKE_FRONTEND_URL", os.environ.get("SMOKE_BASE_URL", "http://traefik"))),
+        )
     elif args.command == "seed":
         seed(client, args.manifest)
     elif args.command == "unseed":

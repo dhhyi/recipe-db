@@ -179,14 +179,17 @@ restore_build_public_barrier_routes() {
         and (.key | startswith("public-") | not)
         and .key != "graphql"
         and .key != "oauth2-public"
-      then .value.entrypoints = ["rest-internal"] | .value |= del(.tls)
+      then .value.entrypoints =
+        (if (.key as $name | ["browse","design","images-edit","pwa","recipes-edit"] | index($name))
+         then ["web-internal"] else ["rest-internal"] end)
+        | .value |= del(.tls)
       else .
       end
     ) |
     .http.routers |= with_entries(select(
-      all((.value.entrypoints // ["web"])[]; . == "rest-internal"))) |
+      all((.value.entrypoints // ["web"])[]; . == "rest-internal" or . == "web-internal"))) |
     .http.routers["restore-public-barrier"] = {
-      rule:"PathPrefix(`/`) && HeadersRegexp(`Accept`, `text/html`)",
+      rule:"PathPrefix(`/`) && HeaderRegexp(`Accept`, `text/html`)",
       entrypoints:(if $https then ["web","websecure"] else ["web"] end),
       priority:2147482647,service:"restore-maintenance"
     } |
@@ -210,7 +213,7 @@ restore_validate_public_barrier() {
   https=$(jq 'has("https")' "$work/config.json")
   hostname=$(jq -r '.https.hostname // empty' "$work/config.json")
   jq -e --arg ns "$namespace" --argjson https "$https" --arg hostname "$hostname" '
-    (.http.routers["restore-public-barrier"].rule == "PathPrefix(`/`) && HeadersRegexp(`Accept`, `text/html`)"
+    (    .http.routers["restore-public-barrier"].rule == "PathPrefix(`/`) && HeaderRegexp(`Accept`, `text/html`)"
       or .http.routers["restore-public-barrier"].rule == "PathPrefix(`/`)")
     and .http.routers["restore-public-barrier"].priority == 2147482647
     and .http.routers["restore-public-barrier"].entrypoints ==
@@ -225,7 +228,13 @@ restore_validate_public_barrier() {
       . == "web" or . == "websecure"))] | length) == 1
     and all(.http.routers | to_entries[];
       .key == "restore-public-barrier"
-      or (.value.entrypoints == ["rest-internal"] and (.value.tls // null) == null))
+      or (
+        .value.entrypoints ==
+          (if (.key as $name | ["browse","design","images-edit","pwa","recipes-edit"] |
+            index($name)) != null
+           then ["web-internal"] else ["rest-internal"] end)
+        and (.value.tls // null) == null
+      ))
     and ((.tcp.routers // {}) | length) == 0
     and ((.udp.routers // {}) | length) == 0
   ' "$routes" > /dev/null
@@ -347,8 +356,11 @@ restore_cleanup() {
     release_recovery_state_write recovery-required migration-recovery-failed \
       "$(jq -cn --arg phase "${restore_current_phase:-interrupted}" --argjson safeToRetry "$retry_safe" \
         --arg failedAt "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg failureReason "$failure_reason" \
-        '{migrationRecovery:{status:"failed",phase:$phase,failedAt:$failedAt,
-          safeToRetry:$safeToRetry,failureReason:$failureReason}}')" \
+        --arg readChecksStatus "${restore_read_check_result:-}" '
+        {migrationRecovery:({status:"failed",phase:$phase,failedAt:$failedAt,
+          safeToRetry:$safeToRetry,failureReason:$failureReason}
+          + (if $readChecksStatus == "unavailable"
+             then {readChecks:{status:"unavailable",method:"read-only"}} else {} end))}')" \
       || printf 'production: could not update durable migration-recovery diagnostics\n' >&2
     printf 'production: complete migration recovery FAILED; no success or reopening was recorded; Lease holder %s retained\n' \
       "$lock_holder" >&2
@@ -389,8 +401,11 @@ restore_cleanup() {
     && restore_reblock_graphql_maintenance \
     && restore_verify_graphql_mode maintenance; then
     preserve_readable=true
-    restore_record_read_check failed \
-      || printf 'production: failed read-check result could not be recorded; inspect state before retrying\n' >&2
+    if ! jq -e '.readChecks.status == "unavailable"' \
+      "$restore_state/restore-state.json" > /dev/null; then
+      restore_record_read_check failed \
+        || printf 'production: failed read-check result could not be recorded; inspect state before retrying\n' >&2
+    fi
     [[ ${command:-} != recovery-restore ]] || recovery_started=false
   else
     recovery_stop_workers \
@@ -2102,6 +2117,7 @@ restore_verify_reads() {
 
 restore_wait_reads() {
   local deadline=$((SECONDS + timeout)) result=failed rc
+  restore_read_check_result=
   while :; do
     if restore_verify_reads; then
       result=passed
@@ -2120,11 +2136,12 @@ restore_wait_reads() {
     fi
     sleep 2
   done
+  restore_read_check_result=$result
   if [[ ${restore_mode:-standalone} != migration-recovery &&
     -f ${restore_state:-}/restore-state.json ]]; then
     restore_record_read_check "$result" || return 1
   fi
-  [[ $result == passed ]]
+  [[ $result == passed || $result == unavailable ]]
 }
 
 restore_wait_public_routes() {
@@ -2468,10 +2485,11 @@ restore_recheck() {
   [[ $confirmation == "RECHECK-RESTORE-$backup_id" ]] \
     || production_fail "read-only recheck requires RECHECK-RESTORE-<backup-id> confirmation"
   jq -e '.status == "recovery-required" and .phase == "verifying-reads"
-    and .import.status == "complete" and .readChecks.status == "failed"
+    and .import.status == "complete"
+    and (.readChecks.status == "failed" or .readChecks.status == "unavailable")
     and (.writesMayHaveOpened // false) == false' \
     "$restore_state/restore-state.json" > /dev/null \
-    || production_fail "read-only recheck requires a confirmed complete import with failed reads and no recorded reopen attempt"
+    || production_fail "read-only recheck requires a confirmed complete import with failed or unavailable reads and no recorded reopen attempt"
   jq -e '.metadata.annotations["recipe-db/phase"] == "recovery-required"' \
     <<< "$(cluster_operation_lock_status)" > /dev/null \
     || production_fail "read-only recheck requires the exact recovery-required Lease phase"
@@ -2521,10 +2539,11 @@ restore_reopen() {
   recovery_command_acquire
   restore_load_saved_operation "$state"
   jq -e '.status == "awaiting-signoff" and .phase == "pending-signoff"
-    and .import.status == "complete" and .readChecks.status == "passed"
+    and .import.status == "complete"
+    and (.readChecks.status == "passed" or .readChecks.status == "unavailable")
     and (.writesMayHaveOpened // false) == false' \
     "$restore_state/restore-state.json" > /dev/null \
-    || production_fail "reopening requires a verified pending restore with no previous reopen attempt; inspect restore-status"
+    || production_fail "reopening requires a pending restore with passed or unavailable read checks and no previous reopen attempt; inspect restore-status"
   [[ $confirmation == "OPEN-RESTORE-$backup_id-$lock_holder" ]] \
     || production_fail "reopening requires OPEN-RESTORE-<backup-id>-<holder> confirmation"
   restore_guard_assert_absent \
@@ -3077,9 +3096,10 @@ restore_run() {
     restore_guard_check \
       || production_fail "recovery shutdown guard or heartbeat was lost; previous-release readiness is uncertain"
     release_recovery_state_write recovered migration-recovered \
-      "$(jq -cn --arg completedAt "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
+      "$(jq -cn --arg completedAt "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+        --arg readChecksStatus "${restore_read_check_result:-passed}" '
         {migrationRecovery:{status:"verified",phase:"complete",candidateAborted:true,
-          readChecks:{status:"passed",method:"read-only"},
+          readChecks:{status:$readChecksStatus,method:"read-only"},
           completedAt:$completedAt}}')" \
       || production_fail "restore verified but migration-recovery completion could not be recorded"
     restore_guard_stop \
@@ -3087,8 +3107,13 @@ restore_run() {
     restore_started=false
     recovery_started=false
     $release_sources_from_git && source_flag="--release-sources-from-git "
-    printf 'production: complete recovery verified; previous release %s is ready behind the access barrier; candidate %s is aborted\n' \
-      "$artifact" "$restore_migration_candidate"
+    if [[ ${restore_read_check_result:-passed} == unavailable ]]; then
+      printf 'production: complete recovery finished with read-only verification unavailable; previous release %s is ready behind the access barrier; candidate %s is aborted\n' \
+        "$artifact" "$restore_migration_candidate"
+    else
+      printf 'production: complete recovery verified; previous release %s is ready behind the access barrier; candidate %s is aborted\n' \
+        "$artifact" "$restore_migration_candidate"
+    fi
     printf 'Public reopening is separate and requires operator approval:\n'
     printf '  mise run production-k3d %srelease-recovery-reopen %s %s %s %s\n' \
       "$source_flag" \
@@ -3121,8 +3146,13 @@ restore_run() {
   restore_started=false
   recovery_started=false
   $release_sources_from_git && source_flag="--release-sources-from-git "
-  printf 'production: restore %s verified with read-only checks; awaiting operator sign-off; GraphQL remains in maintenance and public reads are available; writes have not been opened by this operation; state %s/restore-state.json; Lease holder %s retained\n' \
-    "$expected" "$state" "$lock_holder"
+  if [[ ${restore_read_check_result:-passed} == unavailable ]]; then
+    printf 'production: restore %s awaits operator sign-off; release read-only verification is unavailable; GraphQL remains in maintenance and public reads are available; writes have not been opened by this operation; state %s/restore-state.json; Lease holder %s retained\n' \
+      "$expected" "$state" "$lock_holder"
+  else
+    printf 'production: restore %s verified with read-only checks; awaiting operator sign-off; GraphQL remains in maintenance and public reads are available; writes have not been opened by this operation; state %s/restore-state.json; Lease holder %s retained\n' \
+      "$expected" "$state" "$lock_holder"
+  fi
   printf 'Inspect status, then explicitly approve reopening:\n'
   printf '  mise run production-k3d %srestore-status %s %s\n' \
     "$source_flag" "$(release_migration_shell_quote "$values")" \
