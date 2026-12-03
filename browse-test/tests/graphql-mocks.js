@@ -61,6 +61,11 @@ async function withMockContext(
         value: session.id,
         url: new URL(baseURL).origin,
       },
+      {
+        name: "recipe_db_mock_session",
+        value: session.id,
+        url: "http://browse:3000",
+      },
     ]);
     await context.setExtraHTTPHeaders({
       ...extraHTTPHeaders,
