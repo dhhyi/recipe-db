@@ -13,6 +13,16 @@ function expectClose(actual, expected) {
   expect(Math.abs(actual - expected)).toBeLessThanOrEqual(1);
 }
 
+async function resizeViewport(page, size) {
+  await page.evaluate(() => {
+    window.cropTestResize = new Promise((resolve) => {
+      window.addEventListener("resize", () => resolve(), { once: true });
+    });
+  });
+  await page.setViewportSize(size);
+  await page.evaluate(() => window.cropTestResize);
+}
+
 test("a mouse resizes the crop by a corner and moves it within the image", async ({
   page,
 }) => {
@@ -56,7 +66,7 @@ test("a viewport change ends an active mouse drag and keeps the crop", async ({
   );
   await page.mouse.down();
   const viewport = page.viewportSize();
-  await page.setViewportSize({ width: 600, height: 700 });
+  await resizeViewport(page, { width: 600, height: 700 });
   await expect
     .poll(async () => {
       const actual = await crop();
@@ -70,7 +80,7 @@ test("a viewport change ends an active mouse drag and keeps the crop", async ({
   await page.mouse.move(5, 5);
   await page.mouse.up();
   expectSameCrop(await crop(), before);
-  await page.setViewportSize(viewport);
+  await resizeViewport(page, viewport);
   expectSameCrop(await crop(), before);
 
   await mouseDrag(page, page.getByTestId("crop-handle-e"), -20, 0);
