@@ -77,13 +77,18 @@ test("concurrent sessions isolate matching, failures, verification, and cleanup"
     const results = await Promise.all(
       [a, b].map((id) => post("/graphql", operation, id)),
     );
-    assert.deepEqual(results.map((response) => response.status), [200, 200]);
+    assert.deepEqual(
+      results.map((response) => response.status),
+      [200, 200],
+    );
     assert.deepEqual(
       await Promise.all(results.map((response) => response.json())),
       [expectation(false).response, expectation(true).response],
     );
 
-    await post(route(a, "expectations"), { expectations: [expectation(false)] });
+    await post(route(a, "expectations"), {
+      expectations: [expectation(false)],
+    });
     assert.equal(
       (
         await post(
@@ -123,7 +128,9 @@ test("concurrent sessions isolate matching, failures, verification, and cleanup"
 test("verifying and deleting one session preserves another session's pending expectations", async () => {
   const [a, b] = await Promise.all([createSession(), createSession()]);
   try {
-    await post(route(a, "expectations"), { expectations: [expectation(false)] });
+    await post(route(a, "expectations"), {
+      expectations: [expectation(false)],
+    });
     await post(route(b, "expectations"), { expectations: [expectation(true)] });
     assert.equal((await post(route(a, "verify"))).status, 409);
     assert.equal((await removeSession(a)).status, 204);
@@ -142,7 +149,9 @@ test("deletion reports changes after verification and still removes only that se
     await post(route(b, "expectations"), { expectations: [expectation(true)] });
     assert.equal((await post(route(a, "verify"))).status, 200);
     assert.equal((await post("/graphql", operation, a)).status, 502);
-    await post(route(a, "expectations"), { expectations: [expectation(false)] });
+    await post(route(a, "expectations"), {
+      expectations: [expectation(false)],
+    });
 
     const deleted = await removeSession(a);
     assert.equal(deleted.status, 409);

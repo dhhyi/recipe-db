@@ -33,7 +33,9 @@ test("Playwright retries create fresh sessions and close pages before verificati
       events.push(`delete:${path.split("/").pop()}`);
       response.writeHead(204).end();
     } else {
-      events.push(`browser:${request.headers.cookie}:${request.headers["cache-control"]}`);
+      events.push(
+        `browser:${request.headers.cookie}:${request.headers["cache-control"]}`,
+      );
       response.writeHead(200).end("ok");
     }
   });
