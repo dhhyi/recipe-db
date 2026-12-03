@@ -133,6 +133,25 @@ function normalizeExpectation(expectation) {
   return { ...expectation, consumed: false };
 }
 
+function verificationResult(session) {
+  const unexpected = session.unexpected.splice(0);
+  if (session.inFlight > 0) {
+    unexpected.push({
+      message: `${session.inFlight} GraphQL request(s) still in flight`,
+      path: "/graphql",
+    });
+  }
+  const unconsumed = session.expectations
+    .filter((expectation) => !expectation.consumed)
+    .map(({ operationName, variables }) => ({ operationName, variables }));
+  session.expectations.length = 0;
+  return { unexpected, unconsumed };
+}
+
+function isClean(result) {
+  return result.unexpected.length === 0 && result.unconsumed.length === 0;
+}
+
 function createServer(schema) {
   const sessions = new Map();
 
@@ -161,8 +180,13 @@ function createServer(schema) {
         return;
       }
       if (request.method === "DELETE" && !action) {
+        const result = verificationResult(session);
         sessions.delete(id);
-        response.writeHead(204).end();
+        if (isClean(result)) {
+          response.writeHead(204).end();
+        } else {
+          sendJson(response, 409, result);
+        }
         return;
       }
       if (request.method === "POST" && action === "expectations") {
@@ -189,27 +213,8 @@ function createServer(schema) {
       }
 
       if (request.method === "POST" && action === "verify") {
-        const unconsumed = session.expectations
-          .filter((expectation) => !expectation.consumed)
-          .map(({ operationName, variables }) => ({ operationName, variables }));
-        const result = {
-          unexpected: session.unexpected.splice(0),
-          unconsumed,
-        };
-        if (session.inFlight > 0) {
-          result.unexpected.push({
-            message: `${session.inFlight} GraphQL request(s) still in flight`,
-            path: "/graphql",
-          });
-        }
-        session.expectations.length = 0;
-        sendJson(
-          response,
-          result.unexpected.length === 0 && result.unconsumed.length === 0
-            ? 200
-            : 409,
-          result,
-        );
+        const result = verificationResult(session);
+        sendJson(response, isClean(result) ? 200 : 409, result);
         return;
       }
     }

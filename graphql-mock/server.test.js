@@ -136,6 +136,35 @@ test("verifying and deleting one session preserves another session's pending exp
   }
 });
 
+test("deletion reports changes after verification and still removes only that session", async () => {
+  const [a, b] = await Promise.all([createSession(), createSession()]);
+  try {
+    await post(route(b, "expectations"), { expectations: [expectation(true)] });
+    assert.equal((await post(route(a, "verify"))).status, 200);
+    assert.equal((await post("/graphql", operation, a)).status, 502);
+    await post(route(a, "expectations"), { expectations: [expectation(false)] });
+
+    const deleted = await removeSession(a);
+    assert.equal(deleted.status, 409);
+    const failure = await deleted.json();
+    assert.match(failure.unexpected[0].message, /no expectation for Probe/);
+    assert.deepEqual(failure.unconsumed, [
+      { operationName: "Probe", variables: {} },
+    ]);
+    assert.equal((await post("/graphql", operation, a)).status, 401);
+    assert.equal((await post(route(a, "verify"))).status, 404);
+    assert.equal((await removeSession(a)).status, 404);
+
+    const result = await post("/graphql", operation, b);
+    assert.equal(result.status, 200);
+    assert.deepEqual(await result.json(), expectation(true).response);
+    assert.equal((await post(route(b, "verify"))).status, 200);
+    assert.equal((await removeSession(b)).status, 204);
+  } finally {
+    await Promise.all([removeSession(a), removeSession(b)]);
+  }
+});
+
 test("verification reports a GraphQL request still reading its body", async () => {
   const [a, b] = await Promise.all([createSession(), createSession()]);
   const received = new Promise((resolve) => {
@@ -298,7 +327,19 @@ test("deletion during asynchronous body reads rejects stale requests", async () 
       request.write("{");
       received.then(async () => {
         try {
-          assert.equal((await removeSession(id)).status, 204);
+          const deletion = await removeSession(id);
+          assert.equal(deletion.status, kind === "graphql" ? 409 : 204);
+          if (kind === "graphql") {
+            assert.deepEqual(await deletion.json(), {
+              unexpected: [
+                {
+                  message: "1 GraphQL request(s) still in flight",
+                  path: "/graphql",
+                },
+              ],
+              unconsumed: [],
+            });
+          }
           request.end(JSON.stringify(body).slice(1));
         } catch (error) {
           request.destroy();
