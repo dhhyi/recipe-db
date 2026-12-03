@@ -35,6 +35,7 @@
   [ "$status" -eq 0 ]
   [ "$output" = "python3 .scripts/ghcr-housekeeping.py" ]
 
-  ! grep -Eq 'docker (build|pull)|buildx|oras pull|--dry-run' \
+  run grep -Eq 'docker (build|pull)|buildx|oras pull|--dry-run' \
     .github/workflows/ghcr-housekeeping.yaml .scripts/ghcr-housekeeping.py
+  [ "$status" -eq 1 ]
 }
