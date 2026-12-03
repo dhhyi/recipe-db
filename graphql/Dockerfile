@@ -28,11 +28,16 @@ RUN --mount=type=cache,id=graphql-cargo-registry,target=/usr/local/cargo/registr
   && mkdir -p /app/output \
   && cp "target/$rust_target/release/graphql" /app/output/graphql
 
+FROM busybox:1.37.0-musl@sha256:f6a95d611e0a8780fabdb2aec43e31275b2720dfefa3e41b16835bfc42454478 AS healthcheck
+
 FROM scratch
 
 # scratch has no /tmp - async-graphql needs one to spool multipart file uploads to disk
 COPY --from=builder --chmod=1777 /tmp /tmp
 COPY --from=builder /app/output/graphql /app/graphql
+COPY --from=healthcheck /bin/busybox /bin/busybox
 
 EXPOSE 4000
+HEALTHCHECK --start-period=60s --start-interval=10s --interval=60s --timeout=20s --retries=3 \
+  CMD ["/bin/busybox", "wget", "-q", "-T", "20", "-Y", "off", "-O", "/dev/null", "http://127.0.0.1:4000/health"]
 ENTRYPOINT ["/app/graphql"]

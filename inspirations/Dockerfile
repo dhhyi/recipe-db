@@ -8,6 +8,7 @@ RUN luarocks install https://raw.githubusercontent.com/dhhyi/Milua/main/milua-0.
 FROM nickblah/lua:5.4-trixie@sha256:42e801f11377fce163a243e721d867b46f08f54efd4ff736ba1d969e4636a8ca
 RUN apt-get update \
   && apt-get install -y \
+    busybox \
     libssl3t64 \
     tini \
   && apt-get clean \
@@ -17,5 +18,8 @@ COPY --from=builder /build/lua_modules/lib/lua /usr/local/lib/lua/
 EXPOSE 8800
 ENV DATA_LOCATION=/data
 WORKDIR /app
+HEALTHCHECK --start-period=60s --start-interval=10s --interval=60s --timeout=20s --retries=3 \
+  CMD ["busybox", "wget", "-q", "-T", "20", "-Y", "off", "-O", "/dev/null", "http://127.0.0.1:8800/health"]
+
 ENTRYPOINT [ "tini", "--" ]
 CMD [ "lua", "/usr/local/share/lua/5.4/inspirations_server.lua" ]

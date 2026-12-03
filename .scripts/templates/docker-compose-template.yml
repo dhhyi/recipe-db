@@ -55,7 +55,9 @@
 #@     services["search"].setdefault("environment", {})["STATE_DIRECTORY"] = "/data"
 #@     services["search"].setdefault("depends_on", {}).update({
 #@       "nats-init": {"condition": "service_completed_successfully"},
+#@       "nats": {"condition": "service_healthy"},
 #@       "typesense": {"condition": "service_started"},
+#@       "graphql": {"condition": "service_healthy"},
 #@     })
 #@   end
 #@   if "images" in services:
@@ -84,6 +86,15 @@
 #@   end
 #@   graphql["secrets"] = ["auth-accounts.json"]
 #@   graphql.setdefault("depends_on", {})["nats-init"] = {"condition": "service_completed_successfully"}
+#@   graphql["depends_on"]["nats"] = {"condition": "service_healthy"}
+#@   for project in projects.backend:
+#@     if project.name != "search":
+#@       graphql["depends_on"][project.name] = {"condition": "service_healthy"}
+#@     end
+#@   end
+#@   for project in projects.frontend:
+#@     services[project.name].setdefault("depends_on", {})["graphql"] = {"condition": "service_healthy"}
+#@   end
 #@   services["traefik"]["networks"] = {
 #@     "intranet": {},
 #@     "auth-ingress": {},
@@ -133,16 +144,19 @@
 #@     "restart": "unless-stopped",
 #@     "volumes": ["oauth2-sessions-data:/data"],
 #@     "healthcheck": {
+#@       "start_period": "60s",
+#@       "start_interval": "10s",
 #@       "test": ["CMD", "redis-cli", "ping"],
-#@       "interval": "5s",
-#@       "timeout": "2s",
-#@       "retries": 12,
+#@       "interval": "60s",
+#@       "timeout": "20s",
+#@       "retries": 3,
 #@     },
 #@     }
 #@   end
 #@   if "browse" in services:
 #@     services.update(browse_maintenance_service(False))
 #@     services["browse"].setdefault("depends_on", {})["nats-init"] = {"condition": "service_completed_successfully"}
+#@     services["browse"]["depends_on"]["nats"] = {"condition": "service_healthy"}
 #@   end
 #@   for name in services:
 #@     services[name].setdefault("environment", {}).setdefault("VERBOSE", None)
