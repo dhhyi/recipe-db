@@ -11,7 +11,7 @@ test.use({
   returnDocument,
 });
 
-async function respondToConfirmation(page, link, decision) {
+async function respondToConfirmation(page, link, decision, verifyOutcome) {
   const dialogs = [];
   const listener = (dialog) => {
     dialogs.push(dialog.type());
@@ -29,6 +29,7 @@ async function respondToConfirmation(page, link, decision) {
       await dialog.accept();
     }
     await click;
+    await verifyOutcome();
     expect(dialogs).toEqual(["confirm"]);
   } finally {
     page.off("dialog", listener);
@@ -64,16 +65,18 @@ for (const scenario of [
           : page.locator("header-component a[href='/']");
       const destination = linkType === "return" ? scenario.destination : "/";
 
-      await respondToConfirmation(page, link, "dismiss");
-      await expect(page).toHaveURL(scenario.route);
-      await expect(name).toHaveValue("Unsaved recipe");
-      await expect(page.getByRole("status")).toHaveText(
-        "Ungespeicherte Änderungen.",
-      );
+      await respondToConfirmation(page, link, "dismiss", async () => {
+        await expect(page).toHaveURL(scenario.route);
+        await expect(name).toHaveValue("Unsaved recipe");
+        await expect(page.getByRole("status")).toHaveText(
+          "Ungespeicherte Änderungen.",
+        );
+      });
 
-      await respondToConfirmation(page, link, "accept");
-      await expect(page).toHaveURL(destination);
-      await expect(page).toHaveTitle("Return destination");
+      await respondToConfirmation(page, link, "accept", async () => {
+        await expect(page).toHaveURL(destination);
+        await expect(page).toHaveTitle("Return destination");
+      });
     });
   }
 }
