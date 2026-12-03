@@ -34,7 +34,7 @@ ENV HOME=/app \
 
 EXPOSE 5000
 
-HEALTHCHECK --interval=60s --timeout=20s --retries=3 \
+HEALTHCHECK --start-period=60s --start-interval=10s --interval=60s --timeout=20s --retries=3 \
   CMD ["busybox", "wget", "-q", "-T", "20", "-Y", "off", "-O", "/dev/null", "http://127.0.0.1:5000/health"]
 
 CMD ["/bin/sh", "-c", "APP_MODE=\"${MODE-production}\" exec /app/bin/recipes start"]

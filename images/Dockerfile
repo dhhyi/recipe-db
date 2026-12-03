@@ -16,6 +16,6 @@ COPY --from=build /app/server /server
 COPY --from=healthcheck /bin/busybox /bin/busybox
 ENV PORT=8000 DATA_LOCATION=/data
 EXPOSE 8000
-HEALTHCHECK --interval=60s --timeout=20s --retries=3 \
+HEALTHCHECK --start-period=60s --start-interval=10s --interval=60s --timeout=20s --retries=3 \
   CMD ["/bin/busybox", "sh", "-c", "exec /bin/busybox wget -q -T 20 -Y off -O /dev/null \"http://127.0.0.1:${PORT-8000}/health\""]
 ENTRYPOINT ["/server"]

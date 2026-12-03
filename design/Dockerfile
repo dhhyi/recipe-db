@@ -21,5 +21,5 @@ FROM nginx:stable-alpine-perl@sha256:ba066e3f2549ed888f05e90acab883dfa57948cbeda
 RUN sed -i '1i load_module modules/ngx_http_perl_module.so;' /etc/nginx/nginx.conf
 COPY design/nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=builder /ws/dist /usr/share/nginx/html
-HEALTHCHECK --interval=60s --timeout=20s --retries=3 \
+HEALTHCHECK --start-period=60s --start-interval=10s --interval=60s --timeout=20s --retries=3 \
   CMD ["busybox", "wget", "-q", "-T", "20", "-Y", "off", "-O", "/dev/null", "http://127.0.0.1/health"]

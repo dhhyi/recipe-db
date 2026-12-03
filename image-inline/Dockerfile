@@ -14,6 +14,6 @@ COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certifi
 COPY --from=builder /image-inline/image-inline /app/image-inline
 COPY --from=healthcheck /bin/busybox /bin/busybox
 EXPOSE 3000
-HEALTHCHECK --interval=60s --timeout=20s --retries=3 \
+HEALTHCHECK --start-period=60s --start-interval=10s --interval=60s --timeout=20s --retries=3 \
   CMD ["/bin/busybox", "wget", "-q", "-T", "20", "-Y", "off", "-O", "/dev/null", "http://127.0.0.1:3000/health"]
 CMD [ "/app/image-inline" ]

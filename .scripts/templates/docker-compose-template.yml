@@ -144,6 +144,8 @@
 #@     "restart": "unless-stopped",
 #@     "volumes": ["oauth2-sessions-data:/data"],
 #@     "healthcheck": {
+#@       "start_period": "60s",
+#@       "start_interval": "10s",
 #@       "test": ["CMD", "redis-cli", "ping"],
 #@       "interval": "60s",
 #@       "timeout": "20s",

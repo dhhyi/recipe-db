@@ -38,6 +38,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends busybox ca-cert
 WORKDIR /app
 COPY --from=builder /ws/zig-out/bin/search /app/search
 EXPOSE 3000
-HEALTHCHECK --interval=60s --timeout=20s --retries=3 \
+HEALTHCHECK --start-period=60s --start-interval=10s --interval=60s --timeout=20s --retries=3 \
   CMD ["sh", "-c", "exec busybox wget -q -T 20 -Y off -O /dev/null \"http://127.0.0.1:${PORT-3000}/health\""]
 CMD ["/app/search"]

@@ -18,7 +18,7 @@ COPY --from=builder /build/lua_modules/lib/lua /usr/local/lib/lua/
 EXPOSE 8800
 ENV DATA_LOCATION=/data
 WORKDIR /app
-HEALTHCHECK --interval=60s --timeout=20s --retries=3 \
+HEALTHCHECK --start-period=60s --start-interval=10s --interval=60s --timeout=20s --retries=3 \
   CMD ["busybox", "wget", "-q", "-T", "20", "-Y", "off", "-O", "/dev/null", "http://127.0.0.1:8800/health"]
 
 ENTRYPOINT [ "tini", "--" ]
