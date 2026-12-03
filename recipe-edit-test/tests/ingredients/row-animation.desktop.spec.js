@@ -6,10 +6,10 @@ test.use({ graphqlMocks: [graphqlMocks, { scope: "test" }], identityHtml });
 const ingredientNameField = (page, index) =>
   page.locator(`#ingredient-name-${index}`);
 
-test("ingredient rows animate without delaying edits or discard", async ({
-  page,
-}) => {
-  for (const reducedMotion of ["no-preference", "reduce"]) {
+for (const reducedMotion of ["no-preference", "reduce"]) {
+  test(`ingredient rows preserve edits and discard with ${reducedMotion} motion`, async ({
+    page,
+  }) => {
     await page.emulateMedia({ reducedMotion });
     await page.goto("/edit/new");
     await expect(
@@ -107,5 +107,5 @@ test("ingredient rows animate without delaying edits or discard", async ({
       .click();
     await expect(ingredientNameField(page, 0)).toHaveValue("");
     await expect(ingredientNameField(page, 1)).toHaveCount(0);
-  }
-});
+  });
+}

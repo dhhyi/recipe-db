@@ -119,6 +119,10 @@ These rules apply to both mocked browser tests and real-stack E2E tests:
 - Assert observable outcomes, not CSS classes or private application state. Tailwind utility classes are implementation details, not proof of visibility, sizing or interaction behavior.
 - Assert browser-calculated geometry when it verifies a meaningful requirement, such as no horizontal overflow or a minimum interactive target size. Avoid incidental pixel values that are not part of the contract.
 
+Register independent Playwright scenarios as separately named parameterized tests rather than looping over them inside one test. This gives each case its own report and retry; isolate fixtures and mutable data as appropriate.
+
+Keep sequential journeys, collection assertions and shared-state or cross-user isolation checks together. Loops are appropriate for collections or repeated actions in a journey, but explicit steps may be clearer. Runtime-discovered Storybook stories may remain together in a smoke test. Parameterization does not change the E2E suite's shared-stack sequencing requirements.
+
 Within those boundaries:
 
 - **Mocked browser tests** assert rendered behavior, accessibility, focus, interaction and frontend requests to mocked backends.
@@ -134,7 +138,7 @@ Browse, image-editor, recipe-editor and E2E Playwright suites select profiles th
 - `*.nojs.desktop.spec.js`: no-JavaScript coverage once, with JavaScript explicitly disabled. A focused layout check may set a narrower viewport.
 - `*.visual.spec.js`: mocked-browser appearance coverage across mobile, landscape, tablet, and desktop, preserving each scenario's roles.
 
-Let projects supply device settings rather than repeating device loops inside a suite. Shared-layout checks may cover explicit breakpoint widths within their single desktop run.
+Let projects supply device settings rather than repeating device loops inside a suite.
 
 The root [`playwright-profiles.js`](../playwright-profiles.js) is the source for shared device settings and project selection. `mise run sync-playwright-profiles` copies it beside every project-root `playwright.config.js`, with a generated-file warning. `mise run sync` includes this task. Edit only the root source: project copies are Git-ignored and keep Docker build contexts project-local.
 
