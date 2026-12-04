@@ -11,7 +11,7 @@ RESTAPI get := method(request,
     if (path at(0) == "maintenance",
         if (runtimeMode != "backup", return request errorNotFound)
         if (path size == 2 and path at(1) == "status",
-            return request sendData("{\"version\":1,\"service\":\"ratings\",\"mode\":\"backup\"}")
+            return request sendData("{\"service\":\"ratings\",\"mode\":\"backup\"}")
         )
         if (path size == 2 and path at(1) == "recipe-ids",
             recipeIds := db getAllRecipeIds
@@ -81,15 +81,14 @@ RESTAPI post := method(request,
     )
     contentType := request at("headers") at("content-type")
     if (contentType == nil or
-        contentType split(";") at(0) asLowercase != "application/json",
+        contentType split(";") at(0) asLowercase != "text/plain",
         return request errorUnsupportedContentType
     )
-    payload := nil
-    parseError := try(payload = MaintenanceJson clone parse(request at("rawPayload")))
-    if (parseError != nil,
-        return request errorBadRequest("Invalid JSON", "invalid-input", nil)
+    id := request at("rawPayload")
+    if (id size == 0 or id containsSeq("\0") or Encoding validUtf8(id) not,
+        return request errorBadRequest("Invalid recipe ID", "invalid-input", nil)
     )
-    db deleteRecipeRatings(payload at("recipeId"))
+    db deleteRecipeRatings(id)
     return request sendNoContent
 )
 

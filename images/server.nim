@@ -1,4 +1,5 @@
 import std/[httpcore, json, logging, os, posix, strutils, uri]
+from std/unicode import validateUtf8
 
 import jester
 import pixie
@@ -42,6 +43,17 @@ proc validImageId(imageId: string): bool =
   for c in imageId:
     if c notin {'0'..'9', 'a'..'f'}:
       return false
+  true
+
+proc isUtf8TextPlain(contentType: string): bool =
+  let parts = contentType.split(';')
+  if parts[0].strip().toLowerAscii() != "text/plain":
+    return false
+  for param in parts[1 .. ^1]:
+    let pair = param.split('=', 1)
+    if pair[0].strip().toLowerAscii() == "charset":
+      if pair.len != 2 or pair[1].strip().strip(chars = {'"'}).toLowerAscii() != "utf-8":
+        return false
   true
 
 proc problemDetails(status: HttpCode, title, detail, code: string,
@@ -259,7 +271,7 @@ router imagesRouter:
       respProblem(Http404, "Not Found", "Route not found", "not-found")
     resp Http200, @[("Content-Type", "application/json"),
         ("Cache-Control", "no-store")],
-        $(%*{"version": 1, "service": "images", "mode": "backup"})
+        $(%*{"service": "images", "mode": "backup"})
 
   get "/maintenance/recipe-ids/?":
     if runtimeMode != "backup":
@@ -276,25 +288,11 @@ router imagesRouter:
   post "/maintenance/recipes/purge/?":
     if runtimeMode != "backup":
       respProblem(Http404, "Not Found", "Route not found", "not-found")
-    let contentType = ($request.headers.getOrDefault("Content-Type"))
-      .split(';')[0].strip().toLowerAscii()
-    if contentType != "application/json":
+    if not isUtf8TextPlain($request.headers.getOrDefault("Content-Type")):
       respProblem(Http415, "Unsupported Media Type",
-          "Expected application/json", "unsupported-content-type")
-    var document: JsonNode
-    try:
-      document = parseJson(request.body)
-    except CatchableError:
-      respProblem(Http400, "Bad Request", "Invalid JSON", "invalid-input")
-    if document.kind != JObject or not document.hasKey("recipeId") or
-        document["recipeId"].kind != JString:
-      respProblem(Http400, "Bad Request",
-          "Expected a string recipeId", "invalid-input", "recipeId")
-    for key in document.keys:
-      if key != "recipeId":
-        respProblem(Http400, "Bad Request", "Unknown field", "invalid-input", key)
-    let recipeId = document["recipeId"].getStr
-    if not validRecipeId(recipeId):
+          "Expected UTF-8 text/plain", "unsupported-content-type")
+    let recipeId = request.body
+    if validateUtf8(recipeId) != -1 or not validRecipeId(recipeId):
       respProblem(Http400, "Bad Request", "Invalid recipe id",
           "invalid-input", "recipeId")
     try:
@@ -305,28 +303,14 @@ router imagesRouter:
           "Cannot delete recipe image data", "storage-error")
     resp Http204, ""
 
-  post "/maintenance/images/compact/?":
+  post "/maintenance/compact/?":
     if runtimeMode != "backup":
       respProblem(Http404, "Not Found", "Route not found", "not-found")
-    let contentType = ($request.headers.getOrDefault("Content-Type"))
-      .split(';')[0].strip().toLowerAscii()
-    if contentType != "application/json":
+    if not isUtf8TextPlain($request.headers.getOrDefault("Content-Type")):
       respProblem(Http415, "Unsupported Media Type",
-          "Expected application/json", "unsupported-content-type")
-    var document: JsonNode
-    try:
-      document = parseJson(request.body)
-    except CatchableError:
-      respProblem(Http400, "Bad Request", "Invalid JSON", "invalid-input")
-    if document.kind != JObject or not document.hasKey("recipeId") or
-        document["recipeId"].kind != JString:
-      respProblem(Http400, "Bad Request",
-          "Expected a string recipeId", "invalid-input", "recipeId")
-    for key in document.keys:
-      if key != "recipeId":
-        respProblem(Http400, "Bad Request", "Unknown field", "invalid-input", key)
-    let recipeId = document["recipeId"].getStr
-    if not validRecipeId(recipeId):
+          "Expected UTF-8 text/plain", "unsupported-content-type")
+    let recipeId = request.body
+    if validateUtf8(recipeId) != -1 or not validRecipeId(recipeId):
       respProblem(Http400, "Bad Request", "Invalid recipe id",
           "invalid-input", "recipeId")
     try:

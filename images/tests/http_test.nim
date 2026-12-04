@@ -446,35 +446,60 @@ suite "backend HTTP publication contract":
     discard store.publish("recipe-c", b.encodeImage(PngFormat),
         bThumb.encodeImage(PngFormat))
     writeFile(store.manifestPath("recipe-c"), "{")
+    let specialId = " recipe #?+%:ümlaut "
+    discard store.publish(specialId, a.encodeImage(PngFormat),
+        aThumb.encodeImage(PngFormat))
 
     let status = client.get(base & "/maintenance/status")
     check status.code == Http200
-    check parseJson(status.body) == %*{
-      "version": 1, "service": "images", "mode": "backup"}
+    check parseJson(status.body)["service"].getStr == "images"
+    check parseJson(status.body)["mode"].getStr == "backup"
     let listed = client.get(base & "/maintenance/recipe-ids/")
     check listed.code == Http200
-    check parseJson(listed.body)["recipeIds"] == %*["recipe-a", "recipe-c"]
+    check parseJson(listed.body)["recipeIds"] == %*[specialId, "recipe-a", "recipe-c"]
 
-    let jsonHeaders = newHttpHeaders({"Content-Type": "application/json"})
-    let compact = client.request(base & "/maintenance/images/compact",
-        httpMethod = HttpPost, body = """{"recipeId":"recipe-a"}""",
-        headers = jsonHeaders)
+    let textHeaders = newHttpHeaders({"Content-Type": "text/plain; charset=UTF-8"})
+    let compact = client.request(base & "/maintenance/compact",
+        httpMethod = HttpPost, body = "recipe-a", headers = textHeaders)
     check compact.code == Http204
+    let specialCompact = client.request(base & "/maintenance/compact/",
+        httpMethod = HttpPost, body = specialId, headers = textHeaders)
+    check specialCompact.code == Http204
+    check store.metadata(specialId)["recipeId"].getStr == specialId
     check store.metadata("recipe-a") == current
     check fileExists(store.publicFolder / first.filename("url"))
     check fileExists(store.publicFolder / superseded.filename("url"))
     check fileExists(store.publicFolder / superseded.filename("thumbUrl"))
 
     let purge = client.request(base & "/maintenance/recipes/purge/",
-        httpMethod = HttpPost, body = """{"recipeId":"recipe-c"}""",
-        headers = jsonHeaders)
+        httpMethod = HttpPost, body = "recipe-c", headers = textHeaders)
     check purge.code == Http204
     let repeated = client.request(base & "/maintenance/recipes/purge",
-        httpMethod = HttpPost, body = """{"recipeId":"recipe-c"}""",
-        headers = jsonHeaders)
+        httpMethod = HttpPost, body = "recipe-c", headers = textHeaders)
     check repeated.code == Http204
+    let specialPurge = client.request(base & "/maintenance/recipes/purge/",
+        httpMethod = HttpPost, body = specialId, headers = textHeaders)
+    check specialPurge.code == Http204
+    check not fileExists(store.manifestPath(specialId))
     check parseJson(client.getContent(base & "/maintenance/recipe-ids"))["recipeIds"] ==
         %*["recipe-a"]
+
+    let manifestBeforeInvalid = readFile(store.manifestPath("recipe-a"))
+    for path in ["/maintenance/recipes/purge", "/maintenance/recipes/purge/",
+        "/maintenance/compact", "/maintenance/compact/"]:
+      for invalid in ["", "../recipe-a", "recipe-a\n", repeat('a', 129), "\xFF"]:
+        let response = client.request(base & path, httpMethod = HttpPost,
+            body = invalid, headers = textHeaders)
+        check response.code == Http400
+        let problem = parseJson(response.body)
+        check problem["code"].getStr == "invalid-input"
+        check problem["field"].getStr == "recipeId"
+      for contentType in ["application/octet-stream", "text/plain; charset=iso-8859-1"]:
+        let response = client.request(base & path, httpMethod = HttpPost,
+            body = "recipe-a", headers = newHttpHeaders({"Content-Type": contentType}))
+        check response.code == Http415
+        check parseJson(response.body)["code"].getStr == "unsupported-content-type"
+      check readFile(store.manifestPath("recipe-a")) == manifestBeforeInvalid
 
     let blockedUpload = client.request(base & "/images/recipe-a",
         httpMethod = HttpPost, body = "not an image",
@@ -503,19 +528,28 @@ suite "backend HTTP publication contract":
     check fileExists(store.manifestPath("recipe-a"))
 
     writeFile(store.manifestPath("recipe-a"), "{")
-    let invalidState = client.request(base & "/maintenance/images/compact",
-        httpMethod = HttpPost, body = """{"recipeId":"recipe-a"}""",
-        headers = jsonHeaders)
+    let invalidState = client.request(base & "/maintenance/compact",
+        httpMethod = HttpPost, body = "recipe-a", headers = textHeaders)
     check invalidState.code == Http409
     check parseJson(invalidState.body)["code"].getStr == "image-state-invalid"
     check parseImageName(extractFilename(store.publicFolder / first.filename("url"))).valid
 
     client.close()
     server.stopServer()
-    server = startServer(mode = some("testing"))
-    let unavailable = client.get(base & "/maintenance/status")
-    check unavailable.code == Http404
-    check parseJson(unavailable.body)["code"].getStr == "not-found"
+    for mode in ["testing", "production"]:
+      server = startServer(mode = some(mode))
+      let unavailable = client.get(base & "/maintenance/status")
+      check unavailable.code == Http404
+      check parseJson(unavailable.body)["code"].getStr == "not-found"
+      for path in ["/maintenance/recipes/purge", "/maintenance/recipes/purge/",
+          "/maintenance/compact", "/maintenance/compact/"]:
+        let denied = client.request(base & path, httpMethod = HttpPost,
+            body = "recipe-a", headers = textHeaders)
+        check denied.code == Http404
+        check parseJson(denied.body)["code"].getStr == "not-found"
+      check readFile(store.manifestPath("recipe-a")) == "{"
+      if mode == "testing":
+        server.stopServer()
 
   test "collection, default, individual deletion, and image limit routes":
     if dirExists(root):

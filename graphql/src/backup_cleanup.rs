@@ -531,16 +531,35 @@ mod tests {
 
     async fn mock_service(
         responses: Vec<(u16, &'static str)>,
-    ) -> (Service, tokio::task::JoinHandle<usize>) {
+    ) -> (Service, tokio::task::JoinHandle<Vec<Vec<u8>>>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let server = tokio::spawn(async move {
-            let mut requests = 0;
+            let mut requests = Vec::new();
             for (status, body) in responses {
                 let (mut stream, _) = listener.accept().await.unwrap();
-                let mut request = [0; 4096];
-                let _ = stream.read(&mut request).await.unwrap();
-                requests += 1;
+                let mut request = Vec::new();
+                let mut buffer = [0; 4096];
+                loop {
+                    let read = stream.read(&mut buffer).await.unwrap();
+                    assert_ne!(read, 0, "incomplete HTTP request");
+                    request.extend_from_slice(&buffer[..read]);
+                    if let Some(header_end) = request.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let headers = std::str::from_utf8(&request[..header_end]).unwrap();
+                        let content_length = headers
+                            .lines()
+                            .find_map(|line| {
+                                let (name, value) = line.split_once(':')?;
+                                name.eq_ignore_ascii_case("content-length")
+                                    .then(|| value.trim().parse::<usize>().unwrap())
+                            })
+                            .unwrap_or(0);
+                        if request.len() >= header_end + 4 + content_length {
+                            break;
+                        }
+                    }
+                }
+                requests.push(request);
                 let reason = if status == 204 {
                     "No Content"
                 } else if status == 200 {
@@ -610,6 +629,51 @@ mod tests {
         assert!(validate_ids(serde_json::json!({"recipeIds":["a","a"]}), "images").is_err());
     }
 
+    #[test]
+    fn status_requires_expected_identity_and_backup_mode() {
+        let service = Service {
+            name: "ratings".to_owned(),
+            port: 5000,
+            role: "cleanup-participant".to_owned(),
+            compact: false,
+        };
+        assert!(valid_status(
+            &serde_json::json!({"service":"ratings","mode":"backup"}),
+            &service
+        ));
+        for status in [
+            serde_json::json!({"service":"images","mode":"backup"}),
+            serde_json::json!({"service":"ratings","mode":"production"}),
+            serde_json::json!({"mode":"backup"}),
+            serde_json::json!({"service":"ratings"}),
+        ] {
+            assert!(!valid_status(&status, &service));
+        }
+    }
+
+    #[tokio::test]
+    async fn maintenance_posts_send_exact_plain_text_ids() {
+        let id = "  /opaque?%\"\\\n雪  ";
+        let (service, server) = mock_service(vec![(204, ""), (204, "")]).await;
+        let client = reqwest::Client::builder().build().unwrap();
+        for path in ["/maintenance/recipes/purge", "/maintenance/compact"] {
+            assert_eq!(post_empty(&client, &service, path, id).await.unwrap(), 1);
+        }
+        let requests = server.await.unwrap();
+        for (request, path) in requests
+            .iter()
+            .zip(["/maintenance/recipes/purge", "/maintenance/compact"])
+        {
+            let header_end = request.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+            let headers = std::str::from_utf8(&request[..header_end]).unwrap();
+            assert!(headers.starts_with(&format!("POST {path} HTTP/1.1\r\n")));
+            assert!(headers
+                .lines()
+                .any(|line| line.eq_ignore_ascii_case("content-type: text/plain")));
+            assert_eq!(&request[header_end + 4..], id.as_bytes());
+        }
+    }
+
     #[tokio::test]
     async fn transient_get_failure_retries_and_reports_the_successful_attempt() {
         let (service, server) = mock_service(vec![(503, ""), (200, r#"{"recipeIds":[]}"#)]).await;
@@ -619,7 +683,7 @@ mod tests {
             .unwrap();
         assert_eq!(body["recipeIds"], serde_json::json!([]));
         assert_eq!(attempts, 2);
-        assert_eq!(server.await.unwrap(), 2);
+        assert_eq!(server.await.unwrap().len(), 2);
     }
 
     #[tokio::test]
@@ -630,7 +694,7 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(failure.attempts, ATTEMPTS);
-        assert_eq!(server.await.unwrap(), 3);
+        assert_eq!(server.await.unwrap().len(), 3);
     }
 
     #[tokio::test]
@@ -643,6 +707,6 @@ mod tests {
                 .unwrap(),
             2
         );
-        assert_eq!(server.await.unwrap(), 2);
+        assert_eq!(server.await.unwrap().len(), 2);
     }
 }

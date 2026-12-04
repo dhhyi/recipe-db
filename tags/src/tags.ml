@@ -738,7 +738,6 @@ let handle mode db request =
           (json_response
              (`Assoc
                [
-                 ("version", `Int 1);
                  ("service", `String "tags");
                  ("mode", `String "backup");
                ]))
@@ -760,14 +759,26 @@ let handle mode db request =
       if mode <> Backup then Lwt.return (not_found ())
       else if method_ <> "POST" then Lwt.return (method_not_allowed [ "POST" ])
       else
-        with_json request (fun json ->
-            let fields = object_fields json in
-            reject_unknown_fields fields [ "recipeId" ];
-            let recipe_id = string_field "recipeId" fields in
-            if recipe_id = "" then
-              invalid_request ~field:"recipeId" "The recipe ID must not be empty.";
-            purge_recipe_assignments db recipe_id;
-            empty ())
+        let content_type =
+          Dream.header request "content-type"
+          |> Option.map (fun value ->
+                 String.split_on_char ';' value |> List.hd |> String.trim
+                 |> String.lowercase_ascii)
+        in
+        if content_type <> Some "text/plain" then
+          Lwt.return
+            (problem_response
+               (problem 415 "Unsupported media type"
+                  "The request must use text/plain." "unsupported-media-type"))
+        else
+          Dream.body request >>= fun recipe_id ->
+          respond (fun () ->
+              if recipe_id = "" then
+                invalid_request ~field:"recipeId" "The recipe ID must not be empty.";
+              if Option.is_none (decode_utf8 recipe_id 0 []) then
+                invalid_request ~field:"recipeId" "The recipe ID must be valid UTF-8.";
+              purge_recipe_assignments db recipe_id;
+              empty ())
   | [ "tags" ] | [ "tags"; "" ] -> (
       match method_ with
       | "GET" ->

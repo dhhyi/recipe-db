@@ -185,10 +185,11 @@ let test_backup_rejects_missing_database_paths () =
       check (read_file existing = "preserve this file")
         "backup rejection must preserve existing files")
 
-let request ?(mode = Tags.Testing) ?(method_ = `GET) ?(body = "") db target =
+let request ?(mode = Tags.Testing) ?(method_ = `GET) ?(body = "")
+    ?(content_type = "application/json") db target =
   Dream.test (Tags.router ~mode db)
     (Dream.request ~method_ ~target
-       ~headers:[ ("Content-Type", "application/json") ] body)
+       ~headers:[ ("Content-Type", content_type) ] body)
 
 let assert_status status response =
   check (Dream.status response = Dream.int_to_status status)
@@ -422,8 +423,10 @@ let test_runtime_modes_and_http_reset () =
     [ ""; "unknown"; "Testing" ];
   with_database (fun db ->
       let tag = Tags.create_tag db "course" "Protected" in
+      let opaque_id = "  café/%\" \n" in
       Tags.assign_one db "recipe" tag.id;
-      Tags.assign_one db "opaque/recipe id" tag.id;
+      Tags.assign_one db opaque_id tag.id;
+      Tags.assign_one db "café/%\"" tag.id;
       List.iter
         (fun mode ->
           assert_status 204 (request ~mode db "/health");
@@ -432,21 +435,27 @@ let test_runtime_modes_and_http_reset () =
               assert_problem 404 "not-found" (request ~mode db path))
             [ "/maintenance/status"; "/maintenance/recipe-ids" ];
           List.iter
+            (fun path ->
+              assert_problem 404 "not-found"
+                (request ~mode ~method_:`POST ~content_type:"text/plain"
+                   ~body:opaque_id db path);
+              check (List.length (Tags.assigned_tags db opaque_id) = 1)
+                "denied purge retains assignments")
+            [ "/maintenance/recipes/purge"; "/maintenance/recipes/purge/" ];
+          if mode <> Tags.Testing then List.iter
             (fun target ->
               assert_problem 404 "not-found" (request ~mode ~method_:`DELETE db target);
               check (List.length (Tags.select_tags db ()) = 1) "denied reset retains tags";
               check (List.length (Tags.assigned_tags db "recipe") = 1)
                 "denied reset retains assignments")
             [ "/tags"; "/tags/" ])
-        [ Tags.mode_of_environment None; Tags.Production ];
+        [ Tags.mode_of_environment None; Tags.Production; Tags.Testing ];
       let backup_status = request ~mode:Tags.Backup db "/maintenance/status" in
       assert_status 200 backup_status;
       let backup_status_json =
         Lwt_main.run (Dream.body backup_status) |> Yojson.Basic.from_string
       in
       let open Yojson.Basic.Util in
-      check (backup_status_json |> member "version" |> to_int = 1)
-        "backup API version";
       check (backup_status_json |> member "service" |> to_string = "tags")
         "backup API service";
       check (backup_status_json |> member "mode" |> to_string = "backup")
@@ -456,22 +465,35 @@ let test_runtime_modes_and_http_reset () =
       let ids_json = Lwt_main.run (Dream.body ids) |> Yojson.Basic.from_string in
       check
         (ids_json |> member "recipeIds" |> to_list |> List.map to_string
-        = [ "opaque/recipe id"; "recipe" ])
+        = [ opaque_id; "café/%\""; "recipe" ])
         "recipe IDs are complete, distinct, and ordered";
-      let purge =
-        request ~mode:Tags.Backup ~method_:`POST
-          ~body:{|{"recipeId":"opaque/recipe id"}|} db
-          "/maintenance/recipes/purge"
-      in
-      assert_status 204 purge;
-      assert_status 204
-        (request ~mode:Tags.Backup ~method_:`POST
-           ~body:{|{"recipeId":"opaque/recipe id"}|} db
-           "/maintenance/recipes/purge");
-      check (Tags.assigned_tags db "opaque/recipe id" = [])
-        "purge deletes assignments for the exact opaque ID";
+      List.iter
+        (fun path ->
+          assert_problem 415 "unsupported-media-type"
+            (request ~mode:Tags.Backup ~method_:`POST ~content_type:"image/png"
+               ~body:opaque_id db path);
+          List.iter
+            (fun body ->
+              assert_problem 422 "invalid-request"
+                (request ~mode:Tags.Backup ~method_:`POST
+                   ~content_type:"text/plain" ~body db path))
+            [ ""; "\255" ];
+          check (List.length (Tags.assigned_tags db opaque_id) = 1)
+            "invalid purge retains assignments";
+          List.iter
+            (fun _ ->
+              assert_status 204
+                (request ~mode:Tags.Backup ~method_:`POST
+                   ~content_type:"Text/Plain; charset=utf-8" ~body:opaque_id db path))
+            [ 1; 2 ];
+          check (Tags.assigned_tags db opaque_id = [])
+            "purge deletes assignments for the exact opaque ID";
+          Tags.assign_one db opaque_id tag.id)
+        [ "/maintenance/recipes/purge"; "/maintenance/recipes/purge/" ];
       check (List.length (Tags.assigned_tags db "recipe") = 1)
         "purge preserves unrelated assignments";
+      check (List.length (Tags.assigned_tags db "café/%\"") = 1)
+        "purge does not trim the ID";
       check (Tags.tag_exists db tag.id) "purge preserves shared inventory";
       assert_problem 503 "maintenance-mode"
         (request ~mode:Tags.Backup ~method_:`DELETE db "/tags");

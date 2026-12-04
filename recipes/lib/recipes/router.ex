@@ -17,7 +17,7 @@ defmodule Recipes.Router do
 
   get "/maintenance/status" do
     if Application.fetch_env!(:recipes, :mode) == :backup do
-      json(conn, 200, %{version: 1, service: "recipes", mode: "backup"})
+      json(conn, 200, %{service: "recipes", mode: "backup"})
     else
       Problem.send(conn, 404, "Not Found", "Route not found", "not-found")
     end

@@ -176,8 +176,7 @@ describe("inspirations storage and modes", function()
                 mode = "backup",
                 route = "POST /maintenance/recipes/purge",
                 args = {
-                    false, false, {["content-type"] = "application/json"},
-                    '{"recipeId":"recipe"}'
+                    false, false, {["content-type"] = "text/plain"}, "recipe"
                 }
             }
         }) do
@@ -256,6 +255,7 @@ describe("inspirations storage and modes", function()
                 assert((ids_headers[":status"] or "200") == expected)
                 if mode == "backup" then
                     assert(json.decode(status_body).service == "inspirations")
+                    assert(json.decode(status_body).mode == "backup")
                     local ids = json.decode(ids_body).recipeIds
                     assert(#ids == 2 and ids[1] == "recipe" and ids[2] ==
                                "second")
@@ -265,7 +265,13 @@ describe("inspirations storage and modes", function()
                 "POST /maintenance/recipes/purge",
                 "POST /maintenance/recipes/purge/"
             }) do
-                status(handlers, route, mode == "backup" and 415 or 404)
+                if mode == "backup" then
+                    status(handlers, route, 415)
+                else
+                    status(handlers, route, 404, nil, nil,
+                           {["content-type"] = "text/plain"}, "recipe")
+                    assert(read_data() == populated)
+                end
             end
 
             for _, route in ipairs({
@@ -307,18 +313,38 @@ describe("inspirations storage and modes", function()
     end)
 
     it("purges recipe data in backup mode", function()
+        local opaque_id = "  café/%\" \n"
         for _, route in ipairs({
             "POST /maintenance/recipes/purge",
             "POST /maintenance/recipes/purge/"
         }) do
-            write_data(populated)
+            write_data(json.encode({
+                [opaque_id] = {"https://example.com"},
+                ["café/%\""] = {"https://similar.example.com"},
+                second = {"https://second.example.com"}
+            }))
             local loaded, handlers = start("backup")
             assert(loaded)
-            status(handlers, route, 204, nil, nil,
-                   {["content-type"] = "application/json"},
-                   '{"recipeId":"recipe"}')
+            local original = read_data()
+            local body, headers = handlers[route](nil, nil,
+                {["content-type"] = "image/png"}, opaque_id)
+            assert(headers[":status"] == "415" and
+                       json.decode(body).code == "unsupported-content-type")
+            for _, invalid in ipairs({"", "\255"}) do
+                body, headers = handlers[route](nil, nil,
+                    {["content-type"] = "text/plain"}, invalid)
+                assert(headers[":status"] == "400" and
+                           json.decode(body).code == "invalid-input")
+            end
+            assert(read_data() == original)
+            for _ = 1, 2 do
+                status(handlers, route, 204, nil, nil,
+                       {["content-type"] = "Text/Plain; charset=utf-8"},
+                       opaque_id)
+            end
             local remaining = json.decode(read_data())
-            assert(remaining.recipe == nil and remaining.second ~= nil)
+            assert(remaining[opaque_id] == nil and remaining.second ~= nil and
+                       remaining["café/%\""] ~= nil)
             assert(start("backup"))
         end
     end)
