@@ -138,6 +138,49 @@ public sealed class RecipeToolsTests
     }
 
     [Fact]
+    public async Task DeleteRecipeImage_preserves_all_validation_errors_and_partial_effects()
+    {
+        using var validation = JsonDocument.Parse(
+            """[{"detail":"Name is required.","pointer":"/name"},{"detail":"Expected a string.","pointer":"/ingredients/0/amount"},{"detail":"Unknown property.","pointer":"/a~1b~0c"}]"""
+        );
+        var deleteImage = new Mock<IDeleteImageMutation>();
+        deleteImage
+            .Setup(operation => operation.ExecuteAsync("recipe-id", "image-id", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(
+                OperationResult<IDeleteImageResult>(
+                    null,
+                    GraphQLError(
+                        [],
+                        new Dictionary<string, object?>
+                        {
+                            ["code"] = "schema-validation-failed",
+                            ["status"] = 422,
+                            ["errors"] = validation.RootElement.Clone(),
+                            ["recipeId"] = "recipe-id",
+                            ["completedSteps"] = new[] { "inspirations-updated" },
+                            ["outcome"] = "partial",
+                        },
+                        "Recipe validation failed."
+                    ),
+                    ImageServiceUnavailableError()
+                )
+            );
+        var client = new Mock<IMcpClient>();
+        client.SetupGet(value => value.DeleteImage).Returns(deleteImage.Object);
+
+        var error = await Assert.ThrowsAsync<McpException>(() =>
+            CreateTools(client.Object).DeleteRecipeImage("recipe-id", "image-id")
+        );
+
+        Assert.Contains("schema-validation-failed: Recipe validation failed. (status: 422)", error.Message);
+        Assert.Contains($"errors: {validation.RootElement.GetRawText()}", error.Message);
+        Assert.Contains("recipeId: \"recipe-id\"", error.Message);
+        Assert.Contains("completedSteps: [\"inspirations-updated\"]", error.Message);
+        Assert.Contains("outcome: \"partial\"", error.Message);
+        AssertImageServiceUnavailable(error);
+    }
+
+    [Fact]
     public async Task ReorderRecipeImages_propagates_graphql_write_errors()
     {
         var reorderImages = new Mock<IReorderImagesMutation>();

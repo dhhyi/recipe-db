@@ -22,4 +22,19 @@ defmodule Recipes.Problem do
     |> put_resp_content_type("application/problem+json")
     |> send_resp(status, Jason.encode!(body))
   end
+
+  def schema_validation(conn, errors) do
+    body = %{
+      "type" => "about:blank",
+      "title" => "Unprocessable Content",
+      "status" => 422,
+      "detail" => "Recipe validation failed.",
+      "code" => "schema-validation-failed",
+      "errors" => errors
+    }
+
+    conn
+    |> put_resp_content_type("application/problem+json")
+    |> send_resp(422, Jason.encode!(body))
+  end
 end

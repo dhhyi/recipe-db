@@ -339,11 +339,16 @@
                                                :errors [{:message "recipe update failed"
                                                          :extensions {:recipeId "321"
                                                                       :completedSteps ["inspirations-updated"]
-                                                                      :outcome "partial"}}]}}])
+                                                                      :outcome "partial"
+                                                                      :code "schema-validation-failed"
+                                                                      :errors [{:pointer "/name" :detail "Name required."}
+                                                                               {:pointer "/method" :detail "Invalid method."}]}}]}}])
         next-db (:db effects)]
     (is (= :loading (:status next-db)))
     (is (= {:page :edit :id "321"} (:route next-db)))
     (is (re-find #"inspirations-updated" (get-in next-db [:feedback :message])))
+    (is (re-find #"/name: Name required\." (get-in next-db [:feedback :message])))
+    (is (re-find #"/method: Invalid method\." (get-in next-db [:feedback :message])))
     (is (= [::re-graph/query
             {:id :recipe
              :query events/recipe-query
@@ -404,9 +409,17 @@
         name-error-effects (event-effects db [::events/saved
                                               {:response {:data {:createRecipe nil}
                                                           :errors [{:message "Name fehlt"
-                                                                    :extensions {:code "required-field"
-                                                                                 :field "name"}}]}}])
+                                                                    :extensions {:code "schema-validation-failed"
+                                                                                 :errors [{:pointer "/name" :detail "Name fehlt"}]}}]}}])
         name-error-db (:db name-error-effects)
+        multi-error-db (event-db db [::events/saved
+                                     {:response {:data {:createRecipe nil}
+                                                 :errors [{:message "Recipe validation failed."
+                                                           :extensions {:code "schema-validation-failed"
+                                                                        :errors [{:pointer "/name" :detail "Name fehlt"}
+                                                                                 {:pointer "/ingredients/0/amount" :detail "Expected a string."}
+                                                                                 {:pointer "/method" :detail "Invalid method."}]}}
+                                                          {:message "Another failure"}]}}])
         gql-error-effects (event-effects db [::events/saved
                                              {:response {:data {:createRecipe nil}
                                                          :errors [{:message "Invalid ingredient"}]}}])
@@ -415,6 +428,11 @@
     (is (= baseline (:baseline name-error-db)))
     (is (true? (:name-error? name-error-db)))
     (is (nil? (:feedback name-error-db)))
+    (is (= form (:form multi-error-db)))
+    (is (= baseline (:baseline multi-error-db)))
+    (is (true? (:name-error? multi-error-db)))
+    (is (= {:kind :error :message "/ingredients/0/amount: Expected a string.; /method: Invalid method.; Another failure"}
+           (:feedback multi-error-db)))
     (is (= form (:form gql-error-db)))
     (is (= baseline (:baseline gql-error-db)))
     (is (= {:kind :error :message "Invalid ingredient"} (:feedback gql-error-db)))))

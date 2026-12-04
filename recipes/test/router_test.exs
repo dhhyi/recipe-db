@@ -57,6 +57,92 @@ defmodule Recipes.RouterTest do
     end
   end
 
+  test "validates complete documents and reports all input-property errors" do
+    response =
+      :post
+      |> conn(
+        "/recipes",
+        Jason.encode!(%{
+          "name" => " Rice ",
+          "id" => nil,
+          "a/b~c" => nil,
+          "ingredients" => [%{"name" => "", "bad/~" => nil}]
+        })
+      )
+      |> put_req_header("content-type", "application/json")
+      |> Router.call(@options)
+
+    assert response.status == 422
+    assert ["application/problem+json; charset=utf-8"] = get_resp_header(response, "content-type")
+    body = Jason.decode!(response.resp_body)
+    assert body["code"] == "schema-validation-failed"
+    refute Map.has_key?(body, "field")
+
+    assert Enum.sort(Enum.map(body["errors"], & &1["pointer"])) ==
+             ["/a~1b~0c", "/id", "/ingredients/0/bad~1~0"]
+
+    response =
+      :post
+      |> conn(
+        "/recipes",
+        Jason.encode!(%{
+          "name" => "  ",
+          "method" => 1,
+          "ingredients" => [%{"amount" => 3}, %{"name" => nil, "optional" => "yes"}]
+        })
+      )
+      |> put_req_header("content-type", "application/json")
+      |> Router.call(@options)
+
+    assert response.status == 422
+    errors = Jason.decode!(response.resp_body)["errors"]
+
+    assert Enum.sort(Enum.map(errors, & &1["pointer"])) ==
+             [
+               "/ingredients/0/amount",
+               "/ingredients/0/name",
+               "/ingredients/1/name",
+               "/ingredients/1/optional",
+               "/method",
+               "/name"
+             ]
+
+    assert {:ok, []} = Repository.all()
+  end
+
+  test "patch validates merged content and preserves metadata on rejection and no-op" do
+    assert {:ok, created} =
+             Repository.create(%{
+               "name" => " Rice ",
+               "ingredients" => [%{"name" => "", "amount" => nil, "optional" => false}],
+               "method" => "Cook"
+             })
+
+    assert created["name"] == "Rice"
+
+    request = fn patch ->
+      :patch
+      |> conn("/recipes/#{created["id"]}", Jason.encode!(patch))
+      |> put_req_header("content-type", "application/merge-patch+json")
+      |> Router.call(@options)
+    end
+
+    assert request.(%{"id" => nil}).status == 422
+    assert request.(%{"name" => nil}).status == 422
+    assert request.(%{"ingredients" => [%{"name" => "Rice", "amount" => 42}]}).status == 422
+    assert {:ok, ^created} = Repository.get(created["id"])
+    assert Jason.decode!(request.(%{}).resp_body) == created
+
+    updated = request.(%{"method" => nil, "ingredients" => [%{"name" => "  ", "unit" => nil}]})
+    assert updated.status == 200
+    document = Jason.decode!(updated.resp_body)
+    assert document["id"] == created["id"]
+    assert document["createdAt"] == created["createdAt"]
+    assert document["updatedAt"] != created["updatedAt"]
+    refute Map.has_key?(document, "method")
+    assert document["ingredients"] == [%{"name" => "  ", "unit" => nil}]
+  end
+
   test "backup mode exposes read-only maintenance inventory and rejects application writes" do
     assert {:ok, recipe} = Repository.create(%{"name" => "Rice Pudding"})
     Application.put_env(:recipes, :mode, :backup)

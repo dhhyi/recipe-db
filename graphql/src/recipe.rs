@@ -19,8 +19,8 @@ pub struct Ingredient {
     pub unit: Option<String>,
 }
 
-/// The `recipes` REST backend is schemaless and echoes back whatever JSON type was stored for
-/// `amount` (string or number), while the GraphQL field is a plain `String`.
+/// Existing recipes may contain numeric amounts from before backend schema validation; expose
+/// those as strings for GraphQL while new writes require strings or null.
 fn deserialize_lenient_string<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
 where
     D: serde::Deserializer<'de>,

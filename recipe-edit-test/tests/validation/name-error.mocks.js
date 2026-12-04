@@ -67,8 +67,37 @@ export const graphqlMocks = [
       data: { updateRecipe: null },
       errors: [
         {
-          message: "Missing field value for name",
-          extensions: { code: "required-field", field: "name", status: 422 },
+          message: "Recipe validation failed.",
+          extensions: {
+            code: "schema-validation-failed",
+            status: 422,
+            errors: [{ pointer: "/name", detail: "Name must not be empty." }],
+          },
+        },
+      ],
+    },
+  },
+  {
+    operationName: "UpdateRecipe",
+    query: updateRecipe,
+    variables: {
+      id: "recipe-1",
+      input: { name: "", method: "Stir", ingredients: [] },
+    },
+    response: {
+      data: { updateRecipe: null },
+      errors: [
+        {
+          message: "Recipe validation failed.",
+          extensions: {
+            code: "schema-validation-failed",
+            status: 422,
+            errors: [
+              { pointer: "/name", detail: "Name must not be empty." },
+              { pointer: "/legacy", detail: "Unknown property." },
+              { pointer: "/other", detail: "Unknown property." },
+            ],
+          },
         },
       ],
     },

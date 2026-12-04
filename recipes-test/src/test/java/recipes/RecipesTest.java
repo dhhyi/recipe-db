@@ -2,12 +2,14 @@ package recipes;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.everyItem;
 import static org.hamcrest.Matchers.hasItem;
+import static org.hamcrest.Matchers.hasItems;
 import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.hasSize;
+import static org.hamcrest.Matchers.isEmptyOrNullString;
 import static org.hamcrest.Matchers.matchesPattern;
 import static org.hamcrest.Matchers.not;
-import static org.hamcrest.Matchers.nullValue;
 import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -15,6 +17,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.restassured.RestAssured;
 import io.restassured.http.ContentType;
+import io.restassured.response.ValidatableResponse;
 import java.time.Instant;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -105,24 +108,33 @@ class RecipesTest {
     return response.path("id");
   }
 
+  private static void assertValidationErrors(ValidatableResponse response, String... pointers) {
+    response.statusCode(422)
+        .contentType(startsWith("application/problem+json"))
+        .body("type", equalTo("about:blank"))
+        .body("title", equalTo("Unprocessable Content"))
+        .body("status", equalTo(422))
+        .body("detail", equalTo("Recipe validation failed."))
+        .body("code", equalTo("schema-validation-failed"))
+        .body("$", not(hasKey("field")))
+        .body("errors.pointer", hasItems(pointers))
+        .body("errors.detail", everyItem(not(isEmptyOrNullString())));
+  }
+
   @Test
   void rejectsInvalidCreateRequests() {
-    given().header("Connection", "close")
+    assertValidationErrors(given().header("Connection", "close")
         .contentType(ContentType.JSON)
         .body("""
             {
-              "id": "123",
+              "id": null,
               "name": "Rice Pudding",
-              "servings": 4
+              "a/b~c": 4
             }
             """)
         .post("/recipes")
         .then()
-        .statusCode(422)
-        .contentType(startsWith("application/problem+json"))
-        .body("status", equalTo(422))
-        .body("code", equalTo("reserved-field"))
-        .body("field", equalTo("id"));
+        .body("errors", hasSize(2)), "/id", "/a~1b~0c");
 
     given().header("Connection", "close")
         .contentType(ContentType.JSON)
@@ -134,59 +146,35 @@ class RecipesTest {
         .body("status", equalTo(400))
         .body("code", equalTo("invalid-json-object"));
 
-    var missingName = given().header("Connection", "close")
-        .contentType(ContentType.JSON)
-        .body("""
-            {
-              "name": "",
-              "servings": 4
-            }
-            """)
-        .post("/recipes")
-        .then()
-        .statusCode(422)
-        .contentType(matchesPattern("(?i)application/problem\\+json(?:\\s*;[^,]+)?"))
-        .body("type", equalTo("about:blank"))
-        .body("title", equalTo("Unprocessable Content"))
-        .body("status", equalTo(422))
-        .body("detail", equalTo("Missing field value for name"))
-        .body("code", equalTo("required-field"))
-        .body("field", equalTo("name"))
-        .extract().response();
-    assertEquals(1, missingName.getHeaders().getValues("Content-Type").size());
-
-    for (String invalidName : new String[]{"\"  \"", "42"}) {
-      given().header("Connection", "close")
+    for (String body : new String[]{"{}", "{\"name\":null}", "{\"name\":\"\"}", "{\"name\":\"  \"}",
+        "{\"name\":42}"}) {
+      var response = given().header("Connection", "close")
           .contentType(ContentType.JSON)
-          .body("{\"name\":" + invalidName + "}")
+          .body(body)
           .post("/recipes")
-          .then()
-          .statusCode(422)
-          .contentType(startsWith("application/problem+json"))
-          .body("code", equalTo("required-field"))
-          .body("field", equalTo("name"));
+          .then();
+      assertValidationErrors(response, "/name");
+      assertEquals(1, response.extract()
+          .response()
+          .getHeaders()
+          .getValues("Content-Type")
+          .size());
     }
 
     given().header("Connection", "close")
-        .contentType(ContentType.JSON)
-        .body("{\"servings\":4}")
-        .post("/recipes")
+        .get("/recipes")
         .then()
-        .statusCode(422)
-        .contentType(startsWith("application/problem+json"))
-        .body("status", equalTo(422))
-        .body("detail", equalTo("Missing field value for name"))
-        .body("code", equalTo("required-field"))
-        .body("field", equalTo("name"));
+        .statusCode(200)
+        .body("", hasSize(0));
   }
 
   @Test
-  void preservesNonStringIngredientAmountsForDirectCallers() {
-    String recipeId = given().header("Connection", "close")
+  void rejectsNonStringIngredientAmountsForDirectCallers() {
+    assertValidationErrors(given().header("Connection", "close")
         .contentType(ContentType.JSON)
         .body("""
             {
-              "name": "Schemaless amounts",
+              "name": "Invalid amounts",
               "ingredients": [
                 {"name": "numeric", "amount": 2},
                 {"name": "object", "amount": {"quantity": 1}},
@@ -196,14 +184,21 @@ class RecipesTest {
             """)
         .post("/recipes")
         .then()
-        .statusCode(201)
-        .body("ingredients[0].amount", equalTo(2))
-        .body("ingredients[1].amount.quantity", equalTo(1))
-        .body("ingredients[2].amount", equalTo(true))
-        .extract()
-        .path("id");
+        .body("errors", hasSize(3)), "/ingredients/0/amount", "/ingredients/1/amount",
+        "/ingredients/2/amount");
 
-    given().header("Connection", "close")
+    String recipeId = createRecipe("""
+        {"name":"Valid amounts","ingredients":[{"name":"Rice","amount":"2"}]}
+        """);
+    var before = given().header("Connection", "close")
+        .get("/recipes/{id}", recipeId)
+        .then()
+        .statusCode(200)
+        .extract()
+        .jsonPath()
+        .getMap("$");
+
+    assertValidationErrors(given().header("Connection", "close")
         .contentType(MERGE_PATCH)
         .body("""
             {
@@ -213,44 +208,36 @@ class RecipesTest {
             }
             """)
         .patch("/recipes/{id}", recipeId)
-        .then()
-        .statusCode(200)
-        .body("ingredients[0].amount", equalTo(0.5f));
+        .then(), "/ingredients/0/amount");
 
-    given().header("Connection", "close")
+    assertEquals(before, given().header("Connection", "close")
         .get("/recipes/{id}", recipeId)
         .then()
         .statusCode(200)
-        .body("ingredients[0].amount", equalTo(0.5f));
+        .extract()
+        .jsonPath()
+        .getMap("$"));
   }
 
   @Test
   void rejectsClientSuppliedServerOwnedFieldsIncludingNull() {
-    for (String field : new String[]{"createdAt", "updatedAt"}) {
+    for (String field : new String[]{"id", "createdAt", "updatedAt"}) {
       for (String value : new String[]{"null", "\"client value\""}) {
-        given().header("Connection", "close")
+        assertValidationErrors(given().header("Connection", "close")
             .contentType(ContentType.JSON)
             .body("{\"name\":\"Rice Pudding\",\"" + field + "\":" + value + "}")
             .post("/recipes")
-            .then()
-            .statusCode(422)
-            .contentType(startsWith("application/problem+json"))
-            .body("code", equalTo("reserved-field"))
-            .body("field", equalTo(field));
+            .then(), "/" + field);
 
         String recipeId = createRecipe("{\"name\":\"Rice Pudding\"}");
         var before = given().header("Connection", "close")
             .get("/recipes/{id}", recipeId)
             .then().statusCode(200).extract().jsonPath().getMap("$");
-        given().header("Connection", "close")
+        assertValidationErrors(given().header("Connection", "close")
             .contentType(MERGE_PATCH)
             .body("{\"" + field + "\":" + value + "}")
             .patch("/recipes/{id}", recipeId)
-            .then()
-            .statusCode(422)
-            .contentType(startsWith("application/problem+json"))
-            .body("code", equalTo("reserved-field"))
-            .body("field", equalTo(field));
+            .then(), "/" + field);
         assertEquals(before, given().header("Connection", "close")
             .get("/recipes/{id}", recipeId)
             .then().statusCode(200).extract().jsonPath().getMap("$"));
@@ -270,7 +257,7 @@ class RecipesTest {
     Thread.sleep(2);
     given().header("Connection", "close")
         .contentType(MERGE_PATCH)
-        .body("{\"name\":\"Rice Pudding\",\"method\":\"Cook\",\"metadata\":{\"source\":\"family\"}}")
+        .body("{\"name\":\" Rice Pudding \",\"method\":\"Cook\"}")
         .patch("/recipes/{id}", recipeId)
         .then().statusCode(200)
         .body("updatedAt", equalTo(created.path("updatedAt")));
@@ -313,7 +300,7 @@ class RecipesTest {
   @Test
   void rejectsUnsupportedWritesAndPreservesTheRecipe() {
     String recipeId = createRecipe("""
-        {"name":"Rice Pudding","servings":4,"metadata":{"source":"family"}}
+        {"name":"Rice Pudding","method":"Cook"}
         """);
     var before = given().header("Connection", "close")
         .get("/recipes/{id}", recipeId)
@@ -346,7 +333,7 @@ class RecipesTest {
   }
 
   @Test
-  void preservesRecipeNameAndTimestampsAcrossReadsAndPatches() {
+  void trimsRecipeNameAndPreservesTimestampsAcrossReadsAndNoOpPatches() {
     String recipeId = given().header("Connection", "close")
         .contentType(ContentType.JSON)
         .body("{\"name\":\"  A\\u0308pfel ÖL Straße  \"}")
@@ -358,7 +345,7 @@ class RecipesTest {
         .get("/recipes/{id}", recipeId)
         .then()
         .statusCode(200)
-        .body("name", equalTo("  A\u0308pfel ÖL Straße  "))
+        .body("name", equalTo("A\u0308pfel ÖL Straße"))
         .extract()
         .response();
 
@@ -370,7 +357,7 @@ class RecipesTest {
 
     given().header("Connection", "close")
         .contentType(MERGE_PATCH)
-        .body("{\"metadata\":{\"source\":\"family\"}}")
+        .body("{\"name\":\"  A\\u0308pfel ÖL Straße  \"}")
         .patch("/recipes/{id}", recipeId)
         .then()
         .statusCode(200)
@@ -389,73 +376,132 @@ class RecipesTest {
     String recipeId = createRecipe("""
         {
           "name": "Rice Pudding",
-          "servings": 4,
-          "metadata": {
-            "source": "family",
-            "season": "winter"
-          }
+          "method": "Cook",
+          "ingredients": [{"name": "Rice", "amount": "2"}]
         }
         """);
 
     var before = given().header("Connection", "close")
         .get("/recipes/{id}", recipeId)
-        .then().statusCode(200).extract().jsonPath().getMap("$");
+        .then()
+        .statusCode(200)
+        .extract()
+        .jsonPath()
+        .getMap("$");
 
-    given().header("Connection", "close")
+    assertValidationErrors(given().header("Connection", "close")
         .contentType(MERGE_PATCH)
         .body("""
             {
-              "id": "123",
-              "servings": 6
+              "id": null,
+              "unknown": null
             }
             """)
         .patch("/recipes/{id}", recipeId)
         .then()
-        .statusCode(422)
-        .contentType(startsWith("application/problem+json"))
-        .body("status", equalTo(422))
-        .body("code", equalTo("reserved-field"))
-        .body("field", equalTo("id"));
+        .body("errors", hasSize(2)), "/id", "/unknown");
     assertEquals(before, given().header("Connection", "close")
         .get("/recipes/{id}", recipeId)
-        .then().statusCode(200).extract().jsonPath().getMap("$"));
+        .then()
+        .statusCode(200)
+        .extract()
+        .jsonPath()
+        .getMap("$"));
 
-    given().header("Connection", "close")
+    assertValidationErrors(given().header("Connection", "close")
         .contentType(MERGE_PATCH)
         .body("{\"name\":\"\"}")
         .patch("/recipes/{id}", recipeId)
-        .then()
-        .statusCode(422)
-        .contentType(startsWith("application/problem+json"))
-        .body("status", equalTo(422))
-        .body("detail", equalTo("Missing field value for name"))
-        .body("code", equalTo("required-field"))
-        .body("field", equalTo("name"));
+        .then(), "/name");
     assertEquals(before, given().header("Connection", "close")
         .get("/recipes/{id}", recipeId)
-        .then().statusCode(200).extract().jsonPath().getMap("$"));
+        .then()
+        .statusCode(200)
+        .extract()
+        .jsonPath()
+        .getMap("$"));
 
-    given().header("Connection", "close")
+    assertValidationErrors(given().header("Connection", "close")
         .contentType(MERGE_PATCH)
-        .body("{\"name\":null,\"metadata\":{\"source\":\"changed\"}}")
+        .body("{\"name\":null,\"method\":\"changed\"}")
         .patch("/recipes/{id}", recipeId)
-        .then()
-        .statusCode(422)
-        .contentType(startsWith("application/problem+json"))
-        .body("code", equalTo("required-field"))
-        .body("field", equalTo("name"));
+        .then(), "/name");
     assertEquals(before, given().header("Connection", "close")
         .get("/recipes/{id}", recipeId)
-        .then().statusCode(200).extract().jsonPath().getMap("$"));
+        .then()
+        .statusCode(200)
+        .extract()
+        .jsonPath()
+        .getMap("$"));
 
     given().header("Connection", "close")
         .contentType(MERGE_PATCH)
-        .body("{\"servings\":6}")
+        .body("{\"method\":null,\"ingredients\":[{\"name\":\"Milk\"}]}")
         .patch("/recipes/{id}", recipeId)
         .then()
         .statusCode(200)
         .body("name", equalTo("Rice Pudding"))
-        .body("servings", equalTo(6));
+        .body("$", not(hasKey("method")))
+        .body("ingredients", hasSize(1))
+        .body("ingredients[0].name", equalTo("Milk"))
+        .body("ingredients[0]", not(hasKey("amount")));
+  }
+
+  @Test
+  void validatesIngredientShapesAndAllowsNullableValues() {
+    assertValidationErrors(given().header("Connection", "close")
+        .contentType(ContentType.JSON)
+        .body("""
+            {"name":"Invalid", "method":42, "ingredients":[{}, {"name":7,"optional":"yes"}]}
+            """)
+        .post("/recipes")
+        .then(), "/method", "/ingredients/0/name", "/ingredients/1/name",
+        "/ingredients/1/optional");
+
+    assertValidationErrors(given().header("Connection", "close")
+        .contentType(ContentType.JSON)
+        .body("""
+            {"name":"Invalid", "ingredients":[{"name":"Rice","extra/key~":null}]}
+            """)
+        .post("/recipes")
+        .then(), "/ingredients/0/extra~1key~0");
+
+    for (String invalidIngredients : new String[]{"{}", "[42]", "[null]"}) {
+      assertValidationErrors(given().header("Connection", "close")
+          .contentType(ContentType.JSON)
+          .body("{\"name\":\"Invalid\",\"ingredients\":" + invalidIngredients + "}")
+          .post("/recipes")
+          .then(), invalidIngredients.equals("{}") ? "/ingredients" : "/ingredients/0");
+    }
+
+    String id = createRecipe("""
+        {"name":"  Valid  ","method":null,
+         "ingredients":[{"name":"","amount":null,"unit":null,"optional":null},
+                        {"name":"  untrimmed  ","amount":"","unit":"","optional":false}]}
+        """);
+    given().header("Connection", "close")
+        .get("/recipes/{id}", id)
+        .then()
+        .statusCode(200)
+        .body("name", equalTo("Valid"))
+        .body("ingredients[0].name", equalTo(""))
+        .body("ingredients[0].amount", org.hamcrest.Matchers.nullValue())
+        .body("ingredients[0].unit", org.hamcrest.Matchers.nullValue())
+        .body("ingredients[0].optional", org.hamcrest.Matchers.nullValue())
+        .body("ingredients[1].name", equalTo("  untrimmed  "))
+        .body("ingredients[1].amount", equalTo(""))
+        .body("ingredients[1].unit", equalTo(""))
+        .body("ingredients[1].optional", equalTo(false));
+
+    given().header("Connection", "close")
+        .contentType(MERGE_PATCH)
+        .body("{\"ingredients\":null}")
+        .patch("/recipes/{id}", id)
+        .then()
+        .statusCode(200)
+        .body("name", equalTo("Valid"))
+        .body("$", not(hasKey("ingredients")));
+    createRecipe("{\"name\":\"Nullable ingredients\",\"ingredients\":null}");
   }
 
   @Test
@@ -463,12 +509,8 @@ class RecipesTest {
     String recipeId = createRecipe("""
         {
           "name": "Rice Pudding",
-          "servings": 4,
-          "metadata": {
-            "source": "family",
-            "season": "winter"
-          },
-          "steps": ["Original step", "Another step"]
+          "method": "Original method",
+          "ingredients": [{"name": "Rice", "amount": "2"}]
         }
         """);
 
@@ -483,7 +525,7 @@ class RecipesTest {
 
     given().header("Connection", "close")
         .contentType(MERGE_PATCH)
-        .body("{\"metadata\":{\"season\":\"autumn\"}}")
+        .body("{}")
         .patch("/recipes/{id}", recipeId)
         .then()
         .statusCode(200)
@@ -505,20 +547,17 @@ class RecipesTest {
         .body("name", equalTo("Rice Pudding"))
         .body("createdAt", equalTo(initial.path("createdAt")))
         .body("updatedAt", equalTo(initial.path("updatedAt")))
-        .body("servings", equalTo(4));
+        .body("method", equalTo("Original method"));
 
     var changed = given().header("Connection", "close")
         .contentType(MERGE_PATCH)
         .body("""
             {
               "name": "Rice Pudding with Cinnamon",
-              "servings": null,
-              "metadata": {
-                "season": "autumn"
-              },
-              "steps": [
-                "Make the rice pudding",
-                "Add the cinnamon"
+              "method": null,
+              "ingredients": [
+                {"name": "Rice"},
+                {"name": "Cinnamon", "amount": "a pinch"}
               ]
             }
             """)
@@ -528,13 +567,11 @@ class RecipesTest {
         .body("name", equalTo("Rice Pudding with Cinnamon"))
         .body("createdAt", equalTo(initial.path("createdAt")))
         .body("updatedAt", matchesPattern(RFC3339_MICROSECONDS))
-        .body("servings", nullValue())
-        .body("$", not(hasKey("servings")))
-        .body("metadata.source", equalTo("family"))
-        .body("metadata.season", equalTo("autumn"))
-        .body("steps", hasSize(2))
-        .body("steps[0]", equalTo("Make the rice pudding"))
-        .body("steps[1]", equalTo("Add the cinnamon"))
+        .body("$", not(hasKey("method")))
+        .body("ingredients", hasSize(2))
+        .body("ingredients[0].name", equalTo("Rice"))
+        .body("ingredients[0]", not(hasKey("amount")))
+        .body("ingredients[1].amount", equalTo("a pinch"))
         .extract()
         .response();
     assertNotEquals(initial.jsonPath()
@@ -547,20 +584,22 @@ class RecipesTest {
         .then()
         .statusCode(200)
         .body("name", equalTo("Rice Pudding with Cinnamon"))
-        .body("servings", nullValue())
-        .body("metadata.source", equalTo("family"))
-        .body("metadata.season", equalTo("autumn"))
+        .body("$", not(hasKey("method")))
         .body("createdAt", equalTo(initial.path("createdAt")))
         .body("updatedAt", equalTo(changed.path("updatedAt")))
-        .body("steps", hasSize(2));
+        .body("ingredients", hasSize(2));
 
     var listed = given().header("Connection", "close")
         .get("/recipes")
         .then()
         .statusCode(200)
         .body("", hasSize(1))
-        .extract().response();
-    assertEquals(changed.jsonPath().getMap("$"), listed.jsonPath().getMap("[0]"));
+        .extract()
+        .response();
+    assertEquals(changed.jsonPath()
+        .getMap("$"),
+        listed.jsonPath()
+            .getMap("[0]"));
   }
 
   @Test

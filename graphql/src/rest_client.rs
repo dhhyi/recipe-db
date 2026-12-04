@@ -19,6 +19,7 @@ pub struct ProblemDetails {
     pub detail: String,
     pub code: String,
     pub field: Option<String>,
+    pub errors: Option<serde_json::Value>,
 }
 
 /// Carries the upstream status code so callers can pattern-match on it (e.g. treat 404 as `None`).
@@ -85,7 +86,7 @@ impl RestError {
     }
 
     /// Converts to a GraphQL error, forwarding a backend's Problem Details as structured
-    /// `extensions` (`code`, `status`, `field`) instead of just a flat message.
+    /// `extensions` (`code`, `status`, `field`, and `errors`) instead of just a flat message.
     pub fn into_error(self) -> Error {
         eprintln!(
             "downstream request to {} returned {}: {}",
@@ -115,6 +116,11 @@ impl RestError {
                 e.set("status", status);
                 if let Some(field) = problem.field {
                     e.set("field", field);
+                }
+                if let Some(errors @ serde_json::Value::Array(_)) = problem.errors {
+                    if let Ok(errors) = async_graphql::Value::from_json(errors) {
+                        e.set("errors", errors);
+                    }
                 }
                 if self.unknown_outcome {
                     e.set("outcome", "unknown");
@@ -556,6 +562,51 @@ mod tests {
         assert_eq!(extension(&error, "status"), Some(&Value::from(400)));
         assert_eq!(extension(&error, "field"), Some(&Value::from("crop")));
         assert_eq!(extension(&error, "outcome"), None);
+        assert_eq!(extension(&error, "errors"), None);
+    }
+
+    #[test]
+    fn problem_details_preserve_all_structured_errors() {
+        let error = RestError::response(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            r#"{"detail":"Recipe validation failed.","code":"schema-validation-failed","errors":[{"detail":"Required.","pointer":"/name"},{"detail":"Expected a string or null.","pointer":"/ingredients/0/amount","extra":{"value":true}},{"detail":"Unknown property.","pointer":"/a~1b~0c"}]}"#.into(),
+            "recipes",
+            true,
+        )
+        .into_error();
+        assert_eq!(error.message, "Recipe validation failed.");
+        assert_eq!(
+            extension(&error, "code"),
+            Some(&Value::from("schema-validation-failed"))
+        );
+        assert_eq!(extension(&error, "status"), Some(&Value::from(422)));
+        assert_eq!(extension(&error, "field"), None);
+        assert_eq!(
+            extension(&error, "errors"),
+            Some(&async_graphql::value!([
+                {"detail": "Required.", "pointer": "/name"},
+                {"detail": "Expected a string or null.", "pointer": "/ingredients/0/amount", "extra": {"value": true}},
+                {"detail": "Unknown property.", "pointer": "/a~1b~0c"}
+            ]))
+        );
+    }
+
+    #[test]
+    fn malformed_errors_extension_does_not_discard_problem_details() {
+        let error = RestError::response(
+            StatusCode::BAD_REQUEST,
+            r#"{"detail":"Invalid crop","code":"invalid-crop","field":"crop","errors":"not an array"}"#.into(),
+            "images",
+            true,
+        )
+        .into_error();
+        assert_eq!(error.message, "Invalid crop");
+        assert_eq!(
+            extension(&error, "code"),
+            Some(&Value::from("invalid-crop"))
+        );
+        assert_eq!(extension(&error, "field"), Some(&Value::from("crop")));
+        assert_eq!(extension(&error, "errors"), None);
     }
 
     #[test]

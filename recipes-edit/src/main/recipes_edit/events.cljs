@@ -284,12 +284,12 @@
                              :save-failed? true
                              :feedback {:kind :error
                                         :message "The save outcome is unknown; the recipe may already exist. Do not retry until you have checked the recipe overview."})})
-               (if (some model/empty-name-error? errors)
-                 {:db (assoc db :status :idle :name-error? true :save-failed? true :feedback nil)}
+               (let [name-error? (boolean (some model/name-validation-error? errors))
+                     message (model/other-validation-message errors)]
                  {:db (assoc db :status :idle
-                             :name-error? false
+                             :name-error? name-error?
                              :save-failed? true
-                             :feedback {:kind :error :message (model/error-message errors)})})))))
+                             :feedback (when message {:kind :error :message message}))})))))
 
        (= :new (get-in db [:route :page]))
        (if-let [id (get-in data [:createRecipe :id])]

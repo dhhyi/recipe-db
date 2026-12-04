@@ -22,6 +22,7 @@ defmodule Recipes.MixProject do
     [
       {:bandit, "~> 1.8"},
       {:credo, "~> 1.7", only: [:dev, :test], runtime: false},
+      {:ex_json_schema, "~> 0.11.5"},
       {:exqlite, "~> 0.40"},
       {:jason, "~> 1.4"},
       {:plug, "~> 1.18"},

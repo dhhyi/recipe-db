@@ -9,35 +9,12 @@ defmodule Recipes.Recipe do
   @spec new_id() :: String.t()
   def new_id, do: Uniq.UUID.uuid4()
 
-  @spec validate(document()) :: :ok | {:error, atom(), String.t(), String.t() | nil}
-  def validate(document) when is_map(document) do
-    with :ok <- validate_reserved_fields(document) do
-      if valid_name?(Map.get(document, "name")) do
-        :ok
-      else
-        {:error, :required_field, "Missing field value for name", "name"}
-      end
+  def normalize(document) do
+    case document do
+      %{"name" => name} when is_binary(name) -> Map.put(document, "name", String.trim(name))
+      _ -> document
     end
   end
-
-  def validate(_document), do: {:error, :invalid_json_object, "Expected a JSON object", nil}
-
-  @spec validate_patch(document()) :: :ok | {:error, atom(), String.t(), String.t() | nil}
-  def validate_patch(patch) when is_map(patch), do: validate_reserved_fields(patch)
-
-  def validate_patch(_patch), do: {:error, :invalid_json_object, "Expected a JSON object", nil}
-
-  @spec validate_reserved_fields(document()) ::
-          :ok | {:error, atom(), String.t(), String.t() | nil}
-  def validate_reserved_fields(document) when is_map(document) do
-    case Enum.find(["id", "createdAt", "updatedAt"], &Map.has_key?(document, &1)) do
-      nil -> :ok
-      field -> {:error, :reserved_field, "Reserved field: #{field}", field}
-    end
-  end
-
-  def validate_reserved_fields(_document),
-    do: {:error, :invalid_json_object, "Expected a JSON object", nil}
 
   @spec core_changed?(document(), document()) :: boolean()
   def core_changed?(before_document, after_document) do
@@ -59,6 +36,4 @@ defmodule Recipes.Recipe do
   end
 
   def merge_patch(_target, patch), do: patch
-
-  defp valid_name?(name), do: is_binary(name) and String.trim(name) != ""
 end

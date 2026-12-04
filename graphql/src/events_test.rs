@@ -79,7 +79,16 @@ async fn update_recipe(
     Json(body): Json<Value>,
 ) -> (StatusCode, Json<Value>) {
     if body["name"] == "invalid" {
-        return (StatusCode::BAD_REQUEST, Json(json!({"error": "invalid"})));
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({
+                "detail": "Recipe validation failed.", "code": "schema-validation-failed",
+                "errors": [
+                    {"detail": "Name is required.", "pointer": "/name"},
+                    {"detail": "Expected a string.", "pointer": "/ingredients/0/amount"}
+                ]
+            })),
+        );
     }
     (
         StatusCode::OK,
@@ -587,6 +596,17 @@ async fn partial_writes_report_confirmed_steps_and_publish_only_confirmed_events
         if outcome == "unknown" {
             assert_eq!(extensions.get("code"), Some(&"service-unavailable".into()));
             assert_eq!(extensions.get("service"), Some(&service.into()));
+        } else {
+            assert_eq!(extensions.get("code"), Some(&"schema-validation-failed".into()));
+            assert_eq!(extensions.get("status"), Some(&422.into()));
+            assert_eq!(extensions.get("field"), None);
+            assert_eq!(
+                extensions.get("errors"),
+                Some(&async_graphql::value!([
+                    {"detail": "Name is required.", "pointer": "/name"},
+                    {"detail": "Expected a string.", "pointer": "/ingredients/0/amount"}
+                ]))
+            );
         }
         assert_eq!(extensions.get("outcome"), Some(&outcome.into()));
         assert_eq!(extensions.get("dispatched"), None);
