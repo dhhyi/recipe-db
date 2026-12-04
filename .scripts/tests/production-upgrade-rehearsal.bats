@@ -947,6 +947,133 @@ YAML
   [ "$(smoke_result_outcome "$result" "$CANDIDATE_RELEASE")" = unavailable ]
 }
 
+setup_reopened_source_verifier() {
+  mkdir -p "$work/logs" "$work/source-artifact" "$state"
+  cat > .scripts/smoke-production-k3d.sh << 'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$LEGACY_CALLS"
+[[ ${LEGACY_CASE:-} != exit-failure ]] || exit 1
+jq -n --arg artifact "$2" --arg revision "$LEGACY_REVISION" \
+  --arg mode "${LEGACY_CASE:-success}" '
+  {success:true,cleanupSucceeded:true,phase:"complete",
+   artifact:(if $mode == "wrong-artifact" then "wrong" else $artifact end),
+   revision:(if $mode == "wrong-revision" then "wrong" else $revision end),
+   checks:(if $mode == "missing-search" then ["recipe-create-read-update"]
+     elif $mode == "missing-write" then ["search-and-browse"]
+     else ["recipe-create-read-update","search-and-browse"] end)}' > "$4"
+SH
+  git add .scripts/smoke-production-k3d.sh
+  git commit -qm "Legacy verifier fixture"
+  source_revision=$(git rev-parse HEAD)
+  export LEGACY_REVISION="$source_revision" LEGACY_CALLS="$work/legacy-calls"
+  jq -n --arg revision "$source_revision" \
+    '{schemaVersion:2,revision:$revision,images:{}}' > "$work/source-artifact/release.json"
+  jq -n --arg artifact "$source_release" '{artifact:$artifact}' > "$state/restore-state.json"
+  cat > bin/mise << 'SH'
+#!/usr/bin/env bash
+[[ $1 == exec && $2 == -- ]] || exit 98
+shift 2
+exec "$@"
+SH
+  chmod 700 bin/mise
+  load_scenario_functions
+  yq() {
+    case $2 in
+      .target) printf '%s\n' "${MOCK_TARGET:-local}" ;;
+      .cluster) printf '%s\n' "${MOCK_CLUSTER:-$cluster}" ;;
+      *) return 1 ;;
+    esac
+  }
+  run_logged_json() {
+    local log=$1
+    jq -n '{
+      savedProgress:{backupId:"backup-123-456",status:"succeeded",phase:"operator-reopened",
+        import:{status:"complete"},readChecks:{status:"passed"},writesMayHaveOpened:true},
+      savedStateMatchesCluster:true,lease:{present:false,ownedByRestore:false},
+      observed:{graphql:{mode:"production",maintenanceQuery:false},
+        publicRoutes:{normalRoutesObserved:true}},writesMayHaveOpened:true
+    }' > "$log"
+  }
+  run_logged() {
+    local log=$1
+    shift
+    if [[ $* == *production-smoke* ]]; then
+      jq -n --arg artifact "$7" \
+        '{schemaVersion:2,artifact:$artifact,outcome:"unavailable",success:false,cleanupSucceeded:false}' > "$9"
+    else
+      "$@" > "$log" 2>&1
+    fi
+  }
+  lifecycle() { [[ $3 == verify && $4 == "$values" ]]; }
+}
+
+@test "reopened source uses pinned legacy smoke evidence when bundled verifier is unavailable" {
+  local root="$FIXTURE_ROOT" work="$FIXTURE_ROOT/work" state="$FIXTURE_ROOT/state"
+  local source_worktree="$FIXTURE_ROOT" source_release="$SOURCE_RELEASE" source_revision=''
+  local cluster=recipe-db-rehearsal-test-r cluster_created=true
+  local cluster_values="$FIXTURE_ROOT/cluster.yaml" values="$FIXTURE_ROOT/source.yaml"
+  local owner_token="$FIXTURE_ROOT/token" local_restore_reopens='[]' failure_reason=''
+  setup_reopened_source_verifier
+
+  verify_reopened_restore "$values" "$state" backup-123-456 source
+
+  grep -Fq "$cluster_values $source_release $owner_token $work/source-reopened-legacy-smoke.json" "$LEGACY_CALLS"
+  jq -e --arg revision "$source_revision" --arg artifact "$source_release" '
+    length == 1 and .[0].status == "passed" and .[0].writeSearchPropagation == "passed"
+    and .[0].verifierOutcome == "unavailable" and .[0].verificationKind == "legacy-source-smoke"
+    and .[0].verificationRevision == $revision and .[0].artifact == $artifact
+  ' <<< "$local_restore_reopens"
+}
+
+@test "legacy fallback rejects invalid evidence and is restricted to the source" {
+  local root="$FIXTURE_ROOT" work="$FIXTURE_ROOT/work" state="$FIXTURE_ROOT/state"
+  local source_worktree="$FIXTURE_ROOT" source_release="$SOURCE_RELEASE" source_revision=''
+  local cluster=recipe-db-rehearsal-test-r cluster_created=true
+  local cluster_values="$FIXTURE_ROOT/cluster.yaml" values="$FIXTURE_ROOT/source.yaml"
+  local owner_token="$FIXTURE_ROOT/token" local_restore_reopens='[]' failure_reason=''
+  setup_reopened_source_verifier
+
+  for LEGACY_CASE in wrong-artifact wrong-revision missing-search missing-write exit-failure; do
+    export LEGACY_CASE
+    run verify_reopened_restore "$values" "$state" backup-123-456 source
+    [ "$status" -ne 0 ]
+  done
+  unset LEGACY_CASE
+  rm "$LEGACY_CALLS"
+  MOCK_TARGET=pi
+  run verify_reopened_restore "$values" "$state" backup-123-456 source
+  [ "$status" -ne 0 ]
+  MOCK_TARGET=local MOCK_CLUSTER=another-cluster
+  run verify_reopened_restore "$values" "$state" backup-123-456 source
+  [ "$status" -ne 0 ]
+  unset MOCK_TARGET MOCK_CLUSTER
+  source_revision=0123456789012345678901234567890123456789
+  jq --arg revision "$source_revision" '.revision = $revision' \
+    "$work/source-artifact/release.json" > "$work/inventory.next"
+  mv "$work/inventory.next" "$work/source-artifact/release.json"
+  run verify_reopened_restore "$values" "$state" backup-123-456 source
+  [ "$status" -ne 0 ]
+  source_revision=$LEGACY_REVISION
+  jq --arg revision "$source_revision" '.revision = $revision' \
+    "$work/source-artifact/release.json" > "$work/inventory.next"
+  mv "$work/inventory.next" "$work/source-artifact/release.json"
+  printf '# modified\n' >> .scripts/smoke-production-k3d.sh
+  run verify_reopened_restore "$values" "$state" backup-123-456 source
+  [ "$status" -ne 0 ]
+  git restore .scripts/smoke-production-k3d.sh
+  [ ! -e "$LEGACY_CALLS" ]
+  jq '.smokeTest = "invalid"' "$work/source-artifact/release.json" > "$work/inventory.next"
+  mv "$work/inventory.next" "$work/source-artifact/release.json"
+  run verify_reopened_restore "$values" "$state" backup-123-456 source
+  [ "$status" -ne 0 ]
+  [ ! -e "$LEGACY_CALLS" ]
+  jq -n --arg artifact "$CANDIDATE_RELEASE" '{artifact:$artifact}' > "$state/restore-state.json"
+  run verify_reopened_restore "$values" "$state" backup-123-456 post-release
+  [ "$status" -ne 0 ]
+  [ ! -e "$LEGACY_CALLS" ]
+  [ "$local_restore_reopens" = '[]' ]
+}
+
 @test "unavailable candidate verifier records unavailable and blocks post-release capture" {
   local work="$FIXTURE_ROOT/work" state="$FIXTURE_ROOT/state"
   local root="$FIXTURE_ROOT" candidate_worktree="$FIXTURE_ROOT/candidate"
@@ -1641,11 +1768,6 @@ YAML
       [[ $3 == *'production-smoke --release-sources-from-git "$2" "$3" "$4" "$5"'* ]] || return 96
       [[ $5 == "$root" ]] || return 96
       ((smoke_runs += 1))
-      if ((smoke_runs == 1)); then
-        outcome=unavailable
-        success=false
-        cleanup=false
-      fi
       for result in "$@"; do
         [[ $result != *.json ]] || break
       done
@@ -1755,10 +1877,10 @@ YAML
   [ "$smoke_runs" -eq 2 ]
   [ "$(jq 'length' <<< "$local_restore_reopens")" -eq 2 ]
   jq -e --arg source "$source_release" --arg candidate "$CANDIDATE_RELEASE" '
-    .[0].status == "unavailable" and .[0].verifierOutcome == "unavailable"
+    .[0].status == "passed" and .[0].verifierOutcome == "passed"
     and .[0].artifact == $source
     and .[0].leaseReleased and .[0].graphqlProduction
-    and .[0].writeSearchPropagation == "unavailable"
+    and .[0].writeSearchPropagation == "passed"
     and .[1].status == "passed" and .[1].artifact == $candidate
   ' <<< "$local_restore_reopens"
 }

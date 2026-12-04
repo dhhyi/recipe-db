@@ -522,9 +522,9 @@ verify_reopened_restore() {
   local status_log="$work/logs/$label-reopened-status.log"
   local status_diagnostics="$work/logs/$label-reopened-status.stderr.log"
   local smoke_result="$work/$label-reopened-smoke.json"
-  local artifact cluster smoke_outcome
+  local artifact restore_cluster smoke_outcome verifier_outcome verification_kind=bundled-smoke verification_revision=''
   artifact=$(jq -er .artifact "$state/restore-state.json")
-  cluster=$(yq -r '.cluster' "$values")
+  restore_cluster=$(yq -r '.cluster' "$values")
   run_logged_json "$status_log" "$status_diagnostics" lifecycle "$root" true \
     restore-status "$values" "$state"
   jq -e --arg id "$expected_backup" '
@@ -545,18 +545,59 @@ verify_reopened_restore() {
     || die "$label reopen did not durably release its Lease and restore production reads"
   run_logged "$work/logs/$label-reopened-smoke.log" \
     bash -c 'cd "$1" && mise run --raw production-smoke --release-sources-from-git "$2" "$3" "$4" "$5"' \
-    _ "$root" "$values" "$artifact" "$owner_token" "$smoke_result"
-  smoke_outcome=$(smoke_result_outcome "$smoke_result" "$artifact") || smoke_outcome=failed
-  if [[ $smoke_outcome == failed ]]; then
-    printf '%s\n' "$label reopen smoke checks did not pass" >&2
+    _ "$root" "$values" "$artifact" "$owner_token" "$smoke_result" || return 1
+  verifier_outcome=$(smoke_result_outcome "$smoke_result" "$artifact") || verifier_outcome=failed
+  smoke_outcome=$verifier_outcome
+  if [[ $verifier_outcome == unavailable && $label == source && $artifact == "$source_release" ]]; then
+    if ! jq -e --arg revision "$source_revision" '
+      type == "object" and (.schemaVersion == 1 or .schemaVersion == 2)
+      and .revision == $revision and (has("smokeTest") | not)
+    ' "$work/source-artifact/release.json" > /dev/null \
+      || [[ $(git -C "$source_worktree" rev-parse HEAD) != "$source_revision" ]] \
+      || ! git -C "$source_worktree" cat-file -e "$source_revision:.scripts/smoke-production-k3d.sh" \
+      || ! git -C "$source_worktree" diff --quiet "$source_revision" \
+      || [[ ! -f $source_worktree/.scripts/smoke-production-k3d.sh ]] \
+      || [[ $cluster_created != true || $(yq -r '.target' "$values") != local ||
+      $(yq -r '.target' "$cluster_values") != local || $restore_cluster != "$cluster" ||
+      $cluster != "$(yq -r '.cluster' "$cluster_values")" ]]; then
+      failure_reason="$label legacy verifier identity or local target is invalid"
+      printf '%s\n' "$failure_reason" >&2
+      return 1
+    fi
+    run_logged "$work/logs/$label-legacy-ownership.log" lifecycle "$root" false verify "$values" \
+      || return 1
+    local legacy_result="$work/$label-reopened-legacy-smoke.json"
+    run_logged "$work/logs/$label-reopened-legacy-smoke.log" \
+      bash -c 'cd "$1" && mise exec -- bash .scripts/smoke-production-k3d.sh "$2" "$3" "$4" "$5"' \
+      _ "$source_worktree" "$cluster_values" "$source_release" "$owner_token" "$legacy_result" || return 1
+    if ! jq -e --arg artifact "$source_release" --arg revision "$source_revision" '
+      .success == true and .cleanupSucceeded == true and .phase == "complete"
+      and .artifact == $artifact and .revision == $revision
+      and (.checks | type == "array" and index("recipe-create-read-update") != null
+        and index("search-and-browse") != null)
+    ' "$legacy_result" > /dev/null; then
+      failure_reason="$label legacy reopen smoke evidence is invalid"
+      printf '%s\n' "$failure_reason" >&2
+      return 1
+    fi
+    smoke_outcome=passed
+    verification_kind=legacy-source-smoke
+    verification_revision=$source_revision
+  fi
+  if [[ $smoke_outcome != passed ]]; then
+    failure_reason="$label reopen smoke checks did not pass"
+    printf '%s\n' "$failure_reason" >&2
     return 1
   fi
   local_restore_reopens=$(jq -cn \
     --argjson previous "${local_restore_reopens:-[]}" \
     --arg label "$label" --arg id "$expected_backup" \
-    --arg artifact "$artifact" --arg cluster "$cluster" --arg smokeOutcome "$smoke_outcome" '
+    --arg artifact "$artifact" --arg cluster "$restore_cluster" --arg smokeOutcome "$smoke_outcome" \
+    --arg verifierOutcome "$verifier_outcome" --arg verificationKind "$verification_kind" \
+    --arg verificationRevision "$verification_revision" '
     $previous + [{label:$label,backupId:$id,artifact:$artifact,cluster:$cluster,
-      status:$smokeOutcome,verifierOutcome:$smokeOutcome,
+      status:$smokeOutcome,verifierOutcome:$verifierOutcome,
+      verificationKind:$verificationKind,verificationRevision:(if $verificationRevision == "" then null else $verificationRevision end),
       leaseReleased:true,graphqlProduction:true,
       writeSearchPropagation:$smokeOutcome}]')
 }
