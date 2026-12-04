@@ -164,8 +164,8 @@ local function purge_recipe(_captures, _query, headers, body)
     end
     if type(body) ~= "string" or body == "" or not utf8.len(body) then
         return problem_details(400, "Bad Request",
-                               "Expected a non-empty UTF-8 recipeId", "invalid-input",
-                               "recipeId")
+                               "Expected a non-empty UTF-8 recipeId",
+                               "invalid-input", "recipeId")
     end
 
     local updated_data = {}

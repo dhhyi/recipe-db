@@ -93,8 +93,12 @@ defmodule Recipes.RouterTest do
 
     Application.put_env(:recipes, :mode, :production)
 
-    for path <- ["/maintenance/status", "/maintenance/status/", "/maintenance/recipe-ids",
-                 "/maintenance/recipe-ids/"] do
+    for path <- [
+          "/maintenance/status",
+          "/maintenance/status/",
+          "/maintenance/recipe-ids",
+          "/maintenance/recipe-ids/"
+        ] do
       response = :get |> conn(path) |> Router.call(@options)
       assert response.status == 404
       assert %{"code" => "not-found"} = Jason.decode!(response.resp_body)
