@@ -67,11 +67,13 @@ test("moving up saves without optimistic movement, locks the gallery and focuses
   ]);
   expect(await thumbnails(rows)).toEqual([first.thumbUrl, second.thumbUrl]);
   await expect(rows.locator("button")).toHaveCount(6);
-  expect(
-    await rows
-      .locator("button")
-      .evaluateAll((buttons) => buttons.every((button) => button.disabled)),
-  ).toBe(true);
+  await expect
+    .poll(() =>
+      rows
+        .locator("button")
+        .evaluateAll((buttons) => buttons.every((button) => button.disabled)),
+    )
+    .toBe(true);
   await expect(page.getByLabel("Bild hinzufügen")).toBeDisabled();
   await expect(page.locator("#editor-status")).toHaveText(
     "Bildreihenfolge wird gespeichert.",
