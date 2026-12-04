@@ -549,6 +549,7 @@ suite "backend HTTP publication contract":
         check parseJson(denied.body)["code"].getStr == "not-found"
       check readFile(store.manifestPath("recipe-a")) == "{"
       if mode == "testing":
+        client.close()
         server.stopServer()
 
   test "collection, default, individual deletion, and image limit routes":

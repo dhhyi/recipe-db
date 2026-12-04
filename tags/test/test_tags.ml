@@ -450,16 +450,19 @@ let test_runtime_modes_and_http_reset () =
                 "denied reset retains assignments")
             [ "/tags"; "/tags/" ])
         [ Tags.mode_of_environment None; Tags.Production; Tags.Testing ];
-      let backup_status = request ~mode:Tags.Backup db "/maintenance/status" in
-      assert_status 200 backup_status;
-      let backup_status_json =
-        Lwt_main.run (Dream.body backup_status) |> Yojson.Basic.from_string
-      in
       let open Yojson.Basic.Util in
-      check (backup_status_json |> member "service" |> to_string = "tags")
-        "backup API service";
-      check (backup_status_json |> member "mode" |> to_string = "backup")
-        "backup API mode";
+      List.iter
+        (fun path ->
+          let backup_status = request ~mode:Tags.Backup db path in
+          assert_status 200 backup_status;
+          let backup_status_json =
+            Lwt_main.run (Dream.body backup_status) |> Yojson.Basic.from_string
+          in
+          check (backup_status_json |> member "service" |> to_string = "tags")
+            "backup API service";
+          check (backup_status_json |> member "mode" |> to_string = "backup")
+            "backup API mode")
+        [ "/maintenance/status"; "/maintenance/status/" ];
       let ids = request ~mode:Tags.Backup db "/maintenance/recipe-ids/" in
       assert_status 200 ids;
       let ids_json = Lwt_main.run (Dream.body ids) |> Yojson.Basic.from_string in

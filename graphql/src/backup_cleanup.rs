@@ -169,6 +169,24 @@ fn valid_status(status: &Value, service: &Service) -> bool {
     status["mode"] == "backup" && status["service"] == service.name
 }
 
+fn compaction_targets<'a>(
+    services: &'a [Service],
+    references: &'a BTreeMap<String, Vec<String>>,
+    authoritative: &'a BTreeSet<String>,
+) -> impl Iterator<Item = (&'a Service, &'a String)> {
+    services
+        .iter()
+        .filter(|service| service.compact)
+        .flat_map(move |service| {
+            references
+                .get(&service.name)
+                .expect("compaction service is a participant")
+                .iter()
+                .filter(move |id| authoritative.contains(*id))
+                .map(move |id| (service, id))
+        })
+}
+
 fn base_url(service: &Service) -> String {
     format!("http://{}:{}", service.name, service.port)
 }
@@ -433,36 +451,31 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         }
     }
 
-    for service in required.iter().filter(|service| service.compact) {
-        let ids = references
-            .get(&service.name)
-            .expect("compaction service is a participant");
-        for id in ids.iter().filter(|id| authoritative.contains(*id)) {
-            match post_empty(&client, service, "/maintenance/compact", id).await {
-                Ok(attempts) => record_operation(
-                    &mut summary,
-                    &service.name,
-                    "compact",
-                    vec![id.clone()],
-                    attempts,
-                ),
-                Err(error) => {
-                    let detail = format!(
-                        "{} compaction failed after {} attempt(s): {}",
-                        service.name, error.attempts, error.detail
-                    );
-                    summary.unresolved_failures.push(detail.clone());
-                    summary.operations.push(Operation {
-                        service: service.name.clone(),
-                        operation: "compact".to_owned(),
-                        recipe_ids: vec![id.clone()],
-                        count: 1,
-                        attempts: error.attempts,
-                        unresolved_failures: vec![detail.clone()],
-                    });
-                    finish(&summary);
-                    return Err(detail.into());
-                }
+    for (service, id) in compaction_targets(&required, &references, &authoritative) {
+        match post_empty(&client, service, "/maintenance/compact", id).await {
+            Ok(attempts) => record_operation(
+                &mut summary,
+                &service.name,
+                "compact",
+                vec![id.clone()],
+                attempts,
+            ),
+            Err(error) => {
+                let detail = format!(
+                    "{} compaction failed after {} attempt(s): {}",
+                    service.name, error.attempts, error.detail
+                );
+                summary.unresolved_failures.push(detail.clone());
+                summary.operations.push(Operation {
+                    service: service.name.clone(),
+                    operation: "compact".to_owned(),
+                    recipe_ids: vec![id.clone()],
+                    count: 1,
+                    attempts: error.attempts,
+                    unresolved_failures: vec![detail.clone()],
+                });
+                finish(&summary);
+                return Err(detail.into());
             }
         }
     }
@@ -649,6 +662,35 @@ mod tests {
         ] {
             assert!(!valid_status(&status, &service));
         }
+    }
+
+    #[test]
+    fn compaction_targets_only_surviving_references_of_opted_in_participants() {
+        let services = parse_services(
+            "recipes|5000|authoritative-read-only|false,images|8000|cleanup-participant|true,\
+             ratings|8001|cleanup-participant|false,other|8002|cleanup-participant|true",
+        )
+        .unwrap();
+        let references = BTreeMap::from([
+            (
+                "images".to_owned(),
+                vec!["orphan".to_owned(), "survivor".to_owned()],
+            ),
+            ("ratings".to_owned(), vec!["survivor".to_owned()]),
+            (
+                "other".to_owned(),
+                vec!["another".to_owned(), "orphan".to_owned()],
+            ),
+        ]);
+        let authoritative = BTreeSet::from([
+            "another".to_owned(),
+            "survivor".to_owned(),
+            "unreferenced".to_owned(),
+        ]);
+        let targets = compaction_targets(&services, &references, &authoritative)
+            .map(|(service, id)| (service.name.as_str(), id.as_str()))
+            .collect::<Vec<_>>();
+        assert_eq!(targets, [("images", "survivor"), ("other", "another")]);
     }
 
     #[tokio::test]
