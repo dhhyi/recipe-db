@@ -14,7 +14,7 @@ devcontainer:
     root:
       - ADD --chmod=711 https://github.com/intercloud/venom/releases/download/${VENOM_VERSION}/venom.linux-amd64 /usr/local/bin/venom
   environment:
-    MISE_IGNORED_CONFIG_PATHS: "/workspaces/*/mise.toml"
+    MISE_CEILING_PATHS: "${containerWorkspaceFolder}/.."
     REST_API: http://traefik:3000
 vscode:
   settings:
