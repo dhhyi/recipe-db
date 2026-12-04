@@ -366,6 +366,14 @@ async def test_tool_argument_schemas_are_enforced_before_invocation():
             message = result.content[0].text.lower()
             assert all(item.lower() in message for item in expected), message
 
+async def test_extra_tool_arguments_follow_the_advertised_schema():
+    async with mcp_session() as session:
+        tools = await session.list_tools()
+        tool = next(tool for tool in tools.tools if tool.name == "list_recipes")
+        assert tool.inputSchema.get("additionalProperties", True) is True
+        result = await session.call_tool("list_recipes", {"extra": "ignored"})
+        assert result.is_error is False, result.content
+
 
 async def test_add_recipe_without_an_api_token_is_rejected():
     async with mcp_session(authenticated=False) as session:
