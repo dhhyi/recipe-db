@@ -111,6 +111,18 @@ class RatingsRuntimeTest(unittest.TestCase):
         self.assertCountEqual(record[2:], ["2\t6f6e65", "4\t74776f", "1\t7468726565"])
         self.assertEqual(self.request("GET", "/health")[0], 204)
 
+    def test_invalid_rating_reports_allowed_values(self):
+        self.start()
+        for rating in (0, 6, 1.5, "invalid"):
+            with self.subTest(rating=rating):
+                status, body, content_type = self.put(rating=rating)
+                self.assertEqual(status, 400)
+                self.assertEqual(content_type, "application/problem+json")
+                problem = json.loads(body)
+                self.assertEqual(problem["detail"], "Rating must be one of 1, 2, 3, 4, or 5")
+                self.assertEqual(problem["code"], "invalid-field")
+                self.assertEqual(problem["field"], "rating")
+
     def test_delete_own_vote_recomputes_aggregate_and_is_idempotent(self):
         self.seed("recipe", {"one": 5, "two": 1})
         self.start("production")

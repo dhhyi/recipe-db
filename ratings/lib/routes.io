@@ -59,7 +59,7 @@ RESTAPI put := method(request,
             if (request at("payload") at("userId") == nil, return request errorBadRequest("Missing userId", "missing-field", "userId"))
 
             rating := request at("payload") at("rating") asNumber
-            if (list(1, 2, 3, 4, 5) contains(rating) == false, return request errorBadRequest("Invalid rating", "invalid-field", "rating"))
+            if (list(1, 2, 3, 4, 5) contains(rating) == false, return request errorBadRequest("Rating must be one of 1, 2, 3, 4, or 5", "invalid-field", "rating"))
 
             userId := request at("payload") at("userId")
             data := db addRating(id, rating, userId) asJson
