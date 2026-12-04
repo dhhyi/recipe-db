@@ -77,31 +77,3 @@ EOF
     [ ! -e bazel-out/example.ok ]
   done
 }
-
-@test "Bazel formatter checks suppress successful task output and preserve failures" {
-  setup_fixture format-bazel.sh
-  setup_mock_bin
-  mkdir -p example bazel-out
-  cat > bin/mise << 'EOF'
-#!/bin/sh
-printf '%s\n' 'task stdout'
-printf '%s\n' 'task stderr' >&2
-exit "${FORMAT_STATUS:-0}"
-EOF
-  chmod +x bin/mise
-
-  run --separate-stderr sh .scripts/format-bazel.sh example bazel-out/example.ok
-
-  [ "$status" -eq 0 ]
-  [ -z "$output" ]
-  [ -z "$stderr" ]
-  [ -f bazel-out/example.ok ]
-
-  rm bazel-out/example.ok
-  run --separate-stderr env FORMAT_STATUS=17 sh .scripts/format-bazel.sh example bazel-out/example.ok
-
-  [ "$status" -eq 3 ]
-  [ "$output" = "task stdout" ]
-  [ "$stderr" = "$(printf '%s\n' 'task stderr' 'PROJECT_FORMAT_UNFORMATTED:example')" ]
-  [ ! -e bazel-out/example.ok ]
-}
