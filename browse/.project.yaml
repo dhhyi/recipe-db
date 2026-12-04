@@ -20,7 +20,7 @@ devcontainer:
     - 3000
   environment:
     MODE: testing
-    MISE_IGNORED_CONFIG_PATHS: "/workspaces/*/mise.toml"
+    MISE_CEILING_PATHS: "${containerWorkspaceFolder}/.."
     NATS_URL: "nats://nats:4222"
   initialize: |
     go mod download -x

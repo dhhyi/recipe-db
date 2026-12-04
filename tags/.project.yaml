@@ -24,7 +24,7 @@ devcontainer:
   ports:
     - 8900
   environment:
-    MISE_IGNORED_CONFIG_PATHS: "/workspaces/*/mise.toml"
+    MISE_CEILING_PATHS: "${containerWorkspaceFolder}/.."
     MODE: testing
     DATA_LOCATION: /data
 vscode:

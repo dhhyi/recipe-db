@@ -16,7 +16,7 @@ devcontainer:
   ports:
     - 3000
   environment:
-    MISE_IGNORED_CONFIG_PATHS: "/workspaces/*/mise.toml"
+    MISE_CEILING_PATHS: "${containerWorkspaceFolder}/.."
     MODE: testing
 vscode:
   settings:

@@ -16,7 +16,7 @@ devcontainer:
       - RUN gem install rspec -v $RSPEC_VERSION
       - RUN gem install airborne -v $AIRBORNE_VERSION
   environment:
-    MISE_IGNORED_CONFIG_PATHS: "/workspaces/*/mise.toml"
+    MISE_CEILING_PATHS: "${containerWorkspaceFolder}/.."
     REST_API: http://traefik:3000
     FIXTURE_API: http://traefik:3000/image-inline-test-fixture
 vscode:

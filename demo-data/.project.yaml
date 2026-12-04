@@ -16,7 +16,7 @@ devcontainer:
       - RUN npm i -g cspell@6 @cspell/dict-de-de && cspell link add @cspell/dict-de-de
       - RUN pip install ariadne-codegen black pylint pillow --break-system-packages
   environment:
-    MISE_IGNORED_CONFIG_PATHS: "/workspaces/*/mise.toml"
+    MISE_CEILING_PATHS: "${containerWorkspaceFolder}/.."
   initialize: ariadne-codegen
 vscode:
   settings:

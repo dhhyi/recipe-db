@@ -18,7 +18,7 @@ devcontainer:
       - RUN mise settings idiomatic_version_file_enable_tools=pnpm
       - RUN playwright install --with-deps chromium
   environment:
-    MISE_IGNORED_CONFIG_PATHS: "/workspaces/*/mise.toml"
+    MISE_CEILING_PATHS: "${containerWorkspaceFolder}/.."
     BASE_URL: http://traefik
   ports:
     - 9323

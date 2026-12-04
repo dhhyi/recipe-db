@@ -14,7 +14,7 @@ devcontainer:
     user:
       - RUN mise use -g java@$JAVA_VERSION
   environment:
-    MISE_IGNORED_CONFIG_PATHS: "/workspaces/*/mise.toml"
+    MISE_CEILING_PATHS: "${containerWorkspaceFolder}/.."
     TAGS_API: http://tags:8900
     FIXTURE_API: http://fixtures:80/tags-test-fixture
 vscode:

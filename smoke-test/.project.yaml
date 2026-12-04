@@ -13,7 +13,7 @@ devcontainer:
       - RUN mise use -g python@$PYTHON_VERSION
       - RUN pip install --break-system-packages pytest==9.0.3
   environment:
-    MISE_IGNORED_CONFIG_PATHS: "/workspaces/*/mise.toml"
+    MISE_CEILING_PATHS: "${containerWorkspaceFolder}/.."
 vscode:
   settings:
     window.title: "${dirty}${rootName}${separator}${profileName}${separator}"
