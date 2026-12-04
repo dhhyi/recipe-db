@@ -2260,6 +2260,116 @@ EOF
   run ! grep -q 'exec .*rm -rf' "$MOCK_LOG"
 }
 
+graphql_probe_fixture() {
+  cat > graphql-probe-server.py << 'PY'
+import json
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+class Handler(BaseHTTPRequestHandler):
+    def do_POST(self):
+        request = self.rfile.read(int(self.headers["Content-Length"])).decode()
+        with Path("work/probe-requests").open("a") as log:
+            log.write(request.replace("\n", "") + "\n")
+        responses = json.loads(Path("work/probe-responses.json").read_text())
+        status, body = responses[0]
+        if len(responses) > 1:
+            Path("work/probe-responses.json").write_text(json.dumps(responses[1:]))
+        body = body.encode()
+        self.send_response(status)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+server = HTTPServer(("127.0.0.1", 0), Handler)
+Path("work/probe-port").write_text(str(server.server_port))
+server.serve_forever()
+PY
+  python3 graphql-probe-server.py > work/probe-server.log 2>&1 &
+  graphql_probe_pid=$!
+  local deadline=$((SECONDS + 5))
+  until [[ -s work/probe-port ]]; do
+    kill -0 "$graphql_probe_pid" && ((SECONDS < deadline)) || return 1
+    sleep 0.1
+  done
+  cat > graphql-probe.sh << 'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+source "$FIXTURE_ROOT/.scripts/production-restore.sh"
+work=$FIXTURE_ROOT/work
+timeout=3
+restore_graphql_port=$(cat "$work/probe-port")
+export NO_PROXY=127.0.0.1
+restore_graphql "$1"
+EOF
+}
+
+@test "restore maintenance probe tolerates transient ingress errors without retaining their bodies" {
+  graphql_probe_fixture
+  printf '%s\n' '[[503,"Service Unavailable"],[502,"Bad Gateway"],[200,"{\"data\":{\"maintenance\":false}}"]]' \
+    > work/probe-responses.json
+  run bash graphql-probe.sh 'query { maintenance }'
+  [ "$status" -eq 0 ]
+  [ "$(wc -l < work/probe-requests)" -eq 3 ]
+  jq -e '.data.maintenance == false' work/restore-response.json
+}
+
+@test "restore maintenance probe exhausts a bounded retry count and reports the final HTTP response" {
+  graphql_probe_fixture
+  printf '%s\n' '[[503,"Service Unavailable"]]' > work/probe-responses.json
+  run bash graphql-probe.sh 'query { maintenance }'
+  [ "$status" -ne 0 ]
+  [ "$(wc -l < work/probe-requests)" -eq 6 ]
+  [[ $output == *"HTTP 503"*Service\ Unavailable* ]]
+  [ "$(cat work/restore-response.json)" = "Service Unavailable" ]
+}
+
+@test "restore probe fails immediately on permanent HTTP errors and invalid GraphQL responses" {
+  graphql_probe_fixture
+  local http body
+  for http in 301 400 401 403 404; do
+    : > work/probe-requests
+    jq -cn --argjson status "$http" \
+      '[[$status,"{\"data\":{\"maintenance\":false}}"]]' > work/probe-responses.json
+    run bash graphql-probe.sh 'query { maintenance }'
+    [ "$status" -ne 0 ]
+    [ "$(wc -l < work/probe-requests)" -eq 1 ]
+    [[ $output == *"HTTP $http"* ]]
+  done
+  for body in 'not JSON' '{"errors":[{"message":"real failure"}],"data":{"maintenance":false}}' \
+    '{"data":null}'; do
+    : > work/probe-requests
+    jq -cn --arg body "$body" '[[200,$body]]' > work/probe-responses.json
+    run bash graphql-probe.sh 'query { maintenance }'
+    [ "$status" -ne 0 ]
+    [ "$(wc -l < work/probe-requests)" -eq 1 ]
+    [[ $output == *"HTTP 200"*"$body"* ]]
+  done
+}
+
+@test "restore probe never retries mutations or unrecognized queries" {
+  graphql_probe_fixture
+  printf '%s\n' '[[503,"Service Unavailable"]]' > work/probe-responses.json
+  local query
+  for query in 'mutation { createRecipe { id } }' 'query { maintenance recipes { id } }'; do
+    : > work/probe-requests
+    run bash graphql-probe.sh "$query"
+    [ "$status" -ne 0 ]
+    [ "$(wc -l < work/probe-requests)" -eq 1 ]
+    [[ $output == *"HTTP 503"* ]]
+  done
+}
+
+teardown() {
+  if [[ -n ${graphql_probe_pid:-} ]]; then
+    kill "$graphql_probe_pid"
+    wait "$graphql_probe_pid" 2> /dev/null || true
+  fi
+}
+
 setup() {
   setup_fixture lib/production-restore.sh
   export FIXTURE_ROOT
