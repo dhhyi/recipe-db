@@ -482,6 +482,12 @@ suite "backend HTTP publication contract":
     check fileExists(store.publicFolder / superseded.filename("thumbUrl"))
     check not fileExists(store.publicFolder / stale.filename("url"))
     check not fileExists(store.publicFolder / stale.filename("thumbUrl"))
+    let repeatedCompact = client.request(base & "/maintenance/compact/",
+        httpMethod = HttpPost, body = "recipe-a", headers = textHeaders)
+    check repeatedCompact.code == Http204
+    check store.metadata("recipe-a") == current
+    check fileExists(store.publicFolder / current.filename("url"))
+    check fileExists(store.publicFolder / superseded.filename("url"))
 
     let purge = client.request(base & "/maintenance/recipes/purge/",
         httpMethod = HttpPost, body = "recipe-c", headers = textHeaders)

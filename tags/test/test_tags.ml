@@ -500,6 +500,11 @@ let test_runtime_modes_and_http_reset () =
                ~body:opaque_id db path);
           check (Tags.assigned_tags db opaque_id = [])
             "purge deletes assignments for the exact opaque ID";
+          assert_status 204
+            (request ~mode:Tags.Backup ~method_:`POST ~content_type:"text/plain"
+               ~body:opaque_id db path);
+          check (Tags.assigned_tags db opaque_id = [])
+            "repeated purge leaves assignments deleted";
           Tags.assign_one db opaque_id tag.id)
         [ "/maintenance/recipes/purge"; "/maintenance/recipes/purge/" ];
       check (List.length (Tags.assigned_tags db "recipe") = 1)
