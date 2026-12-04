@@ -4,7 +4,16 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+
+	gql "frontend/src/generated"
 )
+
+func tagOptionsOrder(query string, tags []gql.RecipeTag) []gql.RecipeTag {
+	if strings.TrimSpace(query) == "" {
+		return orderedTags(tags)
+	}
+	return tags
+}
 
 func TagSearchFilter(id string) string {
 	escaped := strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(id)

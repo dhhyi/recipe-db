@@ -8,6 +8,7 @@ import { searchResults } from "./browse-search.helpers.js";
 import {
   assignments,
   inventory,
+  searchTags,
   addTag,
   removeTag,
 } from "./tag-editor.helpers.js";
@@ -58,7 +59,7 @@ test("tag changes animate without lifting recipe images or ratings", async ({
     assignments(id),
     inventory([tag]),
     assignments(id),
-    inventory([tag]),
+    searchTags(tag.name, [tag]),
     assignments(id),
     inventory([tag]),
     addTag(id, tag.id),

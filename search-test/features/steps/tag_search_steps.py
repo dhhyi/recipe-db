@@ -1,0 +1,107 @@
+import json
+
+from behave import then, when
+
+from search_support import REST, gql, request, wait_for
+
+
+def tag_query(query, excluded=()):
+    status, raw, _ = request(REST + "/search/tags", "POST",
+                             {"query": query, "excludedTagIds": list(excluded)})
+    if status == 503:
+        return None
+    assert status == 200, (status, raw)
+    return json.loads(raw)["tagIds"]
+
+
+def rebuild():
+    status, raw, _ = request(REST + "/search/tags/reindex", "POST", {})
+    assert status == 202, (status, raw)
+
+
+@when("isolated tags are created directly without a search notification")
+def create_tags(context):
+    suffix = context.client.scope
+    context.tag_suffix = suffix
+    context.tag_search_ids = []
+    for name in ("Äpfel" + suffix, "Äpfel" + suffix + "z",
+                 "Straße" + suffix, "xz" + suffix, "el" + suffix):
+        status, raw, _ = request(REST + "/tags", "POST",
+                                 {"category": "course", "name": name})
+        assert status in (200, 201), (status, raw)
+        tag_id = json.loads(raw)["id"]
+        context.tag_search_ids.append(tag_id)
+        context.client.tag_ids.append(tag_id)
+
+
+@when("the tag search collection is rebuilt")
+def rebuild_tags(context):
+    rebuild()
+    expected = context.tag_search_ids[0]
+    wait_for(lambda: expected in (tag_query("apfel" + context.tag_suffix) or []))
+
+
+@then("tag search uses normalized ranked prefix and infix matches")
+def normalized_matches(context):
+    exact, longer, street, _, _ = context.tag_search_ids
+    suffix = context.tag_suffix
+    result = tag_query(" A\u0308PFEL" + suffix + " ")
+    assert result.index(exact) < result.index(longer), result
+    assert exact in tag_query("apfl" + suffix)
+    assert street in tag_query("asse" + suffix)
+    assert street in tag_query("STRASSE" + suffix)
+
+
+@then("short tag queries do not introduce typo matches")
+def short_query(context):
+    assert context.tag_search_ids[3] in tag_query("xz")
+    assert context.tag_search_ids[3] not in tag_query("xy")
+
+
+@then("an excluded prefix match does not hide unassigned infix matches")
+def excluded_prefix(context):
+    exact, longer, _, _, prefix = context.tag_search_ids
+    query = "el" + context.tag_suffix
+    assert prefix in tag_query(query)
+    result = tag_query(query, [prefix])
+    assert prefix not in result and exact in result and longer in result, result
+
+
+@when("an isolated tag is deleted directly and the tag search collection is rebuilt")
+def delete_tag(context):
+    tag_id = context.tag_search_ids[0]
+    status, raw, _ = request(REST + "/tags/" + tag_id, "DELETE")
+    assert status == 204, (status, raw)
+    context.client.tag_ids.remove(tag_id)
+    rebuild()
+
+
+@then("the deleted tag is absent from tag search")
+def deleted_absent(context):
+    tag_id = context.tag_search_ids[0]
+    longer = context.tag_search_ids[1]
+    wait_for(lambda: (result := tag_query("apfel" + context.tag_suffix)) is not None
+             and longer in result and tag_id not in result)
+
+
+@when("an isolated tag is created through GraphQL")
+def graphql_create(context):
+    context.graphql_tag = context.client.create_tag()
+
+
+@then("the created tag eventually appears in tag search")
+def graphql_created(context):
+    wait_for(lambda: context.graphql_tag in (tag_query(context.client.tag_name) or []))
+
+
+@when("the isolated tag is deleted through GraphQL")
+def graphql_delete(context):
+    assert gql("mutation($id: ID!) { deleteTag(id: $id) }",
+               {"id": context.graphql_tag})["deleteTag"]
+    context.client.tag_ids.remove(context.graphql_tag)
+
+
+@then("the created tag eventually disappears from tag search")
+def graphql_deleted(context):
+    wait_for(lambda: (result := tag_query(context.client.tag_name)) is not None
+             and context.graphql_tag not in result)

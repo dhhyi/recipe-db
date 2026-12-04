@@ -27,6 +27,14 @@ export function inventory(tags) {
   };
 }
 
+export function searchTags(query, tags, assigned = []) {
+  return {
+    operationName: "SearchTags",
+    variables: { query, excludedTagIds: assigned.map((tag) => tag.id) },
+    response: { data: { searchTags: tags } },
+  };
+}
+
 export function addTag(recipeId, tagId) {
   return {
     operationName: "AddRecipeTag",

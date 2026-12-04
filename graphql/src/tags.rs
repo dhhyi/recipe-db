@@ -1,7 +1,7 @@
 use async_graphql::{Context, Error, ErrorExtensions, Object, SimpleObject, ID};
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use tokio::sync::OnceCell;
 
 use crate::events::{EventKind, EventPublisher};
@@ -119,6 +119,17 @@ impl TagsApi {
         self.resolve_tags(tags, snapshot).await
     }
 
+    pub async fn ranked_tags(
+        &self,
+        ids: Vec<String>,
+        snapshot: &CategorySnapshot,
+    ) -> Result<Vec<Tag>, Error> {
+        let tags: Vec<RestTag> = self.client.get("").await.map_err(RestError::into_error)?;
+        let mut by_id: HashMap<_, _> = tags.into_iter().map(|tag| (tag.id.clone(), tag)).collect();
+        let ranked = ids.into_iter().filter_map(|id| by_id.remove(&id)).collect();
+        self.resolve_tags(ranked, snapshot).await
+    }
+
     pub async fn recipe_tags(
         &self,
         recipe_id: &str,
@@ -138,12 +149,14 @@ impl TagsApi {
         category: &str,
         name: &str,
         snapshot: &CategorySnapshot,
+        search: &crate::search::SearchApi,
     ) -> Result<Tag, Error> {
         let tag: RestTag = self
             .client
             .post("", &CreateTag { category, name })
             .await
             .map_err(RestError::into_error)?;
+        search.notify_tag_reindex().await;
         Ok(self
             .resolve_tags(vec![tag], snapshot)
             .await
@@ -151,12 +164,17 @@ impl TagsApi {
             .remove(0))
     }
 
-    pub async fn delete_tag(&self, id: &str) -> Result<bool, Error> {
+    pub async fn delete_tag(
+        &self,
+        id: &str,
+        search: &crate::search::SearchApi,
+    ) -> Result<bool, Error> {
         let path = RestClient::encode_path_segment(id);
         self.client
             .delete(&path)
             .await
             .map_err(RestError::into_error)?;
+        search.notify_tag_reindex().await;
         Ok(true)
     }
 
@@ -279,6 +297,37 @@ pub struct TagsQuery;
 
 #[Object]
 impl TagsQuery {
+    async fn search_tags(
+        &self,
+        ctx: &Context<'_>,
+        query: String,
+        excluded_tag_ids: Vec<ID>,
+    ) -> Result<Vec<Tag>, Error> {
+        ctx.data::<crate::auth::RequestContext>()?
+            .require(crate::auth::Capability::ReadPublic)
+            .map_err(crate::auth::AuthorizationError::into_graphql_error)?;
+        let tags = ctx.data::<TagsApi>()?;
+        let snapshot = ctx.data::<CategorySnapshot>()?;
+        let excluded: HashSet<&str> = excluded_tag_ids.iter().map(|id| id.as_str()).collect();
+        if query.trim().is_empty() {
+            return Ok(tags
+                .list_tags(None, snapshot)
+                .await?
+                .into_iter()
+                .filter(|tag| !excluded.contains(tag.id.as_str()))
+                .collect());
+        }
+        let ids = ctx
+            .data::<crate::search::SearchApi>()?
+            .tag_ids(&query, &excluded_tag_ids)
+            .await?;
+        let ids = ids
+            .into_iter()
+            .filter(|id| !excluded.contains(id.as_str()))
+            .collect();
+        tags.ranked_tags(ids, snapshot).await
+    }
+
     async fn tag_categories(&self, ctx: &Context<'_>) -> Option<Result<Vec<TagCategory>, Error>> {
         let request = match ctx.data::<crate::auth::RequestContext>() {
             Ok(request) => request,
@@ -344,7 +393,12 @@ impl TagsMutation {
         Some(
             async {
                 ctx.data::<TagsApi>()?
-                    .create_tag(category.as_str(), &name, ctx.data::<CategorySnapshot>()?)
+                    .create_tag(
+                        category.as_str(),
+                        &name,
+                        ctx.data::<CategorySnapshot>()?,
+                        ctx.data::<crate::search::SearchApi>()?,
+                    )
                     .await
             }
             .await,
@@ -359,7 +413,14 @@ impl TagsMutation {
         if let Err(error) = request.require(crate::auth::Capability::ManageRecipes) {
             return Some(Err(error.into_graphql_error()));
         }
-        Some(async { ctx.data::<TagsApi>()?.delete_tag(id.as_str()).await }.await)
+        Some(
+            async {
+                ctx.data::<TagsApi>()?
+                    .delete_tag(id.as_str(), ctx.data::<crate::search::SearchApi>()?)
+                    .await
+            }
+            .await,
+        )
     }
 
     async fn add_recipe_tag(

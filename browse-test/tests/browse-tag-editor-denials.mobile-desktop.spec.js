@@ -4,6 +4,7 @@ import { tagCategory } from "./tag-category-mocks.js";
 import {
   assignments,
   inventory,
+  searchTags,
   setupTagRecipe,
   openTagDialog,
   tagOptions,
@@ -100,7 +101,10 @@ for (const status of [401, 403]) {
           response.request().method() === deniedMethod,
       );
       if (phase === "mutation") {
-        await graphqlMocks.add([assignments(id, assigned), inventory(tags)]);
+        await graphqlMocks.add([
+          assignments(id, assigned),
+          searchTags(choice.name, [choice], assigned),
+        ]);
       }
       await search.fill(choice.name);
       if (phase === "mutation") {

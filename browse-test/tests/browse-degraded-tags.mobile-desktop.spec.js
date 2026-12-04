@@ -77,7 +77,11 @@ test("failed tag reload retains the last confirmed assignment and uncertainty", 
     assignments(),
     inventory(),
     assignments(),
-    inventory(),
+    {
+      operationName: "SearchTags",
+      variables: { query: "E2E Ungewiss", excludedTagIds: [confirmed.id] },
+      response: { data: { searchTags: [uncertain] } },
+    },
   ]);
   const lazyResponses = ["inspirations", "similar"].map((suffix) =>
     page.waitForResponse(

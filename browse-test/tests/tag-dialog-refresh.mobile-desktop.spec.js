@@ -3,6 +3,7 @@ import { expect, test } from "./graphql-mocks.js";
 import {
   assignments,
   inventory,
+  searchTags,
   setupTagRecipe,
   openTagDialog,
   tagOptions,
@@ -36,7 +37,7 @@ test("Escape, close button, and light dismiss refresh tags; reopening clears sea
     assignments(id),
     inventory([tag]),
     assignments(id),
-    inventory([tag]),
+    searchTags("Frisch", [tag]),
     assignments(id, [tag]),
     ...reopened,
     assignments(id, [tag]),

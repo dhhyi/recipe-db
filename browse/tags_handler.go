@@ -13,8 +13,6 @@ import (
 
 	"github.com/Khan/genqlient/graphql"
 	"github.com/a-h/templ"
-	"golang.org/x/text/cases"
-	"golang.org/x/text/unicode/norm"
 
 	"frontend/src/components"
 	gql "frontend/src/generated"
@@ -74,19 +72,14 @@ func tagQuery(r *http.Request) (string, error) {
 	return query, nil
 }
 
-func tagSearchKey(value string) string {
-	return cases.Fold().String(norm.NFC.String(value))
-}
-
-func unassignedTagOptions(tags, assigned []gql.RecipeTag, query string) []gql.RecipeTag {
+func unassignedTagOptions(tags, assigned []gql.RecipeTag) []gql.RecipeTag {
 	assignedIDs := make(map[string]bool, len(assigned))
 	for _, tag := range assigned {
 		assignedIDs[tag.Id] = true
 	}
-	key := tagSearchKey(query)
 	options := make([]gql.RecipeTag, 0, len(tags))
 	for _, tag := range tags {
-		if !assignedIDs[tag.Id] && strings.Contains(tagSearchKey(tag.Name), key) {
+		if !assignedIDs[tag.Id] {
 			options = append(options, tag)
 		}
 	}
@@ -290,19 +283,36 @@ func recipeTagOptionsHandler(endpoint string) http.HandlerFunc {
 			writeTagComponent(w, r, status, component, true, false, false)
 			return
 		}
-		inventory, err := loadTagInventory(r, client)
+		var inventory []gql.RecipeTag
+		if query == "" {
+			inventory, err = loadTagInventory(r, client)
+		} else {
+			excludedIDs := make([]string, 0, len(assigned))
+			for _, tag := range assigned {
+				excludedIDs = append(excludedIDs, tag.Id)
+			}
+			var response *gql.SearchTagsResponse
+			response, err = gql.SearchTags(r.Context(), client, query, excludedIDs)
+			if err == nil {
+				if response == nil || response.SearchTags == nil {
+					err = errTagsUnavailable
+				} else {
+					inventory = response.SearchTags
+				}
+			}
+		}
 		if err != nil {
 			if maintenanceModeError(err) {
 				writeTagMaintenance(w, r, id, assigned, categories)
 				return
 			}
-			log.Printf("failed to fetch tag inventory: %v", err)
+			log.Printf("failed to fetch tag options: %v", err)
 			status := tagRequestStatus(err, *upstreamStatus)
 			if status == http.StatusUnauthorized || status == http.StatusForbidden {
 				writeTagEditorFailure(w, r, status, "Tags bearbeiten ist nicht erlaubt.")
 				return
 			}
-			message := "Tag-Auswahl konnte nicht geladen werden."
+			message := "Tag-Auswahl konnte nicht geladen werden. Die zugeordneten Tags bleiben erhalten."
 			if status == http.StatusNotFound {
 				message = "Rezept nicht gefunden."
 			}
@@ -310,7 +320,7 @@ func recipeTagOptionsHandler(endpoint string) http.HandlerFunc {
 			writeTagComponent(w, r, status, component, true, false, false)
 			return
 		}
-		options := unassignedTagOptions(inventory, assigned, query)
+		options := unassignedTagOptions(inventory, assigned)
 		writeTagComponent(w, r, http.StatusOK, components.TagOptions(id, r.URL.Query().Get("q"), options), false, false, false)
 	}
 }

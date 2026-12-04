@@ -198,6 +198,7 @@ mod tests {
         for field in [
             "tagCategories: [TagCategory!]",
             "tags(category: ID): [Tag!]",
+            "searchTags(query: String!, excludedTagIds: [ID!]!): [Tag!]!",
             "createTag(category: ID!, name: String!): Tag",
             "deleteTag(id: ID!): Boolean",
             "addRecipeTag(recipeId: ID!, tagId: ID!): Boolean",

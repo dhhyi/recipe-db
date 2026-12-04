@@ -4,6 +4,7 @@ import { tagCategory } from "./tag-category-mocks.js";
 import {
   assignments,
   inventory,
+  searchTags,
   setupTagRecipe,
   openTagDialog,
   tagOptions,
@@ -74,7 +75,7 @@ test("reopening after a failed detail refresh fetches fresh assignments and clea
     assignments(id, [original]),
     inventory(tags),
     assignments(id, [original]),
-    inventory(tags),
+    searchTags(added.name, [added], [original]),
   ]);
   const dialog = await openTagDialog(page);
   const search = dialog.getByRole("searchbox", { name: "Tag suchen" });
@@ -159,12 +160,15 @@ test("options loading failure is distinct from an empty search and can be retrie
   await expect(dialog.getByText("Keine passenden Tags gefunden.")).toHaveCount(
     0,
   );
-  await graphqlMocks.add([assignments(id), inventory([tag])]);
+  await graphqlMocks.add([assignments(id), searchTags(tag.name, [tag])]);
   await dialog
     .getByRole("button", { name: "Tag-Auswahl erneut laden" })
     .click();
   await expect(tagOptions(dialog)).toHaveText(tag.name);
-  await graphqlMocks.add([assignments(id), inventory([tag])]);
+  await graphqlMocks.add([
+    assignments(id),
+    searchTags("E2E Nicht vorhanden", []),
+  ]);
   await search.fill("E2E Nicht vorhanden");
   await expect(
     dialog.getByText("Keine passenden Tags gefunden."),

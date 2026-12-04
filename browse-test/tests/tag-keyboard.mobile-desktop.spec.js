@@ -3,6 +3,7 @@ import { expect, test } from "./graphql-mocks.js";
 import {
   assignments,
   inventory,
+  searchTags,
   addTag,
   removeTag,
   setupTagRecipe,
@@ -26,7 +27,10 @@ test("tag search guards Enter and preserves click, query, focus, and dialog stat
       name,
     }),
   );
-  const optionsFor = (assigned) => [assignments(id, assigned), inventory(tags)];
+  const optionsFor = (assigned, query = "", results = tags) => [
+    assignments(id, assigned),
+    query ? searchTags(query.trim(), results, assigned) : inventory(tags),
+  ];
   await page.addInitScript(() => {
     document.startViewTransition = undefined;
   });
@@ -50,14 +54,14 @@ test("tag search guards Enter and preserves click, query, focus, and dialog stat
     window.testTagSearch = element.querySelector("#recipe-tag-search");
   });
 
-  await graphqlMocks.add(optionsFor([]));
+  await graphqlMocks.add(optionsFor([], "e2e einzig", [tags[0]]));
   await search.fill("e2e einzig");
   await expectTagQuery(dialog, "e2e einzig");
   await expect(options).toHaveCount(1);
   await search.dispatchEvent("keydown", { key: "Enter", isComposing: true });
   await search.dispatchEvent("keydown", { key: "Enter", repeat: true });
   expect(writes).toHaveLength(0);
-  await graphqlMocks.add(optionsFor([]));
+  await graphqlMocks.add(optionsFor([], "no-matching-tag", []));
   await search.evaluate((input) => {
     input.value = "no-matching-tag";
     input.dispatchEvent(new Event("input", { bubbles: true }));
@@ -74,7 +78,7 @@ test("tag search guards Enter and preserves click, query, focus, and dialog stat
   await search.fill("");
   await expectTagQuery(dialog, "");
   await expect(options).toHaveCount(3);
-  await graphqlMocks.add(optionsFor([]));
+  await graphqlMocks.add(optionsFor([], "e2e einzig", [tags[0]]));
   await search.fill("e2e einzig");
   await expectTagQuery(dialog, "e2e einzig");
   await expect(options).toHaveCount(1);
@@ -96,7 +100,7 @@ test("tag search guards Enter and preserves click, query, focus, and dialog stat
   await expectTagQuery(dialog, "");
   expect(writes).toHaveLength(1);
 
-  await graphqlMocks.add(optionsFor([tags[0]]));
+  await graphqlMocks.add(optionsFor([tags[0]], "E2E Paar", tags.slice(1)));
   await search.fill("E2E Paar");
   await expectTagQuery(dialog, "E2E Paar");
   await expect(options).toHaveCount(2);
@@ -107,7 +111,7 @@ test("tag search guards Enter and preserves click, query, focus, and dialog stat
     ...optionsFor([tags[0]]),
     addTag(id, tags[1].id),
     assignments(id, tags.slice(0, 2)),
-    ...optionsFor(tags.slice(0, 2)),
+    ...optionsFor(tags.slice(0, 2), "E2E Paar", [tags[2]]),
   ]);
   await dialog
     .getByRole("button", { name: "Gang: E2E Paar Eins", exact: true })
@@ -119,7 +123,7 @@ test("tag search guards Enter and preserves click, query, focus, and dialog stat
   await expect(options).toHaveCount(1);
   await expect(options).toHaveText("E2E Paar Zwei");
   await expect(search).toBeEnabled();
-  await graphqlMocks.add(optionsFor(tags.slice(0, 2)));
+  await graphqlMocks.add(optionsFor(tags.slice(0, 2), " E2E Paar ", [tags[2]]));
   await search.fill(" E2E Paar ");
   await expectTagQuery(dialog, " E2E Paar ");
   await expect(options).toHaveCount(1);

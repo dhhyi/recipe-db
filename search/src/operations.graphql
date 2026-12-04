@@ -4,6 +4,13 @@ query RecipeIds {
   }
 }
 
+query IndexTags {
+  tags {
+    id
+    name
+  }
+}
+
 query IndexRecipe($id: ID!) {
   recipe(id: $id) {
     id

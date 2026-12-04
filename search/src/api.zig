@@ -15,6 +15,7 @@ const str = json.str;
 const get = json.get;
 const text = json.text;
 const array = json.array;
+const tags = @import("tags.zig");
 
 fn search(index: *Index, a: Allocator, options: Value) !Response {
     if (options != .object) return error.InvalidSearchOptions;
@@ -148,7 +149,7 @@ fn problem(request: *std.http.Server.Request, a: Allocator, status: std.http.Sta
     const body = try encode(a, .{ .type = "about:blank", .title = status.phrase(), .status = @intFromEnum(status), .detail = detail, .code = code });
     try request.respond(body, .{ .status = status, .keep_alive = false, .extra_headers = &.{.{ .name = "Content-Type", .value = "application/problem+json" }} });
 }
-fn serve(request: *std.http.Server.Request, a: Allocator, cfg: Config, state: *State, backup_mode: bool, testing_mode: bool) !void {
+fn serve(request: *std.http.Server.Request, a: Allocator, cfg: Config, state: *State, tag_state: *State, tag_active: *std.atomic.Value(usize), backup_mode: bool, testing_mode: bool) !void {
     const path = request.head.target;
     if (backup_mode) {
         if (std.mem.eql(u8, path, "/health")) {
@@ -160,6 +161,41 @@ fn serve(request: *std.http.Server.Request, a: Allocator, cfg: Config, state: *S
     if (testing_mode and request.head.method == .HEAD and std.mem.eql(u8, path, "/search")) {
         try request.respond("", .{ .status = .no_content, .keep_alive = false });
         return;
+    }
+    if (std.mem.eql(u8, path, "/search/tags/reindex")) {
+        if (request.head.method != .POST) return problem(request, a, .method_not_allowed, "method-not-allowed", "Use POST to request a tag rebuild.");
+        const job = tag_state.request();
+        return request.respond(try encode(a, .{ .jobId = job }), .{ .status = .accepted, .keep_alive = false, .extra_headers = &.{.{ .name = "Content-Type", .value = "application/json" }} });
+    }
+    if (std.mem.eql(u8, path, "/search/tags")) {
+        if (request.head.method != .POST) return problem(request, a, .method_not_allowed, "method-not-allowed", "Use POST with a query.");
+        if (tag_active.fetchAdd(1, .monotonic) >= 16) {
+            _ = tag_active.fetchSub(1, .monotonic);
+            return problem(request, a, .service_unavailable, "tag-search-busy", "Tag search capacity is temporarily exhausted.");
+        }
+        defer _ = tag_active.fetchSub(1, .monotonic);
+        tag_state.mutex.lock();
+        const ready = tag_state.ready;
+        tag_state.mutex.unlock();
+        if (!ready) return problem(request, a, .service_unavailable, "tag-index-not-ready", "Tag index baseline or rebuild incomplete.");
+        const reader = request.reader() catch return problem(request, a, .bad_request, "invalid-search-options", "Could not read request body.");
+        const body = reader.readAllAlloc(a, 16384) catch return problem(request, a, .bad_request, "invalid-search-options", "Expected a JSON object, at most 16384 bytes.");
+        const options = parse(a, body) catch return problem(request, a, .bad_request, "invalid-search-options", "Invalid JSON.");
+        if (options != .object) return problem(request, a, .bad_request, "invalid-search-options", "Expected a JSON object.");
+        const query = text(get(options, "query") catch return problem(request, a, .bad_request, "invalid-search-options", "Expected a string query.")) catch return problem(request, a, .bad_request, "invalid-search-options", "Expected a string query.");
+        const excluded = if (options.object.get("excludedTagIds")) |value|
+            array(value) catch return problem(request, a, .bad_request, "invalid-search-options", "Expected excludedTagIds to be an array of strings.")
+        else
+            &.{};
+        for (excluded) |id| {
+            _ = text(id) catch return problem(request, a, .bad_request, "invalid-search-options", "Expected excludedTagIds to be an array of strings.");
+        }
+        var index = Index{ .cfg = cfg };
+        const result = tags.search(&index, a, query, excluded) catch |err| {
+            std.log.err("tag search failed: {s}", .{@errorName(err)});
+            return problem(request, a, .service_unavailable, "search-dependency-unavailable", "Tag search could not reach or validate its dependency.");
+        };
+        return request.respond(result, .{ .keep_alive = false, .extra_headers = &.{.{ .name = "Content-Type", .value = "application/json" }} });
     }
     if (std.mem.startsWith(u8, path, "/search/reindex/")) {
         if (request.head.method != .GET) return problem(request, a, .method_not_allowed, "method-not-allowed", "Use GET to inspect a rebuild job.");
@@ -209,26 +245,144 @@ fn serve(request: *std.http.Server.Request, a: Allocator, cfg: Config, state: *S
     try request.respond(response.body, .{ .keep_alive = false, .extra_headers = &.{.{ .name = "Content-Type", .value = "application/json" }} });
 }
 
-pub fn run(cfg: Config, state: *State, backup_mode: bool, testing_mode: bool) !void {
+const ServerContext = struct {
+    cfg: Config,
+    state: *State,
+    tag_state: *State,
+    backup_mode: bool,
+    testing_mode: bool,
+    active: std.atomic.Value(usize) = std.atomic.Value(usize).init(0),
+    tag_active: std.atomic.Value(usize) = std.atomic.Value(usize).init(0),
+};
+
+fn handleConnection(ctx: *ServerContext, connection: std.net.Server.Connection) void {
+    defer _ = ctx.active.fetchSub(1, .monotonic);
+    defer connection.stream.close();
+    var timeout = c.timeval{ .tv_sec = 5, .tv_usec = 0 };
+    if (c.setsockopt(connection.stream.handle, c.SOL_SOCKET, c.SO_RCVTIMEO, &timeout, @sizeOf(c.timeval)) != 0 or
+        c.setsockopt(connection.stream.handle, c.SOL_SOCKET, c.SO_SNDTIMEO, &timeout, @sizeOf(c.timeval)) != 0)
+    {
+        std.log.err("failed to configure HTTP timeout", .{});
+        return;
+    }
+    var buffer: [32768]u8 = undefined;
+    var server = std.http.Server.init(connection, &buffer);
+    var request = server.receiveHead() catch |err| {
+        std.log.warn("invalid HTTP request: {s}", .{@errorName(err)});
+        return;
+    };
+    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer arena.deinit();
+    serve(&request, arena.allocator(), ctx.cfg, ctx.state, ctx.tag_state, &ctx.tag_active, ctx.backup_mode, ctx.testing_mode) catch |err| std.log.err("HTTP response failed: {s}", .{@errorName(err)});
+}
+
+pub fn run(cfg: Config, state: *State, tag_state: *State, backup_mode: bool, testing_mode: bool) !void {
+    const ctx = try std.heap.page_allocator.create(ServerContext);
+    ctx.* = .{ .cfg = cfg, .state = state, .tag_state = tag_state, .backup_mode = backup_mode, .testing_mode = testing_mode };
     var listener = try (try std.net.Address.parseIp("0.0.0.0", cfg.port)).listen(.{ .reuse_address = true });
     defer listener.deinit();
     std.log.info("search listening on {d}", .{cfg.port});
     while (true) {
         const connection = try listener.accept();
-        defer connection.stream.close();
-        var timeout = c.timeval{ .tv_sec = 5, .tv_usec = 0 };
-        if (c.setsockopt(connection.stream.handle, c.SOL_SOCKET, c.SO_RCVTIMEO, &timeout, @sizeOf(c.timeval)) != 0) {
-            std.log.err("failed to configure HTTP receive timeout", .{});
+        if (ctx.active.fetchAdd(1, .monotonic) >= 64) {
+            _ = ctx.active.fetchSub(1, .monotonic);
+            connection.stream.close();
             continue;
         }
-        var buffer: [32768]u8 = undefined;
-        var server = std.http.Server.init(connection, &buffer);
-        var request = server.receiveHead() catch |err| {
-            std.log.warn("invalid HTTP request: {s}", .{@errorName(err)});
+        const thread = std.Thread.spawn(.{}, handleConnection, .{ ctx, connection }) catch |err| {
+            _ = ctx.active.fetchSub(1, .monotonic);
+            connection.stream.close();
+            std.log.err("could not start HTTP handler: {s}", .{@errorName(err)});
             continue;
         };
-        var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
-        defer arena.deinit();
-        serve(&request, arena.allocator(), cfg, state, backup_mode, testing_mode) catch |err| std.log.err("HTTP response failed: {s}", .{@errorName(err)});
+        thread.detach();
     }
+}
+
+test "stalled tag dependency does not block a recipe request" {
+    const Fixture = struct {
+        server: *std.net.Server,
+        started: std.Thread.Semaphore = .{},
+        release: std.Thread.Semaphore = .{},
+        failure: ?anyerror = null,
+        fn run(self: *@This()) void {
+            self.serve() catch |err| {
+                self.failure = err;
+                self.started.post();
+            };
+        }
+        fn serve(self: *@This()) !void {
+            const tag = try self.server.accept();
+            defer tag.stream.close();
+            var tag_buffer: [8192]u8 = undefined;
+            var tag_server = std.http.Server.init(tag, &tag_buffer);
+            var tag_request = try tag_server.receiveHead();
+            try std.testing.expect(std.mem.startsWith(u8, tag_request.head.target, "/collections/tags/"));
+            self.started.post();
+            const recipe = try self.server.accept();
+            defer recipe.stream.close();
+            var recipe_buffer: [8192]u8 = undefined;
+            var recipe_server = std.http.Server.init(recipe, &recipe_buffer);
+            var recipe_request = try recipe_server.receiveHead();
+            try std.testing.expect(std.mem.startsWith(u8, recipe_request.head.target, "/collections/recipes/"));
+            try recipe_request.respond(
+                \\{"hits":[{"document":{"id":"r1"}}],"facet_counts":[],"found":1,"out_of":1,"page":1,"request_params":{"per_page":10},"search_cutoff":false}
+            , .{ .keep_alive = false });
+            self.release.wait();
+            try tag_request.respond(
+                \\{"found":1,"search_cutoff":false,"hits":[{"document":{"id":"tag1"}}]}
+            , .{ .keep_alive = false });
+        }
+    };
+    if (c.curl_global_init(c.CURL_GLOBAL_DEFAULT) != c.CURLE_OK) return error.CurlInit;
+    defer c.curl_global_cleanup();
+    var backend = try (try std.net.Address.parseIp("127.0.0.1", 0)).listen(.{});
+    defer backend.deinit();
+    var frontend = try (try std.net.Address.parseIp("127.0.0.1", 0)).listen(.{});
+    defer frontend.deinit();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const base = try std.fmt.allocPrint(a, "http://127.0.0.1:{d}", .{backend.listen_address.getPort()});
+    var recipe_state = State{ .ready = true };
+    var tag_state = State{ .ready = true };
+    var ctx = ServerContext{
+        .cfg = .{ .graphql = base, .typesense = base, .key = "", .nats = "", .port = 0, .state_dir = "", .checkpoint = 0 },
+        .state = &recipe_state,
+        .tag_state = &tag_state,
+        .backup_mode = false,
+        .testing_mode = false,
+        .active = std.atomic.Value(usize).init(2),
+    };
+    var fixture = Fixture{ .server = &backend };
+    const fixture_thread = try std.Thread.spawn(.{}, Fixture.run, .{&fixture});
+    const tag_client = try std.net.tcpConnectToAddress(frontend.listen_address);
+    defer tag_client.close();
+    const tag_handler = try std.Thread.spawn(.{}, handleConnection, .{ &ctx, try frontend.accept() });
+    try tag_client.writeAll("POST /search/tags HTTP/1.1\r\nHost: localhost\r\nContent-Length: 17\r\n\r\n{\"query\":\"apfel\"}");
+    fixture.started.wait();
+    const recipe_client = try std.net.tcpConnectToAddress(frontend.listen_address);
+    defer recipe_client.close();
+    const recipe_handler = try std.Thread.spawn(.{}, handleConnection, .{ &ctx, try frontend.accept() });
+    try recipe_client.writeAll("POST /search HTTP/1.1\r\nHost: localhost\r\nContent-Length: 9\r\n\r\n{\"q\":\"*\"}");
+    const response = try recipe_client.reader().readAllAlloc(a, 8192);
+    ctx.tag_active.store(16, .monotonic);
+    const excess_client = try std.net.tcpConnectToAddress(frontend.listen_address);
+    defer excess_client.close();
+    _ = ctx.active.fetchAdd(1, .monotonic);
+    const excess_handler = try std.Thread.spawn(.{}, handleConnection, .{ &ctx, try frontend.accept() });
+    try excess_client.writeAll("POST /search/tags HTTP/1.1\r\nHost: localhost\r\nContent-Length: 17\r\n\r\n{\"query\":\"apfel\"}");
+    const excess = try excess_client.reader().readAllAlloc(a, 8192);
+    excess_handler.join();
+    ctx.tag_active.store(1, .monotonic);
+    fixture.release.post();
+    recipe_handler.join();
+    tag_handler.join();
+    fixture_thread.join();
+    if (fixture.failure) |err| return err;
+    try std.testing.expect(std.mem.indexOf(u8, response, "\"recipeIds\":[\"r1\"]") != null);
+    try std.testing.expect(std.mem.indexOf(u8, excess, "503 Service Unavailable") != null);
+    try std.testing.expect(std.mem.indexOf(u8, excess, "tag-search-busy") != null);
+    try std.testing.expectEqual(@as(usize, 0), ctx.active.load(.monotonic));
+    try std.testing.expectEqual(@as(usize, 0), ctx.tag_active.load(.monotonic));
 }

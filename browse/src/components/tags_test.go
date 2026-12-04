@@ -207,6 +207,10 @@ func TestTagOptionsUseOneContinuousListAndEmptyInventoryIsExplicit(t *testing.T)
 	if cuisine, dietary, course := strings.Index(body, "Ägyptisch"), strings.Index(body, "Vegan"), strings.Index(body, "Suppe"); !(cuisine < dietary && dietary < course) {
 		t.Fatalf("options must preserve stable tag order: %s", body)
 	}
+	ranked := renderTagComponent(t, TagOptions("42", "s", []gql.RecipeTag{tags[2], tags[0], tags[1]}))
+	if cuisine, dietary, course := strings.Index(ranked, "Ägyptisch"), strings.Index(ranked, "Vegan"), strings.Index(ranked, "Suppe"); !(course < cuisine && cuisine < dietary) {
+		t.Fatalf("search options must preserve relevance order: %s", ranked)
+	}
 	if strings.Contains(renderTagComponent(t, TagOptions("42", "", nil)), "Tag-Auswahl konnte") ||
 		!strings.Contains(renderTagComponent(t, TagOptions("42", "", nil)), "Keine passenden Tags gefunden.") {
 		t.Fatal("an empty search result must be distinct from an inventory failure")

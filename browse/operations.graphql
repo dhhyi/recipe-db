@@ -144,6 +144,12 @@ query TagInventory {
   }
 }
 
+query SearchTags($query: String!, $excludedTagIds: [ID!]!) {
+  searchTags(query: $query, excludedTagIds: $excludedTagIds) {
+    ...RecipeTag
+  }
+}
+
 mutation AddRecipeTag($recipeId: ID!, $tagId: ID!) {
   addRecipeTag(recipeId: $recipeId, tagId: $tagId)
 }

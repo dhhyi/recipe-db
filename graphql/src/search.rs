@@ -28,6 +28,12 @@ struct SearchResponse {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct TagSearchResponse {
+    tag_ids: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct SimilarSearchResponse {
     recipe_ids: Vec<String>,
     found: u64,
@@ -128,6 +134,28 @@ impl SearchApi {
             .post_read_only("", options)
             .await
             .map_err(RestError::into_error)
+    }
+
+    pub async fn tag_ids(
+        &self,
+        query: &str,
+        excluded_tag_ids: &[ID],
+    ) -> Result<Vec<String>, Error> {
+        let response: TagSearchResponse = self
+            .client
+            .post_read_only(
+                "tags",
+                &serde_json::json!({ "query": query, "excludedTagIds": excluded_tag_ids }),
+            )
+            .await
+            .map_err(RestError::into_error)?;
+        Ok(response.tag_ids)
+    }
+
+    pub async fn notify_tag_reindex(&self) {
+        if let Err(error) = self.client.post_empty("tags/reindex").await {
+            eprintln!("Could not trigger tag reindex after committed write: {error}");
+        }
     }
 
     async fn similar_ids(&self, mut options: Value, source: &str) -> Result<Vec<ID>, Error> {
