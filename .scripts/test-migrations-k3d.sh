@@ -356,7 +356,7 @@ jq -e '
 ' "$work/storage-gate-mismatch.json" > /dev/null \
   || die 'mismatched storage did not block the backend container'
 kube logs pod/storage-gate-mismatch -c storage-version-gate \
-  | grep -Fxq 'storage-version gate: storage version mismatch: expected 2, actual 1' \
+  | grep -Fx 'storage-version gate: storage version mismatch: expected 2, actual 1' > /dev/null \
   || die 'mismatched storage gate did not report its rejection'
 kube delete pod storage-gate-mismatch --wait=true --timeout=60s \
   > "$work/storage-gate-mismatch-delete.log"
@@ -374,7 +374,7 @@ jq -e '
 ' "$work/storage-gate-matching.json" > /dev/null \
   || die 'matching storage did not allow the backend container to start'
 kube logs pod/storage-gate-matching -c backend \
-  | grep -Fxq 'backend-started' \
+  | grep -Fx 'backend-started' > /dev/null \
   || die 'matching storage backend did not run'
 kube delete pod storage-gate-matching --wait=true --timeout=60s \
   > "$work/storage-gate-matching-delete.log"
