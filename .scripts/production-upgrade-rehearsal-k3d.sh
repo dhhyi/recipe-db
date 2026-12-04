@@ -517,6 +517,24 @@ approve_restore() {
   verify_reopened_restore "$values" "$state" "$expected_backup" "$label" || return 1
 }
 
+prepare_legacy_smoke() {
+  local harness=$1 path
+  mkdir -m 700 -- "$harness" || return 1
+  mkdir -m 700 -- "$harness/.scripts" "$harness/graphql-test" \
+    "$harness/graphql-test/fixtures" "$harness/browse-maintenance" || return 1
+  for path in .scripts/smoke-production-k3d.sh graphql-test/fixtures/test.jpg browse-maintenance/unavailable.html; do
+    git -C "$source_worktree" show "$source_revision:$path" > "$harness/$path" || return 1
+  done
+  {
+    printf '#!/usr/bin/env bash\n'
+    printf 'case "${1:-}" in\n'
+    printf '  deploy) exec bash %q --release-sources-from-git "$@" ;;\n' "$root/.scripts/production-k3d.sh"
+    printf '  verify|status|kubectl) exec bash %q "$@" ;;\n' "$root/.scripts/production-k3d.sh"
+    printf '  *) printf "Unsupported legacy smoke driver operation\\n" >&2; exit 1 ;;\n'
+    printf 'esac\n'
+  } > "$harness/.scripts/production-k3d.sh"
+}
+
 verify_reopened_restore() {
   local values=$1 state=$2 expected_backup=$3 label=$4
   local status_log="$work/logs/$label-reopened-status.log"
@@ -567,9 +585,11 @@ verify_reopened_restore() {
     run_logged "$work/logs/$label-legacy-ownership.log" lifecycle "$root" false verify "$values" \
       || return 1
     local legacy_result="$work/$label-reopened-legacy-smoke.json"
+    local legacy_harness="$work/$label-legacy-smoke"
+    prepare_legacy_smoke "$legacy_harness" || return 1
     run_logged "$work/logs/$label-reopened-legacy-smoke.log" \
-      bash -c 'cd "$1" && mise exec -- bash .scripts/smoke-production-k3d.sh "$2" "$3" "$4" "$5"' \
-      _ "$source_worktree" "$cluster_values" "$source_release" "$owner_token" "$legacy_result" || return 1
+      bash -c 'cd "$1" && mise exec -- bash "$2/.scripts/smoke-production-k3d.sh" "$3" "$4" "$5" "$6"' \
+      _ "$root" "$legacy_harness" "$cluster_values" "$source_release" "$owner_token" "$legacy_result" || return 1
     if ! jq -e --arg artifact "$source_release" --arg revision "$source_revision" '
       .success == true and .cleanupSucceeded == true and .phase == "complete"
       and .artifact == $artifact and .revision == $revision

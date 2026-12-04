@@ -112,7 +112,7 @@ load_scenario_functions() {
     deployed_release_images_match_inventory \
     workload_image_inventory_matches_rendered recipe_sample_query normalize_sample verify_sample \
     run_migration_sequence successful_migration_outcome_is_valid \
-    complete_recovery_state_is_verified run_logged_json approve_restore verify_reopened_restore \
+    complete_recovery_state_is_verified run_logged_json approve_restore prepare_legacy_smoke verify_reopened_restore \
     smoke_result_outcome \
     delete_scenario_cluster capture_post_release_backup install_synthetic_github_api \
     finalize_successful_upgrade run_scenario \
@@ -948,9 +948,16 @@ YAML
 }
 
 setup_reopened_source_verifier() {
-  mkdir -p "$work/logs" "$work/source-artifact" "$state"
+  mkdir -p "$work/logs" "$work/source-artifact" "$state" graphql-test/fixtures browse-maintenance
+  printf 'fixture image\n' > graphql-test/fixtures/test.jpg
+  printf 'maintenance page\n' > browse-maintenance/unavailable.html
   cat > .scripts/smoke-production-k3d.sh << 'SH'
 #!/usr/bin/env bash
+root=$(cd "$(dirname "$0")/.." && pwd)
+bash "$root/.scripts/production-k3d.sh" verify "$1" || exit 1
+bash "$root/.scripts/production-k3d.sh" kubectl "$1" get deployments || exit 1
+bash "$root/.scripts/production-k3d.sh" status "$1" || exit 1
+bash "$root/.scripts/production-k3d.sh" deploy "$1" "$2" || exit 1
 printf '%s\n' "$*" >> "$LEGACY_CALLS"
 [[ ${LEGACY_CASE:-} != exit-failure ]] || exit 1
 jq -n --arg artifact "$2" --arg revision "$LEGACY_REVISION" \
@@ -962,10 +969,14 @@ jq -n --arg artifact "$2" --arg revision "$LEGACY_REVISION" \
      elif $mode == "missing-write" then ["search-and-browse"]
      else ["recipe-create-read-update","search-and-browse"] end)}' > "$4"
 SH
-  git add .scripts/smoke-production-k3d.sh
+  git add .scripts/smoke-production-k3d.sh graphql-test/fixtures/test.jpg browse-maintenance/unavailable.html
   git commit -qm "Legacy verifier fixture"
   source_revision=$(git rev-parse HEAD)
-  export LEGACY_REVISION="$source_revision" LEGACY_CALLS="$work/legacy-calls"
+  export LEGACY_REVISION="$source_revision" LEGACY_CALLS="$work/legacy-calls" CONTROLLER_CALLS="$work/controller-calls"
+  cat > .scripts/production-k3d.sh << 'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$CONTROLLER_CALLS"
+SH
   jq -n --arg revision "$source_revision" \
     '{schemaVersion:2,revision:$revision,images:{}}' > "$work/source-artifact/release.json"
   jq -n --arg artifact "$source_release" '{artifact:$artifact}' > "$state/restore-state.json"
@@ -1018,6 +1029,15 @@ SH
   verify_reopened_restore "$values" "$state" backup-123-456 source
 
   grep -Fq "$cluster_values $source_release $owner_token $work/source-reopened-legacy-smoke.json" "$LEGACY_CALLS"
+  cmp .scripts/smoke-production-k3d.sh "$work/source-legacy-smoke/.scripts/smoke-production-k3d.sh"
+  cmp graphql-test/fixtures/test.jpg "$work/source-legacy-smoke/graphql-test/fixtures/test.jpg"
+  cmp browse-maintenance/unavailable.html "$work/source-legacy-smoke/browse-maintenance/unavailable.html"
+  grep -Fxq "verify $cluster_values" "$CONTROLLER_CALLS"
+  grep -Fxq "kubectl $cluster_values get deployments" "$CONTROLLER_CALLS"
+  grep -Fxq "status $cluster_values" "$CONTROLLER_CALLS"
+  grep -Fxq -- "--release-sources-from-git deploy $cluster_values $source_release" "$CONTROLLER_CALLS"
+  run bash "$work/source-legacy-smoke/.scripts/production-k3d.sh" delete "$cluster_values"
+  [ "$status" -ne 0 ]
   jq -e --arg revision "$source_revision" --arg artifact "$source_release" '
     length == 1 and .[0].status == "passed" and .[0].writeSearchPropagation == "passed"
     and .[0].verifierOutcome == "unavailable" and .[0].verificationKind == "legacy-source-smoke"
@@ -1035,10 +1055,14 @@ SH
 
   for LEGACY_CASE in wrong-artifact wrong-revision missing-search missing-write exit-failure; do
     export LEGACY_CASE
+    rm -f -- "$LEGACY_CALLS"
+    rm -rf -- "$work/source-legacy-smoke"
     run verify_reopened_restore "$values" "$state" backup-123-456 source
     [ "$status" -ne 0 ]
+    [ -e "$LEGACY_CALLS" ]
   done
   unset LEGACY_CASE
+  rm -rf -- "$work/source-legacy-smoke"
   rm "$LEGACY_CALLS"
   MOCK_TARGET=pi
   run verify_reopened_restore "$values" "$state" backup-123-456 source
