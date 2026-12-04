@@ -145,18 +145,18 @@ Each API/backend project declares a `backupRole` in `.project.yaml`; the schema 
 | `derived-stateless` | Holds rebuildable derived state and is not included in cleanup. |
 | `excluded-external-cache` | Is excluded because its cache keys or data are external to recipe ownership. |
 
-`backupCompact: true` opts a cleanup participant into image compaction for surviving recipe IDs; it defaults to `false` and is currently used by `images`.
+`backupCompact: true` opts a cleanup participant into compaction for surviving referenced recipe IDs; it defaults to `false` and is currently used by `images`.
 
 The maintenance API is private and available only in backup mode:
 
 | Service | Route | Purpose |
 | --- | --- | --- |
-| recipes, images, ratings, inspirations, tags | `GET /maintenance/status` | Verify API version, service identity, and backup mode |
+| recipes, images, ratings, inspirations, tags | `GET /maintenance/status` | Verify service identity and backup mode |
 | recipes, images, ratings, inspirations, tags | `GET /maintenance/recipe-ids` | Enumerate authoritative or referenced recipe IDs |
 | images, ratings, inspirations, tags | `POST /maintenance/recipes/purge` | Idempotently remove data owned by one absent recipe |
-| images | `POST /maintenance/images/compact` | Keep the union of normal and thumbnail files referenced by every collection entry |
+| participants declaring `backupCompact` | `POST /maintenance/compact` | Compact data for one surviving referenced recipe |
 
-Body-bearing routes require `application/json` and use `{"recipeId":"opaque-id"}`. Purges and compaction return `204`; ID lists are complete, distinct, and ordered. In production/testing these routes return `404` without touching stored data. Unsafe image state fails cleanup rather than guessing which outputs are current.
+Status and ID lists use JSON. Body-bearing routes require `text/plain` containing the exact UTF-8 recipe ID, without encoding or transformation. Purges and compaction return `204`; ID lists are complete, distinct, and ordered. In production/testing these routes return `404` without touching stored data. Image compaction keeps the union of normal and thumbnail files referenced by every collection entry; unsafe image state fails cleanup rather than guessing which outputs are current.
 
 ### Backup-participant development checklist
 

@@ -61,25 +61,22 @@ defmodule Recipes.RouterTest do
     assert {:ok, recipe} = Repository.create(%{"name" => "Rice Pudding"})
     Application.put_env(:recipes, :mode, :backup)
 
-    status =
-      :get
-      |> conn("/maintenance/status")
-      |> Router.call(@options)
+    for suffix <- ["", "/"] do
+      status =
+        :get
+        |> conn("/maintenance/status#{suffix}")
+        |> Router.call(@options)
 
-    assert status.status == 200
+      assert status.status == 200
+      assert %{"service" => "recipes", "mode" => "backup"} = Jason.decode!(status.resp_body)
 
-    assert Jason.decode!(status.resp_body) == %{
-             "version" => 1,
-             "service" => "recipes",
-             "mode" => "backup"
-           }
+      ids =
+        :get
+        |> conn("/maintenance/recipe-ids#{suffix}")
+        |> Router.call(@options)
 
-    ids =
-      :get
-      |> conn("/maintenance/recipe-ids")
-      |> Router.call(@options)
-
-    assert Jason.decode!(ids.resp_body) == %{"recipeIds" => [recipe["id"]]}
+      assert Jason.decode!(ids.resp_body) == %{"recipeIds" => [recipe["id"]]}
+    end
 
     for request <- [
           conn(:post, "/recipes", Jason.encode!(%{"name" => "New Recipe"})),
@@ -96,7 +93,12 @@ defmodule Recipes.RouterTest do
 
     Application.put_env(:recipes, :mode, :production)
 
-    for path <- ["/maintenance/status", "/maintenance/recipe-ids"] do
+    for path <- [
+          "/maintenance/status",
+          "/maintenance/status/",
+          "/maintenance/recipe-ids",
+          "/maintenance/recipe-ids/"
+        ] do
       response = :get |> conn(path) |> Router.call(@options)
       assert response.status == 404
       assert %{"code" => "not-found"} = Jason.decode!(response.resp_body)

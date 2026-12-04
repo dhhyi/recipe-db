@@ -651,6 +651,32 @@ let request_json request =
                 (problem 400 "Invalid JSON" "The request body is not valid JSON."
                    "invalid-json")
 
+let is_utf8_text_plain value =
+  let normalize value = String.trim value |> String.lowercase_ascii in
+  let strip_quotes value =
+    let first = ref 0 and last = ref (String.length value - 1) in
+    while !first <= !last && value.[!first] = '"' do incr first done;
+    while !last >= !first && value.[!last] = '"' do decr last done;
+    String.sub value !first (!last - !first + 1)
+  in
+  match String.split_on_char ';' value with
+  | media_type :: parameters ->
+      normalize media_type = "text/plain"
+      && List.for_all
+           (fun parameter ->
+             match String.index_opt parameter '=' with
+             | None -> normalize parameter <> "charset"
+             | Some index ->
+                 let name = String.sub parameter 0 index |> normalize in
+                 let value =
+                   String.sub parameter (index + 1)
+                     (String.length parameter - index - 1)
+                   |> String.trim |> strip_quotes |> String.lowercase_ascii
+                 in
+                 name <> "charset" || value = "utf-8")
+           parameters
+  | [] -> false
+
 let method_not_allowed allowed =
   problem_response
     ~headers:[ ("Allow", String.concat ", " allowed) ]
@@ -738,7 +764,6 @@ let handle mode db request =
           (json_response
              (`Assoc
                [
-                 ("version", `Int 1);
                  ("service", `String "tags");
                  ("mode", `String "backup");
                ]))
@@ -760,14 +785,21 @@ let handle mode db request =
       if mode <> Backup then Lwt.return (not_found ())
       else if method_ <> "POST" then Lwt.return (method_not_allowed [ "POST" ])
       else
-        with_json request (fun json ->
-            let fields = object_fields json in
-            reject_unknown_fields fields [ "recipeId" ];
-            let recipe_id = string_field "recipeId" fields in
-            if recipe_id = "" then
-              invalid_request ~field:"recipeId" "The recipe ID must not be empty.";
-            purge_recipe_assignments db recipe_id;
-            empty ())
+        if not (Option.fold ~none:false ~some:is_utf8_text_plain
+                  (Dream.header request "content-type")) then
+          Lwt.return
+            (problem_response
+               (problem 415 "Unsupported media type"
+                  "The request must use UTF-8 text/plain." "unsupported-media-type"))
+        else
+          Dream.body request >>= fun recipe_id ->
+          respond (fun () ->
+              if recipe_id = "" then
+                invalid_request ~field:"recipeId" "The recipe ID must not be empty.";
+              if Option.is_none (decode_utf8 recipe_id 0 []) then
+                invalid_request ~field:"recipeId" "The recipe ID must be valid UTF-8.";
+              purge_recipe_assignments db recipe_id;
+              empty ())
   | [ "tags" ] | [ "tags"; "" ] -> (
       match method_ with
       | "GET" ->
