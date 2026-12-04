@@ -64,8 +64,9 @@ load production-k3d-restore-setup
   run_restore
   [ "$status" -eq 0 ]
   export MOCK_RESTORE_HTTP_FAIL=true
-  run bash .scripts/production-k3d.sh restore-status "$VALUES" "$RESTORE_STATE"
+  run --separate-stderr bash .scripts/production-k3d.sh restore-status "$VALUES" "$RESTORE_STATE"
   [ "$status" -eq 0 ]
+  [[ $stderr == *"GraphQL probe failed"* ]]
   jq -e '.observed.graphql.mode == "maintenance"
     and .observed.graphql.maintenanceQuery == null
     and .writesMayHaveOpened == true

@@ -458,6 +458,16 @@ run_logged() {
   }
 }
 
+run_logged_json() {
+  local output=$1 diagnostics=$2
+  shift 2
+  "$@" > "$output" 2> "$diagnostics" || {
+    failure_reason="$phase failed; private diagnostics retained"
+    printf 'Upgrade rehearsal failed during %s; private diagnostics retained\n' "$phase" >&2
+    return 1
+  }
+}
+
 lifecycle() {
   local checkout=$1 from_git=$2
   shift 2
@@ -481,8 +491,10 @@ lifecycle() {
 
 approve_restore() {
   local values=$1 state=$2 expected_backup=$3 label=$4
-  local status_log="$work/logs/$label-restore-status.log" holder
-  run_logged "$status_log" lifecycle "$root" true restore-status "$values" "$state"
+  local status_log="$work/logs/$label-restore-status.log"
+  local status_diagnostics="$work/logs/$label-restore-status.stderr.log" holder
+  run_logged_json "$status_log" "$status_diagnostics" lifecycle "$root" true \
+    restore-status "$values" "$state"
   jq -e --arg id "$expected_backup" '
     .savedProgress.status == "awaiting-signoff"
     and .savedProgress.backupId == $id
@@ -505,14 +517,34 @@ approve_restore() {
   verify_reopened_restore "$values" "$state" "$expected_backup" "$label" || return 1
 }
 
+prepare_legacy_smoke() {
+  local harness=$1 path
+  mkdir -m 700 -- "$harness" || return 1
+  mkdir -m 700 -- "$harness/.scripts" "$harness/graphql-test" \
+    "$harness/graphql-test/fixtures" "$harness/browse-maintenance" || return 1
+  for path in .scripts/smoke-production-k3d.sh graphql-test/fixtures/test.jpg browse-maintenance/unavailable.html; do
+    git -C "$source_worktree" show "$source_revision:$path" > "$harness/$path" || return 1
+  done
+  {
+    printf '#!/usr/bin/env bash\n'
+    printf 'case "${1:-}" in\n'
+    printf '  deploy) exec bash %q --release-sources-from-git "$@" ;;\n' "$root/.scripts/production-k3d.sh"
+    printf '  verify|status|kubectl) exec bash %q "$@" ;;\n' "$root/.scripts/production-k3d.sh"
+    printf '  *) printf "Unsupported legacy smoke driver operation\\n" >&2; exit 1 ;;\n'
+    printf 'esac\n'
+  } > "$harness/.scripts/production-k3d.sh"
+}
+
 verify_reopened_restore() {
   local values=$1 state=$2 expected_backup=$3 label=$4
   local status_log="$work/logs/$label-reopened-status.log"
+  local status_diagnostics="$work/logs/$label-reopened-status.stderr.log"
   local smoke_result="$work/$label-reopened-smoke.json"
-  local artifact cluster smoke_outcome
+  local artifact restore_cluster smoke_outcome verifier_outcome verification_kind=bundled-smoke verification_revision=''
   artifact=$(jq -er .artifact "$state/restore-state.json")
-  cluster=$(yq -r '.cluster' "$values")
-  run_logged "$status_log" lifecycle "$root" true restore-status "$values" "$state"
+  restore_cluster=$(yq -r '.cluster' "$values")
+  run_logged_json "$status_log" "$status_diagnostics" lifecycle "$root" true \
+    restore-status "$values" "$state"
   jq -e --arg id "$expected_backup" '
     .savedProgress.backupId == $id
     and .savedProgress.status == "succeeded"
@@ -531,18 +563,61 @@ verify_reopened_restore() {
     || die "$label reopen did not durably release its Lease and restore production reads"
   run_logged "$work/logs/$label-reopened-smoke.log" \
     bash -c 'cd "$1" && mise run --raw production-smoke --release-sources-from-git "$2" "$3" "$4" "$5"' \
-    _ "$root" "$values" "$artifact" "$owner_token" "$smoke_result"
-  smoke_outcome=$(smoke_result_outcome "$smoke_result" "$artifact") || smoke_outcome=failed
-  if [[ $smoke_outcome == failed ]]; then
-    printf '%s\n' "$label reopen smoke checks did not pass" >&2
+    _ "$root" "$values" "$artifact" "$owner_token" "$smoke_result" || return 1
+  verifier_outcome=$(smoke_result_outcome "$smoke_result" "$artifact") || verifier_outcome=failed
+  smoke_outcome=$verifier_outcome
+  if [[ $verifier_outcome == unavailable && $label == source && $artifact == "$source_release" ]]; then
+    if ! jq -e --arg revision "$source_revision" '
+      type == "object" and (.schemaVersion == 1 or .schemaVersion == 2)
+      and .revision == $revision and (has("smokeTest") | not)
+    ' "$work/source-artifact/release.json" > /dev/null \
+      || [[ $(git -C "$source_worktree" rev-parse HEAD) != "$source_revision" ]] \
+      || ! git -C "$source_worktree" cat-file -e "$source_revision:.scripts/smoke-production-k3d.sh" \
+      || ! git -C "$source_worktree" diff --quiet "$source_revision" \
+      || [[ ! -f $source_worktree/.scripts/smoke-production-k3d.sh ]] \
+      || [[ $cluster_created != true || $(yq -r '.target' "$values") != local ||
+      $(yq -r '.target' "$cluster_values") != local || $restore_cluster != "$cluster" ||
+      $cluster != "$(yq -r '.cluster' "$cluster_values")" ]]; then
+      failure_reason="$label legacy verifier identity or local target is invalid"
+      printf '%s\n' "$failure_reason" >&2
+      return 1
+    fi
+    run_logged "$work/logs/$label-legacy-ownership.log" lifecycle "$root" false verify "$values" \
+      || return 1
+    local legacy_result="$work/$label-reopened-legacy-smoke.json"
+    local legacy_harness="$work/$label-legacy-smoke"
+    prepare_legacy_smoke "$legacy_harness" || return 1
+    run_logged "$work/logs/$label-reopened-legacy-smoke.log" \
+      bash -c 'cd "$1" && mise exec -- bash "$2/.scripts/smoke-production-k3d.sh" "$3" "$4" "$5" "$6"' \
+      _ "$root" "$legacy_harness" "$cluster_values" "$source_release" "$owner_token" "$legacy_result" || return 1
+    if ! jq -e --arg artifact "$source_release" --arg revision "$source_revision" '
+      .success == true and .cleanupSucceeded == true and .phase == "complete"
+      and .artifact == $artifact and .revision == $revision
+      and (.checks | type == "array" and index("recipe-create-read-update") != null
+        and index("search-and-browse") != null)
+    ' "$legacy_result" > /dev/null; then
+      failure_reason="$label legacy reopen smoke evidence is invalid"
+      printf '%s\n' "$failure_reason" >&2
+      return 1
+    fi
+    smoke_outcome=passed
+    verification_kind=legacy-source-smoke
+    verification_revision=$source_revision
+  fi
+  if [[ $smoke_outcome != passed ]]; then
+    failure_reason="$label reopen smoke checks did not pass"
+    printf '%s\n' "$failure_reason" >&2
     return 1
   fi
   local_restore_reopens=$(jq -cn \
     --argjson previous "${local_restore_reopens:-[]}" \
     --arg label "$label" --arg id "$expected_backup" \
-    --arg artifact "$artifact" --arg cluster "$cluster" --arg smokeOutcome "$smoke_outcome" '
+    --arg artifact "$artifact" --arg cluster "$restore_cluster" --arg smokeOutcome "$smoke_outcome" \
+    --arg verifierOutcome "$verifier_outcome" --arg verificationKind "$verification_kind" \
+    --arg verificationRevision "$verification_revision" '
     $previous + [{label:$label,backupId:$id,artifact:$artifact,cluster:$cluster,
-      status:$smokeOutcome,verifierOutcome:$smokeOutcome,
+      status:$smokeOutcome,verifierOutcome:$verifierOutcome,
+      verificationKind:$verificationKind,verificationRevision:(if $verificationRevision == "" then null else $verificationRevision end),
       leaseReleased:true,graphqlProduction:true,
       writeSearchPropagation:$smokeOutcome}]')
 }
@@ -673,7 +748,7 @@ graphql_at() {
 
 recipe_sample_query() {
   local values=$1 category
-  if graphql_at "$values" 'query { tags @skip(if: true) { category } }'; then
+  if graphql_at "$values" 'query { __typename tags @skip(if: true) { category } }'; then
     category='category'
   elif [[ $graphql_http_status == 200 ]] && jq -e '
     .data == null and (.errors | length == 1) and
@@ -793,8 +868,18 @@ prepare_fake_upload() {
     || die "$label rehearsal snapshot does not match the retained uploader operation"
   deployment_id="issue-251-$run_id-$label"
   capture="$work/$label-capture-existing-snapshot"
-  printf '#!/bin/bash\nset -eu\n[[ $# == 2 && $1 == maintenance-restore ]] || exit 2\ncd %q\nexec %q exec -- bash %q --release-sources-from-git maintenance-restore %q "$2"\n' \
-    "$root" "$(command -v mise)" "$root/.scripts/production-k3d.sh" "$source_values" > "$capture"
+  {
+    printf '#!/bin/bash\nset -eu\n'
+    printf 'export PATH=%q HOME=%q\n' "$PATH" "$HOME"
+    for variable in DOCKER_HOST DOCKER_CONTEXT DOCKER_CONFIG DOCKER_TLS DOCKER_TLS_VERIFY \
+      DOCKER_CERT_PATH DOCKER_API_VERSION XDG_CONFIG_HOME XDG_RUNTIME_DIR SSH_AUTH_SOCK; do
+      if [[ ${!variable+x} ]]; then
+        printf 'export %s=%q\n' "$variable" "${!variable}"
+      fi
+    done
+    printf '[[ $# == 2 && $1 == maintenance-restore ]] || exit 2\ncd %q\nexec %q exec -- bash %q --release-sources-from-git maintenance-restore %q "$2"\n' \
+      "$root" "$(command -v mise)" "$root/.scripts/production-k3d.sh" "$source_values"
+  } > "$capture"
   chmod 700 "$capture"
   printf '{}\n' > "$work/$label-rclone.conf"
   jq -n --arg config "$work/$label-rclone.conf" --arg state "$work/uploader/$label" \
@@ -1064,7 +1149,8 @@ finalize_successful_upgrade() {
     || die "release finalization did not use only the synthetic local publication API"
   [[ ! -e $state/backup-state.json && ! -e $state ]] \
     || die "release finalization did not remove the accepted local operation state"
-  run_logged "$work/logs/success-finalized-lease.log" \
+  run_logged_json "$work/logs/success-finalized-lease.log" \
+    "$work/logs/success-finalized-lease.stderr.log" \
     lifecycle "$root" false lock-status "$values" || return 1
   [[ ! -s $work/logs/success-finalized-lease.log ]] \
     || die "release finalization left the local operation Lease"

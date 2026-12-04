@@ -32,7 +32,7 @@ load production-k3d-backup-helpers
   [ "$status" -ne 0 ]
   jq -e '.status == "recovery-required" and .phase == "interrupted"' \
     "$STATE/backup-state.json" > /dev/null
-  [ "$(cat "$MOCK_LOG.projection-port")" = 4001 ]
+  [ "$(cat "$MOCK_LOG.projection-port")" = 4000 ]
   export MOCK_RELEASE_RECIPES_ROLLOUT_FAIL=false
 
   local workload_changes

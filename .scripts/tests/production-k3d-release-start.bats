@@ -284,19 +284,17 @@ load production-k3d-backup-helpers
   [ "$status" -eq 0 ]
 }
 
-@test "candidate startup makes dependencies and the private projection route available before search readiness" {
+@test "candidate startup routes search to the maintenance listener before waiting for readiness" {
   prepare_candidate_release
   export MOCK_SEARCH_DEPENDENCIES=true
   complete_candidate_release no-migration-required
   run bash .scripts/production-k3d.sh release-start "$VALUES" "$STATE" "$CANDIDATE"
   [ "$status" -eq 0 ]
   [ "$(cat "$MOCK_LOG.projection-port")" = 4000 ]
-  local projection_ready search_ready projection_reset
-  projection_ready=$(awk '/patch service graphql-projection .*"targetPort":4001/ {line=NR} END {print line}' "$MOCK_LOG")
+  local projection_ready search_ready
+  projection_ready=$(awk '/patch service graphql-projection .*"targetPort":4000/ {line=NR} END {print line}' "$MOCK_LOG")
   search_ready=$(awk '/rollout status deployment\/search / {line=NR} END {print line}' "$MOCK_LOG")
-  projection_reset=$(awk '/patch service graphql-projection .*"targetPort":4000/ {line=NR} END {print line}' "$MOCK_LOG")
   [ "$projection_ready" -lt "$search_ready" ]
-  [ "$search_ready" -lt "$projection_reset" ]
   jq -e '.status == "release-ready" and .phase == "ready"' "$STATE/backup-state.json" > /dev/null
   jq -e '.items[] | select(.metadata.name == "graphql") |
     any(.spec.template.spec.containers[].env[]; .name == "MODE" and .value == "maintenance")' \
