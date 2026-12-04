@@ -165,6 +165,10 @@ fn validate_ids(value: Value, service: &str) -> Result<Vec<String>, String> {
     Ok(ids)
 }
 
+fn valid_status(status: &Value, service: &Service) -> bool {
+    status["mode"] == "backup" && status["service"] == service.name
+}
+
 fn base_url(service: &Service) -> String {
     format!("http://{}:{}", service.name, service.port)
 }
@@ -222,8 +226,8 @@ async fn post_empty(
     for attempt in 1..=ATTEMPTS {
         match client
             .post(&url)
-            .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .json(&serde_json::json!({"recipeId": recipe_id}))
+            .header(reqwest::header::CONTENT_TYPE, "text/plain")
+            .body(recipe_id.to_owned())
             .send()
             .await
         {
@@ -339,8 +343,7 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 return Err(detail.into());
             }
         };
-        if status["version"] != 1 || status["mode"] != "backup" || status["service"] != service.name
-        {
+        if !valid_status(&status, service) {
             let detail = format!("{} reported unsupported backup status", service.name);
             summary.unresolved_failures.push(detail.clone());
             finish(&summary);
@@ -435,7 +438,7 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             .get(&service.name)
             .expect("compaction service is a participant");
         for id in ids.iter().filter(|id| authoritative.contains(*id)) {
-            match post_empty(&client, service, "/maintenance/images/compact", id).await {
+            match post_empty(&client, service, "/maintenance/compact", id).await {
                 Ok(attempts) => record_operation(
                     &mut summary,
                     &service.name,
