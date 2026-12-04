@@ -347,7 +347,14 @@ class RecipesTest {
 
   @Test
   void returnsRecipeWithoutDerivedSortKeyOrChangingTimestamps() {
-    String recipeId = createRecipe("{\"name\":\"  A\\u0308pfel ÖL Straße  \"}");
+    String recipeId = given().header("Connection", "close")
+        .contentType(ContentType.JSON)
+        .body("{\"name\":\"  A\\u0308pfel ÖL Straße  \"}")
+        .post("/recipes")
+        .then()
+        .statusCode(201)
+        .body("$", not(hasKey("nameSortKey")))
+        .extract().path("id");
     var initial = given().header("Connection", "close")
         .get("/recipes/{id}", recipeId)
         .then()
