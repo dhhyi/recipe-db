@@ -57,7 +57,9 @@ test("ranked search excludes assigned tags, reports failures and retries", async
     assignments(id, [assigned]),
     searchTags("fehler", [], [assigned]),
   ]);
-  await dialog.getByRole("button", { name: "Erneut versuchen" }).click();
+  await dialog
+    .getByRole("button", { name: "Tag-Auswahl erneut laden" })
+    .click();
   await expect(
     dialog.getByText("Keine passenden Tags gefunden."),
   ).toBeVisible();
