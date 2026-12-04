@@ -359,7 +359,7 @@ async def test_tool_argument_schemas_are_enforced_before_invocation():
             ("get_recipe", {"recipeId": 42}, ("recipeId", "string")),
             ("change_recipe", {"recipeId": "id"}, ("recipeJson", "required")),
             ("add_rating", {"recipeId": "id", "rating": 6}, ("rating", "1", "2", "3", "4", "5")),
-            ("add_rating", {"recipeId": "id", "rating": "3"}, ("rating", "integer")),
+            ("add_rating", {"recipeId": "id", "rating": "3"}, ("rating", "integer", "1", "2", "3", "4", "5")),
         ):
             result = await session.call_tool(tool, arguments)
             assert result.is_error is True
