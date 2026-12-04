@@ -1265,7 +1265,14 @@ printf 'kubectl %s\n' "$*" >> "$MOCK_LOG"
           jq -e '[.items[] | select(.metadata.name == "tags" or .metadata.name == "typesense")] |
             length == 2 and all(.[]; .spec.replicas > 0)' "$MOCK_LOG.deployments" > /dev/null \
             || exit 1
-          [[ $(cat "$MOCK_LOG.projection-port") == 4001 ]] || exit 1
+          mode=$(jq -r '.items[] | select(.metadata.name == "graphql") |
+            .spec.template.spec.containers[] | select(.name == "graphql") |
+            .env[] | select(.name == "MODE") | .value' "$MOCK_LOG.deployments")
+          if [[ $mode == backup ]]; then
+            [[ $(cat "$MOCK_LOG.projection-port") == 4001 ]] || exit 1
+          else
+            [[ $(cat "$MOCK_LOG.projection-port") == 4000 ]] || exit 1
+          fi
         fi
         handled=true ;;
       *" rollout status deployment/graphql "*)
