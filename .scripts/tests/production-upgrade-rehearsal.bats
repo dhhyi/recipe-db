@@ -1123,7 +1123,9 @@ YAML
         rm -rf -- "$2"
         lease_phase=''
         ;;
-      lock-status) ;;
+      lock-status)
+        printf '[production-k3d] $ bash .scripts/production-k3d.sh lock-status\n' >&2
+        ;;
       restore)
         [ ! -e "$5" ] || return 96
         mkdir -m 700 -- "$5"
@@ -1256,6 +1258,8 @@ YAML
   [ "$local_finalization_status" = passed ]
   [ "$local_publication_evidence" = synthetic-local-github-api ]
   [ "$release_lease_released" = true ]
+  [ ! -s "$work/logs/success-finalized-lease.log" ]
+  grep -Fq '[production-k3d]' "$work/logs/success-finalized-lease.stderr.log"
   [ ! -e "$work/uploader/successful-upgrade/maintenance" ]
   [ "$(wc -l < "$REHEARSAL_GITHUB_API_LOG")" -eq 2 ]
 

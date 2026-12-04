@@ -1088,7 +1088,8 @@ finalize_successful_upgrade() {
     || die "release finalization did not use only the synthetic local publication API"
   [[ ! -e $state/backup-state.json && ! -e $state ]] \
     || die "release finalization did not remove the accepted local operation state"
-  run_logged "$work/logs/success-finalized-lease.log" \
+  run_logged_json "$work/logs/success-finalized-lease.log" \
+    "$work/logs/success-finalized-lease.stderr.log" \
     lifecycle "$root" false lock-status "$values" || return 1
   [[ ! -s $work/logs/success-finalized-lease.log ]] \
     || die "release finalization left the local operation Lease"
