@@ -8,6 +8,12 @@ namespace Mcp;
 
 static class ToolValidation
 {
+    public static void ConfigureMessages()
+    {
+        ErrorMessages.Enum = "Value must be one of [[values]]";
+        ErrorMessages.AdditionalProperties = "Properties [[failed]] are not allowed";
+    }
+
     public static JsonElement InputSchema(Tool tool)
     {
         if (tool.Name != "add_rating") return tool.InputSchema;
@@ -23,12 +29,7 @@ static class ToolValidation
             .SelectMany(d => d.Errors!.Select(e =>
                 $"{d.InstanceLocation}: {e.Value}")));
 
-    public static ValueTask<ListToolsResult> Advertise(
-        McpRequestHandler<ListToolsRequestParams, ListToolsResult> next,
-        RequestContext<ListToolsRequestParams> context,
-        CancellationToken cancellationToken) => AdvertiseAsync(next, context, cancellationToken);
-
-    private static async ValueTask<ListToolsResult> AdvertiseAsync(
+    public static async ValueTask<ListToolsResult> Advertise(
         McpRequestHandler<ListToolsRequestParams, ListToolsResult> next,
         RequestContext<ListToolsRequestParams> context,
         CancellationToken cancellationToken)
@@ -49,7 +50,8 @@ static class ToolValidation
         if (context.MatchedPrimitive is McpServerTool tool)
         {
             var schema = JsonSchema.FromText(InputSchema(tool.ProtocolTool).GetRawText());
-            var arguments = JsonSerializer.SerializeToElement(context.Params?.Arguments ?? []);
+            var arguments = JsonSerializer.SerializeToElement(
+                context.Params?.Arguments ?? new Dictionary<string, JsonElement>());
             var validation = schema.Evaluate(arguments, new EvaluationOptions { OutputFormat = OutputFormat.List });
             if (!validation.IsValid)
             {

@@ -4,6 +4,7 @@ using ModelContextProtocol;
 using ModelContextProtocol.AspNetCore;
 
 var builder = WebApplication.CreateBuilder(args);
+ToolValidation.ConfigureMessages();
 var mode = Environment.GetEnvironmentVariable("MODE") ?? "production";
 if (mode is not ("production" or "testing" or "backup"))
 {

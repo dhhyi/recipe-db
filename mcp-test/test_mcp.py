@@ -347,6 +347,25 @@ async def test_get_recipe_schema_describes_name_as_required_for_add_recipe():
             assert set(ingredient_schema["properties"]["amount"]["type"]) == {"string", "null"}
             assert "amount" not in ingredient_schema.get("required", [])
 
+async def test_tool_argument_schemas_are_enforced_before_invocation():
+    async with mcp_session() as session:
+        tools = await session.list_tools()
+        rating = next(tool for tool in tools.tools if tool.name == "add_rating")
+        assert rating.inputSchema["properties"]["rating"]["type"] == "integer"
+        assert rating.inputSchema["properties"]["rating"]["enum"] == [1, 2, 3, 4, 5]
+
+        for tool, arguments, expected in (
+            ("add_recipe", {}, ("recipeJson", "required")),
+            ("get_recipe", {"recipeId": 42}, ("recipeId", "string")),
+            ("change_recipe", {"recipeId": "id"}, ("recipeJson", "required")),
+            ("add_rating", {"recipeId": "id", "rating": 6}, ("rating", "1", "2", "3", "4", "5")),
+            ("add_rating", {"recipeId": "id", "rating": "3"}, ("rating", "integer")),
+        ):
+            result = await session.call_tool(tool, arguments)
+            assert result.is_error is True
+            message = result.content[0].text.lower()
+            assert all(item.lower() in message for item in expected), message
+
 
 async def test_add_recipe_without_an_api_token_is_rejected():
     async with mcp_session(authenticated=False) as session:
@@ -383,6 +402,8 @@ async def test_add_recipe_rejects_image_url_without_creating_a_recipe():
         )
         assert result.is_error is True
         assert "schema validation" in result.content[0].text
+        assert "imageUrl" in result.content[0].text
+        assert "not allowed" in result.content[0].text.lower()
         recipes = await session.call_tool("list_recipes", {})
         assert not any(recipe["name"] == name for recipe in json.loads(recipes.content[0].text))
 
@@ -482,6 +503,22 @@ async def test_recipe_tools_reject_invalid_ingredient_amounts(amount):
             message = result.content[0].text.lower()
             assert "amount" in message
             assert "string" in message
+
+async def test_recipe_tools_reject_unknown_ingredient_properties():
+    async with mcp_session() as session:
+        recipe_id = await create_recipe(session, "Unknown ingredient sentinel")
+        for tool, arguments in (
+            ("add_recipe", {"name": "Invalid ingredient"}),
+            ("change_recipe", {}),
+        ):
+            recipe = {**arguments, "ingredients": [{"name": "ingredient", "unexpected": True}]}
+            params = {"recipeJson": json.dumps(recipe)}
+            if tool == "change_recipe":
+                params["recipeId"] = recipe_id
+            result = await session.call_tool(tool, params)
+            assert result.is_error is True
+            assert "unexpected" in result.content[0].text
+            assert "not allowed" in result.content[0].text.lower()
 
 
 async def test_list_recipes_includes_a_created_recipe():

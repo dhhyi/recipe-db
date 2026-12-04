@@ -19,6 +19,14 @@ Feature: ratings
     * status 200
     * match response.data == { rate: { average: 2, count: 1 } }
 
+  Scenario: invalid rating forwards allowed values
+    * configure headers = { Authorization: '#(memberOneAuthorization)' }
+    * request { query: '#(read("graphql/rate.graphql"))', variables: { id: '1', rating: 6 } }
+    * method post
+    * status 200
+    * match response.errors[0].message contains 'Rating must be one of 1, 2, 3, 4, or 5'
+    * match response.errors[0].extensions contains { code: 'invalid-field', field: 'rating', status: 400 }
+
   Scenario: denied own-vote fields preserve public GraphQL data and aliased error paths
     * request { query: '#(read("graphql/create-recipe.graphql"))', variables: { value: { name: 'Access partial GraphQL' } } }
     * method post
