@@ -1,11 +1,244 @@
 name: Traefik HTTP/2 PoC
 on:
   workflow_dispatch:
+    inputs:
+      historical_ref:
+        description: Historical MCP reproducer revision
+        required: true
+        default: 17593de70812414068c3b04db626be701136cfe1
+        type: string
 permissions:
   contents: read
 
 jobs:
+  historical-baseline:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 180
+    env:
+      COMPOSE_PARALLEL_LIMIT: 1
+      GOOGLE_OAUTH_REDIRECT_URL: https://recipes.example/oauth2/callback
+      GOOGLE_OAUTH_REDIRECT_HOST: recipes.example
+      ITERATIONS: 50
+    outputs:
+      client_signature_observed: ${{ steps.result.outputs.client_signature_observed }}
+    steps:
+      - name: checkout historical reproducer
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.historical_ref }}
+          lfs: true
+
+      - name: verify historical ARM64 baseline
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          {
+            echo "## Historical HTTP/1 keep-alive baseline"
+            echo
+            echo "- Checked-out source revision: $(git rev-parse HEAD)"
+            echo "- Runner: $(uname -a)"
+            echo "- Workload: historical \`mcp-test\` integration suite"
+            echo "- Iterations: $ITERATIONS"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: setup mise
+        uses: jdx/mise-action@v5
+        with:
+          install: false
+          cache: true
+
+      - name: install historical dependencies and Compose tools
+        run: |
+          set -euo pipefail
+          mise install
+          mise --no-hooks install jq yq ytt oras
+
+      - name: prepare historical stack
+        run: |
+          set -euo pipefail
+          docker buildx create --use
+          docker buildx inspect --bootstrap
+          mise run --raw sync-files
+          mise run --raw generate-docker-compose
+          mise run create-intranet
+          mise exec -- yq -i '
+            .services.traefik.command += [
+              "--log.level=DEBUG",
+              "--accesslog=true",
+              "--accesslog.format=json",
+              "--accesslog.fields.headers.defaultmode=drop"
+            ] |
+            .services.traefik.command |= map(select(. != "--log.level=INFO")) |
+            .services.mcp.environment["Logging__LogLevel__Microsoft.AspNetCore.Server.Kestrel"] = "Debug" |
+            .services.mcp.environment["Logging__LogLevel__Microsoft.AspNetCore.Server.Kestrel.Connections"] = "Debug"
+          ' docker-compose.yml
+          cp docker-compose.yml "$RUNNER_TEMP/historical-compose-config.yml"
+
+      - name: build historical images
+        run: |
+          set -euo pipefail
+          docker compose --progress plain --profile development --profile test build \
+            > "$RUNNER_TEMP/historical-build.log" 2>&1 || {
+              cat "$RUNNER_TEMP/historical-build.log"
+              exit 1
+            }
+
+      - name: start historical stack
+        run: |
+          set -euo pipefail
+          docker compose up -d --wait --wait-timeout 180 \
+            > "$RUNNER_TEMP/historical-start.log" 2>&1 || {
+              cat "$RUNNER_TEMP/historical-start.log"
+              exit 1
+            }
+          docker compose ps
+
+      - name: run historical baseline iterations
+        id: result
+        run: |
+          set -uo pipefail
+          mkdir -p "$RUNNER_TEMP/historical-iterations"
+          failures=0
+          suite_failure_count=0
+          failure_count_known=true
+          signature_failures=0
+          proxy_corroboration_failures=0
+          for iteration in $(seq "$ITERATIONS"); do
+            rm -f mcp-test/target/integration-tests/run.log mcp-test/target/junit.xml
+            started_at=$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)
+            status=0
+            mise run integration-tests -- --development mcp-test \
+              > "$RUNNER_TEMP/historical-iterations/runner-$iteration.log" 2>&1 || status=$?
+            finished_at=$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)
+            if [[ -f mcp-test/target/integration-tests/run.log ]]; then
+              cp mcp-test/target/integration-tests/run.log \
+                "$RUNNER_TEMP/historical-iterations/run-$iteration.log"
+            fi
+            incomplete_read_failures=0
+            if [[ -f mcp-test/target/junit.xml ]]; then
+              cp mcp-test/target/junit.xml \
+                "$RUNNER_TEMP/historical-iterations/junit-$iteration.xml"
+              if ((status != 0)); then
+                failure_summary=$(python3 - \
+                  "$RUNNER_TEMP/historical-iterations/junit-$iteration.xml" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          root = ET.parse(sys.argv[1]).getroot()
+          failures = [
+              element
+              for element in root.iter()
+              if element.tag in {"failure", "error"}
+          ]
+          incomplete_reads = sum(
+              "test_repeated_stateless_sessions_deliver_tool_responses"
+              in testcase.attrib.get("name", "")
+              and any(
+                  "incomplete chunked read"
+                  in f"{element.attrib.get('message', '')} {element.text or ''}".lower()
+                  for element in testcase.iter()
+                  if element.tag in {"failure", "error"}
+              )
+              for testcase in root.iter("testcase")
+          )
+          print(len(failures), incomplete_reads)
+          PY
+                )
+                parse_status=$?
+                if ((parse_status == 0)); then
+                  read -r failed_tests incomplete_read_failures <<< "$failure_summary"
+                  suite_failure_count=$((suite_failure_count + failed_tests))
+                else
+                  failure_count_known=false
+                fi
+              fi
+            elif ((status != 0)); then
+              failure_count_known=false
+            fi
+            if ((status != 0)); then
+              failures=$((failures + 1))
+              docker compose logs --since "$started_at" --until "$finished_at" \
+                --no-color --timestamps traefik \
+                > "$RUNNER_TEMP/historical-iterations/traefik-$iteration.log" 2>&1 || true
+              if ((incomplete_read_failures > 0)); then
+                signature_failures=$((signature_failures + 1))
+                if grep -Eiq 'ReverseProxy read error during body copy' \
+                  "$RUNNER_TEMP/historical-iterations/traefik-$iteration.log" 2>/dev/null \
+                && grep -Eiq 'use of closed network connection' \
+                  "$RUNNER_TEMP/historical-iterations/traefik-$iteration.log" 2>/dev/null; then
+                  proxy_corroboration_failures=$((proxy_corroboration_failures + 1))
+                fi
+              fi
+            fi
+          done
+          client_signature_observed=false
+          if ((signature_failures > 0 && signature_failures == failures)) \
+            && [[ "$failure_count_known" == true ]] \
+            && ((suite_failure_count == signature_failures)); then
+            client_signature_observed=true
+          fi
+          {
+            echo
+            echo "### Historical baseline result"
+            echo "- Failed iterations: $failures/$ITERATIONS"
+            echo "- Failed tests: $suite_failure_count (JUnit count known: $failure_count_known)"
+            echo "- Iterations with the client incomplete-read symptom: $signature_failures/$ITERATIONS"
+            echo "- Same-iteration proxy-log corroboration: $proxy_corroboration_failures/$ITERATIONS"
+            echo "- Proxy logs are iteration-level context only and do not determine historical reproduction."
+            echo "- Unexplained failed iterations: $((failures - signature_failures))"
+            if [[ "$client_signature_observed" == true ]]; then
+              echo "- Historical client incomplete-read symptom observed; current-stack comparison will run."
+            else
+              echo "- Historical client incomplete-read symptom not observed; current-stack comparisons still run, but the result is inconclusive."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "client_signature_observed=$client_signature_observed" >> "$GITHUB_OUTPUT"
+
+      - name: record historical image and dependency versions
+        if: always()
+        run: |
+          set -euo pipefail
+          {
+            echo
+            echo "### Historical image and dependency versions"
+            echo '```text'
+            docker compose --profile development --profile test config --images \
+              | sort -u \
+              | while IFS= read -r image; do
+                  docker image inspect "$image" \
+                    --format '{{.Id}} {{join .RepoDigests ","}} {{.RepoTags}}'
+                done
+            echo '```'
+            echo
+            echo '```text'
+            docker compose --profile test run --rm --no-deps \
+              --entrypoint python mcp-test -m pip show mcp
+            docker compose --profile test run --rm --no-deps \
+              --entrypoint python mcp-test -m pip show httpx2 \
+              || echo "httpx2 is not installed in the historical test image"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: capture historical diagnostics
+        if: always()
+        run: |
+          docker compose --profile test logs --no-color --timestamps \
+            > "$RUNNER_TEMP/historical-compose.log" 2>&1 || true
+
+      - name: upload historical evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: traefik-http2-poc-historical
+          path: |
+            ${{ runner.temp }}/historical-*.log
+            ${{ runner.temp }}/historical-iterations/
+            ${{ runner.temp }}/historical-compose-config.yml
+          if-no-files-found: ignore
+          retention-days: 7
+
   compare:
+    needs: historical-baseline
     strategy:
       fail-fast: false
       matrix:
@@ -99,6 +332,13 @@ jobs:
                   - websecure
                 service: $backend_service
                 tls: {}
+              mcp-http1-only:
+                rule: Host(\`traefik\`) && PathPrefix(\`/mcp\`)
+                entryPoints:
+                  - websecure-http1
+                service: $backend_service
+                tls:
+                  options: mcp-http1-only
               graphql-poc:
                 rule: PathPrefix(\`/graphql\`)
                 entryPoints:
@@ -109,8 +349,12 @@ jobs:
               mcp-h2c:
                 loadBalancer:
                   servers:
-                    - url: h2c://mcp:5000
+                    - url: h2c://mcp:5001
           tls:
+            options:
+              mcp-http1-only:
+                alpnProtocols:
+                  - http/1.1
             certificates:
               - certFile: /etc/traefik/dynamic/mcp-poc.crt
                 keyFile: /etc/traefik/dynamic/mcp-poc.key
@@ -119,17 +363,21 @@ jobs:
           mise exec -- yq -i '
             .services.traefik.command += [
               "--entrypoints.websecure.address=:8443",
+              "--entrypoints.websecure-http1.address=:8444",
               "--entrypoints.websecure.http.middlewares=identity-strip@docker",
+              "--entrypoints.websecure-http1.http.middlewares=identity-strip@docker",
               "--log.level=DEBUG",
               "--accesslog=true",
               "--accesslog.format=json",
-              "--accesslog.fields.headers.defaultmode=drop"
+              "--accesslog.fields.headers.defaultmode=drop",
+              "--accesslog.fields.headers.names.X-MCP-PoC-Request-ID=keep"
             ] |
             .services.traefik.command |= map(select(. != "--log.level=INFO")) |
             .services.traefik.ports += ["8443:8443"] |
+            .services.traefik.ports += ["8444:8444"] |
             .services.mcp.environment.MCP_PROTOCOL_DIAGNOSTICS = "true" |
-            .services.mcp.environment.Logging__LogLevel__Microsoft_AspNetCore_Server_Kestrel = "Debug" |
-            .services.mcp.environment.Logging__LogLevel__Microsoft_AspNetCore_Hosting_Diagnostics = "Debug" |
+            .services.mcp.environment["Logging__LogLevel__Microsoft.AspNetCore.Server.Kestrel"] = "Debug" |
+            .services.mcp.environment["Logging__LogLevel__Microsoft.AspNetCore.Hosting.Diagnostics"] = "Debug" |
             .services.mcp-test.environment.MCP_URL = "https://traefik:8443/mcp" |
             .services.mcp-test.environment.MCP_TEST_EXPECT_CLIENT_PROTOCOL = "${{ matrix.client_protocol }}" |
             .services.mcp-test.environment.MCP_TEST_EXPECT_BACKEND_PROTOCOL = "${{ matrix.backend_protocol }}" |
@@ -139,7 +387,11 @@ jobs:
           ' docker-compose.yml
           if [[ "${{ matrix.backend_protocol }}" == "HTTP/2" ]]; then
             mise exec -- yq -i '
-              .services.mcp.environment.ASPNETCORE_Kestrel__EndpointDefaults__Protocols = "Http1AndHttp2"
+              .services.mcp.environment.ASPNETCORE_URLS = "" |
+              .services.mcp.environment.ASPNETCORE_Kestrel__Endpoints__Http1__Url = "http://0.0.0.0:5000" |
+              .services.mcp.environment.ASPNETCORE_Kestrel__Endpoints__Http1__Protocols = "Http1" |
+              .services.mcp.environment.ASPNETCORE_Kestrel__Endpoints__H2c__Url = "http://0.0.0.0:5001" |
+              .services.mcp.environment.ASPNETCORE_Kestrel__Endpoints__H2c__Protocols = "Http2"
             ' docker-compose.yml
           fi
           mkdir -p "$RUNNER_TEMP/experiment-config"
@@ -155,6 +407,172 @@ jobs:
               cat "$RUNNER_TEMP/build.log"
               exit 1
             }
+
+      - name: start experiment stack
+        id: start-stack
+        run: |
+          set -euo pipefail
+          docker compose up -d --wait --wait-timeout 180 \
+            > "$RUNNER_TEMP/start.log" 2>&1 || {
+              cat "$RUNNER_TEMP/start.log"
+              exit 1
+            }
+          docker compose ps
+          echo "started=true" >> "$GITHUB_OUTPUT"
+
+      - name: run 50 iterations
+        run: |
+          set -uo pipefail
+          mkdir -p "$RUNNER_TEMP/iterations"
+          failures=0
+          suite_failure_count=0
+          failure_count_known=true
+          correlated_client_failures=0
+          request_level_proxy_failures=0
+          unclassified_transport_failures=0
+          proxy_corroboration_failures=0
+          client_protocol="${{ matrix.client_protocol }}"
+          for iteration in $(seq "$ITERATIONS"); do
+            rm -f mcp-test/target/integration-tests/run.log mcp-test/target/junit.xml
+            started_at=$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)
+            status=0
+            mise run integration-tests -- --development mcp-test \
+              > "$RUNNER_TEMP/iterations/runner-$iteration.log" 2>&1 || status=$?
+            finished_at=$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)
+            if [[ -f mcp-test/target/integration-tests/run.log ]]; then
+              cp mcp-test/target/integration-tests/run.log \
+                "$RUNNER_TEMP/iterations/run-$iteration.log"
+            fi
+            if [[ -f mcp-test/target/junit.xml ]]; then
+              cp mcp-test/target/junit.xml \
+                "$RUNNER_TEMP/iterations/junit-$iteration.xml"
+              failed_tests=$(python3 - \
+                "$RUNNER_TEMP/iterations/junit-$iteration.xml" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          root = ET.parse(sys.argv[1]).getroot()
+          print(sum(element.tag in {"failure", "error"} for element in root.iter()))
+          PY
+              )
+              parse_status=$?
+              if ((parse_status == 0)); then
+                suite_failure_count=$((suite_failure_count + failed_tests))
+              else
+                failure_count_known=false
+              fi
+            else
+              failure_count_known=false
+            fi
+            if ((status != 0)); then
+              failures=$((failures + 1))
+              docker compose logs --since "$started_at" --until "$finished_at" \
+                --no-color --timestamps \
+                traefik \
+                > "$RUNNER_TEMP/iterations/traefik-$iteration.log" 2>&1 || true
+              docker compose logs --since "$started_at" --until "$finished_at" \
+                --no-color --timestamps \
+                mcp \
+                > "$RUNNER_TEMP/iterations/mcp-$iteration.log" 2>&1 || true
+              request_ids=$(grep -hEo 'TRANSPORT_REQUEST_FAILURE request_id=[^ ]+' \
+                "$RUNNER_TEMP/iterations/runner-$iteration.log" \
+                "$RUNNER_TEMP/iterations/run-$iteration.log" 2>/dev/null \
+                | sed 's/.*request_id=//' | sort -u || true)
+              while IFS= read -r request_id; do
+                [[ -n "$request_id" ]] || continue
+                [[ "$request_id" == *-concurrent-* ]] || continue
+                if grep -Fq "$request_id" "$RUNNER_TEMP/iterations/traefik-$iteration.log"; then
+                  request_failure=$(grep -hF "TRANSPORT_REQUEST_FAILURE request_id=$request_id" \
+                    "$RUNNER_TEMP/iterations/runner-$iteration.log" \
+                    "$RUNNER_TEMP/iterations/run-$iteration.log" 2>/dev/null || true)
+                  if [[ "$client_protocol" != "HTTP/2" ]] \
+                    && grep -Eiq 'incomplete chunked read' <<< "$request_failure"; then
+                    correlated_client_failures=$((correlated_client_failures + 1))
+                    if grep -Fq 'ReverseProxy read error during body copy' \
+                        "$RUNNER_TEMP/iterations/traefik-$iteration.log" \
+                      && grep -Fq 'use of closed network connection' \
+                        "$RUNNER_TEMP/iterations/traefik-$iteration.log"; then
+                      proxy_corroboration_failures=$((proxy_corroboration_failures + 1))
+                    fi
+                    request_proxy_errors=$(grep -F "$request_id" \
+                      "$RUNNER_TEMP/iterations/traefik-$iteration.log" || true)
+                    if grep -Fq 'ReverseProxy read error during body copy' \
+                        <<< "$request_proxy_errors" \
+                      && grep -Fq 'use of closed network connection' \
+                        <<< "$request_proxy_errors"; then
+                      request_level_proxy_failures=$((request_level_proxy_failures + 1))
+                    fi
+                  elif [[ "$client_protocol" == "HTTP/2" ]] \
+                    && grep -Eiq 'error=(RemoteProtocolError|ReadError|ProtocolError)' \
+                      <<< "$request_failure"; then
+                    unclassified_transport_failures=$((unclassified_transport_failures + 1))
+                  fi
+                  break
+                fi
+              done <<< "$request_ids"
+              echo "::error::${{ matrix.name }} iteration $iteration failed"
+              printf '%s\n' "### Iteration $iteration failure" \
+                '```text' "$(cat "$RUNNER_TEMP/iterations/runner-$iteration.log")" '```' \
+                >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done
+          {
+            echo
+            echo "### Iteration result"
+            echo "- Failures: $failures/$ITERATIONS"
+            echo "- Failed tests: $suite_failure_count (JUnit count known: $failure_count_known)"
+            echo "- Protocol-specific client transport failures with a matching Traefik request ID: $correlated_client_failures/$ITERATIONS"
+            echo "- Failures with both Traefik proxy errors on the same request ID: $request_level_proxy_failures/$ITERATIONS"
+            echo "- Unclassified HTTP/2 transport failures with a matching Traefik request ID: $unclassified_transport_failures/$ITERATIONS"
+            echo "- Same-iteration proxy-log context (not request-level): $proxy_corroboration_failures/$ITERATIONS"
+            echo "- Outcome rule: every candidate HTTP/1 failure must have both proxy errors logged with that request ID; otherwise the result is inconclusive."
+            echo "- Client symptoms without request-level proxy errors remain observations, not causal evidence of the Traefik race."
+            echo "- Per-iteration concurrent response latency and connection evidence:"
+            grep -h 'TRANSPORT_EVIDENCE' "$RUNNER_TEMP/iterations"/run-*.log || true
+          } >> "$GITHUB_STEP_SUMMARY"
+          protocol_evidence=0
+          reuse_evidence=0
+          transport_completion_evidence=0
+          for iteration in $(seq "$ITERATIONS"); do
+            run_log="$RUNNER_TEMP/iterations/run-$iteration.log"
+            if grep -q 'TRANSPORT_PROTOCOL_EVIDENCE' "$run_log" 2>/dev/null; then
+              protocol_evidence=$((protocol_evidence + 1))
+            fi
+            if grep -q 'TRANSPORT_REUSE_EVIDENCE' "$run_log" 2>/dev/null; then
+              reuse_evidence=$((reuse_evidence + 1))
+            fi
+            if grep -q 'TRANSPORT_EVIDENCE' "$run_log" 2>/dev/null; then
+              transport_completion_evidence=$((transport_completion_evidence + 1))
+            fi
+          done
+          echo "- Iterations with verified protocol evidence: $protocol_evidence/$ITERATIONS" \
+            >> "$GITHUB_STEP_SUMMARY"
+          echo "- Iterations with verified reuse evidence: $reuse_evidence/$ITERATIONS" \
+            >> "$GITHUB_STEP_SUMMARY"
+          echo "- Fully completed transport probes: $transport_completion_evidence/$ITERATIONS" \
+            >> "$GITHUB_STEP_SUMMARY"
+          backend_probe=not-applicable
+          if [[ "${{ matrix.backend_protocol }}" == "HTTP/2" ]]; then
+            backend_probe=failed
+          fi
+          ingress_probe=not-applicable
+          if [[ "${{ matrix.client_protocol }}" == "HTTP/2" ]]; then
+            ingress_probe=failed
+          fi
+          printf '{"name":"%s","failures":%d,"suite_failure_count":%d,"failure_count_known":%s,"correlated_client_failures":%d,"request_level_proxy_failures":%d,"unclassified_transport_failures":%d,"proxy_corroboration_failures":%d,"protocol_evidence":%d,"reuse_evidence":%d,"transport_completion_evidence":%d,"backend_negative_probe":"%s","ingress_negative_probe":"%s","diagnostics_probe":"failed"}\n' \
+            "${{ matrix.name }}" "$failures" "$suite_failure_count" "$failure_count_known" \
+            "$correlated_client_failures" "$request_level_proxy_failures" \
+            "$unclassified_transport_failures" \
+            "$proxy_corroboration_failures" "$protocol_evidence" \
+            "$reuse_evidence" "$transport_completion_evidence" "$backend_probe" "$ingress_probe" \
+            > "$RUNNER_TEMP/result.json"
+          echo "failures=$failures/$ITERATIONS"
+          ((failures == 0))
+
+      - name: record experiment image and dependency versions
+        if: always() && steps.start-stack.outputs.started == 'true'
+        run: |
+          set -euo pipefail
           {
             echo
             echo "### Image and dependency versions"
@@ -169,63 +587,21 @@ jobs:
             echo
             echo '```text'
             docker compose --profile test run --rm --no-deps \
-              --entrypoint python mcp-test -m pip show httpx2 mcp
+              --entrypoint python mcp-test -m pip show mcp httpx2 h2
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: start experiment stack
-        run: |
-          set -euo pipefail
-          docker compose up -d --wait --wait-timeout 180 \
-            > "$RUNNER_TEMP/start.log" 2>&1 || {
-              cat "$RUNNER_TEMP/start.log"
-              exit 1
-            }
-          docker compose ps
-
-      - name: run 50 iterations
-        run: |
-          set -uo pipefail
-          mkdir -p "$RUNNER_TEMP/iterations"
-          failures=0
-          for iteration in $(seq "$ITERATIONS"); do
-            status=0
-            mise run integration-tests -- --development mcp-test \
-              > "$RUNNER_TEMP/current.log" 2>&1 || status=$?
-            cp mcp-test/target/integration-tests/run.log \
-              "$RUNNER_TEMP/iterations/run-$iteration.log"
-            if [[ -f mcp-test/target/junit.xml ]]; then
-              cp mcp-test/target/junit.xml \
-                "$RUNNER_TEMP/iterations/junit-$iteration.xml"
-            fi
-            if ((status != 0)); then
-              failures=$((failures + 1))
-              echo "::error::${{ matrix.name }} iteration $iteration failed"
-              printf '%s\n' "### Iteration $iteration failure" \
-                '```text' "$(cat "$RUNNER_TEMP/current.log")" '```' \
-                >> "$GITHUB_STEP_SUMMARY"
-            fi
-          done
-          {
-            echo
-            echo "### Iteration result"
-            echo "- Failures: $failures/$ITERATIONS"
-            echo "- Outcome rule: a non-reproducing HTTP/1 keep-alive baseline is inconclusive; zero failures do not prove a universal fix."
-            echo "- Protocol evidence:"
-            grep -h 'TRANSPORT_EVIDENCE' "$RUNNER_TEMP/iterations"/run-*.log || true
-          } >> "$GITHUB_STEP_SUMMARY"
-          echo "failures=$failures/$ITERATIONS"
-          ((failures == 0))
-
-      - name: verify HTTP/2 upstream rejects an HTTP/1-only backend
-        if: matrix.backend_protocol == 'HTTP/2'
+      - name: verify HTTP/2-only upstream rejects an HTTP/1-only backend
+        if: always() && steps.start-stack.outputs.started == 'true' && matrix.backend_protocol == 'HTTP/2'
         run: |
           set -euo pipefail
           mise exec -- yq -i '
-            .services.mcp.environment.ASPNETCORE_Kestrel__EndpointDefaults__Protocols = "Http1"
+            .services.mcp.environment.ASPNETCORE_Kestrel__Endpoints__H2c__Protocols = "Http1"
           ' docker-compose.yml
           docker compose up -d --no-deps --force-recreate --wait \
             --wait-timeout 60 mcp
+          docker exec mcp busybox wget -q -Y off -O /dev/null \
+            http://127.0.0.1:5001/health
           response=$(curl --silent --show-error --insecure --http1.1 \
             --max-time 10 --output "$RUNNER_TEMP/http1-only-probe.body" \
             --write-out '%{http_code} %{http_version}' \
@@ -239,9 +615,116 @@ jobs:
             cat "$RUNNER_TEMP/http1-only-probe.body" >&2
             exit 1
           fi
+          jq '.backend_negative_probe = "passed"' "$RUNNER_TEMP/result.json" \
+            > "$RUNNER_TEMP/result.tmp"
+          mv "$RUNNER_TEMP/result.tmp" "$RUNNER_TEMP/result.json"
           cp docker-compose.yml \
             "$RUNNER_TEMP/experiment-config/docker-compose-http1-only-peer.yml"
-          echo "- HTTP/1-only backend probe: explicit HTTP 502 (client HTTP/1.1)" \
+          echo "- HTTP/1-only backend probe: port 5001 served HTTP/1 directly; Traefik returned HTTP 502 when its upstream was forced to h2c." \
+            >> "$GITHUB_STEP_SUMMARY"
+
+      - name: verify HTTP/2-only client rejects an HTTP/1-only ingress
+        if: always() && steps.start-stack.outputs.started == 'true' && matrix.client_protocol == 'HTTP/2'
+        run: |
+          set -euo pipefail
+          if [[ "${{ matrix.backend_protocol }}" == "HTTP/2" ]]; then
+            mise exec -- yq -i '
+              .services.mcp.environment.ASPNETCORE_Kestrel__Endpoints__H2c__Protocols = "Http2"
+            ' docker-compose.yml
+            docker compose up -d --no-deps --force-recreate --wait \
+              --wait-timeout 60 mcp
+          fi
+          response=$(curl --silent --show-error --insecure --http1.1 \
+            --max-time 10 --output "$RUNNER_TEMP/http1-ingress-probe.body" \
+            --write-out '%{http_code} %{http_version}' \
+            --header 'Content-Type: application/json' \
+            --header 'Accept: application/json, text/event-stream' \
+            --header 'MCP-Protocol-Version: 2025-03-26' \
+            --data '{"jsonrpc":"2.0","id":"http1-ingress","method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"h1-ingress-probe","version":"1"}}}' \
+            --resolve traefik:8444:127.0.0.1 \
+            https://traefik:8444/mcp)
+          if [[ "$response" != "200 1.1" ]]; then
+            printf 'Expected HTTP/1.1 success from HTTP/1-only ingress, got %s\n' "$response" >&2
+            cat "$RUNNER_TEMP/http1-ingress-probe.body" >&2
+            exit 1
+          fi
+          docker compose --profile test run --rm --no-deps mcp-test python -c '
+          import asyncio
+          import httpx2
+
+          async def main():
+              async with httpx2.AsyncClient(http1=False, http2=True, verify=False, timeout=10) as client:
+                  try:
+                      response = await client.post(
+                          "https://traefik:8444/mcp",
+                          headers={
+                              "Accept": "application/json, text/event-stream",
+                              "MCP-Protocol-Version": "2025-03-26",
+                          },
+                          json={
+                              "jsonrpc": "2.0",
+                              "id": "http1-only-ingress",
+                              "method": "initialize",
+                              "params": {
+                                  "protocolVersion": "2025-03-26",
+                                  "capabilities": {},
+                                  "clientInfo": {"name": "h1-only-ingress-probe", "version": "1"},
+                              },
+                          },
+                      )
+                  except httpx2.RequestError as error:
+                      print(f"HTTP/1-only ingress rejected HTTP/2-only client: {type(error).__name__}")
+                      return
+                  raise AssertionError(
+                      f"HTTP/2-only client unexpectedly reached HTTP/1-only ingress: HTTP {response.status_code} {response.http_version}"
+                  )
+
+          asyncio.run(main())
+          '
+          jq '.ingress_negative_probe = "passed"' "$RUNNER_TEMP/result.json" \
+            > "$RUNNER_TEMP/result.tmp"
+          mv "$RUNNER_TEMP/result.tmp" "$RUNNER_TEMP/result.json"
+          echo "- HTTP/1-only ingress probe: HTTP/1.1 succeeded; HTTP/2-only client failed explicitly." \
+            >> "$GITHUB_STEP_SUMMARY"
+
+      - name: verify protocol diagnostics are test-gated
+        if: always() && steps.start-stack.outputs.started == 'true'
+        run: |
+          set -euo pipefail
+          if [[ "${{ matrix.backend_protocol }}" == "HTTP/2" ]]; then
+            mise exec -- yq -i '
+              .services.mcp.environment.ASPNETCORE_Kestrel__Endpoints__H2c__Protocols = "Http2"
+            ' docker-compose.yml
+          fi
+          for mode in testing production backup; do
+            diagnostics=true
+            if [[ "$mode" == testing ]]; then
+              diagnostics=false
+            fi
+            mise exec -- yq -i \
+              ".services.mcp.environment.MODE = \"$mode\" | .services.mcp.environment.MCP_PROTOCOL_DIAGNOSTICS = \"$diagnostics\"" \
+              docker-compose.yml
+            docker compose up -d --no-deps --force-recreate --wait \
+              --wait-timeout 60 mcp
+            curl --silent --show-error --fail-with-body --insecure --http1.1 \
+              --max-time 10 --dump-header "$RUNNER_TEMP/diagnostics-$mode.headers" \
+              --output "$RUNNER_TEMP/diagnostics-$mode.body" \
+              --header 'Content-Type: application/json' \
+              --header 'Accept: application/json, text/event-stream' \
+              --header 'MCP-Protocol-Version: 2025-03-26' \
+              --header "X-MCP-PoC-Request-ID: diagnostics-$mode" \
+              --data "{\"jsonrpc\":\"2.0\",\"id\":\"diagnostics-$mode\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"diagnostics-$mode\",\"version\":\"1\"}}}" \
+              https://127.0.0.1:8443/mcp
+            if grep -Eiq '^x-mcp-backend-(protocol|connection-id|request-id):' \
+              "$RUNNER_TEMP/diagnostics-$mode.headers"; then
+              echo "Protocol diagnostics unexpectedly enabled for MODE=$mode" >&2
+              exit 1
+            fi
+          done
+          jq '.diagnostics_probe = "passed"' "$RUNNER_TEMP/result.json" \
+            > "$RUNNER_TEMP/result.tmp"
+          mv "$RUNNER_TEMP/result.tmp" "$RUNNER_TEMP/result.json"
+          echo "- Protocol diagnostic headers absent when diagnostics are disabled or MODE is production/backup." \
             >> "$GITHUB_STEP_SUMMARY"
 
       - name: capture diagnostics
@@ -271,6 +754,177 @@ jobs:
             ${{ runner.temp }}/build.log
             ${{ runner.temp }}/experiment-config/
             ${{ runner.temp }}/iterations/
+            ${{ runner.temp }}/result.json
             ${{ runner.temp }}/http1-only-probe.body
           if-no-files-found: ignore
           retention-days: 7
+
+  report:
+    needs:
+      - historical-baseline
+      - compare
+    if: always() && needs.historical-baseline.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - name: download comparison evidence
+        uses: actions/download-artifact@v7
+        with:
+          pattern: traefik-http2-poc-http*
+          path: ${{ runner.temp }}/comparison-artifacts
+
+      - name: classify observed race signatures
+        run: |
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          expected = {
+              "http1-keepalive-http1",
+              "http1-close-http1",
+              "http2-http1",
+              "http1-keepalive-http2",
+              "http2-http2",
+          }
+          iterations = 50
+          artifacts = Path("${{ runner.temp }}/comparison-artifacts")
+          results = {
+              data["name"]: data
+              for path in artifacts.glob("traefik-http2-poc-*/result.json")
+              for data in [json.loads(path.read_text())]
+          }
+          missing = sorted(expected - results.keys())
+          complete_evidence = not missing and all(
+              results[name]["protocol_evidence"] >= iterations
+              and results[name]["reuse_evidence"] >= iterations
+              and results[name]["transport_completion_evidence"]
+              + results[name]["correlated_client_failures"]
+              == iterations
+              for name in expected
+          )
+          failed_probes = []
+          for name in expected:
+              item = results.get(name)
+              if not item:
+                  continue
+              expected_backend_probe = (
+                  "passed" if name.endswith("-http2") else "not-applicable"
+              )
+              expected_ingress_probe = (
+                  "passed" if name.startswith("http2-") else "not-applicable"
+              )
+              for key, expected_status in (
+                  ("backend_negative_probe", expected_backend_probe),
+                  ("ingress_negative_probe", expected_ingress_probe),
+                  ("diagnostics_probe", "passed"),
+              ):
+                  if item.get(key) != expected_status:
+                      failed_probes.append(f"{name}:{key}")
+          unexplained_failures = [
+              name
+              for name in sorted(expected & results.keys())
+              if not results[name].get("failure_count_known", False)
+              or results[name]["failures"]
+              > results[name]["correlated_client_failures"]
+              or results[name]["suite_failure_count"]
+              > results[name]["correlated_client_failures"]
+              or results[name]["suite_failure_count"]
+              < results[name]["correlated_client_failures"]
+              or results[name].get("unclassified_transport_failures", 0) > 0
+          ]
+          missing_request_level_proxy_evidence = [
+              name
+              for name in sorted(expected & results.keys())
+              if results[name].get("request_level_proxy_failures", 0)
+              != results[name].get("correlated_client_failures", 0)
+          ]
+          historical_client_signature_observed = (
+              "${{ needs.historical-baseline.outputs.client_signature_observed }}" == "true"
+          )
+          baseline = results.get("http1-keepalive-http1", {}).get(
+              "correlated_client_failures", 0
+          )
+          close_control = results.get("http1-close-http1", {}).get(
+              "correlated_client_failures", 0
+          )
+          http2_variants = {
+              name: results.get(name, {}).get("correlated_client_failures", 0)
+              for name in ("http2-http1", "http1-keepalive-http2", "http2-http2")
+          }
+          if (
+              not historical_client_signature_observed
+              or not complete_evidence
+              or failed_probes
+              or unexplained_failures
+              or missing_request_level_proxy_evidence
+              or baseline == 0
+              or close_control > 0
+          ):
+              outcome = "INCONCLUSIVE"
+          elif all(http2_variants.values()):
+              outcome = "NOT SUPPORTING HTTP/2 AS A FIX"
+          elif any(http2_variants.values()):
+              outcome = "MIXED / LEG-DEPENDENT RESULTS"
+          else:
+              outcome = "SUPPORTING HTTP/2 UNDER THE TESTED CONDITIONS"
+
+          if missing:
+              connection_finding = f"Missing variants: {', '.join(missing)}."
+          elif not historical_client_signature_observed:
+              connection_finding = "Historical ARM64 run did not record the client incomplete-read symptom in the repeated stateless MCP-session test; comparisons ran, but the result is inconclusive."
+          elif not complete_evidence:
+            connection_finding = "At least one variant lacks per-iteration protocol, reuse, or complete transport evidence."
+          elif failed_probes:
+              connection_finding = f"Required protocol probes did not pass: {', '.join(failed_probes)}."
+          elif unexplained_failures:
+              connection_finding = f"Uncorrelated or protocol-unclassified failures occurred in: {', '.join(unexplained_failures)}."
+          elif missing_request_level_proxy_evidence:
+              connection_finding = "Candidate client failures lack both Traefik proxy errors with the same request ID in: " + ", ".join(missing_request_level_proxy_evidence) + ". Client symptoms are not causal evidence of the Traefik race."
+          elif baseline == 0:
+              connection_finding = "Current HTTP/1 keep-alive baseline did not reproduce a correlated client failure."
+          elif close_control > 0:
+              connection_finding = "The HTTP/1 Connection: close control also had correlated client failures."
+          else:
+              zero_failure_variants = [
+                  name for name, count in http2_variants.items() if count == 0
+              ]
+              affected_variants = [
+                  name for name, count in http2_variants.items() if count > 0
+              ]
+              connection_finding = (
+                  f"Zero correlated client failures in: {', '.join(zero_failure_variants)}."
+                  if zero_failure_variants
+                  else "All tested HTTP/2 variants had correlated client failures."
+              )
+              if affected_variants:
+                  connection_finding += (
+                      f" Correlated failures in: {', '.join(affected_variants)}."
+                  )
+              backend_only = http2_variants["http1-keepalive-http2"] == 0
+              if backend_only:
+                  connection_finding += " No residual failure was observed for external HTTP/1 with an HTTP/2 backend in this workload."
+              else:
+                  connection_finding += " External HTTP/1 remained affected in the HTTP/2-backend variant."
+
+          lines = [
+              "## HTTP/2 PoC outcome",
+              "",
+              f"- **{outcome}**",
+              f"- {connection_finding}",
+              "- Candidate client failures are HTTP/1 incomplete-chunked-read signatures matched to request IDs in Traefik access logs. A conclusive outcome additionally requires both documented Traefik proxy errors to contain that same request ID. HTTP/2 protocol/read failures remain unclassified and make the result inconclusive.",
+              "- This is evidence for the recorded workload only, not a universal proof.",
+              "",
+              "| Variant | Failed iterations | Failed tests | Candidate client failures | Request-level proxy failures | Unclassified transport failures | Same-iteration proxy context | Protocol records | Reuse records | Completed probes | Backend probe | Ingress probe | Diagnostics probe |",
+              "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- | --- |",
+          ]
+          for name in sorted(expected):
+              item = results.get(name)
+              if item:
+                  lines.append(
+                      f"| {name} | {item['failures']} | {item.get('suite_failure_count', 'unknown')} | {item.get('correlated_client_failures', 'missing')} | {item.get('request_level_proxy_failures', 'missing')} | {item.get('unclassified_transport_failures', 'missing')} | {item.get('proxy_corroboration_failures', 'missing')} | {item['protocol_evidence']} | {item.get('reuse_evidence', 'missing')} | {item.get('transport_completion_evidence', 'missing')} | {item.get('backend_negative_probe', 'missing')} | {item.get('ingress_negative_probe', 'missing')} | {item.get('diagnostics_probe', 'missing')} |"
+                  )
+              else:
+                  lines.append(f"| {name} | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable |")
+          Path("${{ runner.temp }}/report.md").write_text("\n".join(lines) + "\n")
+          with open("${{ github.step_summary }}", "a") as summary:
+              summary.write("\n".join(lines) + "\n")
+          PY

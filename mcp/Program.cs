@@ -51,6 +51,12 @@ if (protocolDiagnostics)
             context.Response.OnStarting(() =>
             {
                 context.Response.Headers["X-MCP-Backend-Protocol"] = context.Request.Protocol;
+                context.Response.Headers["X-MCP-Backend-Connection-ID"] = context.Connection.Id;
+                var requestId = context.Request.Headers["X-MCP-PoC-Request-ID"].ToString();
+                if (!string.IsNullOrEmpty(requestId))
+                {
+                    context.Response.Headers["X-MCP-Backend-Request-ID"] = requestId;
+                }
                 return Task.CompletedTask;
             });
         }

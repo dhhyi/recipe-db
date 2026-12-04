@@ -30,6 +30,19 @@ MCP_CLIENT_OPTIONS = {
     "http2": MCP_HTTP2,
     "verify": os.environ.get("MCP_TEST_TLS_VERIFY", "true").lower() != "false",
 }
+
+
+def assert_expected_transport(response):
+    if MCP_EXPECTED_CLIENT_PROTOCOL:
+        assert response.http_version == MCP_EXPECTED_CLIENT_PROTOCOL
+    if MCP_EXPECTED_BACKEND_PROTOCOL:
+        assert response.headers["x-mcp-backend-protocol"] == MCP_EXPECTED_BACKEND_PROTOCOL
+
+
+async def assert_expected_transport_async(response):
+    assert_expected_transport(response)
+
+
 # Traefik keep-alive race, see #368.
 TRAEFIK_HEADERS = {"Connection": "close"} if MCP_CONNECTION_CLOSE else {}
 
@@ -39,6 +52,7 @@ def test_testing_head_availability_probe_is_empty():
         response = client.head(MCP_URL)
         assert response.status_code == 204
         assert response.content == b""
+        assert_expected_transport(response)
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -74,6 +88,8 @@ def fixture_server_ready():
                     client = fixture_client if url.startswith(FIXTURE_API) else mcp_client
                     response = client.request(method, url, **kwargs)
                     if response.is_success:
+                        if url == MCP_URL:
+                            assert_expected_transport(response)
                         break
                     last_error = f"HTTP {response.status_code}"
                 except (httpx.RequestError, httpx2.RequestError) as error:
@@ -97,6 +113,7 @@ async def mcp_session(authenticated=True, account="owner"):
         async with httpx2.AsyncClient(
             headers=headers,
             timeout=httpx2.Timeout(10, read=MCP_REQUEST_TIMEOUT),
+            event_hooks={"response": [assert_expected_transport_async]},
             **MCP_CLIENT_OPTIONS,
         ) as http_client:
             async with Client(
@@ -149,68 +166,186 @@ async def test_transport_experiment_verifies_protocol_reuse_and_matching_respons
     }
 
     async def request(client, request_id):
-        response = await client.post(
-            MCP_URL,
-            headers=headers,
-            json={
-                "jsonrpc": "2.0",
-                "id": request_id,
-                "method": "initialize",
-                "params": {
-                    "protocolVersion": "2025-03-26",
-                    "capabilities": {},
-                    "clientInfo": {"name": f"transport-{request_id}", "version": "1"},
+        request_headers = {**headers, "X-MCP-PoC-Request-ID": str(request_id)}
+        started = time.perf_counter()
+        try:
+            response = await client.post(
+                MCP_URL,
+                headers=request_headers,
+                json={
+                    "jsonrpc": "2.0",
+                    "id": request_id,
+                    "method": "initialize",
+                    "params": {
+                        "protocolVersion": "2025-03-26",
+                        "capabilities": {},
+                        "clientInfo": {"name": f"transport-{request_id}", "version": "1"},
+                    },
                 },
-            },
-        )
+            )
+        except httpx2.RequestError as error:
+            print(
+                f"TRANSPORT_REQUEST_FAILURE request_id={request_id} "
+                f"error={type(error).__name__}: {error} "
+                f"elapsed_ms={(time.perf_counter() - started) * 1000:.3f}"
+            )
+            raise
+        elapsed_ms = (time.perf_counter() - started) * 1000
         assert response.status_code == 200
         assert response.http_version == MCP_EXPECTED_CLIENT_PROTOCOL
         assert response.headers["x-mcp-backend-protocol"] == MCP_EXPECTED_BACKEND_PROTOCOL
+        backend_connection = response.headers["x-mcp-backend-connection-id"]
+        assert backend_connection
+        assert response.headers["x-mcp-backend-request-id"] == str(request_id)
         if response.headers.get("content-type", "").startswith("text/event-stream"):
             messages = [
                 json.loads(line[5:].strip())
                 for line in response.text.splitlines()
                 if line.startswith("data:")
             ]
-            message = next(item for item in messages if item.get("id") == request_id)
+            assert len(messages) == 1
+            message = messages[0]
         else:
             message = response.json()
+        assert set(message) == {"jsonrpc", "id", "result"}
+        assert message["jsonrpc"] == "2.0"
         assert message["id"] == request_id
-        assert "error" not in message
-        assert message["result"]["protocolVersion"] == "2025-03-26"
-        assert "serverInfo" in message["result"]
-        return response
+        result = message["result"]
+        assert {"protocolVersion", "capabilities", "serverInfo"} <= result.keys()
+        assert result["protocolVersion"] == "2025-03-26"
+        assert isinstance(result["capabilities"], dict)
+        assert isinstance(result["serverInfo"], dict)
+        assert result["serverInfo"]["name"]
+        assert result["serverInfo"]["version"]
+        client_connection = response.extensions.get("network_stream")
+        assert client_connection is not None
+        return message, backend_connection, client_connection, elapsed_ms
 
     async with httpx2.AsyncClient(
         headers=headers,
         timeout=httpx2.Timeout(10, read=MCP_REQUEST_TIMEOUT),
         **MCP_CLIENT_OPTIONS,
     ) as client:
-        first = await request(client, "reuse-1")
-        second = await request(client, "reuse-2")
-        first_stream = first.extensions.get("network_stream")
-        second_stream = second.extensions.get("network_stream")
-        assert first_stream is not None
-        assert second_stream is not None
-        connection_reused = first_stream is second_stream
+        run_id = uuid.uuid4().hex
+        probe_id = f"{run_id}-protocol"
+        async with httpx2.AsyncClient(
+            headers={**headers, "X-MCP-PoC-Request-ID": probe_id},
+            timeout=httpx2.Timeout(10, read=MCP_REQUEST_TIMEOUT),
+            **MCP_CLIENT_OPTIONS,
+        ) as probe_client:
+            try:
+                probe = await probe_client.head(MCP_URL)
+            except httpx2.RequestError as error:
+                print(
+                    f"TRANSPORT_REQUEST_FAILURE request_id={probe_id} "
+                    f"error={type(error).__name__}: {error}"
+                )
+                raise
+        assert probe.status_code == 204
+        assert probe.content == b""
+        assert probe.http_version == MCP_EXPECTED_CLIENT_PROTOCOL
+        assert probe.headers["x-mcp-backend-protocol"] == MCP_EXPECTED_BACKEND_PROTOCOL
+        assert probe.headers["x-mcp-backend-connection-id"]
+        assert probe.headers["x-mcp-backend-request-id"] == probe_id
+        print(
+            "TRANSPORT_PROTOCOL_EVIDENCE "
+            f"client={MCP_EXPECTED_CLIENT_PROTOCOL} "
+            f"backend={MCP_EXPECTED_BACKEND_PROTOCOL} "
+            "empty_head_probe=true"
+        )
+        (
+            first_message,
+            first_backend_connection,
+            first_client_connection,
+            _,
+        ) = await request(
+            client,
+            f"{run_id}-reuse-1",
+        )
+        (
+            second_message,
+            second_backend_connection,
+            second_client_connection,
+            _,
+        ) = await request(
+            client,
+            f"{run_id}-reuse-2",
+        )
+        expected_result = first_message["result"]
+        connection_reused = first_client_connection is second_client_connection
         assert connection_reused == (not MCP_CONNECTION_CLOSE)
+        backend_connection_reused = first_backend_connection == second_backend_connection
+        assert backend_connection_reused
+        assert second_message == {
+            "jsonrpc": "2.0",
+            "id": f"{run_id}-reuse-2",
+            "result": expected_result,
+        }
+        print(
+            "TRANSPORT_REUSE_EVIDENCE "
+            f"client_connection_reused={connection_reused} "
+            f"backend_connection_reused={backend_connection_reused}"
+        )
 
         responses = {}
 
         async def concurrent_request(request_id):
-            responses[request_id] = await request(client, request_id)
+            message, backend_connection, client_connection, elapsed_ms = await request(
+                client, request_id
+            )
+            responses[request_id] = (
+                message,
+                backend_connection,
+                client_connection,
+                elapsed_ms,
+            )
 
         async with anyio.create_task_group() as group:
             for index in range(8):
-                group.start_soon(concurrent_request, f"concurrent-{index}")
+                group.start_soon(concurrent_request, f"{run_id}-concurrent-{index}")
 
         assert len(responses) == 8
+        for request_id, (message, _, _, _) in responses.items():
+            assert message == {
+                "jsonrpc": "2.0",
+                "id": request_id,
+                "result": expected_result,
+            }
+        concurrent_backend_connections = {
+            backend_connection
+            for _, backend_connection, _, _ in responses.values()
+        }
+        concurrent_client_connections = {
+            id(client_connection)
+            for _, _, client_connection, _ in responses.values()
+        }
+        concurrent_response_times_ms = [
+            elapsed_ms for _, _, _, elapsed_ms in responses.values()
+        ]
+        concurrent_client_h2_shared_connection = (
+            len(concurrent_client_connections) == 1 if MCP_HTTP2 else None
+        )
+        concurrent_backend_h2_shared_connection = (
+            len(concurrent_backend_connections) == 1
+            if MCP_EXPECTED_BACKEND_PROTOCOL == "HTTP/2"
+            else None
+        )
+        if MCP_HTTP2:
+            assert concurrent_client_h2_shared_connection
+        if MCP_EXPECTED_BACKEND_PROTOCOL == "HTTP/2":
+            assert concurrent_backend_h2_shared_connection
         print(
             "TRANSPORT_EVIDENCE "
             f"client={MCP_EXPECTED_CLIENT_PROTOCOL} "
             f"backend={MCP_EXPECTED_BACKEND_PROTOCOL} "
             f"sequential_connection_reused={connection_reused} "
-            "concurrent_responses=8 matched=true"
+            f"sequential_backend_connection_reused={backend_connection_reused} "
+            f"concurrent_client_connections={len(concurrent_client_connections)} "
+            f"concurrent_client_h2_shared_connection={concurrent_client_h2_shared_connection} "
+            f"concurrent_backend_connections={len(concurrent_backend_connections)} "
+            f"concurrent_backend_h2_shared_connection={concurrent_backend_h2_shared_connection} "
+            f"concurrent_max_client_response_ms={max(concurrent_response_times_ms):.3f} "
+            "concurrent_responses=8 complete_and_matched=true"
         )
 
 
