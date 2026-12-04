@@ -111,6 +111,16 @@ class RatingsRuntimeTest(unittest.TestCase):
         self.assertCountEqual(record[2:], ["2\t6f6e65", "4\t74776f", "1\t7468726565"])
         self.assertEqual(self.request("GET", "/health")[0], 204)
 
+    def test_invalid_rating_reports_allowed_values(self):
+        self.start()
+        status, body, content_type = self.put(rating=6)
+        self.assertEqual(status, 400)
+        self.assertEqual(content_type, "application/problem+json")
+        problem = json.loads(body)
+        self.assertEqual(problem["detail"], "Rating must be one of 1, 2, 3, 4, or 5")
+        self.assertEqual(problem["code"], "invalid-field")
+        self.assertEqual(problem["field"], "rating")
+
     def test_delete_own_vote_recomputes_aggregate_and_is_idempotent(self):
         self.seed("recipe", {"one": 5, "two": 1})
         self.start("production")
@@ -227,58 +237,68 @@ class RatingsRuntimeTest(unittest.TestCase):
             self.assertEqual(content_type, "application/problem+json")
             self.assertEqual(json.loads(body)["code"], "invalid-input")
 
-    def test_maintenance_json_and_idempotent_opaque_purge(self):
-        identifiers = ['foo=%FF', 'slash/quote"\\\n', "café🚀"]
+    def test_maintenance_text_and_idempotent_opaque_purge(self):
+        identifiers = ['foo=%FF', 'slash/quote"\\\n', "café🚀", " padded \n"]
         for recipe in identifiers:
             self.seed(recipe, {"user": 3})
         self.seed("preserve", {"user": 5})
+        marker = self.data / "storage-version"
+        marker.write_text("2\n")
         self.start("backup")
         self.assertEqual(self.put()[0], 503)
-        self.assertEqual(json.loads(self.request("GET", "/maintenance/recipe-ids")[1]),
-                         {"recipeIds": sorted([*identifiers, "preserve"])})
-        bodies = [
-            json.dumps({"recipeId": identifiers[0]}),
-            json.dumps({"recipeId": identifiers[1]}),
-            ' { "recipe\\u0049d" : "caf\\u00e9\\ud83d\\ude80" } \n',
-        ]
-        for body in bodies:
+        for suffix in ("", "/"):
+            status, body, content_type = self.request("GET", "/maintenance/status" + suffix)
+            self.assertEqual((status, content_type), (200, "application/json"))
+            self.assertEqual(json.loads(body)["service"], "ratings")
+            self.assertEqual(json.loads(body)["mode"], "backup")
+            self.assertEqual(json.loads(self.request("GET", "/maintenance/recipe-ids" + suffix)[1]),
+                             {"recipeIds": sorted([*identifiers, "preserve"])})
+        remaining = set(identifiers)
+        content_types = ["text/plain", "TEXT/PLAIN; CHARSET=UTF-8",
+                         'text/plain; charset="Utf-8"', "text/plain; charset=utf-8"]
+        for index, recipe in enumerate(identifiers):
             for _ in range(2):
-                self.assertEqual(self.request("POST", "/maintenance/recipes/purge", body,
-                                             {"Content-Type": "application/json"})[0], 204)
+                self.assertEqual(self.request("POST", "/maintenance/recipes/purge" + ("/" if index % 2 else ""),
+                                             recipe.encode(), {"Content-Type": content_types[index]})[0], 204)
+            remaining.remove(recipe)
+            self.assertEqual(json.loads(self.request("GET", "/maintenance/recipe-ids")[1]),
+                             {"recipeIds": sorted([*remaining, "preserve"])})
         self.assertEqual(json.loads(self.request("GET", "/maintenance/recipe-ids")[1]),
                          {"recipeIds": ["preserve"]})
         self.assertEqual(json.loads(self.request("GET", "/ratings/preserve")[1])["rating"], 5)
+        self.assertEqual(marker.read_text(), "2\n")
 
     def test_invalid_maintenance_payloads_never_delete_data(self):
         self.seed("preserve", {"user": 5})
         self.start("backup")
-        invalid = [
-            "", "{", "{}", "[]", '{"recipeId":1}', '{"recipeId":null}',
-            '{"recipeId":""}', '{"other":"preserve"}', '{"recipeId":"preserve","other":"x"}',
-            '{"recipeId":"preserve","recipeId":"preserve"}',
-            '{"recipeId":"preserve"}garbage', '{"recipeId":"\\q"}',
-            '{"recipeId":"\\ud800"}', '{"recipeId":"\\udc00"}', '{"recipeId":"\\u0000"}',
-            '{"recipeId":"unclosed}', '{"recipeId":"raw\nnewline"}',
-        ]
+        invalid = [b"", b"preserve\x00", b"\xff", b"\xc0\x80", b"\xed\xa0\x80", b"\xf0\x9f"]
         original = {p.name: p.read_bytes() for p in self.data.iterdir()}
         for body in invalid:
             with self.subTest(body=body):
                 status, payload, content_type = self.request(
-                    "POST", "/maintenance/recipes/purge", body, {"Content-Type": "application/json"}
+                    "POST", "/maintenance/recipes/purge", body, {"Content-Type": "text/plain"}
                 )
                 self.assertEqual(status, 400)
                 self.assertEqual(content_type, "application/problem+json")
                 self.assertEqual(json.loads(payload)["code"], "invalid-input")
                 self.assertEqual({p.name: p.read_bytes() for p in self.data.iterdir()}, original)
-        self.assertEqual(self.request("POST", "/maintenance/recipes/purge", "{}")[0], 415)
+        for headers in ({}, {"Content-Type": "application/octet-stream"},
+                        {"Content-Type": "text/plain; charset=iso-8859-1"},
+                        {"Content-Type": "text/plain; charset"},
+                        {"Content-Type": "text/plain; charset="},
+                        {"Content-Type": "text/plain; charset=utf-8; CHARSET=latin1"}):
+            status, payload, content_type = self.request("POST", "/maintenance/recipes/purge", b"preserve", headers)
+            self.assertEqual((status, content_type), (415, "application/problem+json"))
+            self.assertEqual(json.loads(payload)["code"], "unsupported-content-type")
+            self.assertEqual({p.name: p.read_bytes() for p in self.data.iterdir()}, original)
         self.stop(self.server)
-        for mode in ("production", "testing"):
+        for mode in (None, "production", "testing"):
             self.start(mode)
-            self.assertEqual(self.request("GET", "/maintenance/status")[0], 404)
-            self.assertEqual(self.request("GET", "/maintenance/recipe-ids")[0], 404)
-            self.assertEqual(self.request("POST", "/maintenance/recipes/purge",
-                                         '{"recipeId":"preserve"}',
-                                         {"Content-Type": "application/json"})[0], 404)
+            for suffix in ("", "/"):
+                self.assertEqual(self.request("GET", "/maintenance/status" + suffix)[0], 404)
+                self.assertEqual(self.request("GET", "/maintenance/recipe-ids" + suffix)[0], 404)
+                self.assertEqual(self.request("POST", "/maintenance/recipes/purge" + suffix,
+                                             b"preserve", {"Content-Type": "text/plain"})[0], 404)
             self.assertEqual({p.name: p.read_bytes() for p in self.data.iterdir()}, original)
             self.stop(self.server)
 

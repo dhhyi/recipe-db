@@ -39,7 +39,7 @@ Feature: Basic test for setting errornous ratings
     * form field userId = 'token:v1:test'
     * method put
     * status 400
-    * match response.detail == "Invalid rating"
+    * match response.detail == "Rating must be one of 1, 2, 3, 4, or 5"
     * match response.code == "invalid-field"
     * match response.field == "rating"
 

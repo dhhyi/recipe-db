@@ -101,14 +101,14 @@ async fn category_contract_and_failures() {
         .route("/tags/categories", get(categories))
         .route("/tags/recipes/{id}", get(recipe_tags).patch(change_tags))
         .route("/recipes", get(|| async { Json(json!([
-            {"id":"r1", "name":"First", "nameSortKey":"first", "createdAt":"2026-10-23T13:00:00Z", "updatedAt":"2026-10-23T13:00:00Z"},
-            {"id":"r2", "name":"Second", "nameSortKey":"second", "createdAt":"2026-10-23T13:00:00Z", "updatedAt":"2026-10-23T13:00:00Z"}
+            {"id":"r1", "name":"First", "createdAt":"2026-10-23T13:00:00Z", "updatedAt":"2026-10-23T13:00:00Z"},
+            {"id":"r2", "name":"Second", "createdAt":"2026-10-23T13:00:00Z", "updatedAt":"2026-10-23T13:00:00Z"}
         ])) }))
         .route(
             "/recipes/{id}",
             get(|| async {
                 Json(json!({
-                    "id": "r", "name": "Recipe", "nameSortKey": "recipe",
+                    "id": "r", "name": "Recipe",
                     "createdAt": "2026-10-23T13:00:00Z", "updatedAt": "2026-10-23T13:00:00Z"
                 }))
             }),

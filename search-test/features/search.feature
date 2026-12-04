@@ -220,7 +220,7 @@ Feature: Search recipes on the deployed stack
   Scenario: German name keys, unrated recipes and every fixed sort
     When I update "soup" through GraphQL:
       """
-      {"name": "Äpfelsuppe"}
+      {"name": "Äpfelsuppe"}
       """
     And I update "salad" through GraphQL:
       """

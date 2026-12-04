@@ -344,8 +344,35 @@ async def test_get_recipe_schema_describes_name_as_required_for_add_recipe():
         for recipe_schema in schema.values():
             assert "imageUrl" not in recipe_schema["properties"]
             ingredient_schema = recipe_schema["properties"]["ingredients"]["items"]
-            assert ingredient_schema["properties"]["amount"]["type"] == "string"
+            assert set(ingredient_schema["properties"]["amount"]["type"]) == {"string", "null"}
             assert "amount" not in ingredient_schema.get("required", [])
+
+async def test_tool_argument_schemas_are_enforced_before_invocation():
+    async with mcp_session() as session:
+        tools = await session.list_tools()
+        rating = next(tool for tool in tools.tools if tool.name == "add_rating")
+        assert rating.input_schema["properties"]["rating"]["type"] == "integer"
+        assert rating.input_schema["properties"]["rating"]["enum"] == [1, 2, 3, 4, 5]
+
+        for tool, arguments, expected in (
+            ("add_recipe", {}, ("recipeJson", "required")),
+            ("get_recipe", {"recipeId": 42}, ("recipeId", "string")),
+            ("change_recipe", {"recipeId": "id"}, ("recipeJson", "required")),
+            ("add_rating", {"recipeId": "id", "rating": 6}, ("rating", "1", "2", "3", "4", "5")),
+            ("add_rating", {"recipeId": "id", "rating": "3"}, ("rating", "integer", "1", "2", "3", "4", "5")),
+        ):
+            result = await session.call_tool(tool, arguments)
+            assert result.is_error is True
+            message = result.content[0].text.lower()
+            assert all(item.lower() in message for item in expected), message
+
+async def test_extra_tool_arguments_follow_the_advertised_schema():
+    async with mcp_session() as session:
+        tools = await session.list_tools()
+        tool = next(tool for tool in tools.tools if tool.name == "list_recipes")
+        assert tool.input_schema.get("additionalProperties", True) is True
+        result = await session.call_tool("list_recipes", {"extra": "ignored"})
+        assert result.is_error is False, result.content
 
 
 async def test_add_recipe_without_an_api_token_is_rejected():
@@ -383,6 +410,8 @@ async def test_add_recipe_rejects_image_url_without_creating_a_recipe():
         )
         assert result.is_error is True
         assert "schema validation" in result.content[0].text
+        assert "imageUrl" in result.content[0].text
+        assert "not allowed" in result.content[0].text.lower()
         recipes = await session.call_tool("list_recipes", {})
         assert not any(recipe["name"] == name for recipe in json.loads(recipes.content[0].text))
 
@@ -407,6 +436,8 @@ async def test_recipe_tools_preserve_ingredient_amounts():
         '{"name":"exponent","amount":"1.20e-3"},'
         '{"name":"text","amount":"a pinch"},'
         '{"name":"omitted"},'
+        '{"name":"null","amount":null},'
+        '{"name":"omitted-clear","amount":"previous"},'
         '{"name":"cleared","amount":"previous"}]'
     )
     added_amounts = {
@@ -416,6 +447,8 @@ async def test_recipe_tools_preserve_ingredient_amounts():
         "exponent": "1.20e-3",
         "text": "a pinch",
         "omitted": None,
+        "null": None,
+        "omitted-clear": "previous",
         "cleared": "previous",
     }
     updated_ingredients_json = (
@@ -425,7 +458,9 @@ async def test_recipe_tools_preserve_ingredient_amounts():
         '{"name":"exponent","amount":"2.30e-4"},'
         '{"name":"text","amount":"to taste"},'
         '{"name":"omitted"},'
-        '{"name":"cleared"}]'
+        '{"name":"null","amount":null},'
+        '{"name":"omitted-clear"},'
+        '{"name":"cleared","amount":null}]'
     )
     updated_amounts = {
         "integer": "3",
@@ -434,6 +469,8 @@ async def test_recipe_tools_preserve_ingredient_amounts():
         "exponent": "2.30e-4",
         "text": "to taste",
         "omitted": None,
+        "null": None,
+        "omitted-clear": None,
         "cleared": None,
     }
     async with mcp_session() as session:
@@ -461,7 +498,7 @@ async def test_recipe_tools_preserve_ingredient_amounts():
             assert {ingredient["name"]: ingredient["amount"] for ingredient in ingredients} == expected
 
 
-@pytest.mark.parametrize("amount", [None, 2, 0.5, True, [], {}])
+@pytest.mark.parametrize("amount", [2, 0.5, True, [], {}])
 async def test_recipe_tools_reject_invalid_ingredient_amounts(amount):
     async with mcp_session() as session:
         recipe_id = await create_recipe(session, "Invalid amount sentinel")
@@ -478,6 +515,22 @@ async def test_recipe_tools_reject_invalid_ingredient_amounts(amount):
             message = result.content[0].text.lower()
             assert "amount" in message
             assert "string" in message
+
+async def test_recipe_tools_reject_unknown_ingredient_properties():
+    async with mcp_session() as session:
+        recipe_id = await create_recipe(session, "Unknown ingredient sentinel")
+        for tool, arguments in (
+            ("add_recipe", {"name": "Invalid ingredient"}),
+            ("change_recipe", {}),
+        ):
+            recipe = {**arguments, "ingredients": [{"name": "ingredient", "unexpected": True}]}
+            params = {"recipeJson": json.dumps(recipe)}
+            if tool == "change_recipe":
+                params["recipeId"] = recipe_id
+            result = await session.call_tool(tool, params)
+            assert result.is_error is True
+            assert "unexpected" in result.content[0].text
+            assert "not allowed" in result.content[0].text.lower()
 
 
 async def test_list_recipes_includes_a_created_recipe():

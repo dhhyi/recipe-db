@@ -13,6 +13,8 @@ Tools:
 
 There is intentionally no tool for deleting recipes.
 
+Every tool call is validated against its advertised argument schema before the tool runs. Invalid or missing arguments return a validation error. The `recipeJson` string is also validated against the current schema returned by `get_recipe_schema`.
+
 ## Image URL imports
 
 The MCP tool descriptions carry the client instructions. Discover `add_recipe_image` and supply a direct image URL on a public host, reachable by the server without browser authentication. Source downloads are limited to 10 MiB. For local/private photos, the client needs file/browser access and HTTP upload, or the user must provide a hosted URL. Obtain permission and confirm rights to share before external hosting; unlisted URLs are not private, and browser cookies/MCP credentials must not be forwarded.

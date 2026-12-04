@@ -24,7 +24,7 @@ case "$1" in
   ps)
     [[ ${RUNNING_FIXTURES:-} == fixtures ]] && printf '%s\n' fixtures
     [[ ${RUNNING_GRAPHQL_MOCK:-} == graphql-mock ]] && printf '%s\n' graphql-mock
-    true
+    exit "${PS_STATUS:-0}"
     ;;
   up)
     if [[ " $* " == *" graphql-mock "* ]]; then

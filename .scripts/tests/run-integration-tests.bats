@@ -129,6 +129,17 @@ EOF
   [ ! -e .generated/graphql-mock-routing/graphql-mock.yml ]
 }
 
+@test "GraphQL mock status probe does not accept a match from a failed command" {
+  add_graphql_mock_project
+
+  run env RUNNING_GRAPHQL_MOCK=graphql-mock PS_STATUS=19 \
+    bash .scripts/run-integration-tests.sh --development browse-test
+
+  [ "$status" -eq 0 ]
+  grep -Fx 'docker compose --profile test up -d --wait graphql-mock' "$MOCK_LOG"
+  grep -Fx 'docker compose --profile test stop graphql-mock' "$MOCK_LOG"
+}
+
 @test "opted-in GraphQL routing is removed after suite failures" {
   add_graphql_mock_project
 
@@ -302,6 +313,15 @@ EOF
   for project in recipes-test ratings-test; do
     [ "$(cat "$project/target/integration-tests/run.log")" = "test stdout: $project"$'\n'"test stderr: $project" ]
   done
+}
+
+@test "Compose status probe does not accept a match from a failed command" {
+  run env RUNNING_FIXTURES=fixtures PS_STATUS=19 \
+    bash .scripts/run-integration-tests.sh --development recipes-test
+
+  [ "$status" -eq 0 ]
+  grep -Fx 'docker compose --profile test up -d fixtures' "$MOCK_LOG"
+  grep -Fx 'docker compose --profile test stop fixtures' "$MOCK_LOG"
 }
 
 @test "GitHub Actions reuses prebuilt fixture and suite images without rebuilding" {

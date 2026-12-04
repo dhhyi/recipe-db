@@ -9,6 +9,7 @@ devcontainer:
   build:
     packages:
       - libcurl4-openssl-dev
+      - libicu-dev
       - libnats-dev
     user:
       - RUN mise use -g zig@0.14.1 python@3

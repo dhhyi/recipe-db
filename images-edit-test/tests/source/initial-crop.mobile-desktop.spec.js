@@ -33,11 +33,31 @@ for (const [orientation, width, height] of [
     await add.setInputFiles(pngFile(width, height));
     await expect(source).toHaveJSProperty("naturalWidth", width);
     await expect(selection).toBeVisible();
+    await expect
+      .poll(async () => {
+        const image = await bounds(source);
+        const crop = await bounds(selection);
+        return Math.abs(crop.width * 3 - crop.height * 4);
+      })
+      .toBeLessThanOrEqual(1);
+    await expect
+      .poll(async () => {
+        const image = await bounds(source);
+        const crop = await bounds(selection);
+        return Math.abs(crop.x + crop.width / 2 - (image.x + image.width / 2));
+      })
+      .toBeLessThanOrEqual(1);
+    await expect
+      .poll(async () => {
+        const image = await bounds(source);
+        const crop = await bounds(selection);
+        return Math.abs(
+          crop.y + crop.height / 2 - (image.y + image.height / 2),
+        );
+      })
+      .toBeLessThanOrEqual(1);
     const image = await bounds(source);
     const crop = await bounds(selection);
-    expectClose(crop.width * 3, crop.height * 4);
-    expectClose(crop.x + crop.width / 2, image.x + image.width / 2);
-    expectClose(crop.y + crop.height / 2, image.y + image.height / 2);
     if (width / height < 4 / 3) {
       expectClose(crop.width, image.width);
       expect(crop.height).toBeLessThan(image.height - 1);

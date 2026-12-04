@@ -8,6 +8,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="Mcp.Tests" />
     <PackageReference Include="ModelContextProtocol.AspNetCore" Version="2.2.0" />
     <PackageReference Include="JsonSchema.Net" Version="9.4.0" />
     <PackageReference Include="StrawberryShake.Server" Version="16.6.6" />
