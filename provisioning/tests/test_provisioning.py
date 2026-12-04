@@ -38,6 +38,40 @@ operator_paths_spec.loader.exec_module(operator_paths)
 UUID = "02f61d5e-92cb-4f9c-a781-099d97795020"
 
 
+class MiseIsolationTests(unittest.TestCase):
+    def test_workspace_ceiling_excludes_repository_tasks(self):
+        project = next(yaml.safe_load_all((ROOT / ".project.yaml").read_text()))
+        ceiling = project["devcontainer"]["environment"]["MISE_CEILING_PATHS"]
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            checkout = root / "checkout"
+            workspace = checkout / "provisioning"
+            parent_tasks = checkout / ".mise" / "tasks"
+            local_tasks = workspace / ".mise" / "tasks"
+            parent_tasks.mkdir(parents=True)
+            local_tasks.mkdir(parents=True)
+            (parent_tasks / "repository.toml").write_text('[repository-task]\nrun = "true"\n')
+            (local_tasks / "local.toml").write_text('[local-task]\nrun = "true"\n')
+            env = os.environ.copy()
+            env.update({
+                "HOME": str(root),
+                "MISE_CONFIG_DIR": str(root / "config"),
+                "MISE_STATE_DIR": str(root / "state"),
+                "MISE_CACHE_DIR": str(root / "cache"),
+                "MISE_OFFLINE": "true",
+                "MISE_IGNORED_CONFIG_PATHS": "",
+                "MISE_TRUSTED_CONFIG_PATHS": str(checkout),
+                "MISE_CEILING_PATHS": ceiling.replace("${containerWorkspaceFolder}", str(workspace)),
+            })
+            result = subprocess.run(
+                ["mise", "tasks", "ls", "--json"], cwd=workspace, env=env,
+                check=True, capture_output=True, text=True,
+            )
+            names = {task["name"] for task in json.loads(result.stdout)}
+            self.assertIn("local-task", names)
+            self.assertNotIn("repository-task", names)
+
+
 class OperatorPathTests(unittest.TestCase):
     def test_operator_paths_resolve_from_config_root_and_reject_escape(self):
         with tempfile.TemporaryDirectory() as temporary:

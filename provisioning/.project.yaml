@@ -16,7 +16,7 @@ devcontainer:
   ports:
     - 53682
   environment:
-    MISE_IGNORED_CONFIG_PATHS: "/workspaces/*/mise.toml"
+    MISE_CEILING_PATHS: "${containerWorkspaceFolder}/.."
 vscode:
   settings:
     peacock.remoteColor: "#dbb894"
