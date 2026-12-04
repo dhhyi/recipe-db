@@ -44,7 +44,7 @@ impl Mutation {
 }
 
 #[tokio::test]
-async fn exposes_name_and_timestamps_without_a_sort_key() {
+async fn exposes_recipe_name_and_timestamps() {
     let schema = Schema::build(Query, EmptyMutation, EmptySubscription).finish();
     let response = schema
         .execute("{ recipe { name createdAt updatedAt } }")

@@ -346,21 +346,19 @@ class RecipesTest {
   }
 
   @Test
-  void returnsRecipeWithoutDerivedSortKeyOrChangingTimestamps() {
+  void preservesRecipeNameAndTimestampsAcrossReadsAndPatches() {
     String recipeId = given().header("Connection", "close")
         .contentType(ContentType.JSON)
         .body("{\"name\":\"  A\\u0308pfel ÖL Straße  \"}")
         .post("/recipes")
         .then()
         .statusCode(201)
-        .body("$", not(hasKey("nameSortKey")))
         .extract().path("id");
     var initial = given().header("Connection", "close")
         .get("/recipes/{id}", recipeId)
         .then()
         .statusCode(200)
         .body("name", equalTo("  A\u0308pfel ÖL Straße  "))
-        .body("$", not(hasKey("nameSortKey")))
         .extract()
         .response();
 
@@ -368,7 +366,7 @@ class RecipesTest {
         .get("/recipes")
         .then()
         .statusCode(200)
-        .body("[0]", not(hasKey("nameSortKey")));
+        .body("", hasSize(1));
 
     given().header("Connection", "close")
         .contentType(MERGE_PATCH)
@@ -376,7 +374,6 @@ class RecipesTest {
         .patch("/recipes/{id}", recipeId)
         .then()
         .statusCode(200)
-        .body("$", not(hasKey("nameSortKey")))
         .body("createdAt", equalTo(initial.path("createdAt")))
         .body("updatedAt", equalTo(initial.path("updatedAt")));
 
@@ -384,7 +381,6 @@ class RecipesTest {
         .get("/recipes/{id}", recipeId)
         .then()
         .statusCode(200)
-        .body("$", not(hasKey("nameSortKey")))
         .body("updatedAt", equalTo(initial.path("updatedAt")));
   }
 

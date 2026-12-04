@@ -12,7 +12,7 @@ Feature: recipes
     * status 200
     * match response.data == { recipes: [] }
 
-  Scenario: should preserve name and timestamps without exposing a sort key
+  Scenario: should preserve recipe names and timestamps
     * request { query: 'mutation { createRecipe(value: {name: "  A\\u0308pfel ÖL Straße  "}) { id name createdAt updatedAt } }' }
     * method post
     * status 200
