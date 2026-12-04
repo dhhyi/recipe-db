@@ -807,8 +807,18 @@ prepare_fake_upload() {
     || die "$label rehearsal snapshot does not match the retained uploader operation"
   deployment_id="issue-251-$run_id-$label"
   capture="$work/$label-capture-existing-snapshot"
-  printf '#!/bin/bash\nset -eu\n[[ $# == 2 && $1 == maintenance-restore ]] || exit 2\ncd %q\nexec %q exec -- bash %q --release-sources-from-git maintenance-restore %q "$2"\n' \
-    "$root" "$(command -v mise)" "$root/.scripts/production-k3d.sh" "$source_values" > "$capture"
+  {
+    printf '#!/bin/bash\nset -eu\n'
+    printf 'export PATH=%q HOME=%q\n' "$PATH" "$HOME"
+    for variable in DOCKER_HOST DOCKER_CONTEXT DOCKER_CONFIG DOCKER_TLS DOCKER_TLS_VERIFY \
+      DOCKER_CERT_PATH DOCKER_API_VERSION XDG_CONFIG_HOME XDG_RUNTIME_DIR SSH_AUTH_SOCK; do
+      if [[ ${!variable+x} ]]; then
+        printf 'export %s=%q\n' "$variable" "${!variable}"
+      fi
+    done
+    printf '[[ $# == 2 && $1 == maintenance-restore ]] || exit 2\ncd %q\nexec %q exec -- bash %q --release-sources-from-git maintenance-restore %q "$2"\n' \
+      "$root" "$(command -v mise)" "$root/.scripts/production-k3d.sh" "$source_values"
+  } > "$capture"
   chmod 700 "$capture"
   printf '{}\n' > "$work/$label-rclone.conf"
   jq -n --arg config "$work/$label-rclone.conf" --arg state "$work/uploader/$label" \

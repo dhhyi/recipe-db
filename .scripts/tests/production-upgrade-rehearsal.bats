@@ -280,6 +280,34 @@ PY
     "$work/uploader/successful-upgrade/status.json"
 }
 
+@test "maintenance restore adapter retains workstation tools and Docker access in a sanitized environment" {
+  local root="$FIXTURE_ROOT" work="$FIXTURE_ROOT/work" run_id=123
+  local upload=unused source_release="$SOURCE_RELEASE"
+  local state="$work/uploader/failure-recovery/maintenance"
+  export DOCKER_HOST=unix:///tmp/rehearsal.sock
+  export DOCKER_CONTEXT=rehearsal-test
+  export DOCKER_CONFIG="$FIXTURE_ROOT/docker config"
+  mkdir -p "$work/logs"
+  sed -n '/^prepare_fake_upload() {/,/^}/p' \
+    .scripts/production-upgrade-rehearsal-k3d.sh > adapter-function.sh
+  # shellcheck disable=SC1091
+  source adapter-function.sh
+  {
+    printf '#!/bin/bash\nset -eu\n'
+    printf '[[ $HOME == %q && $PATH == %q && $DOCKER_HOST == %q && $DOCKER_CONTEXT == %q && $DOCKER_CONFIG == %q ]]\n' \
+      "$HOME" "$PATH" "$DOCKER_HOST" "$DOCKER_CONTEXT" "$DOCKER_CONFIG"
+    printf '[[ $1 == exec && $2 == -- && $3 == bash && $5 == --release-sources-from-git && $6 == maintenance-restore && $7 == source.yaml && $8 == %q ]]\n' "$state"
+  } > bin/mise
+  chmod 700 bin/mise
+  run_logged() {
+    env -i /bin/bash "$work/failure-recovery-capture-existing-snapshot" \
+      maintenance-restore "$state"
+    exit "$?"
+  }
+  run prepare_fake_upload failure-recovery "$state" source.yaml
+  [ "$status" -eq 0 ]
+}
+
 @test "release inventory validation uses the schema-specific source CLI contract" {
   local checkout="$FIXTURE_ROOT/source-validator" release="$FIXTURE_ROOT/release.json"
   work="$FIXTURE_ROOT/work"
