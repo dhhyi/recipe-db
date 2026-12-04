@@ -78,10 +78,7 @@ public class RecipeTools(
         var validation = schema.Evaluate(element, new EvaluationOptions { OutputFormat = OutputFormat.List });
         if (!validation.IsValid)
         {
-            var errors = (validation.Details ?? [])
-                .Where(d => d.Errors is { Count: > 0 })
-                .SelectMany(d => d.Errors!.Select(e => $"{d.InstanceLocation}: {e.Value}"));
-            throw new McpException($"Recipe failed schema validation: {string.Join("; ", errors)}");
+            throw new McpException($"Recipe failed schema validation: {ToolValidation.Errors(validation)}");
         }
 
         var recipe = JsonNode.Parse(recipeJson)!.AsObject();
@@ -211,10 +208,7 @@ public class RecipeTools(
         var validation = schema.Evaluate(element, new EvaluationOptions { OutputFormat = OutputFormat.List });
         if (!validation.IsValid)
         {
-            var errors = (validation.Details ?? [])
-                .Where(d => d.Errors is { Count: > 0 })
-                .SelectMany(d => d.Errors!.Select(e => $"{d.InstanceLocation}: {e.Value}"));
-            throw new McpException($"Recipe failed schema validation: {string.Join("; ", errors)}");
+            throw new McpException($"Recipe failed schema validation: {ToolValidation.Errors(validation)}");
         }
 
         var recipe = JsonNode.Parse(recipeJson)!.AsObject();

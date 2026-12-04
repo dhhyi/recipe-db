@@ -28,6 +28,13 @@ builder.Services.AddMcpClient()
 
 builder.Services.AddMcpServer()
     .WithHttpTransport(options => options.SessionMode = HttpServerSessionMode.Stateless)
+    .WithRequestFilters(filters =>
+    {
+        filters.AddListToolsFilter(next => (context, cancellationToken) =>
+            ToolValidation.Advertise(next, context, cancellationToken));
+        filters.AddCallToolFilter(next => (context, cancellationToken) =>
+            ToolValidation.Validate(next, context, cancellationToken));
+    })
     .WithToolsFromAssembly();
 
 var app = builder.Build();
