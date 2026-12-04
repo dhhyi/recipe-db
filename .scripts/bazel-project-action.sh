@@ -21,5 +21,14 @@ cd "$workspace_root"
 if [ "$#" -gt 3 ]; then
   tar -xf "$input"
 fi
-mise run --raw in-devcontainer "$project" "$action"
-touch "$output"
+task_stdout=$(mktemp "$output.stdout.XXXXXX")
+task_stderr=$(mktemp "$output.stderr.XXXXXX")
+trap 'rm -f -- "$task_stdout" "$task_stderr"' EXIT
+if mise run --raw in-devcontainer "$project" "$action" > "$task_stdout" 2> "$task_stderr"; then
+  touch "$output"
+else
+  status=$?
+  cat "$task_stdout"
+  cat "$task_stderr" >&2
+  exit "$status"
+fi

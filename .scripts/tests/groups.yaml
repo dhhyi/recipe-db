@@ -491,6 +491,7 @@ formatting:
     .scripts/tests/format-cache-results.bats: *format-cache-inputs
 tooling:
   tests:
+    - .scripts/tests/bazel-project-action.bats
     - .scripts/tests/bazel-script-cache.bats
     - .scripts/tests/check-forbidden-files.bats
     - .scripts/tests/generate-bazel-build.bats
@@ -501,6 +502,8 @@ tooling:
     - .scripts/tests/sync-playwright-profiles.bats
     - .scripts/tests/sync-tailwind.bats
   suite_inputs:
+    .scripts/tests/bazel-project-action.bats:
+      - .scripts/bazel-project-action.sh
     .scripts/tests/bazel-script-cache.bats: *format-cache-inputs
     .scripts/tests/check-forbidden-files.bats:
       - .scripts/check-forbidden-files.sh

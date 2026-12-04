@@ -1,5 +1,1 @@
-build --noshow_progress
-build --noshow_loading_progress
-test --noshow_progress
-test --noshow_loading_progress
 test --test_output=errors
