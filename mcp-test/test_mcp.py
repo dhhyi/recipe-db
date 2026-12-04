@@ -351,8 +351,8 @@ async def test_tool_argument_schemas_are_enforced_before_invocation():
     async with mcp_session() as session:
         tools = await session.list_tools()
         rating = next(tool for tool in tools.tools if tool.name == "add_rating")
-        assert rating.inputSchema["properties"]["rating"]["type"] == "integer"
-        assert rating.inputSchema["properties"]["rating"]["enum"] == [1, 2, 3, 4, 5]
+        assert rating.input_schema["properties"]["rating"]["type"] == "integer"
+        assert rating.input_schema["properties"]["rating"]["enum"] == [1, 2, 3, 4, 5]
 
         for tool, arguments, expected in (
             ("add_recipe", {}, ("recipeJson", "required")),
@@ -370,7 +370,7 @@ async def test_extra_tool_arguments_follow_the_advertised_schema():
     async with mcp_session() as session:
         tools = await session.list_tools()
         tool = next(tool for tool in tools.tools if tool.name == "list_recipes")
-        assert tool.inputSchema.get("additionalProperties", True) is True
+        assert tool.input_schema.get("additionalProperties", True) is True
         result = await session.call_tool("list_recipes", {"extra": "ignored"})
         assert result.is_error is False, result.content
 
@@ -437,6 +437,7 @@ async def test_recipe_tools_preserve_ingredient_amounts():
         '{"name":"text","amount":"a pinch"},'
         '{"name":"omitted"},'
         '{"name":"null","amount":null},'
+        '{"name":"omitted-clear","amount":"previous"},'
         '{"name":"cleared","amount":"previous"}]'
     )
     added_amounts = {
@@ -447,6 +448,7 @@ async def test_recipe_tools_preserve_ingredient_amounts():
         "text": "a pinch",
         "omitted": None,
         "null": None,
+        "omitted-clear": "previous",
         "cleared": "previous",
     }
     updated_ingredients_json = (
@@ -457,6 +459,7 @@ async def test_recipe_tools_preserve_ingredient_amounts():
         '{"name":"text","amount":"to taste"},'
         '{"name":"omitted"},'
         '{"name":"null","amount":null},'
+        '{"name":"omitted-clear"},'
         '{"name":"cleared","amount":null}]'
     )
     updated_amounts = {
@@ -467,6 +470,7 @@ async def test_recipe_tools_preserve_ingredient_amounts():
         "text": "to taste",
         "omitted": None,
         "null": None,
+        "omitted-clear": None,
         "cleared": None,
     }
     async with mcp_session() as session:

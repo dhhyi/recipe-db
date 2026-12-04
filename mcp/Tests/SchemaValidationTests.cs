@@ -1,11 +1,44 @@
 using System.Text.Json;
 using Json.Schema;
+using ModelContextProtocol.Protocol;
+using ModelContextProtocol.Server;
+using Moq;
 using Xunit;
 
 namespace Mcp.Tests;
 
 public sealed class SchemaValidationTests
 {
+    [Theory]
+    [InlineData("{}", false)]
+    [InlineData("{\"recipeId\":1}", false)]
+    [InlineData("{\"recipeId\":\"id\",\"extra\":true}", true)]
+    public async Task Tool_arguments_are_checked_before_next_handler(string arguments, bool expectedInvocation)
+    {
+        var tool = McpServerTool.Create((string recipeId) => recipeId);
+        var context = new RequestContext<CallToolRequestParams>(
+            new Mock<McpServer>().Object,
+            new JsonRpcRequest { Method = "tools/call" },
+            new CallToolRequestParams
+            {
+                Name = tool.ProtocolTool.Name,
+                Arguments = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(arguments),
+            })
+        {
+            MatchedPrimitive = tool,
+        };
+        var invoked = false;
+        ValueTask<CallToolResult> Next(RequestContext<CallToolRequestParams> _, CancellationToken __)
+        {
+            invoked = true;
+            return ValueTask.FromResult(new CallToolResult());
+        }
+
+        var result = await ToolValidation.Validate(Next, context, CancellationToken.None);
+        Assert.Equal(expectedInvocation, invoked);
+        Assert.Equal(!expectedInvocation, result.IsError == true);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
