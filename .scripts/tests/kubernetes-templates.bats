@@ -462,13 +462,18 @@ set -euo pipefail
 kube() {
   [[ $* == "logs pod/storage-gate-mismatch -c storage-version-gate" ]] || return 1
   cat "$GATE_LOG"
+  return "${KUBE_STATUS:-0}"
 }
 die() { printf '%s\n' "$*" >&2; exit 1; }
 EOF
-  sed -n "/^grep -Fxq 'storage-version gate: storage version mismatch: expected 2, actual 1'/,/|| die /p" \
+  sed -n '/^kube logs pod\/storage-gate-mismatch /,/|| die /p' \
     "$ROOT/.scripts/test-migrations-k3d.sh" >> "$BATS_TEST_TMPDIR/log-check.sh"
   run env GATE_LOG="$BATS_TEST_TMPDIR/gate.log" bash "$BATS_TEST_TMPDIR/log-check.sh"
   [ "$status" -eq 0 ]
+  run --separate-stderr env GATE_LOG="$BATS_TEST_TMPDIR/gate.log" KUBE_STATUS=19 \
+    bash "$BATS_TEST_TMPDIR/log-check.sh"
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"mismatched storage gate did not report its rejection"* ]]
 }
 
 @test "storage-version sidecar waits for health, preserves markers, and never publishes in backup" {

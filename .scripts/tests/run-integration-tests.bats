@@ -304,6 +304,15 @@ EOF
   done
 }
 
+@test "Compose status probe does not accept a match from a failed command" {
+  run env RUNNING_FIXTURES=fixtures PS_STATUS=19 \
+    bash .scripts/run-integration-tests.sh --development recipes-test
+
+  [ "$status" -eq 0 ]
+  grep -Fx 'docker compose --profile test up -d fixtures' "$MOCK_LOG"
+  grep -Fx 'docker compose --profile test stop fixtures' "$MOCK_LOG"
+}
+
 @test "GitHub Actions reuses prebuilt fixture and suite images without rebuilding" {
   run env GITHUB_ACTIONS=true bash .scripts/run-integration-tests.sh --development recipes-test
 

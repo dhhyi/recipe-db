@@ -186,7 +186,7 @@ else
   docker compose --profile test build "${build_services[@]}"
 fi
 
-if ! grep -Fxq fixtures < <(docker compose --profile test ps --services --status running); then
+if ! docker compose --profile test ps --services --status running | grep -Fx fixtures > /dev/null; then
   fixture_started=true
   if [[ ${GITHUB_ACTIONS:-} == true && ${INTEGRATION_BAZEL_CACHE:-} == true ]]; then
     docker compose --profile test up --pull never --no-build -d fixtures
@@ -219,7 +219,7 @@ start_graphql_mock() {
   local project=$1
   [[ ${graphql_mock_projects[$project]:-false} == true ]] || return 0
 
-  if grep -Fxq graphql-mock < <(docker compose --profile test ps --services --status running); then
+  if docker compose --profile test ps --services --status running | grep -Fx graphql-mock > /dev/null; then
     echo "The GraphQL mock service is already running; stop it before running $project." >&2
     return 1
   fi
