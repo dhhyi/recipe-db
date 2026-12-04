@@ -687,7 +687,7 @@ graphql_at() {
 
 recipe_sample_query() {
   local values=$1 category
-  if graphql_at "$values" 'query { tags @skip(if: true) { category } }'; then
+  if graphql_at "$values" 'query { __typename tags @skip(if: true) { category } }'; then
     category='category'
   elif [[ $graphql_http_status == 200 ]] && jq -e '
     .data == null and (.errors | length == 1) and

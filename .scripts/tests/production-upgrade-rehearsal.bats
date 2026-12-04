@@ -798,7 +798,7 @@ YAML
     local variables=${3-}
     [[ -n $variables ]] || variables='{}'
     if [[ $2 == *'@skip'* ]]; then
-      jq -n '{data:{}}' > "$response"
+      jq -n '{data:{__typename:"Query"}}' > "$response"
     elif [[ $2 == *searchRecipes* ]]; then
       jq -n '{data:{searchRecipes:{recipes:[{id:"incomplete"},{id:"complete"}],found:2}}}' > "$response"
     elif [[ $(jq -r .id <<< "$variables") == incomplete ]]; then
@@ -863,11 +863,27 @@ YAML
   [ "$sample_relations_verified" = false ]
 }
 
+@test "sample schema probe succeeds when skipped tags produce no data" {
+  local response="$FIXTURE_ROOT/response.json" graphql_http_status
+  load_scenario_functions
+  graphql_at() {
+    graphql_http_status=200
+    if [[ $2 == *'__typename'* ]]; then
+      jq -n '{data:{__typename:"Query"}}' > "$response"
+      return 0
+    fi
+    jq -n '{data:null}' > "$response"
+    return 1
+  }
+  run recipe_sample_query values.yaml
+  [ "$status" -eq 0 ]
+  [[ $output == *'tags { id category name }'* ]]
+}
+
 @test "sample schema probe rejects unrelated failures without introspection" {
   local response="$FIXTURE_ROOT/response.json" graphql_http_status
   load_scenario_functions
   graphql_at() {
-    [[ $2 == 'query { tags @skip(if: true) { category } }' ]] || return 1
     graphql_http_status=200
     jq -n '{data:null,errors:[{message:"service unavailable"}]}' > "$response"
     return 1
