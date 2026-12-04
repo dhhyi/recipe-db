@@ -36,7 +36,7 @@ async fn recipe(
         _ => (
             StatusCode::OK,
             Json(json!({
-                "id": id, "name": "Source", "nameSortKey": "source",
+                "id": id, "name": "Source",
                 "createdAt": "2026-10-23T13:00:00Z",
                 "updatedAt": "2026-10-23T13:00:00Z"
             })),

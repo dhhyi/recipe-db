@@ -1308,7 +1308,7 @@ mod ingress_tests {
                 backend_calls.fetch_add(1, Ordering::SeqCst);
                 async {
                     axum::Json(json!({
-                        "id":"origin-check", "name":"Allowed", "nameSortKey":"allowed",
+                        "id":"origin-check", "name":"Allowed",
                         "createdAt":"2026-11-06T10:00:00Z", "updatedAt":"2026-11-06T10:00:00Z"
                     }))
                 }

@@ -84,8 +84,6 @@ impl RecipeInput {
 pub struct Recipe {
     pub id: async_graphql::ID,
     pub name: String,
-    #[serde(rename = "nameSortKey")]
-    pub name_sort_key: String,
     pub method: Option<String>,
     pub ingredients: Option<Vec<Ingredient>>,
     /// UTC RFC 3339 timestamp with microsecond precision.

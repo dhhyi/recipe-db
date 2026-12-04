@@ -104,7 +104,7 @@ defmodule Recipes.RepositoryTest do
     assert File.read!(existing_file) == "untouched"
   end
 
-  test "does not persist derived keys on create or patch", %{repository: repository} do
+  test "does not persist computed recipe fields on create or patch", %{repository: repository} do
     assert {:ok, created} = Repository.create(%{"name" => " Äpfel "}, repository)
     connection = :sys.get_state(repository)
 
@@ -115,7 +115,7 @@ defmodule Recipes.RepositoryTest do
 
     refute Map.has_key?(Jason.decode!(encoded), "nameSortKey")
 
-    assert {:ok, _} =
+    assert {:ok, _patched} =
              Repository.patch(created["id"], %{"name" => " ÖL Straße "}, repository)
 
     assert {:ok, %{rows: [[encoded]]}} =
@@ -126,7 +126,7 @@ defmodule Recipes.RepositoryTest do
     refute Map.has_key?(Jason.decode!(encoded), "nameSortKey")
   end
 
-  test "derives keys for existing documents without altering stored data", %{
+  test "reads existing documents without altering stored data", %{
     repository: repository
   } do
     connection = :sys.get_state(repository)
@@ -146,7 +146,8 @@ defmodule Recipes.RepositoryTest do
              ])
 
     assert {:ok, recipe} = Repository.get("existing", repository)
-    assert recipe["nameSortKey"] == "apfel"
+    assert recipe["id"] == "existing"
+    assert recipe["name"] == "A\u0308pfel"
     assert recipe["createdAt"] == timestamp
     assert recipe["updatedAt"] == timestamp
     assert {:ok, [^recipe]} = Repository.all(repository)

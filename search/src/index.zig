@@ -193,8 +193,9 @@ fn recipeDocument(a: Allocator, recipe: Value, failed: std.EnumSet(OptionalSourc
     var doc = object(a);
     try doc.object.put("id", str(id));
     try doc.object.put("recipe_id_sort", str(id));
-    try doc.object.put("name", str(try text(try get(recipe, "name"))));
-    try doc.object.put("name_sort", str(try text(try get(recipe, "nameSortKey"))));
+    const name = try text(try get(recipe, "name"));
+    try doc.object.put("name", str(name));
+    try doc.object.put("name_sort", str(try @import("name_sort.zig").key(a, name)));
     inline for (.{ .{ "createdAt", "created_at" }, .{ "updatedAt", "updated_at" } }) |fields| {
         const value = sourceTimestamp(recipe, fields[0]) catch |err| {
             std.log.warn("recipe {s}: invalid required metadata {s}: {s}", .{ id, fields[0], @errorName(err) });
@@ -292,7 +293,7 @@ fn sourceTimestamp(recipe: Value, field: []const u8) !i64 {
     return @import("timestamp.zig").microseconds(try text(try get(recipe, field)));
 }
 
-test "required source metadata and name key are copied, never synthesized" {
+test "required source metadata is copied and name key is derived" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -300,10 +301,11 @@ test "required source metadata and name key are copied, never synthesized" {
     var recipe = try parse(a, recipeFixture);
     const doc = try recipeDocument(a, recipe, failed, null, "r1");
     try std.testing.expectEqualStrings("updated", try text(try get(doc, "name_sort")));
+    try std.testing.expectEqualStrings("Updated", try text(try get(doc, "name")));
     try std.testing.expectEqualStrings("r1", try text(try get(doc, "recipe_id_sort")));
     try std.testing.expectEqual(@as(i64, 1791464400123456), (try get(doc, "created_at")).integer);
     try std.testing.expectEqual(try sourceTimestamp(recipe, "updatedAt"), (try get(doc, "updated_at")).integer);
-    for ([_][]const u8{ "createdAt", "updatedAt", "nameSortKey" }) |field| {
+    for ([_][]const u8{ "createdAt", "updatedAt", "name" }) |field| {
         const original = try get(recipe, field);
         _ = recipe.object.swapRemove(field);
         try std.testing.expectError(error.InvalidDependencyResponse, recipeDocument(a, recipe, failed, doc, "r1"));
@@ -407,7 +409,7 @@ fn docPath(a: Allocator, id: []const u8) ![]const u8 {
 }
 
 const recipeFixture =
-    \\{"id":"r1","name":"Updated","nameSortKey":"updated","createdAt":"2026-10-08T13:00:00.123456Z",
+    \\{"id":"r1","name":"Updated","createdAt":"2026-10-08T13:00:00.123456Z",
     \\"updatedAt":"2026-10-09T14:00:00.654321Z","method":null,"ingredients":[],
     \\"rating":{"average":5,"count":2},"image":null,"inspirations":[],"tags":[]}
 ;
@@ -475,7 +477,7 @@ test "multiple optional errors preserve all affected sources without hiding core
     defer arena.deinit();
     const a = arena.allocator();
     const root = try parse(a,
-        \\{"data":{"recipe":{"id":"r1","name":"Updated","nameSortKey":"updated",
+        \\{"data":{"recipe":{"id":"r1","name":"Updated",
         \\"createdAt":"2026-10-08T13:00:00.123456Z","updatedAt":"2026-10-09T14:00:00.654321Z","method":null,"ingredients":[],"tags":[]}},
         \\"errors":[{"message":"offline","path":["recipe","image"],"extensions":{"code":"service-unavailable","status":503,"service":"images"}},
         \\{"message":"offline","path":["recipe","rating"],"extensions":{"code":"service-unavailable","status":503,"service":"ratings"}},
@@ -573,7 +575,7 @@ test "reload uses one GraphQL request and writes a mixed-success document" {
                         try std.testing.expectEqualStrings(operations.IndexRecipe, try text(try get(payload, "query")));
                         try std.testing.expectEqualStrings("r1", try text(try get(try get(payload, "variables"), "id")));
                         try request.respond(
-                            \\{"data":{"recipe":{"id":"r1","name":"Updated","nameSortKey":"updated",
+                            \\{"data":{"recipe":{"id":"r1","name":"Updated",
                             \\"createdAt":"2026-10-08T13:00:00.123456Z","updatedAt":"2026-10-09T14:00:00.654321Z","method":null,"ingredients":[],
                             \\"rating":{"average":5,"count":2},"inspirations":[],"tags":[]}},
                             \\"errors":[{"message":"images unavailable","path":["recipe","image"],"extensions":{"code":"service-unavailable","status":503,"service":"images"}}]}

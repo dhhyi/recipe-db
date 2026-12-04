@@ -5,7 +5,7 @@ ARG BUILDARCH
 ARG TARGETARCH
 RUN test "$BUILDARCH" = "$TARGETARCH" \
   && apt-get update && apt-get install -y --no-install-recommends \
-  ca-certificates curl xz-utils pkg-config libc6-dev libcurl4-openssl-dev libnats-dev python3 python3-pip && rm -rf /var/lib/apt/lists/*
+  ca-certificates curl xz-utils pkg-config libc6-dev libcurl4-openssl-dev libicu-dev libnats-dev python3 python3-pip && rm -rf /var/lib/apt/lists/*
 
 FROM downloader AS download-amd64
 ENV ZIG_ARCH=x86_64 ZIG_CPU=baseline
@@ -34,7 +34,7 @@ RUN --mount=type=cache,id=search-zig-${TARGETARCH},target=/root/.cache/zig,shari
   && zig build -Dcpu="$ZIG_CPU" -Doptimize=ReleaseSafe
 
 FROM debian:trixie-slim@sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4
-RUN apt-get update && apt-get install -y --no-install-recommends busybox ca-certificates libcurl4 libnats3.10 && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends busybox ca-certificates libcurl4 libicu76 libnats3.10 && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=builder /ws/zig-out/bin/search /app/search
 EXPOSE 3000

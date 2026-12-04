@@ -63,7 +63,6 @@ async fn image_collections_ids_deletion_and_authorization() {
                     Json(json!({
                         "id": recipe_id,
                         "name": "Test",
-                        "nameSortKey": "test",
                         "createdAt": "2026-10-23T13:00:00.123456Z",
                         "updatedAt": "2026-10-23T13:00:00.123456Z"
                     })),
@@ -503,7 +502,6 @@ async fn image_metadata_passthrough_and_upstream_errors() {
                         Json(json!({
                             "id": id,
                             "name": "Test",
-                            "nameSortKey": "test",
                             "createdAt": "2026-10-23T13:00:00.123456Z",
                             "updatedAt": "2026-10-23T13:00:00.123456Z"
                         })),
