@@ -129,6 +129,17 @@ EOF
   [ ! -e .generated/graphql-mock-routing/graphql-mock.yml ]
 }
 
+@test "GraphQL mock status probe does not accept a match from a failed command" {
+  add_graphql_mock_project
+
+  run env RUNNING_GRAPHQL_MOCK=graphql-mock PS_STATUS=19 \
+    bash .scripts/run-integration-tests.sh --development browse-test
+
+  [ "$status" -eq 0 ]
+  grep -Fx 'docker compose --profile test up -d --wait graphql-mock' "$MOCK_LOG"
+  grep -Fx 'docker compose --profile test stop graphql-mock' "$MOCK_LOG"
+}
+
 @test "opted-in GraphQL routing is removed after suite failures" {
   add_graphql_mock_project
 
