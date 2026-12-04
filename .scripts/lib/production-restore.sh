@@ -2094,16 +2094,32 @@ restore_forward() {
 }
 
 restore_graphql() {
-  local query=$1 variables=${2:-'{}'}
+  local query=$1 variables=${2:-'{}'} status result=0 max_time=$timeout
+  local read_retry_options=()
+  # Only this fixed, read-only probe may tolerate ingress convergence after rollout.
+  if [[ $query == 'query { maintenance }' ]]; then
+    read_retry_options=(--retry 5 --retry-delay 2 --retry-max-time 30 --retry-connrefused)
+    if ((max_time > 30)); then max_time=30; fi
+  fi
   jq -n --arg query "$query" --argjson variables "$variables" \
     '{query:$query,variables:$variables}' > "$work/restore-request.json" || return 1
-  curl --silent --show-error --connect-timeout 5 --max-time "$timeout" \
+  : > "$work/restore-response.json" || return 1
+  status=$(curl --silent --show-error --connect-timeout 5 --max-time "$max_time" \
+    "${read_retry_options[@]}" \
     --header 'Content-Type: application/json' \
     --data-binary "@$work/restore-request.json" \
-    "http://127.0.0.1:$restore_graphql_port/graphql" > "$work/restore-response.json" \
-    2> "$work/restore-request-error" || return 1
-  jq -e '(.errors // [] | length) == 0 and (.data | type == "object")' \
-    "$work/restore-response.json" > /dev/null
+    --output "$work/restore-response.json" --write-out '%{http_code}' \
+    "http://127.0.0.1:$restore_graphql_port/graphql" \
+    2> "$work/restore-request-error") || result=$?
+  if [[ $result == 0 && $status == 200 ]] \
+    && jq -e '(.errors // [] | length) == 0 and (.data | type == "object")' \
+      "$work/restore-response.json" > /dev/null; then
+    return 0
+  fi
+  printf 'production: GraphQL probe failed (curl exit %s, HTTP %s); response:\n' \
+    "$result" "${status:-unavailable}" >&2
+  cat "$work/restore-response.json" "$work/restore-request-error" >&2
+  return 1
 }
 
 restore_verify_reads() {

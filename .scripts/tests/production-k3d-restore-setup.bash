@@ -99,6 +99,16 @@ fi
 file=
 for argument in "$@"; do case "$argument" in @*) file="${argument#@}" ;; esac; done
 query=$(jq -r .query "$file")
+output= previous=
+for argument in "$@"; do
+  if [[ $previous == --output ]]; then output=$argument; fi
+  previous=$argument
+done
+if [[ -n $output ]]; then
+  exec 3>&1
+  exec > "$output"
+  trap 'printf 200 >&3' EXIT
+fi
 if [[ ${MOCK_RESTORE_POST_ROUTE_TRANSIENT:-false} == true &&
   $(cat "$MOCK_LOG.latest-forward-target-traefik" 2>/dev/null || printf 3000) == 8000 &&
   ! -e $MOCK_LOG.post-route-transient ]]; then
