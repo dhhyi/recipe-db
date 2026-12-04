@@ -1,0 +1,104 @@
+using System.Text.Json;
+using Json.Schema;
+using ModelContextProtocol.Protocol;
+using ModelContextProtocol.Server;
+using Moq;
+using Xunit;
+
+namespace Mcp.Tests;
+
+public sealed class SchemaValidationTests
+{
+    [Theory]
+    [InlineData("{}", false)]
+    [InlineData("{\"recipeId\":1}", false)]
+    [InlineData("{\"recipeId\":\"id\",\"extra\":true}", true)]
+    public async Task Tool_arguments_are_checked_before_next_handler(string arguments, bool expectedInvocation)
+    {
+        var tool = McpServerTool.Create((string recipeId) => recipeId);
+        var context = new RequestContext<CallToolRequestParams>(
+            new Mock<McpServer>().Object,
+            new JsonRpcRequest { Method = "tools/call" },
+            new CallToolRequestParams
+            {
+                Name = tool.ProtocolTool.Name,
+                Arguments = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(arguments),
+            })
+        {
+            MatchedPrimitive = tool,
+        };
+        var invoked = false;
+        ValueTask<CallToolResult> Next(RequestContext<CallToolRequestParams> _, CancellationToken __)
+        {
+            invoked = true;
+            return ValueTask.FromResult(new CallToolResult());
+        }
+
+        var result = await ToolValidation.Validate(Next, context, CancellationToken.None);
+        Assert.Equal(expectedInvocation, invoked);
+        Assert.Equal(!expectedInvocation, result.IsError == true);
+    }
+
+    [Theory]
+    [InlineData("{\"recipeId\":\"id\",\"addTagIds\":null}", true)]
+    [InlineData("{\"recipeId\":\"id\",\"removeTagIds\":null}", true)]
+    [InlineData("{\"recipeId\":\"id\",\"addTagIds\":\"tag\"}", false)]
+    public async Task Null_tag_lists_reach_backend_validation(string arguments, bool expectedInvocation)
+    {
+        var tool = McpServerTool.Create(
+            (string recipeId, string[] addTagIds = null!, string[] removeTagIds = null!) => recipeId,
+            new McpServerToolCreateOptions { Name = "change_recipe_tags" });
+        var context = new RequestContext<CallToolRequestParams>(
+            new Mock<McpServer>().Object,
+            new JsonRpcRequest { Method = "tools/call" },
+            new CallToolRequestParams
+            {
+                Name = tool.ProtocolTool.Name,
+                Arguments = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(arguments),
+            })
+        {
+            MatchedPrimitive = tool,
+        };
+        var invoked = false;
+        ValueTask<CallToolResult> Next(RequestContext<CallToolRequestParams> _, CancellationToken __)
+        {
+            invoked = true;
+            return ValueTask.FromResult(new CallToolResult());
+        }
+
+        await ToolValidation.Validate(Next, context, CancellationToken.None);
+        Assert.Equal(expectedInvocation, invoked);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Recipe_schema_accepts_string_omitted_and_null_amounts(bool create)
+    {
+        var schema = create ? RecipeSchema.BuildForCreate(false) : RecipeSchema.BuildForUpdate(false);
+        foreach (var amount in new[] { "\"a pinch\"", "null", null })
+        {
+            var ingredient = amount is null ? "{\"name\":\"salt\"}" : $"{{\"name\":\"salt\",\"amount\":{amount}}}";
+            using var document = JsonDocument.Parse($"{{\"name\":\"soup\",\"ingredients\":[{ingredient}]}}");
+            Assert.True(schema.Evaluate(document.RootElement).IsValid);
+        }
+    }
+
+    [Theory]
+    [InlineData("{\"name\":\"soup\",\"ingredients\":[{\"name\":\"salt\",\"amount\":2}]}", "amount", "string")]
+    [InlineData("{\"name\":\"soup\",\"unexpected\":true}", "unexpected", "not allowed")]
+    [InlineData("{\"name\":\"soup\",\"ingredients\":[{\"name\":\"salt\",\"unexpected\":true}]}", "unexpected", "not allowed")]
+    public void Recipe_schema_reports_invalid_properties(string recipe, string property, string guidance)
+    {
+        ToolValidation.ConfigureMessages();
+        using var document = JsonDocument.Parse(recipe);
+        foreach (var schema in new[] { RecipeSchema.BuildForCreate(false), RecipeSchema.BuildForUpdate(false) })
+        {
+            var result = schema.Evaluate(document.RootElement, new EvaluationOptions { OutputFormat = OutputFormat.List });
+            Assert.False(result.IsValid);
+            var errors = ToolValidation.Errors(result);
+            Assert.Contains(property, errors);
+            Assert.Contains(guidance, errors);
+        }
+    }
+}
