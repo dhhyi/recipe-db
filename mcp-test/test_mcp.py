@@ -344,7 +344,7 @@ async def test_get_recipe_schema_describes_name_as_required_for_add_recipe():
         for recipe_schema in schema.values():
             assert "imageUrl" not in recipe_schema["properties"]
             ingredient_schema = recipe_schema["properties"]["ingredients"]["items"]
-            assert ingredient_schema["properties"]["amount"]["type"] == "string"
+            assert set(ingredient_schema["properties"]["amount"]["type"]) == {"string", "null"}
             assert "amount" not in ingredient_schema.get("required", [])
 
 
@@ -407,6 +407,7 @@ async def test_recipe_tools_preserve_ingredient_amounts():
         '{"name":"exponent","amount":"1.20e-3"},'
         '{"name":"text","amount":"a pinch"},'
         '{"name":"omitted"},'
+        '{"name":"null","amount":null},'
         '{"name":"cleared","amount":"previous"}]'
     )
     added_amounts = {
@@ -416,6 +417,7 @@ async def test_recipe_tools_preserve_ingredient_amounts():
         "exponent": "1.20e-3",
         "text": "a pinch",
         "omitted": None,
+        "null": None,
         "cleared": "previous",
     }
     updated_ingredients_json = (
@@ -425,7 +427,8 @@ async def test_recipe_tools_preserve_ingredient_amounts():
         '{"name":"exponent","amount":"2.30e-4"},'
         '{"name":"text","amount":"to taste"},'
         '{"name":"omitted"},'
-        '{"name":"cleared"}]'
+        '{"name":"null","amount":null},'
+        '{"name":"cleared","amount":null}]'
     )
     updated_amounts = {
         "integer": "3",
@@ -434,6 +437,7 @@ async def test_recipe_tools_preserve_ingredient_amounts():
         "exponent": "2.30e-4",
         "text": "to taste",
         "omitted": None,
+        "null": None,
         "cleared": None,
     }
     async with mcp_session() as session:
@@ -461,7 +465,7 @@ async def test_recipe_tools_preserve_ingredient_amounts():
             assert {ingredient["name"]: ingredient["amount"] for ingredient in ingredients} == expected
 
 
-@pytest.mark.parametrize("amount", [None, 2, 0.5, True, [], {}])
+@pytest.mark.parametrize("amount", [2, 0.5, True, [], {}])
 async def test_recipe_tools_reject_invalid_ingredient_amounts(amount):
     async with mcp_session() as session:
         recipe_id = await create_recipe(session, "Invalid amount sentinel")
