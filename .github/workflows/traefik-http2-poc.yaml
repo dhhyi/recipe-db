@@ -1,0 +1,276 @@
+name: Traefik HTTP/2 PoC
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: http1-keepalive-http1
+            client_protocol: HTTP/1.1
+            connection_close: "false"
+            backend_protocol: HTTP/1.1
+          - name: http1-close-http1
+            client_protocol: HTTP/1.1
+            connection_close: "true"
+            backend_protocol: HTTP/1.1
+          - name: http2-http1
+            client_protocol: HTTP/2
+            connection_close: "false"
+            backend_protocol: HTTP/1.1
+          - name: http1-keepalive-http2
+            client_protocol: HTTP/1.1
+            connection_close: "false"
+            backend_protocol: HTTP/2
+          - name: http2-http2
+            client_protocol: HTTP/2
+            connection_close: "false"
+            backend_protocol: HTTP/2
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 180
+    env:
+      COMPOSE_PARALLEL_LIMIT: 1
+      GOOGLE_OAUTH_REDIRECT_URL: https://recipes.example/oauth2/callback
+      GOOGLE_OAUTH_REDIRECT_HOST: recipes.example
+      ITERATIONS: 50
+    steps:
+      - name: checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          lfs: true
+
+      - name: verify native ARM64 runner
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          {
+            echo "## ${{ matrix.name }}"
+            echo
+            echo "- Source revision: $(git rev-parse HEAD)"
+            echo "- Runner: $(uname -a)"
+            echo "- Client to Traefik: ${{ matrix.client_protocol }}"
+            echo "- Traefik to MCP backend: ${{ matrix.backend_protocol }}"
+            echo "- Client Connection: close: ${{ matrix.connection_close }}"
+            echo "- Iteration: full \`mcp-test\` integration suite, including 8 concurrent protocol probes"
+            echo "- Command: \`mise run integration-tests -- --development mcp-test\`"
+            echo "- Iterations: $ITERATIONS"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: setup mise
+        uses: jdx/mise-action@v5
+        with:
+          install: false
+          cache: true
+
+      - name: install Compose generation tools
+        run: mise --no-hooks install jq yq ytt oras
+
+      - name: prepare isolated stack and HTTPS ingress
+        run: |
+          set -euo pipefail
+          docker buildx create --use
+          docker buildx inspect --bootstrap
+          mise run --raw sync-files
+          mise run --raw generate-docker-compose
+          mise run create-intranet
+
+          mkdir -p .generated/graphql-mock-routing
+          openssl req -x509 -nodes -newkey rsa:2048 -days 1 \
+            -keyout .generated/graphql-mock-routing/mcp-poc.key \
+            -out .generated/graphql-mock-routing/mcp-poc.crt \
+            -subj '/CN=traefik' -addext 'subjectAltName=DNS:traefik'
+
+          if [[ "${{ matrix.backend_protocol }}" == "HTTP/2" ]]; then
+            backend_service=mcp-h2c
+          else
+            backend_service=recipe-db-mcp@docker
+          fi
+          cat > .generated/graphql-mock-routing/mcp-poc.yml <<EOF
+          http:
+            routers:
+              mcp-poc:
+                rule: PathPrefix(\`/mcp\`)
+                entryPoints:
+                  - websecure
+                service: $backend_service
+                tls: {}
+              graphql-poc:
+                rule: PathPrefix(\`/graphql\`)
+                entryPoints:
+                  - websecure
+                service: recipe-db-graphql@docker
+                tls: {}
+            services:
+              mcp-h2c:
+                loadBalancer:
+                  servers:
+                    - url: h2c://mcp:5000
+          tls:
+            certificates:
+              - certFile: /etc/traefik/dynamic/mcp-poc.crt
+                keyFile: /etc/traefik/dynamic/mcp-poc.key
+          EOF
+
+          mise exec -- yq -i '
+            .services.traefik.command += [
+              "--entrypoints.websecure.address=:8443",
+              "--entrypoints.websecure.http.middlewares=identity-strip@docker",
+              "--log.level=DEBUG",
+              "--accesslog=true",
+              "--accesslog.format=json",
+              "--accesslog.fields.headers.defaultmode=drop"
+            ] |
+            .services.traefik.command |= map(select(. != "--log.level=INFO")) |
+            .services.traefik.ports += ["8443:8443"] |
+            .services.mcp.environment.MCP_PROTOCOL_DIAGNOSTICS = "true" |
+            .services.mcp.environment.Logging__LogLevel__Microsoft_AspNetCore_Server_Kestrel = "Debug" |
+            .services.mcp.environment.Logging__LogLevel__Microsoft_AspNetCore_Hosting_Diagnostics = "Debug" |
+            .services.mcp-test.environment.MCP_URL = "https://traefik:8443/mcp" |
+            .services.mcp-test.environment.MCP_TEST_EXPECT_CLIENT_PROTOCOL = "${{ matrix.client_protocol }}" |
+            .services.mcp-test.environment.MCP_TEST_EXPECT_BACKEND_PROTOCOL = "${{ matrix.backend_protocol }}" |
+            .services.mcp-test.environment.MCP_TEST_CONNECTION_CLOSE = "${{ matrix.connection_close }}" |
+            .services.mcp-test.environment.MCP_TEST_TLS_VERIFY = "false" |
+            .services.mcp-test.environment.PYTEST_ADDOPTS = "-s"
+          ' docker-compose.yml
+          if [[ "${{ matrix.backend_protocol }}" == "HTTP/2" ]]; then
+            mise exec -- yq -i '
+              .services.mcp.environment.ASPNETCORE_Kestrel__EndpointDefaults__Protocols = "Http1AndHttp2"
+            ' docker-compose.yml
+          fi
+          mkdir -p "$RUNNER_TEMP/experiment-config"
+          cp docker-compose.yml "$RUNNER_TEMP/experiment-config/docker-compose.yml"
+          cp .generated/graphql-mock-routing/mcp-poc.yml \
+            "$RUNNER_TEMP/experiment-config/mcp-poc.yml"
+
+      - name: build experiment images
+        run: |
+          set -euo pipefail
+          docker compose --progress plain --profile development --profile test build \
+            > "$RUNNER_TEMP/build.log" 2>&1 || {
+              cat "$RUNNER_TEMP/build.log"
+              exit 1
+            }
+          {
+            echo
+            echo "### Image and dependency versions"
+            echo '```text'
+            docker compose --profile development --profile test config --images \
+              | sort -u \
+              | while IFS= read -r image; do
+                  docker image inspect "$image" \
+                    --format '{{.Id}} {{join .RepoDigests ","}} {{.RepoTags}}'
+                done
+            echo '```'
+            echo
+            echo '```text'
+            docker compose --profile test run --rm --no-deps \
+              --entrypoint python mcp-test -m pip show httpx2 mcp
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: start experiment stack
+        run: |
+          set -euo pipefail
+          docker compose up -d --wait --wait-timeout 180 \
+            > "$RUNNER_TEMP/start.log" 2>&1 || {
+              cat "$RUNNER_TEMP/start.log"
+              exit 1
+            }
+          docker compose ps
+
+      - name: run 50 iterations
+        run: |
+          set -uo pipefail
+          mkdir -p "$RUNNER_TEMP/iterations"
+          failures=0
+          for iteration in $(seq "$ITERATIONS"); do
+            status=0
+            mise run integration-tests -- --development mcp-test \
+              > "$RUNNER_TEMP/current.log" 2>&1 || status=$?
+            cp mcp-test/target/integration-tests/run.log \
+              "$RUNNER_TEMP/iterations/run-$iteration.log"
+            if [[ -f mcp-test/target/junit.xml ]]; then
+              cp mcp-test/target/junit.xml \
+                "$RUNNER_TEMP/iterations/junit-$iteration.xml"
+            fi
+            if ((status != 0)); then
+              failures=$((failures + 1))
+              echo "::error::${{ matrix.name }} iteration $iteration failed"
+              printf '%s\n' "### Iteration $iteration failure" \
+                '```text' "$(cat "$RUNNER_TEMP/current.log")" '```' \
+                >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done
+          {
+            echo
+            echo "### Iteration result"
+            echo "- Failures: $failures/$ITERATIONS"
+            echo "- Outcome rule: a non-reproducing HTTP/1 keep-alive baseline is inconclusive; zero failures do not prove a universal fix."
+            echo "- Protocol evidence:"
+            grep -h 'TRANSPORT_EVIDENCE' "$RUNNER_TEMP/iterations"/run-*.log || true
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "failures=$failures/$ITERATIONS"
+          ((failures == 0))
+
+      - name: verify HTTP/2 upstream rejects an HTTP/1-only backend
+        if: matrix.backend_protocol == 'HTTP/2'
+        run: |
+          set -euo pipefail
+          mise exec -- yq -i '
+            .services.mcp.environment.ASPNETCORE_Kestrel__EndpointDefaults__Protocols = "Http1"
+          ' docker-compose.yml
+          docker compose up -d --no-deps --force-recreate --wait \
+            --wait-timeout 60 mcp
+          response=$(curl --silent --show-error --insecure --http1.1 \
+            --max-time 10 --output "$RUNNER_TEMP/http1-only-probe.body" \
+            --write-out '%{http_code} %{http_version}' \
+            --header 'Content-Type: application/json' \
+            --header 'Accept: application/json, text/event-stream' \
+            --header 'MCP-Protocol-Version: 2025-03-26' \
+            --data '{"jsonrpc":"2.0","id":"http1-only","method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"h1-only-probe","version":"1"}}}' \
+            https://127.0.0.1:8443/mcp)
+          if [[ "$response" != "502 1.1" ]]; then
+            printf 'Expected HTTP 502 via HTTP/2 upstream, got %s\n' "$response" >&2
+            cat "$RUNNER_TEMP/http1-only-probe.body" >&2
+            exit 1
+          fi
+          cp docker-compose.yml \
+            "$RUNNER_TEMP/experiment-config/docker-compose-http1-only-peer.yml"
+          echo "- HTTP/1-only backend probe: explicit HTTP 502 (client HTTP/1.1)" \
+            >> "$GITHUB_STEP_SUMMARY"
+
+      - name: capture diagnostics
+        if: always()
+        run: |
+          docker compose --profile test logs --no-color --timestamps \
+            > "$RUNNER_TEMP/compose.log" 2>&1 || true
+          {
+            echo
+            echo "### Stack versions"
+            echo '```text'
+            docker --version
+            docker compose version
+            docker image inspect \
+              traefik:v3.7.16@sha256:1336e85aaed293bd63d005086e0dd013b04078b26aaeb1c18b26a2f928af7e65 \
+              --format '{{.Id}} {{join .RepoDigests ","}}' || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: upload experiment evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: traefik-http2-poc-${{ matrix.name }}
+          path: |
+            ${{ runner.temp }}/compose.log
+            ${{ runner.temp }}/build.log
+            ${{ runner.temp }}/experiment-config/
+            ${{ runner.temp }}/iterations/
+            ${{ runner.temp }}/http1-only-probe.body
+          if-no-files-found: ignore
+          retention-days: 7

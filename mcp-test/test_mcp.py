@@ -18,19 +18,35 @@ MCP_API_TOKEN = os.environ.get("MCP_API_TOKEN")
 AUTH_TOKENS = json.loads(os.environ.get("E2E_AUTH_TOKENS", "{}"))
 MCP_REQUEST_TIMEOUT = 30
 MCP_SESSION_TIMEOUT_SECONDS = 60
+MCP_EXPECTED_CLIENT_PROTOCOL = os.environ.get("MCP_TEST_EXPECT_CLIENT_PROTOCOL")
+MCP_EXPECTED_BACKEND_PROTOCOL = os.environ.get("MCP_TEST_EXPECT_BACKEND_PROTOCOL")
+MCP_HTTP2 = MCP_EXPECTED_CLIENT_PROTOCOL == "HTTP/2"
+MCP_CONNECTION_CLOSE = os.environ.get("MCP_TEST_CONNECTION_CLOSE", "true").lower() in (
+    "1",
+    "true",
+)
+MCP_CLIENT_OPTIONS = {
+    "http1": not MCP_HTTP2,
+    "http2": MCP_HTTP2,
+    "verify": os.environ.get("MCP_TEST_TLS_VERIFY", "true").lower() != "false",
+}
 # Traefik keep-alive race, see #368.
-TRAEFIK_HEADERS = {"Connection": "close"}
+TRAEFIK_HEADERS = {"Connection": "close"} if MCP_CONNECTION_CLOSE else {}
 
 
 def test_testing_head_availability_probe_is_empty():
-    response = httpx.head(MCP_URL, headers=TRAEFIK_HEADERS, timeout=1)
-    assert response.status_code == 204
-    assert response.content == b""
+    with httpx2.Client(headers=TRAEFIK_HEADERS, timeout=1, **MCP_CLIENT_OPTIONS) as client:
+        response = client.head(MCP_URL)
+        assert response.status_code == 204
+        assert response.content == b""
 
 
 @pytest.fixture(scope="session", autouse=True)
 def fixture_server_ready():
-    with httpx.Client(headers=TRAEFIK_HEADERS, timeout=1) as client:
+    with (
+        httpx.Client(timeout=1) as fixture_client,
+        httpx2.Client(headers=TRAEFIK_HEADERS, timeout=1, **MCP_CLIENT_OPTIONS) as mcp_client,
+    ):
         for method, url, kwargs in (
             ("GET", f"{FIXTURE_API}/test.jpg", {}),
             (
@@ -55,11 +71,12 @@ def fixture_server_ready():
             last_error = None
             while time.monotonic() < deadline:
                 try:
+                    client = fixture_client if url.startswith(FIXTURE_API) else mcp_client
                     response = client.request(method, url, **kwargs)
                     if response.is_success:
                         break
                     last_error = f"HTTP {response.status_code}"
-                except httpx.RequestError as error:
+                except (httpx.RequestError, httpx2.RequestError) as error:
                     last_error = str(error)
                 time.sleep(0.2)
             else:
@@ -78,7 +95,9 @@ async def mcp_session(authenticated=True, account="owner"):
                 pytest.fail("E2E_AUTH_TOKENS with owner/memberOne/memberTwo is required")
             headers["Authorization"] = "Bearer " + token
         async with httpx2.AsyncClient(
-            headers=headers, timeout=httpx2.Timeout(10, read=MCP_REQUEST_TIMEOUT)
+            headers=headers,
+            timeout=httpx2.Timeout(10, read=MCP_REQUEST_TIMEOUT),
+            **MCP_CLIENT_OPTIONS,
         ) as http_client:
             async with Client(
                 streamable_http_client(MCP_URL, http_client=http_client),
@@ -116,6 +135,83 @@ async def test_repeated_stateless_sessions_deliver_tool_responses():
             assert "addRecipe" in json.loads(schema.content[0].text)
             tools = await session.list_tools()
             assert "list_recipes" in {tool.name for tool in tools.tools}
+
+
+@pytest.mark.skipif(
+    not MCP_EXPECTED_CLIENT_PROTOCOL or not MCP_EXPECTED_BACKEND_PROTOCOL,
+    reason="HTTP protocol experiment is enabled only by its ARM64 workflow",
+)
+async def test_transport_experiment_verifies_protocol_reuse_and_matching_responses():
+    headers = {
+        "Accept": "application/json, text/event-stream",
+        "MCP-Protocol-Version": "2025-03-26",
+        **TRAEFIK_HEADERS,
+    }
+
+    async def request(client, request_id):
+        response = await client.post(
+            MCP_URL,
+            headers=headers,
+            json={
+                "jsonrpc": "2.0",
+                "id": request_id,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-03-26",
+                    "capabilities": {},
+                    "clientInfo": {"name": f"transport-{request_id}", "version": "1"},
+                },
+            },
+        )
+        assert response.status_code == 200
+        assert response.http_version == MCP_EXPECTED_CLIENT_PROTOCOL
+        assert response.headers["x-mcp-backend-protocol"] == MCP_EXPECTED_BACKEND_PROTOCOL
+        if response.headers.get("content-type", "").startswith("text/event-stream"):
+            messages = [
+                json.loads(line[5:].strip())
+                for line in response.text.splitlines()
+                if line.startswith("data:")
+            ]
+            message = next(item for item in messages if item.get("id") == request_id)
+        else:
+            message = response.json()
+        assert message["id"] == request_id
+        assert "error" not in message
+        assert message["result"]["protocolVersion"] == "2025-03-26"
+        assert "serverInfo" in message["result"]
+        return response
+
+    async with httpx2.AsyncClient(
+        headers=headers,
+        timeout=httpx2.Timeout(10, read=MCP_REQUEST_TIMEOUT),
+        **MCP_CLIENT_OPTIONS,
+    ) as client:
+        first = await request(client, "reuse-1")
+        second = await request(client, "reuse-2")
+        first_stream = first.extensions.get("network_stream")
+        second_stream = second.extensions.get("network_stream")
+        assert first_stream is not None
+        assert second_stream is not None
+        connection_reused = first_stream is second_stream
+        assert connection_reused == (not MCP_CONNECTION_CLOSE)
+
+        responses = {}
+
+        async def concurrent_request(request_id):
+            responses[request_id] = await request(client, request_id)
+
+        async with anyio.create_task_group() as group:
+            for index in range(8):
+                group.start_soon(concurrent_request, f"concurrent-{index}")
+
+        assert len(responses) == 8
+        print(
+            "TRANSPORT_EVIDENCE "
+            f"client={MCP_EXPECTED_CLIENT_PROTOCOL} "
+            f"backend={MCP_EXPECTED_BACKEND_PROTOCOL} "
+            f"sequential_connection_reused={connection_reused} "
+            "concurrent_responses=8 matched=true"
+        )
 
 
 async def create_recipe(session, name):

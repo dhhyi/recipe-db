@@ -10,6 +10,8 @@ if (mode is not ("production" or "testing" or "backup"))
 {
     throw new InvalidOperationException("MODE must be production, testing, or backup");
 }
+var protocolDiagnostics = mode == "testing"
+    && builder.Configuration.GetValue<bool>("MCP_PROTOCOL_DIAGNOSTICS");
 
 builder.Services.AddHttpContextAccessor();
 builder.Services.AddTransient<ForwardAuthorizationHandler>();
@@ -39,6 +41,23 @@ builder.Services.AddMcpServer()
     .WithToolsFromAssembly();
 
 var app = builder.Build();
+
+if (protocolDiagnostics)
+{
+    app.Use(async (context, next) =>
+    {
+        if (context.Request.Path.StartsWithSegments("/mcp"))
+        {
+            context.Response.OnStarting(() =>
+            {
+                context.Response.Headers["X-MCP-Backend-Protocol"] = context.Request.Protocol;
+                return Task.CompletedTask;
+            });
+        }
+
+        await next();
+    });
+}
 
 app.MapGet("/health", () => Results.Ok());
 if (mode == "testing")

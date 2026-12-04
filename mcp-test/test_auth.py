@@ -3,12 +3,15 @@ import uuid
 from itertools import count
 
 import anyio
-import httpx
+import httpx2
 import pytest
 
 from test_mcp import (
     AUTH_TOKENS,
     FIXTURE_API,
+    MCP_CLIENT_OPTIONS,
+    MCP_EXPECTED_BACKEND_PROTOCOL,
+    MCP_EXPECTED_CLIENT_PROTOCOL,
     MCP_URL,
     TRAEFIK_HEADERS,
     create_recipe,
@@ -50,6 +53,10 @@ async def rpc(client, method, params, headers=None):
         json={"jsonrpc": "2.0", "id": request_id, "method": method, "params": params},
     )
     assert response.status_code == 200
+    if MCP_EXPECTED_CLIENT_PROTOCOL:
+        assert response.http_version == MCP_EXPECTED_CLIENT_PROTOCOL
+    if MCP_EXPECTED_BACKEND_PROTOCOL:
+        assert response.headers["x-mcp-backend-protocol"] == MCP_EXPECTED_BACKEND_PROTOCOL
     assert "mcp-session-id" not in response.headers
     if response.headers.get("content-type", "").startswith("text/event-stream"):
         messages = [
@@ -109,18 +116,21 @@ async def graph_ql(client, query, variables, token=None):
         json={"query": query, "variables": variables},
     )
     assert response.status_code == 200
+    if MCP_EXPECTED_CLIENT_PROTOCOL:
+        assert response.http_version == MCP_EXPECTED_CLIENT_PROTOCOL
     return response.json()
 
 
 @pytest.fixture
 def raw_client():
-    return httpx.AsyncClient(
+    return httpx2.AsyncClient(
         headers={
             "Accept": "application/json, text/event-stream",
             "MCP-Protocol-Version": "2025-03-26",
             **TRAEFIK_HEADERS,
         },
         timeout=30,
+        **MCP_CLIENT_OPTIONS,
     )
 
 
@@ -332,8 +342,8 @@ async def test_cookies_do_not_authenticate_and_bearer_wins(accounts, raw_client)
 async def test_concurrent_graphql_and_mcp_ratings_preserve_each_identity(
     accounts, raw_client
 ):
-    async with httpx.AsyncClient(
-        headers=TRAEFIK_HEADERS, timeout=30
+    async with httpx2.AsyncClient(
+        headers=TRAEFIK_HEADERS, timeout=30, **MCP_CLIENT_OPTIONS
     ) as graphql_client, raw_client as mcp_client:
         recipe = await graph_ql(
             graphql_client,
