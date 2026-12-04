@@ -465,7 +465,7 @@ kube() {
 }
 die() { printf '%s\n' "$*" >&2; exit 1; }
 EOF
-  sed -n '/^kube logs pod\/storage-gate-mismatch /,/|| die /p' \
+  sed -n "/^grep -Fxq 'storage-version gate: storage version mismatch: expected 2, actual 1'/,/|| die /p" \
     "$ROOT/.scripts/test-migrations-k3d.sh" >> "$BATS_TEST_TMPDIR/log-check.sh"
   run env GATE_LOG="$BATS_TEST_TMPDIR/gate.log" bash "$BATS_TEST_TMPDIR/log-check.sh"
   [ "$status" -eq 0 ]
