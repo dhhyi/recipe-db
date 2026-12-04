@@ -458,6 +458,16 @@ run_logged() {
   }
 }
 
+run_logged_json() {
+  local output=$1 diagnostics=$2
+  shift 2
+  "$@" > "$output" 2> "$diagnostics" || {
+    failure_reason="$phase failed; private diagnostics retained"
+    printf 'Upgrade rehearsal failed during %s; private diagnostics retained\n' "$phase" >&2
+    return 1
+  }
+}
+
 lifecycle() {
   local checkout=$1 from_git=$2
   shift 2
@@ -481,8 +491,10 @@ lifecycle() {
 
 approve_restore() {
   local values=$1 state=$2 expected_backup=$3 label=$4
-  local status_log="$work/logs/$label-restore-status.log" holder
-  run_logged "$status_log" lifecycle "$root" true restore-status "$values" "$state"
+  local status_log="$work/logs/$label-restore-status.log"
+  local status_diagnostics="$work/logs/$label-restore-status.stderr.log" holder
+  run_logged_json "$status_log" "$status_diagnostics" lifecycle "$root" true \
+    restore-status "$values" "$state"
   jq -e --arg id "$expected_backup" '
     .savedProgress.status == "awaiting-signoff"
     and .savedProgress.backupId == $id
@@ -508,11 +520,13 @@ approve_restore() {
 verify_reopened_restore() {
   local values=$1 state=$2 expected_backup=$3 label=$4
   local status_log="$work/logs/$label-reopened-status.log"
+  local status_diagnostics="$work/logs/$label-reopened-status.stderr.log"
   local smoke_result="$work/$label-reopened-smoke.json"
   local artifact cluster smoke_outcome
   artifact=$(jq -er .artifact "$state/restore-state.json")
   cluster=$(yq -r '.cluster' "$values")
-  run_logged "$status_log" lifecycle "$root" true restore-status "$values" "$state"
+  run_logged_json "$status_log" "$status_diagnostics" lifecycle "$root" true \
+    restore-status "$values" "$state"
   jq -e --arg id "$expected_backup" '
     .savedProgress.backupId == $id
     and .savedProgress.status == "succeeded"

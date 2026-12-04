@@ -112,7 +112,7 @@ load_scenario_functions() {
     deployed_release_images_match_inventory \
     workload_image_inventory_matches_rendered recipe_sample_query normalize_sample verify_sample \
     run_migration_sequence successful_migration_outcome_is_valid \
-    complete_recovery_state_is_verified approve_restore verify_reopened_restore \
+    complete_recovery_state_is_verified run_logged_json approve_restore verify_reopened_restore \
     smoke_result_outcome \
     delete_scenario_cluster capture_post_release_backup install_synthetic_github_api \
     finalize_successful_upgrade run_scenario \
@@ -1516,6 +1516,56 @@ YAML
   [ "$status" -ne 0 ]
 }
 
+@test "restore status JSON is parsed separately from task diagnostics" {
+  local work="$FIXTURE_ROOT/work" state="$FIXTURE_ROOT/state"
+  mkdir -p "$work/logs" "$state"
+  load_scenario_functions
+  root="$FIXTURE_ROOT"
+  phase=restore-production-backup
+  failure_reason=''
+  jq -n '{
+    backupId:"backup-123-456",
+    artifact:"ghcr.io/dhhyi/recipe-db-releases@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    holder:"restore-holder",
+    status:"awaiting-signoff",
+    import:{status:"complete"},
+    readChecks:{status:"unavailable"},
+    writesMayHaveOpened:false
+  }' > "$state/restore-state.json"
+  lifecycle() {
+    case "$3" in
+      restore-status)
+        jq -n '{
+          savedProgress:{status:"awaiting-signoff",backupId:"backup-123-456",
+            import:{status:"complete"},readChecks:{status:"unavailable"}},
+          lease:{ownedByRestore:true},
+          observed:{graphql:{mode:"maintenance",maintenanceQuery:true},
+            publicRoutes:{normalRoutesObserved:true}},
+          writesMayHaveOpened:false
+        }'
+        printf '[production-k3d] $ restore-status\n' >&2
+        ;;
+      restore-reopen)
+        local state=$5
+        jq '.status="succeeded" | .phase="operator-reopened" | .writesMayHaveOpened=true' \
+          "$state/restore-state.json" > "$state/restore-state.next"
+        mv "$state/restore-state.next" "$state/restore-state.json"
+        ;;
+    esac
+  }
+  run_logged() {
+    local log=$1
+    shift
+    "$@" > "$log" 2>&1
+  }
+  verify_reopened_restore() { return 0; }
+
+  approve_restore source.yaml "$state" backup-123-456 source
+
+  grep -Fq '[production-k3d] $ restore-status' \
+    "$work/logs/source-restore-status.stderr.log"
+}
+
 @test "rehearsal restores candidate backup on a second cluster after upgrade" {
   local root="$FIXTURE_ROOT" work="$FIXTURE_ROOT/work"
   local backup_id=backup-123-456 source_revision="$SOURCE_REVISION"
@@ -1532,31 +1582,7 @@ YAML
   run_logged() {
     local log=$1
     shift
-    if [[ $4 == restore-status ]]; then
-      local state=$6 backup_id
-      backup_id=$(jq -er .backupId "$state/restore-state.json")
-      if [[ $(jq -r .status "$state/restore-state.json") == succeeded ]]; then
-        jq -n --arg id "$backup_id" '{
-          savedProgress:{status:"succeeded",phase:"operator-reopened",backupId:$id,
-            import:{status:"complete"},readChecks:{status:"passed"},
-            writesMayHaveOpened:true},
-          savedStateMatchesCluster:true,
-          lease:{present:false,ownedByRestore:false},
-          observed:{graphql:{mode:"production",maintenanceQuery:false},
-            publicRoutes:{normalRoutesObserved:true}},
-          writesMayHaveOpened:true
-        }' > "$log"
-      else
-        jq -n --arg id "$backup_id" '{
-          savedProgress:{status:"awaiting-signoff",backupId:$id,
-            import:{status:"complete"},readChecks:{status:"passed"}},
-          lease:{ownedByRestore:true},
-          observed:{graphql:{mode:"maintenance",maintenanceQuery:true},
-            publicRoutes:{normalRoutesObserved:true}},
-          writesMayHaveOpened:false
-        }' > "$log"
-      fi
-    elif [[ $4 == restore-reopen ]]; then
+    if [[ $4 == restore-reopen ]]; then
       local state=$6
       jq '.status="succeeded" | .phase="operator-reopened" | .writesMayHaveOpened=true' \
         "$state/restore-state.json" > "$state/restore-state.next"
@@ -1585,6 +1611,39 @@ YAML
     fi
     "$@"
   }
+  run_logged_json() {
+    local log=$1 diagnostics=$2
+    shift 2
+    if [[ $4 == restore-status ]]; then
+      local state=$6 backup_id
+      printf '%s %s %s\n' "$4" "$5" "$6" >> "$work/steps"
+      backup_id=$(jq -er .backupId "$state/restore-state.json")
+      if [[ $(jq -r .status "$state/restore-state.json") == succeeded ]]; then
+        jq -n --arg id "$backup_id" '{
+          savedProgress:{status:"succeeded",phase:"operator-reopened",backupId:$id,
+            import:{status:"complete"},readChecks:{status:"passed"},
+            writesMayHaveOpened:true},
+          savedStateMatchesCluster:true,
+          lease:{present:false,ownedByRestore:false},
+          observed:{graphql:{mode:"production",maintenanceQuery:false},
+            publicRoutes:{normalRoutesObserved:true}},
+          writesMayHaveOpened:true
+        }' > "$log"
+      else
+        jq -n --arg id "$backup_id" '{
+          savedProgress:{status:"awaiting-signoff",backupId:$id,
+            import:{status:"complete"},readChecks:{status:"passed"}},
+          lease:{ownedByRestore:true},
+          observed:{graphql:{mode:"maintenance",maintenanceQuery:true},
+            publicRoutes:{normalRoutesObserved:true}},
+          writesMayHaveOpened:false
+        }' > "$log"
+      fi
+      printf '[production-k3d] $ restore-status\n' > "$diagnostics"
+    else
+      "$@" > "$log" 2> "$diagnostics"
+    fi
+  }
   lifecycle() {
     shift 2
     printf '%s\n' "$*" >> "$work/steps"
@@ -1600,6 +1659,10 @@ YAML
     fi
   }
   mark() { :; }
+  die() {
+    printf 'Scenario failed: %s\n' "$*" >&2
+    exit 1
+  }
   run_scenario() { printf 'scenario %s\n' "$*" >> "$work/steps"; }
   verify_sample() { printf 'verify %s\n' "$*" >> "$work/steps"; }
   delete_scenario_cluster() { printf 'delete %s\n' "$*" >> "$work/steps"; }
