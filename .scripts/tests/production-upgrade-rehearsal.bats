@@ -112,7 +112,7 @@ load_scenario_functions() {
     deployed_release_images_match_inventory \
     workload_image_inventory_matches_rendered recipe_sample_query normalize_sample verify_sample \
     run_migration_sequence successful_migration_outcome_is_valid \
-    complete_recovery_state_is_verified approve_restore verify_reopened_restore \
+    complete_recovery_state_is_verified run_logged_json approve_restore prepare_legacy_smoke verify_reopened_restore \
     smoke_result_outcome \
     delete_scenario_cluster capture_post_release_backup install_synthetic_github_api \
     finalize_successful_upgrade run_scenario \
@@ -278,6 +278,34 @@ PY
   jq -e '.postReleaseBackup.uploadStatus == "verified-upload"' "$state/backup-state.json"
   jq -e '.status == "verified-upload" and .backupId == "backup-333-444"' \
     "$work/uploader/successful-upgrade/status.json"
+}
+
+@test "maintenance restore adapter retains workstation tools and Docker access in a sanitized environment" {
+  local root="$FIXTURE_ROOT" work="$FIXTURE_ROOT/work" run_id=123
+  local upload=unused source_release="$SOURCE_RELEASE"
+  local state="$work/uploader/failure-recovery/maintenance"
+  export DOCKER_HOST=unix:///tmp/rehearsal.sock
+  export DOCKER_CONTEXT=rehearsal-test
+  export DOCKER_CONFIG="$FIXTURE_ROOT/docker config"
+  mkdir -p "$work/logs"
+  sed -n '/^prepare_fake_upload() {/,/^}/p' \
+    .scripts/production-upgrade-rehearsal-k3d.sh > adapter-function.sh
+  # shellcheck disable=SC1091
+  source adapter-function.sh
+  {
+    printf '#!/bin/bash\nset -eu\n'
+    printf '[[ $HOME == %q && $PATH == %q && $DOCKER_HOST == %q && $DOCKER_CONTEXT == %q && $DOCKER_CONFIG == %q ]]\n' \
+      "$HOME" "$PATH" "$DOCKER_HOST" "$DOCKER_CONTEXT" "$DOCKER_CONFIG"
+    printf '[[ $1 == exec && $2 == -- && $3 == bash && $5 == --release-sources-from-git && $6 == maintenance-restore && $7 == source.yaml && $8 == %q ]]\n' "$state"
+  } > bin/mise
+  chmod 700 bin/mise
+  run_logged() {
+    env -i /bin/bash "$work/failure-recovery-capture-existing-snapshot" \
+      maintenance-restore "$state"
+    exit "$?"
+  }
+  run prepare_fake_upload failure-recovery "$state" source.yaml
+  [ "$status" -eq 0 ]
 }
 
 @test "release inventory validation uses the schema-specific source CLI contract" {
@@ -798,7 +826,7 @@ YAML
     local variables=${3-}
     [[ -n $variables ]] || variables='{}'
     if [[ $2 == *'@skip'* ]]; then
-      jq -n '{data:{}}' > "$response"
+      jq -n '{data:{__typename:"Query"}}' > "$response"
     elif [[ $2 == *searchRecipes* ]]; then
       jq -n '{data:{searchRecipes:{recipes:[{id:"incomplete"},{id:"complete"}],found:2}}}' > "$response"
     elif [[ $(jq -r .id <<< "$variables") == incomplete ]]; then
@@ -863,11 +891,27 @@ YAML
   [ "$sample_relations_verified" = false ]
 }
 
+@test "sample schema probe succeeds when skipped tags produce no data" {
+  local response="$FIXTURE_ROOT/response.json" graphql_http_status
+  load_scenario_functions
+  graphql_at() {
+    graphql_http_status=200
+    if [[ $2 == *'__typename'* ]]; then
+      jq -n '{data:{__typename:"Query"}}' > "$response"
+      return 0
+    fi
+    jq -n '{data:null}' > "$response"
+    return 1
+  }
+  run recipe_sample_query values.yaml
+  [ "$status" -eq 0 ]
+  [[ $output == *'tags { id category name }'* ]]
+}
+
 @test "sample schema probe rejects unrelated failures without introspection" {
   local response="$FIXTURE_ROOT/response.json" graphql_http_status
   load_scenario_functions
   graphql_at() {
-    [[ $2 == 'query { tags @skip(if: true) { category } }' ]] || return 1
     graphql_http_status=200
     jq -n '{data:null,errors:[{message:"service unavailable"}]}' > "$response"
     return 1
@@ -901,6 +945,157 @@ YAML
     '{schemaVersion:2,artifact:$artifact,outcome:"unavailable",success:false,cleanupSucceeded:false}' \
     > "$result"
   [ "$(smoke_result_outcome "$result" "$CANDIDATE_RELEASE")" = unavailable ]
+}
+
+setup_reopened_source_verifier() {
+  mkdir -p "$work/logs" "$work/source-artifact" "$state" graphql-test/fixtures browse-maintenance
+  printf 'fixture image\n' > graphql-test/fixtures/test.jpg
+  printf 'maintenance page\n' > browse-maintenance/unavailable.html
+  cat > .scripts/smoke-production-k3d.sh << 'SH'
+#!/usr/bin/env bash
+root=$(cd "$(dirname "$0")/.." && pwd)
+bash "$root/.scripts/production-k3d.sh" verify "$1" || exit 1
+bash "$root/.scripts/production-k3d.sh" kubectl "$1" get deployments || exit 1
+bash "$root/.scripts/production-k3d.sh" status "$1" || exit 1
+bash "$root/.scripts/production-k3d.sh" deploy "$1" "$2" || exit 1
+printf '%s\n' "$*" >> "$LEGACY_CALLS"
+[[ ${LEGACY_CASE:-} != exit-failure ]] || exit 1
+jq -n --arg artifact "$2" --arg revision "$LEGACY_REVISION" \
+  --arg mode "${LEGACY_CASE:-success}" '
+  {success:true,cleanupSucceeded:true,phase:"complete",
+   artifact:(if $mode == "wrong-artifact" then "wrong" else $artifact end),
+   revision:(if $mode == "wrong-revision" then "wrong" else $revision end),
+   checks:(if $mode == "missing-search" then ["recipe-create-read-update"]
+     elif $mode == "missing-write" then ["search-and-browse"]
+     else ["recipe-create-read-update","search-and-browse"] end)}' > "$4"
+SH
+  git add .scripts/smoke-production-k3d.sh graphql-test/fixtures/test.jpg browse-maintenance/unavailable.html
+  git commit -qm "Legacy verifier fixture"
+  source_revision=$(git rev-parse HEAD)
+  export LEGACY_REVISION="$source_revision" LEGACY_CALLS="$work/legacy-calls" CONTROLLER_CALLS="$work/controller-calls"
+  cat > .scripts/production-k3d.sh << 'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$CONTROLLER_CALLS"
+SH
+  jq -n --arg revision "$source_revision" \
+    '{schemaVersion:2,revision:$revision,images:{}}' > "$work/source-artifact/release.json"
+  jq -n --arg artifact "$source_release" '{artifact:$artifact}' > "$state/restore-state.json"
+  cat > bin/mise << 'SH'
+#!/usr/bin/env bash
+[[ $1 == exec && $2 == -- ]] || exit 98
+shift 2
+exec "$@"
+SH
+  chmod 700 bin/mise
+  load_scenario_functions
+  yq() {
+    case $2 in
+      .target) printf '%s\n' "${MOCK_TARGET:-local}" ;;
+      .cluster) printf '%s\n' "${MOCK_CLUSTER:-$cluster}" ;;
+      *) return 1 ;;
+    esac
+  }
+  run_logged_json() {
+    local log=$1
+    jq -n '{
+      savedProgress:{backupId:"backup-123-456",status:"succeeded",phase:"operator-reopened",
+        import:{status:"complete"},readChecks:{status:"passed"},writesMayHaveOpened:true},
+      savedStateMatchesCluster:true,lease:{present:false,ownedByRestore:false},
+      observed:{graphql:{mode:"production",maintenanceQuery:false},
+        publicRoutes:{normalRoutesObserved:true}},writesMayHaveOpened:true
+    }' > "$log"
+  }
+  run_logged() {
+    local log=$1
+    shift
+    if [[ $* == *production-smoke* ]]; then
+      jq -n --arg artifact "$7" \
+        '{schemaVersion:2,artifact:$artifact,outcome:"unavailable",success:false,cleanupSucceeded:false}' > "$9"
+    else
+      "$@" > "$log" 2>&1
+    fi
+  }
+  lifecycle() { [[ $3 == verify && $4 == "$values" ]]; }
+}
+
+@test "reopened source uses pinned legacy smoke evidence when bundled verifier is unavailable" {
+  local root="$FIXTURE_ROOT" work="$FIXTURE_ROOT/work" state="$FIXTURE_ROOT/state"
+  local source_worktree="$FIXTURE_ROOT" source_release="$SOURCE_RELEASE" source_revision=''
+  local cluster=recipe-db-rehearsal-test-r cluster_created=true
+  local cluster_values="$FIXTURE_ROOT/cluster.yaml" values="$FIXTURE_ROOT/source.yaml"
+  local owner_token="$FIXTURE_ROOT/token" local_restore_reopens='[]' failure_reason=''
+  setup_reopened_source_verifier
+
+  verify_reopened_restore "$values" "$state" backup-123-456 source
+
+  grep -Fq "$cluster_values $source_release $owner_token $work/source-reopened-legacy-smoke.json" "$LEGACY_CALLS"
+  cmp .scripts/smoke-production-k3d.sh "$work/source-legacy-smoke/.scripts/smoke-production-k3d.sh"
+  cmp graphql-test/fixtures/test.jpg "$work/source-legacy-smoke/graphql-test/fixtures/test.jpg"
+  cmp browse-maintenance/unavailable.html "$work/source-legacy-smoke/browse-maintenance/unavailable.html"
+  grep -Fxq "verify $cluster_values" "$CONTROLLER_CALLS"
+  grep -Fxq "kubectl $cluster_values get deployments" "$CONTROLLER_CALLS"
+  grep -Fxq "status $cluster_values" "$CONTROLLER_CALLS"
+  grep -Fxq -- "--release-sources-from-git deploy $cluster_values $source_release" "$CONTROLLER_CALLS"
+  run bash "$work/source-legacy-smoke/.scripts/production-k3d.sh" delete "$cluster_values"
+  [ "$status" -ne 0 ]
+  jq -e --arg revision "$source_revision" --arg artifact "$source_release" '
+    length == 1 and .[0].status == "passed" and .[0].writeSearchPropagation == "passed"
+    and .[0].verifierOutcome == "unavailable" and .[0].verificationKind == "legacy-source-smoke"
+    and .[0].verificationRevision == $revision and .[0].artifact == $artifact
+  ' <<< "$local_restore_reopens"
+}
+
+@test "legacy fallback rejects invalid evidence and is restricted to the source" {
+  local root="$FIXTURE_ROOT" work="$FIXTURE_ROOT/work" state="$FIXTURE_ROOT/state"
+  local source_worktree="$FIXTURE_ROOT" source_release="$SOURCE_RELEASE" source_revision=''
+  local cluster=recipe-db-rehearsal-test-r cluster_created=true
+  local cluster_values="$FIXTURE_ROOT/cluster.yaml" values="$FIXTURE_ROOT/source.yaml"
+  local owner_token="$FIXTURE_ROOT/token" local_restore_reopens='[]' failure_reason=''
+  setup_reopened_source_verifier
+
+  for LEGACY_CASE in wrong-artifact wrong-revision missing-search missing-write exit-failure; do
+    export LEGACY_CASE
+    rm -f -- "$LEGACY_CALLS"
+    rm -rf -- "$work/source-legacy-smoke"
+    run verify_reopened_restore "$values" "$state" backup-123-456 source
+    [ "$status" -ne 0 ]
+    [ -e "$LEGACY_CALLS" ]
+  done
+  unset LEGACY_CASE
+  rm -rf -- "$work/source-legacy-smoke"
+  rm "$LEGACY_CALLS"
+  MOCK_TARGET=pi
+  run verify_reopened_restore "$values" "$state" backup-123-456 source
+  [ "$status" -ne 0 ]
+  MOCK_TARGET=local MOCK_CLUSTER=another-cluster
+  run verify_reopened_restore "$values" "$state" backup-123-456 source
+  [ "$status" -ne 0 ]
+  unset MOCK_TARGET MOCK_CLUSTER
+  source_revision=0123456789012345678901234567890123456789
+  jq --arg revision "$source_revision" '.revision = $revision' \
+    "$work/source-artifact/release.json" > "$work/inventory.next"
+  mv "$work/inventory.next" "$work/source-artifact/release.json"
+  run verify_reopened_restore "$values" "$state" backup-123-456 source
+  [ "$status" -ne 0 ]
+  source_revision=$LEGACY_REVISION
+  jq --arg revision "$source_revision" '.revision = $revision' \
+    "$work/source-artifact/release.json" > "$work/inventory.next"
+  mv "$work/inventory.next" "$work/source-artifact/release.json"
+  printf '# modified\n' >> .scripts/smoke-production-k3d.sh
+  run verify_reopened_restore "$values" "$state" backup-123-456 source
+  [ "$status" -ne 0 ]
+  git restore .scripts/smoke-production-k3d.sh
+  [ ! -e "$LEGACY_CALLS" ]
+  jq '.smokeTest = "invalid"' "$work/source-artifact/release.json" > "$work/inventory.next"
+  mv "$work/inventory.next" "$work/source-artifact/release.json"
+  run verify_reopened_restore "$values" "$state" backup-123-456 source
+  [ "$status" -ne 0 ]
+  [ ! -e "$LEGACY_CALLS" ]
+  jq -n --arg artifact "$CANDIDATE_RELEASE" '{artifact:$artifact}' > "$state/restore-state.json"
+  run verify_reopened_restore "$values" "$state" backup-123-456 post-release
+  [ "$status" -ne 0 ]
+  [ ! -e "$LEGACY_CALLS" ]
+  [ "$local_restore_reopens" = '[]' ]
 }
 
 @test "unavailable candidate verifier records unavailable and blocks post-release capture" {
@@ -1079,7 +1274,9 @@ YAML
         rm -rf -- "$2"
         lease_phase=''
         ;;
-      lock-status) ;;
+      lock-status)
+        printf '[production-k3d] $ bash .scripts/production-k3d.sh lock-status\n' >&2
+        ;;
       restore)
         [ ! -e "$5" ] || return 96
         mkdir -m 700 -- "$5"
@@ -1212,6 +1409,8 @@ YAML
   [ "$local_finalization_status" = passed ]
   [ "$local_publication_evidence" = synthetic-local-github-api ]
   [ "$release_lease_released" = true ]
+  [ ! -s "$work/logs/success-finalized-lease.log" ]
+  grep -Fq '[production-k3d]' "$work/logs/success-finalized-lease.stderr.log"
   [ ! -e "$work/uploader/successful-upgrade/maintenance" ]
   [ "$(wc -l < "$REHEARSAL_GITHUB_API_LOG")" -eq 2 ]
 
@@ -1516,6 +1715,56 @@ YAML
   [ "$status" -ne 0 ]
 }
 
+@test "restore status JSON is parsed separately from task diagnostics" {
+  local work="$FIXTURE_ROOT/work" state="$FIXTURE_ROOT/state"
+  mkdir -p "$work/logs" "$state"
+  load_scenario_functions
+  root="$FIXTURE_ROOT"
+  phase=restore-production-backup
+  failure_reason=''
+  jq -n '{
+    backupId:"backup-123-456",
+    artifact:"ghcr.io/dhhyi/recipe-db-releases@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    holder:"restore-holder",
+    status:"awaiting-signoff",
+    import:{status:"complete"},
+    readChecks:{status:"unavailable"},
+    writesMayHaveOpened:false
+  }' > "$state/restore-state.json"
+  lifecycle() {
+    case "$3" in
+      restore-status)
+        jq -n '{
+          savedProgress:{status:"awaiting-signoff",backupId:"backup-123-456",
+            import:{status:"complete"},readChecks:{status:"unavailable"}},
+          lease:{ownedByRestore:true},
+          observed:{graphql:{mode:"maintenance",maintenanceQuery:true},
+            publicRoutes:{normalRoutesObserved:true}},
+          writesMayHaveOpened:false
+        }'
+        printf '[production-k3d] $ restore-status\n' >&2
+        ;;
+      restore-reopen)
+        local state=$5
+        jq '.status="succeeded" | .phase="operator-reopened" | .writesMayHaveOpened=true' \
+          "$state/restore-state.json" > "$state/restore-state.next"
+        mv "$state/restore-state.next" "$state/restore-state.json"
+        ;;
+    esac
+  }
+  run_logged() {
+    local log=$1
+    shift
+    "$@" > "$log" 2>&1
+  }
+  verify_reopened_restore() { return 0; }
+
+  approve_restore source.yaml "$state" backup-123-456 source
+
+  grep -Fq '[production-k3d] $ restore-status' \
+    "$work/logs/source-restore-status.stderr.log"
+}
+
 @test "rehearsal restores candidate backup on a second cluster after upgrade" {
   local root="$FIXTURE_ROOT" work="$FIXTURE_ROOT/work"
   local backup_id=backup-123-456 source_revision="$SOURCE_REVISION"
@@ -1532,8 +1781,36 @@ YAML
   run_logged() {
     local log=$1
     shift
+    if [[ $4 == restore-reopen ]]; then
+      local state=$6
+      jq '.status="succeeded" | .phase="operator-reopened" | .writesMayHaveOpened=true' \
+        "$state/restore-state.json" > "$state/restore-state.next"
+      mv "$state/restore-state.next" "$state/restore-state.json"
+    elif [[ $* == *production-smoke* ]]; then
+      local artifact=$7 result
+      local outcome=passed success=true cleanup=true
+      [[ $3 == *'production-smoke --release-sources-from-git "$2" "$3" "$4" "$5"'* ]] || return 96
+      [[ $5 == "$root" ]] || return 96
+      ((smoke_runs += 1))
+      for result in "$@"; do
+        [[ $result != *.json ]] || break
+      done
+      [[ $result == *.json ]] || return 96
+      jq -n --arg artifact "$artifact" --arg outcome "$outcome" \
+        --argjson success "$success" --argjson cleanup "$cleanup" '
+        {schemaVersion:2,success:$success,artifact:$artifact,
+          outcome:$outcome,cleanupSucceeded:$cleanup}
+      ' > "$result"
+      return 0
+    fi
+    "$@"
+  }
+  run_logged_json() {
+    local log=$1 diagnostics=$2
+    shift 2
     if [[ $4 == restore-status ]]; then
       local state=$6 backup_id
+      printf '%s %s %s\n' "$4" "$5" "$6" >> "$work/steps"
       backup_id=$(jq -er .backupId "$state/restore-state.json")
       if [[ $(jq -r .status "$state/restore-state.json") == succeeded ]]; then
         jq -n --arg id "$backup_id" '{
@@ -1556,34 +1833,10 @@ YAML
           writesMayHaveOpened:false
         }' > "$log"
       fi
-    elif [[ $4 == restore-reopen ]]; then
-      local state=$6
-      jq '.status="succeeded" | .phase="operator-reopened" | .writesMayHaveOpened=true' \
-        "$state/restore-state.json" > "$state/restore-state.next"
-      mv "$state/restore-state.next" "$state/restore-state.json"
-    elif [[ $* == *production-smoke* ]]; then
-      local artifact=$7 result
-      local outcome=passed success=true cleanup=true
-      [[ $3 == *'production-smoke --release-sources-from-git "$2" "$3" "$4" "$5"'* ]] || return 96
-      [[ $5 == "$root" ]] || return 96
-      ((smoke_runs += 1))
-      if ((smoke_runs == 1)); then
-        outcome=unavailable
-        success=false
-        cleanup=false
-      fi
-      for result in "$@"; do
-        [[ $result != *.json ]] || break
-      done
-      [[ $result == *.json ]] || return 96
-      jq -n --arg artifact "$artifact" --arg outcome "$outcome" \
-        --argjson success "$success" --argjson cleanup "$cleanup" '
-        {schemaVersion:2,success:$success,artifact:$artifact,
-          outcome:$outcome,cleanupSucceeded:$cleanup}
-      ' > "$result"
-      return 0
+      printf '[production-k3d] $ restore-status\n' > "$diagnostics"
+    else
+      "$@" > "$log" 2> "$diagnostics"
     fi
-    "$@"
   }
   lifecycle() {
     shift 2
@@ -1600,6 +1853,10 @@ YAML
     fi
   }
   mark() { :; }
+  die() {
+    printf 'Scenario failed: %s\n' "$*" >&2
+    exit 1
+  }
   run_scenario() { printf 'scenario %s\n' "$*" >> "$work/steps"; }
   verify_sample() { printf 'verify %s\n' "$*" >> "$work/steps"; }
   delete_scenario_cluster() { printf 'delete %s\n' "$*" >> "$work/steps"; }
@@ -1644,10 +1901,10 @@ YAML
   [ "$smoke_runs" -eq 2 ]
   [ "$(jq 'length' <<< "$local_restore_reopens")" -eq 2 ]
   jq -e --arg source "$source_release" --arg candidate "$CANDIDATE_RELEASE" '
-    .[0].status == "unavailable" and .[0].verifierOutcome == "unavailable"
+    .[0].status == "passed" and .[0].verifierOutcome == "passed"
     and .[0].artifact == $source
     and .[0].leaseReleased and .[0].graphqlProduction
-    and .[0].writeSearchPropagation == "unavailable"
+    and .[0].writeSearchPropagation == "passed"
     and .[1].status == "passed" and .[1].artifact == $candidate
   ' <<< "$local_restore_reopens"
 }
