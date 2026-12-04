@@ -443,6 +443,15 @@ suite "backend HTTP publication contract":
         bThumb.encodeImage(PngFormat))
     let current = store.publish("recipe-a", a.encodeImage(PngFormat),
         aThumb.encodeImage(PngFormat))
+    let c = newImage(648, 486)
+    let cThumb = newImage(300, 225)
+    c.fill(parseHtmlColor("#00ff00"))
+    cThumb.fill(parseHtmlColor("#00ff00"))
+    let stale = store.publish("recipe-a", c.encodeImage(PngFormat),
+        cThumb.encodeImage(PngFormat))
+    check store.deleteImage("recipe-a", stale["id"].getStr)
+    check fileExists(store.publicFolder / stale.filename("url"))
+    check fileExists(store.publicFolder / stale.filename("thumbUrl"))
     discard store.publish("recipe-c", b.encodeImage(PngFormat),
         bThumb.encodeImage(PngFormat))
     writeFile(store.manifestPath("recipe-c"), "{")
@@ -468,8 +477,11 @@ suite "backend HTTP publication contract":
     check store.metadata(specialId)["recipeId"].getStr == specialId
     check store.metadata("recipe-a") == current
     check fileExists(store.publicFolder / first.filename("url"))
+    check fileExists(store.publicFolder / current.filename("thumbUrl"))
     check fileExists(store.publicFolder / superseded.filename("url"))
     check fileExists(store.publicFolder / superseded.filename("thumbUrl"))
+    check not fileExists(store.publicFolder / stale.filename("url"))
+    check not fileExists(store.publicFolder / stale.filename("thumbUrl"))
 
     let purge = client.request(base & "/maintenance/recipes/purge/",
         httpMethod = HttpPost, body = "recipe-c", headers = textHeaders)

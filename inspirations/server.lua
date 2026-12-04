@@ -133,17 +133,33 @@ local function maintenance_recipe_ids()
            {["Content-Type"] = "application/json"}
 end
 
+local function is_utf8_text_plain(content_type)
+    if type(content_type) ~= "string" then return false end
+    local media_type, parameters = content_type:match("^([^;]*)(.*)$")
+    if media_type:match("^%s*(.-)%s*$"):lower() ~= "text/plain" then
+        return false
+    end
+    for parameter in parameters:gmatch("[^;]+") do
+        local name, value = parameter:match("^%s*([^=]-)%s*=(.*)$")
+        name = (name or parameter):match("^%s*(.-)%s*$"):lower()
+        if name == "charset" then
+            if not value then return false end
+            value = value:match("^%s*(.-)%s*$"):gsub('^"+', ""):gsub('"+$', "")
+            if value:lower() ~= "utf-8" then return false end
+        end
+    end
+    return true
+end
+
 local function purge_recipe(_captures, _query, headers, body)
     if mode ~= "backup" then
         return problem_details(404, "Not Found", "Route not found", "not-found")
     end
     local content_type = headers and
                              (headers["content-type"] or headers["Content-Type"])
-    if type(content_type) ~= "string" or
-        (content_type:lower():match("^%s*([^;]+)") or ""):match("^%s*(.-)%s*$") ~=
-        "text/plain" then
+    if not is_utf8_text_plain(content_type) then
         return problem_details(415, "Unsupported Media Type",
-                               "Expected text/plain",
+                               "Expected UTF-8 text/plain",
                                "unsupported-content-type")
     end
     if type(body) ~= "string" or body == "" or not utf8.len(body) then

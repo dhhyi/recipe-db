@@ -472,9 +472,13 @@ let test_runtime_modes_and_http_reset () =
         "recipe IDs are complete, distinct, and ordered";
       List.iter
         (fun path ->
-          assert_problem 415 "unsupported-media-type"
-            (request ~mode:Tags.Backup ~method_:`POST ~content_type:"image/png"
-               ~body:opaque_id db path);
+          List.iter
+            (fun content_type ->
+              assert_problem 415 "unsupported-media-type"
+                (request ~mode:Tags.Backup ~method_:`POST ~content_type
+                   ~body:opaque_id db path))
+            [ "image/png"; "text/plain; charset=iso-8859-1";
+              "text/plain; charset=utf-8; charset=ascii"; "text/plain; charset" ];
           List.iter
             (fun body ->
               assert_problem 422 "invalid-request"
@@ -484,11 +488,16 @@ let test_runtime_modes_and_http_reset () =
           check (List.length (Tags.assigned_tags db opaque_id) = 1)
             "invalid purge retains assignments";
           List.iter
-            (fun _ ->
+            (fun content_type ->
               assert_status 204
                 (request ~mode:Tags.Backup ~method_:`POST
-                   ~content_type:"Text/Plain; charset=utf-8" ~body:opaque_id db path))
-            [ 1; 2 ];
+                   ~content_type ~body:opaque_id db path);
+              Tags.assign_one db opaque_id tag.id)
+            [ "text/plain"; "Text/Plain; charset=utf-8";
+              "text/plain; charset=\"UTF-8\"" ];
+          assert_status 204
+            (request ~mode:Tags.Backup ~method_:`POST ~content_type:"text/plain"
+               ~body:opaque_id db path);
           check (Tags.assigned_tags db opaque_id = [])
             "purge deletes assignments for the exact opaque ID";
           Tags.assign_one db opaque_id tag.id)

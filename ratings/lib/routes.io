@@ -1,5 +1,31 @@
 RESTAPI := Object clone
 
+RESTAPI trimBytes := method(text, bytes,
+    start := 0
+    end := text size
+    while(start < end and bytes contains(text at(start)), start = start + 1)
+    while(end > start and bytes contains(text at(end - 1)), end = end - 1)
+    return text exSlice(start, end)
+)
+
+RESTAPI isUtf8TextPlain := method(contentType,
+    if(contentType == nil, return false)
+    parts := contentType split(";")
+    if(parts size == 0 or trimBytes(parts at(0), list(9, 10, 11, 12, 13, 32)) asLowercase != "text/plain",
+        return false
+    )
+    parts exSlice(1) foreach(param,
+        separator := param findSeq("=")
+        name := if(separator == nil, param, param exSlice(0, separator))
+        if(trimBytes(name, list(9, 10, 11, 12, 13, 32)) asLowercase == "charset",
+            if(separator == nil, return false)
+            value := trimBytes(param exSlice(separator + 1), list(9, 10, 11, 12, 13, 32))
+            if(trimBytes(value, list(34)) asLowercase != "utf-8", return false)
+        )
+    )
+    return true
+)
+
 RESTAPI get := method(request,
     path := request at("path")
 
@@ -80,8 +106,7 @@ RESTAPI post := method(request,
         return request errorNotFound
     )
     contentType := request at("headers") at("content-type")
-    if (contentType == nil or
-        contentType split(";") at(0) asLowercase != "text/plain",
+    if (isUtf8TextPlain(contentType) not,
         return request errorUnsupportedContentType
     )
     id := request at("rawPayload")

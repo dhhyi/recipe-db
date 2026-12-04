@@ -326,10 +326,18 @@ describe("inspirations storage and modes", function()
             local loaded, handlers = start("backup")
             assert(loaded)
             local original = read_data()
-            local body, headers = handlers[route](nil, nil,
-                {["content-type"] = "image/png"}, opaque_id)
-            assert(headers[":status"] == "415" and
-                       json.decode(body).code == "unsupported-content-type")
+            local body, headers
+            for _, content_type in ipairs({
+                "image/png", "text/plain; charset=iso-8859-1",
+                "text/plain; charset=utf-8; charset=ascii",
+                "text/plain; charset"
+            }) do
+                body, headers = handlers[route](nil, nil,
+                    {["content-type"] = content_type}, opaque_id)
+                assert(headers[":status"] == "415" and
+                           json.decode(body).code == "unsupported-content-type")
+                assert(read_data() == original)
+            end
             for _, invalid in ipairs({"", "\255"}) do
                 body, headers = handlers[route](nil, nil,
                     {["content-type"] = "text/plain"}, invalid)
@@ -337,14 +345,21 @@ describe("inspirations storage and modes", function()
                            json.decode(body).code == "invalid-input")
             end
             assert(read_data() == original)
-            for _ = 1, 2 do
+            for _, content_type in ipairs({
+                "text/plain", "Text/Plain; charset=utf-8",
+                'text/plain; charset="UTF-8"'
+            }) do
+                write_data(original)
+                loaded, handlers = start("backup")
+                assert(loaded)
                 status(handlers, route, 204, nil, nil,
-                       {["content-type"] = "Text/Plain; charset=utf-8"},
-                       opaque_id)
+                       {["content-type"] = content_type}, opaque_id)
+                local remaining = json.decode(read_data())
+                assert(remaining[opaque_id] == nil and remaining.second ~= nil and
+                           remaining["café/%\""] ~= nil)
+                status(handlers, route, 204, nil, nil,
+                       {["content-type"] = content_type}, opaque_id)
             end
-            local remaining = json.decode(read_data())
-            assert(remaining[opaque_id] == nil and remaining.second ~= nil and
-                       remaining["café/%\""] ~= nil)
             assert(start("backup"))
         end
     end)

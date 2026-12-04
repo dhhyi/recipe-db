@@ -244,10 +244,12 @@ class RatingsRuntimeTest(unittest.TestCase):
             self.assertEqual(json.loads(self.request("GET", "/maintenance/recipe-ids" + suffix)[1]),
                              {"recipeIds": sorted([*identifiers, "preserve"])})
         remaining = set(identifiers)
+        content_types = ["text/plain", "TEXT/PLAIN; CHARSET=UTF-8",
+                         'text/plain; charset="Utf-8"', "text/plain; charset=utf-8"]
         for index, recipe in enumerate(identifiers):
             for _ in range(2):
                 self.assertEqual(self.request("POST", "/maintenance/recipes/purge" + ("/" if index % 2 else ""),
-                                             recipe.encode(), {"Content-Type": "text/plain; charset=utf-8"})[0], 204)
+                                             recipe.encode(), {"Content-Type": content_types[index]})[0], 204)
             remaining.remove(recipe)
             self.assertEqual(json.loads(self.request("GET", "/maintenance/recipe-ids")[1]),
                              {"recipeIds": sorted([*remaining, "preserve"])})
@@ -270,7 +272,11 @@ class RatingsRuntimeTest(unittest.TestCase):
                 self.assertEqual(content_type, "application/problem+json")
                 self.assertEqual(json.loads(payload)["code"], "invalid-input")
                 self.assertEqual({p.name: p.read_bytes() for p in self.data.iterdir()}, original)
-        for headers in ({}, {"Content-Type": "application/octet-stream"}):
+        for headers in ({}, {"Content-Type": "application/octet-stream"},
+                        {"Content-Type": "text/plain; charset=iso-8859-1"},
+                        {"Content-Type": "text/plain; charset"},
+                        {"Content-Type": "text/plain; charset="},
+                        {"Content-Type": "text/plain; charset=utf-8; CHARSET=latin1"}):
             status, payload, content_type = self.request("POST", "/maintenance/recipes/purge", b"preserve", headers)
             self.assertEqual((status, content_type), (415, "application/problem+json"))
             self.assertEqual(json.loads(payload)["code"], "unsupported-content-type")

@@ -169,24 +169,6 @@ fn valid_status(status: &Value, service: &Service) -> bool {
     status["mode"] == "backup" && status["service"] == service.name
 }
 
-fn compaction_targets<'a>(
-    services: &'a [Service],
-    references: &'a BTreeMap<String, Vec<String>>,
-    authoritative: &'a BTreeSet<String>,
-) -> impl Iterator<Item = (&'a Service, &'a String)> {
-    services
-        .iter()
-        .filter(|service| service.compact)
-        .flat_map(move |service| {
-            references
-                .get(&service.name)
-                .expect("compaction service is a participant")
-                .iter()
-                .filter(move |id| authoritative.contains(*id))
-                .map(move |id| (service, id))
-        })
-}
-
 fn base_url(service: &Service) -> String {
     format!("http://{}:{}", service.name, service.port)
 }
@@ -325,11 +307,7 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         })
         .cloned()
         .collect::<Vec<_>>();
-    let authority = required
-        .iter()
-        .find(|service| service.role == "authoritative-read-only")
-        .expect("validated authority");
-    let mut summary = Summary {
+    let summary = Summary {
         target,
         namespace,
         release,
@@ -340,6 +318,18 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         .connect_timeout(REQUEST_TIMEOUT)
         .timeout(REQUEST_TIMEOUT)
         .build()?;
+    execute_cleanup(required, client, summary).await
+}
+
+async fn execute_cleanup(
+    required: Vec<Service>,
+    client: reqwest::Client,
+    mut summary: Summary,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let authority = required
+        .iter()
+        .find(|service| service.role == "authoritative-read-only")
+        .expect("validated authority");
     let mut inventories = BTreeMap::<String, Vec<String>>::new();
 
     for service in &required {
@@ -451,31 +441,36 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         }
     }
 
-    for (service, id) in compaction_targets(&required, &references, &authoritative) {
-        match post_empty(&client, service, "/maintenance/compact", id).await {
-            Ok(attempts) => record_operation(
-                &mut summary,
-                &service.name,
-                "compact",
-                vec![id.clone()],
-                attempts,
-            ),
-            Err(error) => {
-                let detail = format!(
-                    "{} compaction failed after {} attempt(s): {}",
-                    service.name, error.attempts, error.detail
-                );
-                summary.unresolved_failures.push(detail.clone());
-                summary.operations.push(Operation {
-                    service: service.name.clone(),
-                    operation: "compact".to_owned(),
-                    recipe_ids: vec![id.clone()],
-                    count: 1,
-                    attempts: error.attempts,
-                    unresolved_failures: vec![detail.clone()],
-                });
-                finish(&summary);
-                return Err(detail.into());
+    for service in required.iter().filter(|service| service.compact) {
+        let ids = references
+            .get(&service.name)
+            .expect("compaction service is a participant");
+        for id in ids.iter().filter(|id| authoritative.contains(*id)) {
+            match post_empty(&client, service, "/maintenance/compact", id).await {
+                Ok(attempts) => record_operation(
+                    &mut summary,
+                    &service.name,
+                    "compact",
+                    vec![id.clone()],
+                    attempts,
+                ),
+                Err(error) => {
+                    let detail = format!(
+                        "{} compaction failed after {} attempt(s): {}",
+                        service.name, error.attempts, error.detail
+                    );
+                    summary.unresolved_failures.push(detail.clone());
+                    summary.operations.push(Operation {
+                        service: service.name.clone(),
+                        operation: "compact".to_owned(),
+                        recipe_ids: vec![id.clone()],
+                        count: 1,
+                        attempts: error.attempts,
+                        unresolved_failures: vec![detail.clone()],
+                    });
+                    finish(&summary);
+                    return Err(detail.into());
+                }
             }
         }
     }
@@ -545,7 +540,14 @@ mod tests {
     async fn mock_service(
         responses: Vec<(u16, &'static str)>,
     ) -> (Service, tokio::task::JoinHandle<Vec<Vec<u8>>>) {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        mock_service_at("127.0.0.1", responses).await
+    }
+
+    async fn mock_service_at(
+        name: &str,
+        responses: Vec<(u16, &'static str)>,
+    ) -> (Service, tokio::task::JoinHandle<Vec<Vec<u8>>>) {
+        let listener = TcpListener::bind((name, 0)).await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let server = tokio::spawn(async move {
             let mut requests = Vec::new();
@@ -590,7 +592,7 @@ mod tests {
         });
         (
             Service {
-                name: "127.0.0.1".to_owned(),
+                name: name.to_owned(),
                 port,
                 role: "cleanup-participant".to_owned(),
                 compact: false,
@@ -664,35 +666,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn compaction_targets_only_surviving_references_of_opted_in_participants() {
-        let services = parse_services(
-            "recipes|5000|authoritative-read-only|false,images|8000|cleanup-participant|true,\
-             ratings|8001|cleanup-participant|false,other|8002|cleanup-participant|true",
-        )
-        .unwrap();
-        let references = BTreeMap::from([
-            (
-                "images".to_owned(),
-                vec!["orphan".to_owned(), "survivor".to_owned()],
-            ),
-            ("ratings".to_owned(), vec!["survivor".to_owned()]),
-            (
-                "other".to_owned(),
-                vec!["another".to_owned(), "orphan".to_owned()],
-            ),
-        ]);
-        let authoritative = BTreeSet::from([
-            "another".to_owned(),
-            "survivor".to_owned(),
-            "unreferenced".to_owned(),
-        ]);
-        let targets = compaction_targets(&services, &references, &authoritative)
-            .map(|(service, id)| (service.name.as_str(), id.as_str()))
-            .collect::<Vec<_>>();
-        assert_eq!(targets, [("images", "survivor"), ("other", "another")]);
-    }
-
     #[tokio::test]
     async fn maintenance_posts_send_exact_plain_text_ids() {
         let id = "  /opaque?%\"\\\n雪  ";
@@ -713,6 +686,95 @@ mod tests {
                 .lines()
                 .any(|line| line.eq_ignore_ascii_case("content-type: text/plain")));
             assert_eq!(&request[header_end + 4..], id.as_bytes());
+        }
+    }
+
+    #[tokio::test]
+    async fn cleanup_sends_compaction_only_for_surviving_opted_in_references() {
+        let (mut authority, authority_server) = mock_service_at(
+            "127.0.0.1",
+            vec![
+                (200, r#"{"service":"127.0.0.1","mode":"backup"}"#),
+                (200, r#"{"recipeIds":[" survivor/雪 ","unreferenced"]}"#),
+            ],
+        )
+        .await;
+        authority.role = "authoritative-read-only".to_owned();
+        let (mut compact, compact_server) = mock_service_at(
+            "127.0.0.2",
+            vec![
+                (200, r#"{"service":"127.0.0.2","mode":"backup"}"#),
+                (200, r#"{"recipeIds":[" survivor/雪 ","orphan"]}"#),
+                (204, ""),
+                (204, ""),
+                (200, r#"{"recipeIds":[" survivor/雪 "]}"#),
+            ],
+        )
+        .await;
+        compact.compact = true;
+        let (ordinary, ordinary_server) = mock_service_at(
+            "127.0.0.3",
+            vec![
+                (200, r#"{"service":"127.0.0.3","mode":"backup"}"#),
+                (200, r#"{"recipeIds":[" survivor/雪 ","orphan"]}"#),
+                (204, ""),
+                (200, r#"{"recipeIds":[" survivor/雪 "]}"#),
+            ],
+        )
+        .await;
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            execute_cleanup(
+                vec![authority, compact, ordinary],
+                client,
+                Summary::default(),
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+        for (requests, expected) in [
+            (
+                authority_server.await.unwrap(),
+                vec![
+                    ("GET /maintenance/status", ""),
+                    ("GET /maintenance/recipe-ids", ""),
+                ],
+            ),
+            (
+                compact_server.await.unwrap(),
+                vec![
+                    ("GET /maintenance/status", ""),
+                    ("GET /maintenance/recipe-ids", ""),
+                    ("POST /maintenance/recipes/purge", "orphan"),
+                    ("POST /maintenance/compact", " survivor/雪 "),
+                    ("GET /maintenance/recipe-ids", ""),
+                ],
+            ),
+            (
+                ordinary_server.await.unwrap(),
+                vec![
+                    ("GET /maintenance/status", ""),
+                    ("GET /maintenance/recipe-ids", ""),
+                    ("POST /maintenance/recipes/purge", "orphan"),
+                    ("GET /maintenance/recipe-ids", ""),
+                ],
+            ),
+        ] {
+            assert_eq!(requests.len(), expected.len());
+            for (request, (method_path, body)) in requests.iter().zip(expected) {
+                let header_end = request.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+                let headers = std::str::from_utf8(&request[..header_end]).unwrap();
+                assert!(headers.starts_with(&format!("{method_path} HTTP/1.1\r\n")));
+                assert_eq!(&request[header_end + 4..], body.as_bytes());
+                if method_path.starts_with("POST ") {
+                    assert!(headers
+                        .lines()
+                        .any(|line| line.eq_ignore_ascii_case("content-type: text/plain")));
+                }
+            }
         }
     }
 

@@ -68,7 +68,7 @@ Request errorBadRequest := method(detail, code, field,
 )
 
 Request errorUnsupportedContentType := method(
-    problem := Map clone atPut("type", "about:blank") atPut("title", "Unsupported Media Type") atPut("status", 415) atPut("detail", "Expected text/plain") atPut("code", "unsupported-content-type")
+    problem := Map clone atPut("type", "about:blank") atPut("title", "Unsupported Media Type") atPut("status", 415) atPut("detail", "Expected UTF-8 text/plain") atPut("code", "unsupported-content-type")
     return self send("415", "Unsupported Media Type", problem asJson, "application/problem+json")
 )
 
