@@ -104,8 +104,9 @@ class GenerateOperationsTests(unittest.TestCase):
         )
         for name in ("RecipeIds", "IndexRecipe"):
             self.assertIn(f"pub const {name} =", generated)
-        for field in ("createdAt", "updatedAt", "nameSortKey"):
+        for field in ("createdAt", "updatedAt", "name"):
             self.assertIn(field, generated)
+        self.assertNotIn("nameSortKey", generated)
         for private_field in ("myRating", "myCapabilities", "displayName", "author"):
             self.assertNotIn(private_field, generated)
 

@@ -13,6 +13,7 @@ pub fn build(b: *std.Build) void {
     exe.linkLibC();
     exe.step.dependOn(&validate.step);
     exe.linkSystemLibrary("curl");
+    exe.linkSystemLibrary("icuuc");
     exe.linkSystemLibrary("nats");
     b.installArtifact(exe);
     const run = b.addRunArtifact(exe);
@@ -25,6 +26,7 @@ pub fn build(b: *std.Build) void {
     tests.linkLibC();
     tests.step.dependOn(&validate.step);
     tests.linkSystemLibrary("curl");
+    tests.linkSystemLibrary("icuuc");
     tests.linkSystemLibrary("nats");
     const test_step = b.step("test", "Run unit tests");
     test_step.dependOn(&b.addRunArtifact(tests).step);

@@ -370,7 +370,7 @@ def response_detail(context):
 
 def source_recipes(context):
     return [gql(
-        "query($id: ID!) { recipe(id: $id) { id name nameSortKey createdAt updatedAt "
+        "query($id: ID!) { recipe(id: $id) { id name createdAt updatedAt "
         "rating { average count } } }", {"id": recipe_id})["recipe"]
         for recipe_id in context.client.ids]
 
@@ -385,30 +385,35 @@ def micros(timestamp):
 def german_name_order(context):
     recipes = source_recipes(context)
     names = {
-        "soup": "Äpfelsuppe", "salad": "Apfel", "cake": "Banane",
+        "soup": "A\u0308pfelsuppe", "salad": "Apfel", "cake": "Banane",
         "oil": "Ölsuppe", "street1": "Strasse", "street2": "Straße",
         "onion": "Zwiebel",
     }
     assert {r["id"]: r["name"] for r in recipes} == {
         context.recipes[alias]: name for alias, name in names.items()
     }
-    keys = {r["id"]: r["nameSortKey"] for r in recipes}
-    assert keys[context.recipes["street1"]] == keys[context.recipes["street2"]], keys
     streets = sorted(recipe_ids(context, "street1, street2"))
     expected = recipe_ids(context, "salad, soup, cake, oil") + streets + recipe_ids(context, "onion")
-    actual = [r["id"] for r in sorted(recipes, key=lambda r: (r["nameSortKey"], r["id"]))]
-    assert actual == expected, (actual, expected, recipes)
+    search(context, sort_by="name_sort:asc,recipe_id_sort:asc")
+    eventually(context, lambda actual: actual == expected)
 
 
 @then("every explicit sort follows the source metadata and stable ID ties")
 def check_sorts(context):
     recipes = source_recipes(context)
+    name_keys = {
+        context.recipes[alias]: key for alias, key in {
+            "soup": "apfelsuppe", "salad": "apfel", "cake": "banane",
+            "oil": "olsuppe", "street1": "strasse", "street2": "strasse",
+            "onion": "zwiebel",
+        }.items()
+    }
     cases = [
         ("rating_average:desc,rating_count:desc,recipe_id_sort:asc",
          lambda r: (-(r["rating"]["average"] or 0), -r["rating"]["count"], r["id"])),
         ("rating_count:desc,rating_average:desc,recipe_id_sort:asc",
          lambda r: (-r["rating"]["count"], -(r["rating"]["average"] or 0), r["id"])),
-        ("name_sort:asc,recipe_id_sort:asc", lambda r: (r["nameSortKey"], r["id"])),
+        ("name_sort:asc,recipe_id_sort:asc", lambda r: (name_keys[r["id"]], r["id"])),
         ("created_at:desc,recipe_id_sort:asc", lambda r: (-micros(r["createdAt"]), r["id"])),
         ("updated_at:desc,recipe_id_sort:asc", lambda r: (-micros(r["updatedAt"]), r["id"])),
     ]
@@ -418,7 +423,7 @@ def check_sorts(context):
         eventually(context, lambda actual: actual == expected)
     # Stable two-pass sorting reverses names without reversing the ID tie-break.
     descending = sorted(sorted(recipes, key=lambda r: r["id"]),
-                        key=lambda r: r["nameSortKey"], reverse=True)
+                        key=lambda r: name_keys[r["id"]], reverse=True)
     search(context, sort_by="name_sort:desc,recipe_id_sort:asc")
     eventually(context, lambda actual: actual == [r["id"] for r in descending])
     search(context, q="Zwiebeln", query_by="method",
