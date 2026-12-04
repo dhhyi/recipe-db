@@ -19,7 +19,6 @@ impl Query {
             r#"{
                 "id": "42",
                 "name": " Äpfel Straße ",
-                "nameSortKey": "apfel strasse",
                 "createdAt": "2026-10-23T13:00:00.123456Z",
                 "updatedAt": "2026-10-23T13:00:00.123456Z",
                 "ingredients": [
@@ -45,21 +44,23 @@ impl Mutation {
 }
 
 #[tokio::test]
-async fn exposes_backend_name_sort_key_without_changing_name_or_timestamps() {
+async fn exposes_name_and_timestamps_without_a_sort_key() {
     let schema = Schema::build(Query, EmptyMutation, EmptySubscription).finish();
     let response = schema
-        .execute("{ recipe { name nameSortKey createdAt updatedAt } }")
+        .execute("{ recipe { name createdAt updatedAt } }")
         .await;
     assert!(response.errors.is_empty(), "{:?}", response.errors);
     assert_eq!(
         response.data.into_json().unwrap(),
         json!({"recipe": {
             "name": " Äpfel Straße ",
-            "nameSortKey": "apfel strasse",
             "createdAt": "2026-10-23T13:00:00.123456Z",
             "updatedAt": "2026-10-23T13:00:00.123456Z"
         }})
     );
+    let response = schema.execute("{ recipe { nameSortKey } }").await;
+    assert_eq!(response.errors.len(), 1);
+    assert!(response.errors[0].message.contains("nameSortKey"));
 }
 
 #[tokio::test]
@@ -160,7 +161,7 @@ async fn outage_preserves_unaffected_recipe_fields() {
                 });
                 let body = match path {
                     "/recipes/42" => json!({
-                        "id": "42", "name": "Recipe", "nameSortKey": "recipe",
+                        "id": "42", "name": "Recipe",
                         "createdAt": "2026-10-23T13:00:00Z",
                         "updatedAt": "2026-10-23T13:00:00Z"
                     }),

@@ -226,7 +226,7 @@ class RecipesTest {
 
   @Test
   void rejectsClientSuppliedServerOwnedFieldsIncludingNull() {
-    for (String field : new String[]{"createdAt", "updatedAt", "nameSortKey"}) {
+    for (String field : new String[]{"createdAt", "updatedAt"}) {
       for (String value : new String[]{"null", "\"client value\""}) {
         given().header("Connection", "close")
             .contentType(ContentType.JSON)
@@ -346,14 +346,14 @@ class RecipesTest {
   }
 
   @Test
-  void derivesNormalizedNameSortKeyWithoutChangingTimestamps() {
+  void returnsRecipeWithoutDerivedSortKeyOrChangingTimestamps() {
     String recipeId = createRecipe("{\"name\":\"  A\\u0308pfel ÖL Straße  \"}");
     var initial = given().header("Connection", "close")
         .get("/recipes/{id}", recipeId)
         .then()
         .statusCode(200)
         .body("name", equalTo("  A\u0308pfel ÖL Straße  "))
-        .body("nameSortKey", equalTo("apfel ol strasse"))
+        .body("$", not(hasKey("nameSortKey")))
         .extract()
         .response();
 
@@ -361,7 +361,7 @@ class RecipesTest {
         .get("/recipes")
         .then()
         .statusCode(200)
-        .body("[0].nameSortKey", equalTo("apfel ol strasse"));
+        .body("[0]", not(hasKey("nameSortKey")));
 
     given().header("Connection", "close")
         .contentType(MERGE_PATCH)
@@ -369,24 +369,15 @@ class RecipesTest {
         .patch("/recipes/{id}", recipeId)
         .then()
         .statusCode(200)
-        .body("nameSortKey", equalTo("apfel ol strasse"))
+        .body("$", not(hasKey("nameSortKey")))
         .body("createdAt", equalTo(initial.path("createdAt")))
         .body("updatedAt", equalTo(initial.path("updatedAt")));
-
-    given().header("Connection", "close")
-        .contentType(MERGE_PATCH)
-        .body("{\"nameSortKey\":\"override\"}")
-        .patch("/recipes/{id}", recipeId)
-        .then()
-        .statusCode(422)
-        .body("code", equalTo("reserved-field"))
-        .body("field", equalTo("nameSortKey"));
 
     given().header("Connection", "close")
         .get("/recipes/{id}", recipeId)
         .then()
         .statusCode(200)
-        .body("nameSortKey", equalTo("apfel ol strasse"))
+        .body("$", not(hasKey("nameSortKey")))
         .body("updatedAt", equalTo(initial.path("updatedAt")));
   }
 

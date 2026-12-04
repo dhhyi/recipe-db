@@ -104,8 +104,9 @@ defmodule Recipes.RepositoryTest do
     assert File.read!(existing_file) == "untouched"
   end
 
-  test "does not persist derived keys on create or patch", %{repository: repository} do
+  test "does not add sort keys on create or patch", %{repository: repository} do
     assert {:ok, created} = Repository.create(%{"name" => " Äpfel "}, repository)
+    refute Map.has_key?(created, "nameSortKey")
     connection = :sys.get_state(repository)
 
     assert {:ok, %{rows: [[encoded]]}} =
@@ -115,8 +116,9 @@ defmodule Recipes.RepositoryTest do
 
     refute Map.has_key?(Jason.decode!(encoded), "nameSortKey")
 
-    assert {:ok, _} =
+    assert {:ok, patched} =
              Repository.patch(created["id"], %{"name" => " ÖL Straße "}, repository)
+    refute Map.has_key?(patched, "nameSortKey")
 
     assert {:ok, %{rows: [[encoded]]}} =
              Exqlite.query(connection, "SELECT document FROM recipes WHERE id = ?", [
@@ -126,7 +128,7 @@ defmodule Recipes.RepositoryTest do
     refute Map.has_key?(Jason.decode!(encoded), "nameSortKey")
   end
 
-  test "derives keys for existing documents without altering stored data", %{
+  test "reads existing documents without altering stored data", %{
     repository: repository
   } do
     connection = :sys.get_state(repository)
@@ -146,7 +148,9 @@ defmodule Recipes.RepositoryTest do
              ])
 
     assert {:ok, recipe} = Repository.get("existing", repository)
-    assert recipe["nameSortKey"] == "apfel"
+    refute Map.has_key?(recipe, "nameSortKey")
+    assert recipe["id"] == "existing"
+    assert recipe["name"] == "A\u0308pfel"
     assert recipe["createdAt"] == timestamp
     assert recipe["updatedAt"] == timestamp
     assert {:ok, [^recipe]} = Repository.all(repository)

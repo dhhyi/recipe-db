@@ -114,7 +114,7 @@ defmodule Recipes.Repository do
                id,
                encoded
              ]) do
-        {:ok, document |> Map.put("id", id) |> Recipe.with_derived_fields()}
+        {:ok, Map.put(document, "id", id)}
       end
 
     {:reply, reply, connection}
@@ -140,7 +140,7 @@ defmodule Recipes.Repository do
       Exqlite.transaction(connection, fn transaction ->
         with {:ok, current} <- get_recipe(transaction, id),
              :ok <- Recipe.validate_patch(patch),
-             document = current |> Map.drop(["id", "nameSortKey"]) |> Recipe.merge_patch(patch),
+             document = current |> Map.drop(["id"]) |> Recipe.merge_patch(patch),
              :ok <- Recipe.validate(Map.drop(document, ["createdAt", "updatedAt"])),
              document = update_timestamp(current, document),
              {:ok, encoded} <- Jason.encode(document),
@@ -149,7 +149,7 @@ defmodule Recipes.Repository do
                  encoded,
                  id
                ]) do
-          {:ok, document |> Map.put("id", id) |> Recipe.with_derived_fields()}
+          {:ok, Map.put(document, "id", id)}
         else
           :not_found ->
             Exqlite.rollback(transaction, :not_found)
@@ -180,7 +180,6 @@ defmodule Recipes.Repository do
     document
     |> Jason.decode!()
     |> Map.put("id", id)
-    |> Recipe.with_derived_fields()
   end
 
   defp get_recipe(connection, id) do
