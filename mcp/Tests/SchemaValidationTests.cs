@@ -40,6 +40,37 @@ public sealed class SchemaValidationTests
     }
 
     [Theory]
+    [InlineData("{\"recipeId\":\"id\",\"addTagIds\":null}", true)]
+    [InlineData("{\"recipeId\":\"id\",\"removeTagIds\":null}", true)]
+    [InlineData("{\"recipeId\":\"id\",\"addTagIds\":\"tag\"}", false)]
+    public async Task Null_tag_lists_reach_backend_validation(string arguments, bool expectedInvocation)
+    {
+        var tool = McpServerTool.Create(
+            (string recipeId, string[] addTagIds = null!, string[] removeTagIds = null!) => recipeId,
+            new McpServerToolCreateOptions { Name = "change_recipe_tags" });
+        var context = new RequestContext<CallToolRequestParams>(
+            new Mock<McpServer>().Object,
+            new JsonRpcRequest { Method = "tools/call" },
+            new CallToolRequestParams
+            {
+                Name = tool.ProtocolTool.Name,
+                Arguments = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(arguments),
+            })
+        {
+            MatchedPrimitive = tool,
+        };
+        var invoked = false;
+        ValueTask<CallToolResult> Next(RequestContext<CallToolRequestParams> _, CancellationToken __)
+        {
+            invoked = true;
+            return ValueTask.FromResult(new CallToolResult());
+        }
+
+        await ToolValidation.Validate(Next, context, CancellationToken.None);
+        Assert.Equal(expectedInvocation, invoked);
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public void Recipe_schema_accepts_string_omitted_and_null_amounts(bool create)

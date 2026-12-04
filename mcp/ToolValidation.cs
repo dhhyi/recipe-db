@@ -23,6 +23,18 @@ static class ToolValidation
         return JsonSerializer.SerializeToElement(schema);
     }
 
+    static JsonElement InvocationSchema(Tool tool)
+    {
+        if (tool.Name != "change_recipe_tags") return InputSchema(tool);
+
+        var schema = JsonNode.Parse(InputSchema(tool).GetRawText())!;
+        foreach (var field in new[] { "addTagIds", "removeTagIds" })
+        {
+            schema["properties"]![field]!["type"] = new JsonArray("array", "null");
+        }
+        return JsonSerializer.SerializeToElement(schema);
+    }
+
     public static string Errors(EvaluationResults validation) =>
         string.Join("; ", (validation.Details ?? [])
             .Where(d => d.Errors is { Count: > 0 })
@@ -49,7 +61,7 @@ static class ToolValidation
     {
         if (context.MatchedPrimitive is McpServerTool tool)
         {
-            var schema = JsonSchema.FromText(InputSchema(tool.ProtocolTool).GetRawText());
+            var schema = JsonSchema.FromText(InvocationSchema(tool.ProtocolTool).GetRawText());
             var arguments = JsonSerializer.SerializeToElement(
                 context.Params?.Arguments ?? new Dictionary<string, JsonElement>());
             var validation = schema.Evaluate(arguments, new EvaluationOptions { OutputFormat = OutputFormat.List });
