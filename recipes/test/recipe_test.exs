@@ -15,5 +15,4 @@ defmodule Recipes.RecipeTest do
              Map.put(original, "ingredients", [%{"name" => "Milk"}, %{"name" => "Rice"}])
            )
   end
-
 end
