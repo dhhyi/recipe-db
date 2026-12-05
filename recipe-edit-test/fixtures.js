@@ -57,7 +57,8 @@ export const test = base.extend({
             const mock = mocks.find(
               (candidate) =>
                 candidate.operationName === operation?.name?.value &&
-                print(parse(candidate.query)) === print(document) &&
+                (candidate.query === undefined ||
+                  print(parse(candidate.query)) === print(document)) &&
                 isDeepStrictEqual(candidate.variables, body.variables ?? {}),
             );
             if (!mock) {
@@ -66,6 +67,12 @@ export const test = base.extend({
               );
             }
             const response = takeMockResponse(mock);
+            validateMock(schema, {
+              query: body.query,
+              operationName: operation.name?.value,
+              variables: body.variables ?? {},
+              response,
+            });
             await graphqlGates.run(operation.name?.value, async () => {
               try {
                 await route.fulfill({

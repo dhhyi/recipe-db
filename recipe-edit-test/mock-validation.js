@@ -1,8 +1,6 @@
-import { readFileSync } from "node:fs";
 import {
   GraphQLNonNull,
   GraphQLString,
-  Kind,
   getNamedType,
   getOperationAST,
   getVariableValues,
@@ -13,34 +11,9 @@ import {
   isObjectType,
   isScalarType,
   parse,
-  print,
-  separateOperations,
   validate,
   valueFromASTUntyped,
 } from "graphql";
-
-const operations = separateOperations(
-  parse(readFileSync(new URL("./operations.graphql", import.meta.url), "utf8")),
-);
-
-function operation(name) {
-  const document = operations[name];
-  return print({
-    ...document,
-    definitions: [
-      ...document.definitions.filter(
-        (definition) => definition.kind === Kind.OPERATION_DEFINITION,
-      ),
-      ...document.definitions.filter(
-        (definition) => definition.kind !== Kind.OPERATION_DEFINITION,
-      ),
-    ],
-  });
-}
-
-export const recipeQuery = operation("RecipeById");
-export const updateRecipe = operation("UpdateRecipe");
-export const createRecipe = operation("CreateRecipe");
 
 function fail(message) {
   throw new Error(`Invalid GraphQL mock: ${message}`);
@@ -387,24 +360,15 @@ function validateMock(schema, mock) {
     }
     return true;
   }
-  if (typeof mock.query !== "string") fail("query must be a string");
+  const hasQuery = Object.hasOwn(mock, "query");
+  if (hasQuery && typeof mock.query !== "string")
+    fail("query must be a string");
   if (!isRecord(mock.variables)) fail("variables must be an object");
   if (!isRecord(mock.response)) fail("response must be an object");
   for (const key of Object.keys(mock.response)) {
     if (!["data", "errors", "extensions"].includes(key)) {
       fail(`response.${key} is not a GraphQL response property`);
     }
-  }
-
-  let document;
-  try {
-    document = parse(mock.query);
-  } catch (error) {
-    fail(`query could not be parsed: ${error.message}`);
-  }
-  const validationErrors = validate(schema, document);
-  if (validationErrors.length > 0) {
-    fail(`query is not valid for the schema: ${validationErrors[0].message}`);
   }
 
   const operationName = mock.operationName;
@@ -415,18 +379,36 @@ function validateMock(schema, mock) {
   ) {
     fail("operationName must be a string when provided");
   }
-  const operation = getOperationAST(document, operationName ?? undefined);
-  if (!operation) fail("operationName does not identify a single operation");
-
-  const variableResult = getVariableValues(
-    schema,
-    operation.variableDefinitions ?? [],
-    mock.variables,
-  );
-  if (variableResult.errors?.length) {
-    fail(`variables are invalid: ${variableResult.errors[0].message}`);
+  if (!hasQuery && !operationName) {
+    fail("operationName is required when query is omitted");
   }
-  const variables = variableResult.coerced;
+
+  let document;
+  let operation;
+  let variables;
+  if (hasQuery) {
+    try {
+      document = parse(mock.query);
+    } catch (error) {
+      fail(`query could not be parsed: ${error.message}`);
+    }
+    const validationErrors = validate(schema, document);
+    if (validationErrors.length > 0) {
+      fail(`query is not valid for the schema: ${validationErrors[0].message}`);
+    }
+    operation = getOperationAST(document, operationName ?? undefined);
+    if (!operation) fail("operationName does not identify a single operation");
+
+    const variableResult = getVariableValues(
+      schema,
+      operation.variableDefinitions ?? [],
+      mock.variables,
+    );
+    if (variableResult.errors?.length) {
+      fail(`variables are invalid: ${variableResult.errors[0].message}`);
+    }
+    variables = variableResult.coerced;
+  }
 
   const response = mock.response;
   if (response.errors !== undefined) validateErrors(response.errors);
@@ -445,6 +427,9 @@ function validateMock(schema, mock) {
     fail("data cannot be null without errors");
   }
   if (!isRecord(response.data)) fail("data must be an object or null");
+
+  // Named expectations are checked against actual selections during the request.
+  if (!hasQuery) return true;
 
   const rootType =
     operation.operation === "query"

@@ -1,5 +1,3 @@
-import { recipeQuery } from "../../mock-validation.js";
-
 const capabilitiesQuery = `query MyCapabilities {
   maintenance
   myCapabilities {
@@ -34,7 +32,6 @@ export const recipes = Object.fromEntries(
     String(online),
     {
       operationName: "RecipeById",
-      query: recipeQuery,
       variables: { id: "recipe-1" },
       response: {
         data: {
