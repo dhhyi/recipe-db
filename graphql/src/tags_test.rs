@@ -1,4 +1,4 @@
-use async_graphql::Request;
+use async_graphql::{Request, Variables};
 use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
@@ -251,8 +251,63 @@ async fn tag_lookup_ranked_search_and_best_effort_reindex() {
     );
     assert_eq!(
         fixture.lock().unwrap().search_queries[2],
-        json!({"query": " ", "excludedTagIds": ["opaque/two"]})
+        json!({"query": " ", "excludedTagIds": []})
     );
+    let mut excluded = (0..1000)
+        .map(|index| format!("assigned-{index:04}-long-tag-id"))
+        .collect::<Vec<_>>();
+    excluded.push("opaque/two".into());
+    assert!(
+        serde_json::to_vec(&json!({"query": "", "excludedTagIds": excluded}))
+            .unwrap()
+            .len()
+            > 16384
+    );
+    let response = schema
+        .execute(
+            Request::new("query($excluded: [ID!]!) { searchTags(query: \"\", excludedTagIds: $excluded) { id } }")
+                .variables(Variables::from_json(json!({"excluded": excluded})))
+                .data(crate::test_context("owner")),
+        )
+        .await;
+    assert!(response.errors.is_empty(), "{response:?}");
+    assert_eq!(
+        response.data.into_json().unwrap()["searchTags"],
+        json!([{"id": "opaque/one"}])
+    );
+    assert_eq!(
+        fixture.lock().unwrap().search_queries[3],
+        json!({"query": "", "excludedTagIds": []})
+    );
+    fixture.lock().unwrap().search_mode = "empty".into();
+    let response = execute(
+        "{ searchTags(query: \"\", excludedTagIds: [\"opaque/one\", \"opaque/two\"]) { id } }",
+    )
+    .await;
+    assert!(response.errors.is_empty(), "{response:?}");
+    assert_eq!(response.data.into_json().unwrap()["searchTags"], json!([]));
+    let response = execute("{ searchTags(query: \"\", excludedTagIds: []) { id } }").await;
+    assert_eq!(response.errors.len(), 1);
+    assert_eq!(
+        response.errors[0]
+            .extensions
+            .as_ref()
+            .unwrap()
+            .get("service"),
+        Some(&async_graphql::value!("search"))
+    );
+    assert_eq!(fixture.lock().unwrap().reindexes, 1);
+    fixture.lock().unwrap().search_mode.clear();
+    let response = execute("{ searchTags(query: \"\", excludedTagIds: []) { id } }").await;
+    assert!(response.errors.is_empty(), "{response:?}");
+    assert_eq!(
+        response.data.into_json().unwrap()["searchTags"],
+        json!([{"id": "opaque/two"}, {"id": "opaque/one"}])
+    );
+    {
+        let mut state = fixture.lock().unwrap();
+        state.reindexes = 0;
+    }
     fixture.lock().unwrap().search_mode = "offline".into();
     let response = execute("{ searchTags(query: \"\", excludedTagIds: []) { id } }").await;
     assert_eq!(response.errors.len(), 1);

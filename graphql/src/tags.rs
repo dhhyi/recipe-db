@@ -138,12 +138,17 @@ impl TagsApi {
     pub async fn ranked_tags(
         &self,
         ids: Vec<String>,
+        excluded: &HashSet<&str>,
+        require_complete: bool,
         snapshot: &CategorySnapshot,
-    ) -> Result<Vec<Tag>, Error> {
+    ) -> Result<Option<Vec<Tag>>, Error> {
         let tags: Vec<RestTag> = self.client.get("").await.map_err(RestError::into_error)?;
         let mut by_id: HashMap<_, _> = tags.into_iter().map(|tag| (tag.id.clone(), tag)).collect();
         let ranked = ids.into_iter().filter_map(|id| by_id.remove(&id)).collect();
-        self.resolve_tags(ranked, snapshot).await
+        if require_complete && by_id.keys().any(|id| !excluded.contains(id.as_str())) {
+            return Ok(None);
+        }
+        Ok(Some(self.resolve_tags(ranked, snapshot).await?))
     }
 
     pub async fn recipe_tags(
@@ -343,15 +348,37 @@ impl TagsQuery {
         let tags = ctx.data::<TagsApi>()?;
         let snapshot = ctx.data::<CategorySnapshot>()?;
         let excluded: HashSet<&str> = excluded_tag_ids.iter().map(|id| id.as_str()).collect();
-        let ids = ctx
-            .data::<crate::search::SearchApi>()?
-            .tag_ids(&query, &excluded_tag_ids)
-            .await?;
+        let search = ctx.data::<crate::search::SearchApi>()?;
+        let empty_query = query.trim().is_empty();
+        // Text search must exclude assignments before deciding whether to fall back to infix.
+        let search_exclusions = if empty_query {
+            &[][..]
+        } else {
+            &excluded_tag_ids
+        };
+        let ids = search.tag_ids(&query, search_exclusions).await?;
         let ids = ids
             .into_iter()
             .filter(|id| !excluded.contains(id.as_str()))
             .collect();
-        tags.ranked_tags(ids, snapshot).await
+        match tags
+            .ranked_tags(ids, &excluded, empty_query, snapshot)
+            .await?
+        {
+            Some(tags) => Ok(tags),
+            None => {
+                search.notify_tag_reindex().await;
+                Err(
+                    Error::new("Tag search index is incomplete; retry shortly").extend_with(
+                        |_, extensions| {
+                            extensions.set("code", "service-unavailable");
+                            extensions.set("status", 503);
+                            extensions.set("service", "search");
+                        },
+                    ),
+                )
+            }
+        }
     }
 
     async fn tag_categories(&self, ctx: &Context<'_>) -> Option<Result<Vec<TagCategory>, Error>> {
