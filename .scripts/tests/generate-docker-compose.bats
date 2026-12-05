@@ -534,7 +534,7 @@ EOF
   [ "$status" -eq 0 ]
   assert_compose '
     .services.backend.build.context == "backend"
-    and .services.backend.build.dockerfile == "Dockerfile"
+    and (.services.backend.build | has("dockerfile") | not)
     and .services.design.build.context == "."
     and .services.design.build.dockerfile == "design/Dockerfile"
     and .services.backend.build.args.VERSION == "7"
