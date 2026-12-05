@@ -72,7 +72,10 @@ test.use({
 });
 
 for (const motion of ["no-preference", "reduce"]) {
-  test(`inline validation layout and ${motion} motion`, async ({ page }) => {
+  test(`inline validation layout and ${motion} motion`, async ({
+    page,
+    graphqlGates,
+  }) => {
     await page.emulateMedia({ reducedMotion: motion });
     await page.addInitScript(() => {
       window.validationTransitions = [];
@@ -95,7 +98,16 @@ for (const motion of ["no-preference", "reduce"]) {
     const second = page.locator("#ingredient-name-1");
     const amount = page.locator("#ingredient-amount-unit-1");
     const before = await second.boundingBox();
-    await page.getByRole("button", { name: "Speichern" }).click();
+    const gate = graphqlGates.hold("UpdateRecipe");
+    await first.focus();
+    await first.press("Enter");
+    await gate.started;
+    await expect(first).toBeFocused();
+    await expect(first).toHaveAttribute("readonly", "");
+    await expect(
+      page.getByRole("button", { name: "Speichern" }),
+    ).toBeDisabled();
+    gate.release();
     await expect(first).toHaveAccessibleDescription(
       "Zutat darf nicht leer sein.",
     );
@@ -103,6 +115,7 @@ for (const motion of ["no-preference", "reduce"]) {
       "Zutat darf nicht leer sein.",
     );
     await expect(amount).toHaveAccessibleDescription("bad amount bad unit");
+    await expect(first).toBeFocused();
     if (motion === "no-preference") {
       await expect
         .poll(() => page.evaluate(() => window.validationTransitions.length))

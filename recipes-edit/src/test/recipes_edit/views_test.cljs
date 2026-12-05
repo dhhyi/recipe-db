@@ -86,11 +86,14 @@
     (try
       (reset! db/app-db state)
       (let [app (views/app)
-            form (#'views/recipe-form state)]
+            form (#'views/recipe-form state)
+            saving-form (#'views/recipe-form (assoc state :status :saving))]
         (is (= @#'views/recipe-form (first (nth app 2))))
-        (is (false? (get-in form [2 1 :disabled])))
-        (is (true? (get-in form [2 2 1 :read-only])))
-        (is (true? (get-in form [2 5 4]))))
+        (is (not (map? (get-in form [2 1]))))
+        (is (true? (get-in form [2 1 1 :read-only])))
+        (is (true? (get-in form [2 4 4])))
+        (is (true? (get-in saving-form [2 1 1 :read-only])))
+        (is (true? (get-in saving-form [2 4 4]))))
       (finally
         (reset! db/app-db previous)
         (rf/clear-subscription-cache!)))))

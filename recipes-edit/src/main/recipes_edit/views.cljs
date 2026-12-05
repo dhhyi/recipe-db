@@ -174,27 +174,27 @@
      {:on-submit (fn [event]
                    (.preventDefault event)
                    (rf/dispatch [::events/save]))}
-     [:fieldset {:disabled saving?}
+     [:fieldset
       [:input.min-w-0
        (cond-> {:type "text"
                 :id "name"
                 :name "name"
                 :placeholder "Name"
                 :aria-label "Name"
-                :read-only recovering?
+                :read-only busy?
                 :value (:name form)
                 :on-change #(rf/dispatch [::events/set-name (.. % -target -value)])}
          name-error? (assoc :aria-invalid "true" :aria-describedby "name-helper"))]
       (when name-error?
         [:small#name-helper {:role "alert"} "Name darf nicht leer sein."])
       [:h2 "Zutaten"]
-      [ingredient-list (:ingredients form) ingredient-errors ingredient-structure-version recovering?]
+      [ingredient-list (:ingredients form) ingredient-errors ingredient-structure-version busy?]
       [:h2 "Zubereitung"]
       [auto-sizing-textarea
        {:id "method"
         :name "method"
         :aria-label "Zubereitung"
-        :read-only recovering?
+        :read-only busy?
         :rows 4
         :value (:method form)
         :style {:scrollbar-width "none"}
@@ -213,7 +213,7 @@
                 :id (str "inspiration-" index)
                 :placeholder "Link"
                 :aria-label "Link"
-                :read-only recovering?
+                :read-only busy?
                 :value inspiration
                 :on-change #(rf/dispatch [::events/set-inspiration index (.. % -target -value)])}]])
            (:inspirations form)))])]
