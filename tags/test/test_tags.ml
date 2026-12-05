@@ -275,6 +275,20 @@ let test_stored_categories () =
       Tags.exec db "PRAGMA foreign_keys = ON";
       assert_problem 500 "database-error" (request db "/tags"))
 
+let test_tag_lookup () =
+  with_database (fun db ->
+      let tag = Tags.create_tag db "course" "Starter" in
+      List.iter
+        (fun mode ->
+          let response = request ~mode db ("/tags/" ^ tag.id) in
+          assert_status 200 response;
+          check
+            (Lwt_main.run (Dream.body response) |> Yojson.Basic.from_string
+             = `Assoc [ ("id", `String tag.id); ("category", `String "course"); ("name", `String "Starter") ])
+            "lookup returns the requested tag";
+          assert_problem 404 "tag-not-found" (request ~mode db "/tags/unknown"))
+        [ Tags.Production; Tags.Testing; Tags.Backup ])
+
 let test_corrupt_category_colors () =
   with_database (fun db ->
       List.iter
@@ -558,6 +572,7 @@ let () =
       ( "http",
         [
           Alcotest.test_case "stored categories" `Quick test_stored_categories;
+          Alcotest.test_case "tag lookup" `Quick test_tag_lookup;
           Alcotest.test_case "corrupt category colors" `Quick test_corrupt_category_colors;
           Alcotest.test_case "dynamic category tag IDs" `Quick test_dynamic_category_tag_ids;
           Alcotest.test_case "invalid category IDs" `Quick test_invalid_category_ids;

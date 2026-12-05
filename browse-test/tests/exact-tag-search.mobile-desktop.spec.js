@@ -32,11 +32,6 @@ test("exact-tag search preserves pagination, sorting, history, and text replacem
   for (const recipe of overview.response.data.searchRecipes.recipes) {
     recipe.tags = [recipe.id === unrelated ? otherTag : tag];
   }
-  const inventory = {
-    operationName: "TagInventory",
-    variables: {},
-    response: { data: { tags: [tag, otherTag] } },
-  };
   const filtered = (page, sort = "") => {
     const result = searchResults(
       "*",
@@ -46,6 +41,9 @@ test("exact-tag search preserves pagination, sorting, history, and text replacem
       sort,
     );
     result.variables.options.filter_by = filterBy;
+    result.variables.tagId = tag.id;
+    result.variables.includeTag = true;
+    result.response.data.tag = tag;
     return result;
   };
   const root = [
@@ -56,7 +54,6 @@ test("exact-tag search preserves pagination, sorting, history, and text replacem
   ];
   const sorted = [
     browseServices(),
-    inventory,
     filtered(1, sortBy),
     controls("owner"),
     identity("owner"),
@@ -64,15 +61,12 @@ test("exact-tag search preserves pagination, sorting, history, and text replacem
   await graphqlMocks.add([
     ...root,
     browseServices(),
-    inventory,
     filtered(1),
     controls("owner"),
     identity("owner"),
     browseServices(),
-    inventory,
     filtered(2),
     browseServices(),
-    inventory,
     filtered(1, sortBy),
     ...sorted,
     ...root,

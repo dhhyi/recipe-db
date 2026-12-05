@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "./graphql-mocks.js";
 import {
   assignments,
-  inventory,
+  emptyTagSearch,
+  searchTags,
   setupTagRecipe,
   openTagDialog,
   tagOptions,
@@ -29,14 +30,14 @@ test("Escape, close button, and light dismiss refresh tags; reopening clears sea
   const reopened = [
     assignments(id, [tag]),
     assignments(id, [tag]),
-    inventory([tag]),
+    emptyTagSearch([tag], [tag]),
   ];
   await graphqlMocks.add([
     assignments(id),
     assignments(id),
-    inventory([tag]),
+    emptyTagSearch([tag]),
     assignments(id),
-    inventory([tag]),
+    searchTags("Frisch", [tag]),
     assignments(id, [tag]),
     ...reopened,
     assignments(id, [tag]),

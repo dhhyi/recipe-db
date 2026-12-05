@@ -491,9 +491,12 @@ formatting:
     .scripts/tests/format-cache-results.bats: *format-cache-inputs
 tooling:
   tests:
+    - .scripts/tests/bazel-output.bats
     - .scripts/tests/bazel-script-cache.bats
     - .scripts/tests/check-forbidden-files.bats
+    - .scripts/tests/devcontainer-mise-isolation.bats
     - .scripts/tests/generate-bazel-build.bats
+    - .scripts/tests/generate-bazel-build-execution.bats
     - .scripts/tests/merge-graphql-schemas.bats
     - .scripts/tests/project-schema.bats
     - .scripts/tests/integration-dependencies.bats
@@ -501,10 +504,18 @@ tooling:
     - .scripts/tests/sync-playwright-profiles.bats
     - .scripts/tests/sync-tailwind.bats
   suite_inputs:
+    .scripts/tests/bazel-output.bats:
+      - .bazelrc
+      - .bazelversion
+      - .scripts/bazel.sh
+      - .mise/config.toml
+      - mise.toml
     .scripts/tests/bazel-script-cache.bats: *format-cache-inputs
     .scripts/tests/check-forbidden-files.bats:
       - .scripts/check-forbidden-files.sh
-    .scripts/tests/generate-bazel-build.bats:
+    .scripts/tests/devcontainer-mise-isolation.bats:
+      - ":(glob)*/.project.yaml"
+    .scripts/tests/generate-bazel-build.bats: &generate_bazel_build_inputs
       - .scripts/generate-bazel-build.sh
       - .scripts/sync-playwright-profiles.sh
       - .scripts/create-auth-accounts.sh
@@ -540,6 +551,8 @@ tooling:
       - .mise/tasks/bazel.toml
       - .mise/tasks/compose.toml
       - .mise/tasks/development.toml
+      - .scripts/tests/generate-bazel-build-setup.bash
+    .scripts/tests/generate-bazel-build-execution.bats: *generate_bazel_build_inputs
     .scripts/tests/merge-graphql-schemas.bats:
       - .scripts/merge-graphql-schemas.sh
       - .scripts/lib/project-metadata.sh

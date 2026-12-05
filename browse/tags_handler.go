@@ -13,8 +13,7 @@ import (
 
 	"github.com/Khan/genqlient/graphql"
 	"github.com/a-h/templ"
-	"golang.org/x/text/cases"
-	"golang.org/x/text/unicode/norm"
+	"github.com/vektah/gqlparser/v2/gqlerror"
 
 	"frontend/src/components"
 	gql "frontend/src/generated"
@@ -46,17 +45,6 @@ func loadRecipeTags(r *http.Request, client graphql.Client, id string) ([]gql.Re
 	return response.Recipe.Tags, response.TagCategories, response.MyCapabilities.CanManageRecipes, false, nil
 }
 
-func loadTagInventory(r *http.Request, client graphql.Client) ([]gql.RecipeTag, error) {
-	response, err := gql.TagInventory(r.Context(), client)
-	if err != nil {
-		return nil, err
-	}
-	if response == nil || response.Tags == nil {
-		return nil, errTagsUnavailable
-	}
-	return response.Tags, nil
-}
-
 func tagQuery(r *http.Request) (string, error) {
 	values, err := url.ParseQuery(r.URL.RawQuery)
 	if err != nil || len(values) > 1 || len(values["q"]) > 1 {
@@ -74,19 +62,14 @@ func tagQuery(r *http.Request) (string, error) {
 	return query, nil
 }
 
-func tagSearchKey(value string) string {
-	return cases.Fold().String(norm.NFC.String(value))
-}
-
-func unassignedTagOptions(tags, assigned []gql.RecipeTag, query string) []gql.RecipeTag {
+func unassignedTagOptions(tags, assigned []gql.RecipeTag) []gql.RecipeTag {
 	assignedIDs := make(map[string]bool, len(assigned))
 	for _, tag := range assigned {
 		assignedIDs[tag.Id] = true
 	}
-	key := tagSearchKey(query)
 	options := make([]gql.RecipeTag, 0, len(tags))
 	for _, tag := range tags {
-		if !assignedIDs[tag.Id] && strings.Contains(tagSearchKey(tag.Name), key) {
+		if !assignedIDs[tag.Id] {
 			options = append(options, tag)
 		}
 	}
@@ -290,19 +273,31 @@ func recipeTagOptionsHandler(endpoint string) http.HandlerFunc {
 			writeTagComponent(w, r, status, component, true, false, false)
 			return
 		}
-		inventory, err := loadTagInventory(r, client)
+		excludedIDs := make([]string, 0, len(assigned))
+		for _, tag := range assigned {
+			excludedIDs = append(excludedIDs, tag.Id)
+		}
+		response, err := gql.SearchTags(r.Context(), client, query, excludedIDs)
+		var results []gql.RecipeTag
+		if err == nil {
+			if response == nil || response.SearchTags == nil {
+				err = errTagsUnavailable
+			} else {
+				results = response.SearchTags
+			}
+		}
 		if err != nil {
 			if maintenanceModeError(err) {
 				writeTagMaintenance(w, r, id, assigned, categories)
 				return
 			}
-			log.Printf("failed to fetch tag inventory: %v", err)
+			log.Printf("failed to fetch tag options: %v", err)
 			status := tagRequestStatus(err, *upstreamStatus)
 			if status == http.StatusUnauthorized || status == http.StatusForbidden {
 				writeTagEditorFailure(w, r, status, "Tags bearbeiten ist nicht erlaubt.")
 				return
 			}
-			message := "Tag-Auswahl konnte nicht geladen werden."
+			message := "Tag-Auswahl konnte nicht geladen werden. Die zugeordneten Tags bleiben erhalten."
 			if status == http.StatusNotFound {
 				message = "Rezept nicht gefunden."
 			}
@@ -310,7 +305,7 @@ func recipeTagOptionsHandler(endpoint string) http.HandlerFunc {
 			writeTagComponent(w, r, status, component, true, false, false)
 			return
 		}
-		options := unassignedTagOptions(inventory, assigned, query)
+		options := unassignedTagOptions(results, assigned)
 		writeTagComponent(w, r, http.StatusOK, components.TagOptions(id, r.URL.Query().Get("q"), options), false, false, false)
 	}
 }
@@ -424,30 +419,11 @@ func recipeTagMutationHandler(endpoint string, cache *pageCache, remove bool) ht
 				return
 			}
 		} else {
-			inventory, inventoryErr := loadTagInventory(r, client)
-			if inventoryErr != nil {
-				if maintenanceModeError(inventoryErr) {
-					writeTagMaintenance(w, r, id, tags, categories)
-					return
-				}
-				log.Printf("failed to verify tag before assignment: %v", inventoryErr)
-				status := tagRequestStatus(inventoryErr, *upstreamStatus)
-				if status == http.StatusUnauthorized || status == http.StatusForbidden {
-					writeTagEditDenied(w, r, id, status, tags, categories, "Tags bearbeiten ist nicht erlaubt.")
-				} else {
-					writeCurrentTagEdit(w, r, id, status, tags, categories, "Tag-Auswahl konnte nicht geladen werden. Bitte erneut laden.", false, false)
-				}
-				return
-			}
-			found := false
 			assigned := false
-			for _, tag := range inventory {
-				found = found || tag.Id == formTagID
-			}
 			for _, tag := range tags {
 				assigned = assigned || tag.Id == formTagID
 			}
-			if !found || assigned {
+			if assigned {
 				writeCurrentTagEdit(w, r, id, http.StatusBadRequest, tags, categories, "Dieser Tag ist nicht verfügbar.", false, false)
 				return
 			}
@@ -470,6 +446,12 @@ func recipeTagMutationHandler(endpoint string, cache *pageCache, remove bool) ht
 			log.Printf("failed to change recipe tag assignment: %v", err)
 			if maintenanceModeError(err) {
 				writeTagMaintenance(w, r, id, tags, categories)
+				return
+			}
+			var gqlErrors gqlerror.List
+			if !remove && errors.As(err, &gqlErrors) && len(gqlErrors) == 1 &&
+				gqlErrors[0] != nil && gqlErrors[0].Extensions["code"] == "tag-not-found" {
+				writeCurrentTagEdit(w, r, id, http.StatusBadRequest, tags, categories, "Dieser Tag ist nicht verfügbar.", false, false)
 				return
 			}
 			if cacheErr := invalidateRecipeTags(cache, id); cacheErr != nil {

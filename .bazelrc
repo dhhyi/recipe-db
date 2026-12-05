@@ -1,0 +1,2 @@
+build --output_filter=^$
+test --test_output=errors

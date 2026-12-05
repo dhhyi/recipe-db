@@ -199,13 +199,17 @@ func TestTagOptionsUseOneContinuousListAndEmptyInventoryIsExplicit(t *testing.T)
 		{Id: "dietary", Category: dietaryCategory, Name: "Vegan"},
 		{Id: "course", Category: courseCategory, Name: "Suppe"},
 	}
-	body := renderTagComponent(t, TagOptions("42", "", tags))
+	body := renderTagComponent(t, TagOptions("42", "", []gql.RecipeTag{tags[2], tags[0], tags[1]}))
 	if strings.Count(body, "<ul") != 1 || strings.Count(body, "<li") != len(tags) ||
 		strings.Contains(body, "<fieldset") || strings.Contains(body, "<legend") {
 		t.Fatalf("options must use one continuous list without category headings: %s", body)
 	}
-	if cuisine, dietary, course := strings.Index(body, "Ägyptisch"), strings.Index(body, "Vegan"), strings.Index(body, "Suppe"); !(cuisine < dietary && dietary < course) {
-		t.Fatalf("options must preserve stable tag order: %s", body)
+	if cuisine, dietary, course := strings.Index(body, "Ägyptisch"), strings.Index(body, "Vegan"), strings.Index(body, "Suppe"); !(course < cuisine && cuisine < dietary) {
+		t.Fatalf("empty search options must preserve Typesense order: %s", body)
+	}
+	ranked := renderTagComponent(t, TagOptions("42", "s", []gql.RecipeTag{tags[2], tags[0], tags[1]}))
+	if cuisine, dietary, course := strings.Index(ranked, "Ägyptisch"), strings.Index(ranked, "Vegan"), strings.Index(ranked, "Suppe"); !(course < cuisine && cuisine < dietary) {
+		t.Fatalf("search options must preserve relevance order: %s", ranked)
 	}
 	if strings.Contains(renderTagComponent(t, TagOptions("42", "", nil)), "Tag-Auswahl konnte") ||
 		!strings.Contains(renderTagComponent(t, TagOptions("42", "", nil)), "Keine passenden Tags gefunden.") {

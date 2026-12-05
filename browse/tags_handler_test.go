@@ -24,6 +24,9 @@ type tagHandlerState struct {
 	mu                   sync.Mutex
 	assigned             []testTag
 	inventory            []testTag
+	searchResults        []testTag
+	searchQuery          string
+	searchExcludedIDs    []string
 	operations           []string
 	inventoryFailed      bool
 	inventoryDenied      bool
@@ -96,19 +99,33 @@ func (state *tagHandlerState) graphqlHandler(w http.ResponseWriter, r *http.Requ
 				"recipe":         map[string]any{"id": "42", "tags": testTagsJSON(state.assigned)},
 			}
 		}
-	case "TagInventory":
+	case "TagInventory", "SearchTags":
+		field := "tags"
+		tags := state.inventory
+		if request.OperationName == "SearchTags" {
+			field = "searchTags"
+			tags = state.searchResults
+			if err := json.Unmarshal(request.Variables["query"], &state.searchQuery); err != nil {
+				http.Error(w, "invalid query", http.StatusBadRequest)
+				return
+			}
+			if err := json.Unmarshal(request.Variables["excludedTagIds"], &state.searchExcludedIDs); err != nil || state.searchExcludedIDs == nil {
+				http.Error(w, "invalid excluded tag IDs", http.StatusBadRequest)
+				return
+			}
+		}
 		if state.inventoryDenied {
 			response = map[string]any{
-				"data":   map[string]any{"tags": nil},
-				"errors": []any{map[string]any{"message": "authentication required", "path": []any{"tags"}}},
+				"data":   map[string]any{field: nil},
+				"errors": []any{map[string]any{"message": "authentication required", "path": []any{field}}},
 			}
 		} else if state.inventoryFailed {
 			response = map[string]any{
-				"data":   map[string]any{"tags": nil},
-				"errors": []any{map[string]any{"message": "tags unavailable", "path": []any{"tags"}}},
+				"data":   map[string]any{field: nil},
+				"errors": []any{map[string]any{"message": "tags unavailable", "path": []any{field}}},
 			}
 		} else {
-			data = map[string]any{"tags": testTagsJSON(state.inventory)}
+			data = map[string]any{field: testTagsJSON(tags)}
 		}
 	case "AddRecipeTag":
 		if state.maintenanceWrite {
@@ -133,11 +150,23 @@ func (state *tagHandlerState) graphqlHandler(w http.ResponseWriter, r *http.Requ
 			http.Error(w, "invalid tag id", http.StatusBadRequest)
 			return
 		}
+		found := false
 		for _, tag := range state.inventory {
 			if tag.id == tagID {
 				state.assigned = append(state.assigned, tag)
+				found = true
 				break
 			}
+		}
+		if !found {
+			response = map[string]any{
+				"data": map[string]any{"addRecipeTag": nil},
+				"errors": []any{map[string]any{
+					"message": "Tag not found", "path": []any{"addRecipeTag"},
+					"extensions": map[string]any{"code": "tag-not-found", "status": 404},
+				}},
+			}
+			break
 		}
 		if state.failConfirm {
 			state.failConfirm = false
@@ -251,6 +280,18 @@ func TestRecipeTagLegendDiscoveryFailureIsExplicit(t *testing.T) {
 	}
 }
 
+func TestTagSearchSendsEmptyExclusionsAndPreservesFallbackResults(t *testing.T) {
+	state := &tagHandlerState{
+		searchResults: []testTag{{id: "fallback", category: "COURSE", name: "Apfelkuchen"}},
+	}
+	handler, _ := newTagHandlerTest(t, state, nil)
+	response := tagRequest(handler, http.MethodGet, "/recipe/42/tags/options?q=kuchen", "", true)
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "Apfelkuchen") ||
+		state.searchQuery != "kuchen" || state.searchExcludedIDs == nil || len(state.searchExcludedIDs) != 0 {
+		t.Fatalf("search must send an empty exclusion list and render fallback results: %d %s", response.Code, response.Body.String())
+	}
+}
+
 func TestRecipeTagFragmentsEnforceOwnerCapabilityAndSearchInventory(t *testing.T) {
 	state := &tagHandlerState{
 		assigned: []testTag{{id: "assigned", category: "CUISINE", name: "Apfelkuchen"}},
@@ -259,6 +300,11 @@ func TestRecipeTagFragmentsEnforceOwnerCapabilityAndSearchInventory(t *testing.T
 			{id: "vegan", category: "DIETARY_STYLE", name: "Vegan"},
 			{id: "assigned", category: "CUISINE", name: "Apfelkuchen"},
 			{id: "cuisine", category: "CUISINE", name: "Ägyptisch"},
+		},
+		searchResults: []testTag{
+			{id: "vegan", category: "DIETARY_STYLE", name: "Vegan"},
+			{id: "assigned", category: "CUISINE", name: "Apfelkuchen"},
+			{id: "course", category: "COURSE", name: "Dessert"},
 		},
 	}
 	handler, _ := newTagHandlerTest(t, state, nil)
@@ -322,25 +368,38 @@ func TestRecipeTagFragmentsEnforceOwnerCapabilityAndSearchInventory(t *testing.T
 		})
 	}
 
+	state.searchResults = []testTag{state.inventory[3], state.inventory[2], state.inventory[1], state.inventory[0]}
+	all := tagRequest(handler, http.MethodGet, "/recipe/42/tags/options?q=%20", "", true)
+	if all.Code != http.StatusOK || strings.Contains(all.Body.String(), "Apfelkuchen") ||
+		!strings.Contains(all.Body.String(), "Vegan") || !strings.Contains(all.Body.String(), "Ägyptisch") ||
+		strings.Index(all.Body.String(), "Ägyptisch") >= strings.Index(all.Body.String(), "Vegan") ||
+		state.operations[len(state.operations)-1] != "SearchTags" || state.searchQuery != "" ||
+		len(state.searchExcludedIDs) != 1 || state.searchExcludedIDs[0] != "assigned" {
+		t.Fatalf("empty search must preserve search order and exclude assigned tags: %d %s", all.Code, all.Body.String())
+	}
+	state.searchResults = []testTag{state.inventory[1], state.inventory[2], state.inventory[0]}
 	options := tagRequest(handler, http.MethodGet, "/recipe/42/tags/options?q=VEG", "", true)
 	if options.Code != http.StatusOK || strings.Contains(options.Body.String(), "Apfelkuchen") ||
-		!strings.Contains(options.Body.String(), "Vegan") || !strings.Contains(options.Body.String(), `data-query="VEG"`) {
-		t.Fatalf("search should return only matching unassigned tags: %d %s", options.Code, options.Body.String())
+		!strings.Contains(options.Body.String(), "Vegan") || !strings.Contains(options.Body.String(), `data-query="VEG"`) ||
+		strings.Index(options.Body.String(), "Vegan") >= strings.Index(options.Body.String(), "Dessert") || state.searchQuery != "VEG" ||
+		len(state.searchExcludedIDs) != 1 || state.searchExcludedIDs[0] != "assigned" {
+		t.Fatalf("search should preserve ranked results and exclude assignments: %d %s", options.Code, options.Body.String())
 	}
 	spacedOptions := tagRequest(handler, http.MethodGet, "/recipe/42/tags/options?q=%20VEG%20", "", true)
-	if spacedOptions.Code != http.StatusOK || !strings.Contains(spacedOptions.Body.String(), `data-query=" VEG "`) {
+	if spacedOptions.Code != http.StatusOK || !strings.Contains(spacedOptions.Body.String(), `data-query=" VEG "`) || state.searchQuery != "VEG" {
 		t.Fatalf("options must preserve the raw search for the Enter guard: %d %s", spacedOptions.Code, spacedOptions.Body.String())
 	}
+	state.searchResults = nil
 	matchesNone := tagRequest(handler, http.MethodGet, "/recipe/42/tags/options?q=not-found", "", true)
 	if matchesNone.Code != http.StatusOK || !strings.Contains(matchesNone.Body.String(), "Keine passenden Tags gefunden.") {
 		t.Fatalf("no matches must be distinct from inventory failure: %d %s", matchesNone.Code, matchesNone.Body.String())
 	}
 	state.mu.Lock()
-	before := strings.Count(strings.Join(state.operations, ","), "TagInventory")
+	before := strings.Count(strings.Join(state.operations, ","), "SearchTags")
 	state.mu.Unlock()
 	denied := tagRequest(handler, http.MethodGet, "/recipe/42/tags/options?q=veg", "", false)
 	state.mu.Lock()
-	after := strings.Count(strings.Join(state.operations, ","), "TagInventory")
+	after := strings.Count(strings.Join(state.operations, ","), "SearchTags")
 	state.mu.Unlock()
 	if denied.Code != http.StatusForbidden || strings.Contains(denied.Body.String(), "Vegan") || before != after {
 		t.Fatalf("non-owner inventory access was not denied before inventory fetch: %d %s", denied.Code, denied.Body.String())
@@ -351,8 +410,17 @@ func TestRecipeTagFragmentsEnforceOwnerCapabilityAndSearchInventory(t *testing.T
 	failed := tagRequest(handler, http.MethodGet, "/recipe/42/tags/options?q=veg", "", true)
 	if failed.Code != http.StatusBadGateway || failed.Header().Get("X-Tag-Replace") != "true" ||
 		!strings.Contains(failed.Body.String(), "Tag-Auswahl konnte nicht geladen werden.") ||
-		!strings.Contains(failed.Body.String(), "Erneut versuchen") {
+		!strings.Contains(failed.Body.String(), "Erneut versuchen") ||
+		strings.Contains(failed.Body.String(), "Keine passenden Tags gefunden.") {
 		t.Fatalf("inventory dependency failure must be explicit and retryable: %d %s", failed.Code, failed.Body.String())
+	}
+	state.mu.Lock()
+	state.inventoryFailed = false
+	state.searchResults = []testTag{{id: "vegan", category: "DIETARY_STYLE", name: "Vegan"}}
+	state.mu.Unlock()
+	retry := tagRequest(handler, http.MethodGet, "/recipe/42/tags/options?q=veg", "", true)
+	if retry.Code != http.StatusOK || !strings.Contains(retry.Body.String(), "Vegan") || state.searchQuery != "veg" {
+		t.Fatalf("search retry must repeat the query: %d %s", retry.Code, retry.Body.String())
 	}
 	invalidSearch := tagRequest(handler, http.MethodGet, "/recipe/42/tags/options?q=one&q=two", "", true)
 	if invalidSearch.Code != http.StatusBadRequest || invalidSearch.Header().Get("X-Tag-Replace") != "true" ||
@@ -369,18 +437,6 @@ func TestRecipeTagFragmentsEnforceOwnerCapabilityAndSearchInventory(t *testing.T
 		deniedInventory.Header().Get("HX-Retarget") != "#recipe-tag-feedback" ||
 		strings.Contains(deniedInventory.Body.String(), `id="recipe-tags-dialog"`) {
 		t.Fatalf("expired inventory credentials must remove edit controls with an explicit denial: %d %v %s", deniedInventory.Code, deniedInventory.Header(), deniedInventory.Body.String())
-	}
-
-	mutationDenied := &tagHandlerState{
-		assigned:        []testTag{{id: "assigned", category: "CUISINE", name: "Apfelkuchen"}},
-		inventory:       []testTag{{id: "new", category: "COURSE", name: "Dessert"}},
-		inventoryDenied: true,
-	}
-	mutationHandler, _ := newTagHandlerTest(t, mutationDenied, nil)
-	deniedAdd := tagRequest(mutationHandler, http.MethodPost, "/recipe/42/tags", url.Values{"tagId": {"new"}}.Encode(), true)
-	if deniedAdd.Code != http.StatusUnauthorized || !strings.Contains(deniedAdd.Body.String(), "Tags bearbeiten ist nicht erlaubt.") ||
-		strings.Contains(deniedAdd.Body.String(), "Tag hinzufügen") {
-		t.Fatalf("inventory authorization failure must not leave the editor active: %d %s", deniedAdd.Code, deniedAdd.Body.String())
 	}
 }
 
@@ -432,6 +488,23 @@ func TestRecipeTagMutationsUseDedicatedGraphQLAndRefreshCache(t *testing.T) {
 		if operation == "ChangeRecipeTags" {
 			t.Fatal("UI must not use the bulk tag mutation")
 		}
+		if operation == "TagInventory" {
+			t.Fatal("assignment must not fetch the full tag inventory")
+		}
+	}
+}
+
+func TestRecipeTagMutationRejectsUnknownOrAssignedTags(t *testing.T) {
+	state := &tagHandlerState{assigned: []testTag{{id: "assigned", category: "COURSE", name: "Dessert"}}}
+	handler, _ := newTagHandlerTest(t, state, nil)
+	for _, id := range []string{"unknown", "assigned"} {
+		response := tagRequest(handler, http.MethodPost, "/recipe/42/tags", url.Values{"tagId": {id}}.Encode(), true)
+		if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "Dieser Tag ist nicht verfügbar.") {
+			t.Fatalf("invalid tag %q must be rejected: %d %s", id, response.Code, response.Body.String())
+		}
+	}
+	if len(state.assigned) != 1 {
+		t.Fatalf("invalid additions changed assignments: %v", state.assigned)
 	}
 }
 
@@ -613,7 +686,7 @@ func TestMaintenanceHidesTagEditorAndReportsInterruptedWrites(t *testing.T) {
 	maintenance.mu.Lock()
 	defer maintenance.mu.Unlock()
 	for _, operation := range maintenance.operations {
-		if operation == "AddRecipeTag" || operation == "RemoveRecipeTag" || operation == "TagInventory" {
+		if operation == "AddRecipeTag" || operation == "RemoveRecipeTag" || operation == "TagInventory" || operation == "SearchTags" {
 			t.Fatalf("maintenance must stop before an inventory or mutation call: %v", maintenance.operations)
 		}
 	}

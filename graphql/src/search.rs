@@ -3,7 +3,7 @@ use async_graphql::{
     Object, Scalar, ScalarType, SimpleObject, ID,
 };
 use futures::future::join_all;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashSet;
 
@@ -24,6 +24,20 @@ struct SearchResponse {
     page: i32,
     per_page: i32,
     facet_counts: Value,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TagSearchResponse {
+    tag_ids: Vec<String>,
+    mode: Option<TagSearchMode>,
+}
+
+#[derive(Clone, Copy, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TagSearchMode {
+    Prefix,
+    Infix,
 }
 
 #[derive(Deserialize)]
@@ -128,6 +142,40 @@ impl SearchApi {
             .post_read_only("", options)
             .await
             .map_err(RestError::into_error)
+    }
+
+    pub async fn tag_ids(
+        &self,
+        query: &str,
+        mode: Option<TagSearchMode>,
+    ) -> Result<Vec<String>, Error> {
+        let mut options = serde_json::json!({ "query": query, "excludedTagIds": [] });
+        if let Some(mode) = mode {
+            options["mode"] = serde_json::json!(mode);
+        }
+        let response: TagSearchResponse = self
+            .client
+            .post_read_only("tags", &options)
+            .await
+            .map_err(RestError::into_error)?;
+        if mode.is_some() && response.mode != mode {
+            return Err(
+                Error::new("Tag search did not confirm the requested mode").extend_with(
+                    |_, extensions| {
+                        extensions.set("code", "service-unavailable");
+                        extensions.set("status", 503);
+                        extensions.set("service", "search");
+                    },
+                ),
+            );
+        }
+        Ok(response.tag_ids)
+    }
+
+    pub async fn notify_tag_reindex(&self) {
+        if let Err(error) = self.client.post_empty("tags/reindex").await {
+            eprintln!("Could not trigger tag reindex after committed write: {error}");
+        }
     }
 
     async fn similar_ids(&self, mut options: Value, source: &str) -> Result<Vec<ID>, Error> {

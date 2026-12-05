@@ -3,7 +3,8 @@ import { expect, test } from "./graphql-mocks.js";
 import { tagCategory } from "./tag-category-mocks.js";
 import {
   assignments,
-  inventory,
+  emptyTagSearch,
+  searchTags,
   addTag,
   removeTag,
   setupTagRecipe,
@@ -38,7 +39,7 @@ test("closing during a delayed editor load prevents stale data on reopen", async
     assignments(id, [tag]),
     assignments(id, [tag]),
     assignments(id, [tag]),
-    inventory([tag]),
+    emptyTagSearch([tag], [tag]),
   ]);
   let releaseEditor;
   let editorStarted;
@@ -131,20 +132,19 @@ test("saving blocks dismissal and competing changes without changing the backdro
   await graphqlMocks.add([
     assignments(id),
     assignments(id),
-    inventory([tag]),
+    emptyTagSearch([tag]),
     assignments(id),
-    inventory([tag]),
+    searchTags(tag.name, [tag]),
     assignments(id),
-    inventory([tag]),
     addTag(id, tag.id),
     assignments(id, [tag]),
     assignments(id, [tag]),
-    inventory([tag]),
+    emptyTagSearch([tag], [tag]),
     assignments(id, [tag]),
     removeTag(id, tag.id),
     assignments(id),
     assignments(id),
-    inventory([tag]),
+    emptyTagSearch([tag]),
   ]);
   const dialog = await openTagDialog(page);
   const search = dialog.getByRole("searchbox", { name: "Tag suchen" });
@@ -233,15 +233,14 @@ test("uncertain save failure keeps search and confirmed tags, permits retry and 
   await graphqlMocks.add([
     assignments(id, [existing]),
     assignments(id, [existing]),
-    inventory(tags),
+    emptyTagSearch(tags, [existing]),
     assignments(id, [existing]),
-    inventory(tags),
+    searchTags(added.name, [added], [existing]),
     assignments(id, [existing]),
-    inventory(tags),
     addTag(id, added.id),
     assignments(id, tags),
     assignments(id, tags),
-    inventory(tags),
+    emptyTagSearch(tags, tags),
   ]);
   const dialog = await openTagDialog(page);
   const search = dialog.getByRole("searchbox", { name: "Tag suchen" });

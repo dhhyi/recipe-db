@@ -356,6 +356,11 @@ impl RestClient {
         self.send_no_body(Method::PUT, path).await
     }
 
+    pub async fn post_empty(&self, path: &str) -> Result<(), RestError> {
+        self.send_no_body_with_timeout(Method::POST, path, Some(Duration::from_secs(2)))
+            .await
+    }
+
     pub async fn patch_json<B: Serialize, T: DeserializeOwned>(
         &self,
         path: &str,
@@ -409,11 +414,22 @@ impl RestClient {
     }
 
     async fn send_no_body(&self, method: Method, path: &str) -> Result<(), RestError> {
+        self.send_no_body_with_timeout(method, path, None).await
+    }
+
+    async fn send_no_body_with_timeout(
+        &self,
+        method: Method,
+        path: &str,
+        timeout: Option<Duration>,
+    ) -> Result<(), RestError> {
         let is_write = method != Method::GET;
         let url = self.url(path);
-        let response = self
-            .client
-            .request(method, url)
+        let mut request = self.client.request(method, url);
+        if let Some(timeout) = timeout {
+            request = request.timeout(timeout);
+        }
+        let response = request
             .send()
             .await
             .map_err(|err| RestError::transport(err, &self.service, is_write))?;

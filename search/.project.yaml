@@ -24,7 +24,7 @@ devcontainer:
     TYPESENSE_API_KEY_FILE: /run/secrets/typesense-api-key
     NATS_URL: nats://nats:4222
     STATE_DIRECTORY: /tmp/recipe-db-search-state
-    MISE_IGNORED_CONFIG_PATHS: "/workspaces/*/mise.toml"
+    MISE_CEILING_PATHS: "${containerWorkspaceFolder}/.."
 vscode:
   settings:
     peacock.remoteColor: "#dba694"

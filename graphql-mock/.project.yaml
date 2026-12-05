@@ -11,7 +11,7 @@ devcontainer:
       - RUN mise use -g node@26
       - RUN mise settings idiomatic_version_file_enable_tools=pnpm
   environment:
-    MISE_IGNORED_CONFIG_PATHS: "/workspaces/*/mise.toml"
+    MISE_CEILING_PATHS: "${containerWorkspaceFolder}/.."
   instantiate: mise -y install
   initialize: mise exec -- pnpm install --frozen-lockfile
 traefik:

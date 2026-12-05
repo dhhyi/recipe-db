@@ -14,7 +14,7 @@ devcontainer:
     - 5000
   environment:
     MODE: testing
-    MISE_IGNORED_CONFIG_PATHS: "/workspaces/*/mise.toml"
+    MISE_CEILING_PATHS: "${containerWorkspaceFolder}/.."
 vscode:
   settings:
     window.title: "${dirty}${rootName}${separator}${profileName}${separator}"

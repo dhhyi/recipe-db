@@ -64,10 +64,10 @@ test("failed tag reload retains the last confirmed assignment and uncertainty", 
       },
     },
   });
-  const inventory = () => ({
-    operationName: "TagInventory",
-    variables: {},
-    response: { data: { tags: [confirmed, uncertain] } },
+  const emptySearch = () => ({
+    operationName: "SearchTags",
+    variables: { query: "", excludedTagIds: [confirmed.id] },
+    response: { data: { searchTags: [uncertain] } },
   });
   await graphqlMocks.add([
     ...initial,
@@ -75,9 +75,13 @@ test("failed tag reload retains the last confirmed assignment and uncertainty", 
     identity("owner"),
     assignments(),
     assignments(),
-    inventory(),
+    emptySearch(),
     assignments(),
-    inventory(),
+    {
+      operationName: "SearchTags",
+      variables: { query: "E2E Ungewiss", excludedTagIds: [confirmed.id] },
+      response: { data: { searchTags: [uncertain] } },
+    },
   ]);
   const lazyResponses = ["inspirations", "similar"].map((suffix) =>
     page.waitForResponse(

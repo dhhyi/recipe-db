@@ -74,7 +74,7 @@ query RatingCapabilities($id: ID!) {
   }
 }
 
-query BrowseSearch($options: JSON!) {
+query BrowseSearch($options: JSON!, $tagId: ID!, $includeTag: Boolean!) {
   searchRecipes(options: $options) {
     recipes {
       ...RecipeStub
@@ -82,6 +82,9 @@ query BrowseSearch($options: JSON!) {
     found
     page
     perPage
+  }
+  tag(id: $tagId) @include(if: $includeTag) {
+    ...RecipeTag
   }
 }
 
@@ -138,8 +141,8 @@ query RecipeTags($id: ID!) {
   }
 }
 
-query TagInventory {
-  tags {
+query SearchTags($query: String!, $excludedTagIds: [ID!]!) {
+  searchTags(query: $query, excludedTagIds: $excludedTagIds) {
     ...RecipeTag
   }
 }

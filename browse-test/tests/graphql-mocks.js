@@ -18,7 +18,18 @@ async function withMockSession(request, use) {
       id,
       add: async (expectations) => {
         const response = await postJson(request, `${path}/expectations`, {
-          expectations,
+          expectations: expectations.map((expectation) =>
+            expectation.operationName === "BrowseSearch"
+              ? {
+                  ...expectation,
+                  variables: {
+                    tagId: "",
+                    includeTag: false,
+                    ...expectation.variables,
+                  },
+                }
+              : expectation,
+          ),
         });
         const details = await response.text();
         expect(response.status(), details).toBe(201);

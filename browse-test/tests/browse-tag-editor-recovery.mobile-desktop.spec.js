@@ -3,7 +3,8 @@ import { expect, test } from "./graphql-mocks.js";
 import { tagCategory } from "./tag-category-mocks.js";
 import {
   assignments,
-  inventory,
+  emptyTagSearch,
+  searchTags,
   setupTagRecipe,
   openTagDialog,
   tagOptions,
@@ -24,7 +25,7 @@ test("failed detail refresh after close can be retried", async ({
   await graphqlMocks.add([
     assignments(id, [tag]),
     assignments(id, [tag]),
-    inventory([tag]),
+    emptyTagSearch([tag], [tag]),
   ]);
   const dialog = await openTagDialog(page);
   let fail = true;
@@ -72,9 +73,9 @@ test("reopening after a failed detail refresh fetches fresh assignments and clea
   await graphqlMocks.add([
     assignments(id, [original]),
     assignments(id, [original]),
-    inventory(tags),
+    emptyTagSearch(tags, [original]),
     assignments(id, [original]),
-    inventory(tags),
+    searchTags(added.name, [added], [original]),
   ]);
   const dialog = await openTagDialog(page);
   const search = dialog.getByRole("searchbox", { name: "Tag suchen" });
@@ -105,7 +106,7 @@ test("reopening after a failed detail refresh fetches fresh assignments and clea
   await graphqlMocks.add([
     assignments(id, tags),
     assignments(id, tags),
-    inventory(tags),
+    emptyTagSearch(tags, tags),
   ]);
   const freshAssignments = page.waitForResponse(
     (response) =>
@@ -140,7 +141,11 @@ test("options loading failure is distinct from an empty search and can be retrie
     name: "E2E Auswahl",
   };
   await setupTagRecipe(page, graphqlMocks, id);
-  await graphqlMocks.add([assignments(id), assignments(id), inventory([tag])]);
+  await graphqlMocks.add([
+    assignments(id),
+    assignments(id),
+    emptyTagSearch([tag]),
+  ]);
   const dialog = await openTagDialog(page);
   const search = dialog.getByRole("searchbox", { name: "Tag suchen" });
   await expect(tagOptions(dialog)).toHaveCount(1);
@@ -159,12 +164,15 @@ test("options loading failure is distinct from an empty search and can be retrie
   await expect(dialog.getByText("Keine passenden Tags gefunden.")).toHaveCount(
     0,
   );
-  await graphqlMocks.add([assignments(id), inventory([tag])]);
+  await graphqlMocks.add([assignments(id), searchTags(tag.name, [tag])]);
   await dialog
     .getByRole("button", { name: "Tag-Auswahl erneut laden" })
     .click();
   await expect(tagOptions(dialog)).toHaveText(tag.name);
-  await graphqlMocks.add([assignments(id), inventory([tag])]);
+  await graphqlMocks.add([
+    assignments(id),
+    searchTags("E2E Nicht vorhanden", []),
+  ]);
   await search.fill("E2E Nicht vorhanden");
   await expect(
     dialog.getByText("Keine passenden Tags gefunden."),

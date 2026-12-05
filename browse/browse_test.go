@@ -314,10 +314,6 @@ func TestBrowseTagFilterReachesSearchAndSurvivesPageRestoration(t *testing.T) {
 		data := map[string]any{"searchOnline": true, "ratingsOnline": false}
 		switch request.OperationName {
 		case "BrowseServices":
-		case "TagInventory":
-			data = map[string]any{"tags": []any{
-				map[string]any{"id": tagID, "category": map[string]any{"id": "course", "name": "Gang", "color": "#d8b4fe"}, "name": "E2E Tag"},
-			}}
 		case "BrowseSearch":
 			var options browseOptions
 			if err := json.Unmarshal(request.Variables["options"], &options); err != nil {
@@ -328,6 +324,17 @@ func TestBrowseTagFilterReachesSearchAndSurvivesPageRestoration(t *testing.T) {
 				t.Errorf("tag filter was not forwarded verbatim: %+v", options)
 			}
 			pages = append(pages, options.Page)
+			var requestedID string
+			var includeTag bool
+			if err := json.Unmarshal(request.Variables["tagId"], &requestedID); err != nil {
+				t.Error(err)
+			}
+			if err := json.Unmarshal(request.Variables["includeTag"], &includeTag); err != nil {
+				t.Error(err)
+			}
+			if requestedID != tagID || includeTag != (options.Page == 1) {
+				t.Errorf("incorrect tag lookup: id=%q include=%v", requestedID, includeTag)
+			}
 			ids := []string{"first"}
 			if options.Page == 2 {
 				ids = []string{"first", "second"}
@@ -339,6 +346,9 @@ func TestBrowseTagFilterReachesSearchAndSurvivesPageRestoration(t *testing.T) {
 			data = map[string]any{"searchRecipes": map[string]any{
 				"recipes": recipes, "found": 25, "page": options.Page, "perPage": browsePageSize,
 			}}
+			if includeTag {
+				data["tag"] = map[string]any{"id": tagID, "category": map[string]any{"id": "course", "name": "Gang", "color": "#d8b4fe"}, "name": "E2E Tag"}
+			}
 		default:
 			t.Errorf("unexpected operation: %s", request.OperationName)
 		}
@@ -382,6 +392,86 @@ func TestBrowseTagFilterReachesSearchAndSurvivesPageRestoration(t *testing.T) {
 				t.Fatalf("pagination URL lost the active filter: %s", body)
 			}
 		}
+	}
+}
+
+func TestBrowseSearchTagLookup(t *testing.T) {
+	for _, tc := range []struct {
+		name, query, filter, tagID, heading string
+		include, missing, failure           bool
+		status                              int
+	}{
+		{"no filter", "", "", "", "Alle Rezepte", false, false, false, http.StatusOK},
+		{"text with tag filter", "Apfel", `tag_ids:="vegan"`, "", "0 Rezepte für 'Apfel'", false, false, false, http.StatusOK},
+		{"other filter", "", `has_image:=true`, "", "Gefilterte Suchergebnisse", false, false, false, http.StatusOK},
+		{"no matches", "", `tag_ids:="vegan"`, "vegan", "Suchergebnisse für Tag „Vegan“", true, false, false, http.StatusOK},
+		{"missing tag", "", `tag_ids:="vegan"`, "vegan", "Gefilterte Suchergebnisse", true, true, false, http.StatusOK},
+		{"tag service failure", "", `tag_ids:="vegan"`, "vegan", "", true, false, true, http.StatusFailedDependency},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			searchCalls := 0
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var request struct {
+					OperationName string
+					Variables     struct {
+						TagID      string `json:"tagId"`
+						IncludeTag bool   `json:"includeTag"`
+					}
+				}
+				if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+					t.Error(err)
+					http.Error(w, "invalid request", http.StatusBadRequest)
+					return
+				}
+				switch request.OperationName {
+				case "BrowseServices":
+					_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"searchOnline": true, "ratingsOnline": false}})
+				case "BrowseSearch":
+					searchCalls++
+					if request.Variables.TagID != tc.tagID || request.Variables.IncludeTag != tc.include {
+						t.Errorf("unexpected tag lookup variables: %+v", request.Variables)
+					}
+					data := map[string]any{"searchRecipes": map[string]any{"recipes": []any{}, "found": 0, "page": 1, "perPage": browsePageSize}}
+					if tc.failure {
+						data["searchRecipes"] = map[string]any{
+							"recipes": []any{map[string]any{"id": "partial-result", "name": "Partial result", "tags": []any{}}},
+							"found":   1, "page": 1, "perPage": browsePageSize,
+						}
+					}
+					if tc.include && !tc.missing && !tc.failure {
+						data["tag"] = map[string]any{"id": tc.tagID, "name": "Vegan", "category": map[string]any{"id": "course", "name": "Gang", "color": "#d8b4fe"}}
+					}
+					result := map[string]any{"data": data}
+					if tc.failure {
+						result["errors"] = []any{map[string]any{"message": "tags unavailable", "path": []any{"tag"}, "extensions": map[string]any{"code": "service-unavailable", "status": 503, "service": "tags"}}}
+					}
+					_ = json.NewEncoder(w).Encode(result)
+				default:
+					t.Errorf("unexpected operation: %s", request.OperationName)
+				}
+			}))
+			defer upstream.Close()
+			values := url.Values{}
+			if tc.query != "" {
+				values.Set("q", tc.query)
+			}
+			if tc.filter != "" {
+				values.Set("filter_by", tc.filter)
+			}
+			path := "/"
+			if encoded := values.Encode(); encoded != "" {
+				path += "?" + encoded
+			}
+			response := httptest.NewRecorder()
+			browseHandler(graphql.NewClient(upstream.URL, upstream.Client())).ServeHTTP(response, httptest.NewRequest("GET", path, nil))
+			if response.Code != tc.status || searchCalls != 1 || (tc.heading != "" && !strings.Contains(html.UnescapeString(response.Body.String()), tc.heading)) {
+				t.Fatalf("unexpected browse result: status=%d calls=%d body=%s", response.Code, searchCalls, response.Body.String())
+			}
+			if tc.failure && (!strings.Contains(response.Body.String(), "Suchfilter konnten nicht angewendet werden.") ||
+				strings.Contains(response.Body.String(), `data-recipe-id=`)) {
+				t.Fatalf("tag lookup failure must not display partial recipes: %s", response.Body.String())
+			}
+		})
 	}
 }
 
