@@ -19,6 +19,8 @@
    :form (model/blank-form)
    :baseline (model/blank-form)
    :name-error? false
+   :ingredient-errors {}
+   :ingredient-structure-version 0
    :inspirations-online nil
    :save-failed? false
    :feedback nil})
@@ -77,6 +79,9 @@
     (assoc db :feedback nil)
     db))
 
+(defn- editing-blocked? [db]
+  (contains? #{:saving :recovering} (:status db)))
+
 (defn- synchronized-save [db recipe inspirations-error]
   (let [saved-form (model/recipe->form recipe)
         unsent-inspirations? (and (not (:inspirations-online db))
@@ -89,6 +94,8 @@
                    inspirations-error (assoc :inspirations (get-in db [:baseline :inspirations])))]
     {:form form
      :baseline baseline
+     :ingredient-errors {}
+     :ingredient-structure-version (inc (or (:ingredient-structure-version db) 0))
      :feedback (cond
                  inspirations-error {:kind :error
                                      :message (str "The recipe was saved, but its inspirations could not be loaded. "
@@ -144,23 +151,44 @@
 (rf/reg-event-db
  ::recipe-loaded
  (fn [db [_ {:keys [response]}]]
-   (let [{:keys [data errors]} (normalize-response response)]
+   (let [{:keys [data errors]} (normalize-response response)
+         preserve? (:preserve-recipe-on-reload? db)
+         load-failed? (or (and (seq errors) (not (optional-inspirations-errors? errors)))
+                          (nil? (:recipe data)))]
      (cond
+       (and preserve? load-failed?)
+       (-> db
+           (assoc :status :idle
+                  :feedback {:kind :error
+                             :message (str (get-in db [:feedback :message])
+                                           " Reload failed; your entered values are retained. "
+                                           (if (seq errors) (model/error-message errors) "Recipe not found."))})
+           (dissoc :preserve-recipe-on-reload?))
+
        (and (seq errors) (not (optional-inspirations-errors? errors)))
        (assoc db :status :error :feedback {:kind :error :message (model/error-message errors)})
        (nil? (:recipe data)) (assoc db :status :not-found)
-       :else (let [form (model/recipe->form (:recipe data))]
-               (assoc db
-                      :status :idle
-                      :inspirations-online (if (seq errors) false (:inspirationsOnline data))
-                      :feedback (if (seq errors)
-                                  {:kind :error
-                                   :message (str (when (= :error (get-in db [:feedback :kind]))
-                                                   (str (get-in db [:feedback :message]) "; "))
-                                                 (model/error-message errors))}
-                                  (:feedback db))
-                      :form form
-                      :baseline form))))))
+       :else (let [loaded-form (model/recipe->form (:recipe data))
+                   loaded-form (if (and preserve? (seq errors))
+                                 (assoc loaded-form :inspirations (get-in db [:baseline :inspirations]))
+                                 loaded-form)
+                   form (if preserve?
+                          (assoc (:form db) :inspirations (:inspirations loaded-form))
+                          loaded-form)]
+               (cond-> (assoc db
+                              :status :idle
+                              :inspirations-online (if (seq errors) false (:inspirationsOnline data))
+                              :feedback (if (seq errors)
+                                          {:kind :error
+                                           :message (str (when (= :error (get-in db [:feedback :kind]))
+                                                           (str (get-in db [:feedback :message]) "; "))
+                                                         (model/error-message errors))}
+                                          (:feedback db))
+                              :form form
+                              :baseline loaded-form)
+                 preserve? (dissoc :preserve-recipe-on-reload?)
+                 (not preserve?) (assoc :ingredient-errors {}
+                                        :ingredient-structure-version (inc (or (:ingredient-structure-version db) 0)))))))))
 
 (rf/reg-event-db
  ::service-online-loaded
@@ -173,7 +201,7 @@
 (rf/reg-event-db
  ::set-name
  (fn [db [_ value]]
-   (if (= :saving (:status db))
+   (if (editing-blocked? db)
      db
      (-> db
          (assoc-in [:form :name] value)
@@ -183,7 +211,7 @@
 (rf/reg-event-db
  ::set-method
  (fn [db [_ value]]
-   (if (= :saving (:status db))
+   (if (editing-blocked? db)
      db
      (-> (assoc-in db [:form :method] value)
          clear-saved-feedback-when-dirty))))
@@ -191,44 +219,73 @@
 (rf/reg-event-db
  ::set-inspiration
  (fn [db [_ index value]]
-   (if (= :saving (:status db))
+   (if (editing-blocked? db)
      db
      (-> (update-in db [:form :inspirations]
                     #(model/normalize-inspirations (assoc % index value)))
          clear-saved-feedback-when-dirty))))
 
+(defn- edit-ingredient [db index ingredient control]
+  (let [rows (assoc (get-in db [:form :ingredients]) index ingredient)
+        indexes (vec (range (count rows)))
+        normalized (if (model/blank-ingredient? (last rows))
+                     rows
+                     (conj rows model/blank-ingredient))
+        old-errors (:ingredient-errors db)
+        errors (reduce-kv
+                (fn [result new-index old-index]
+                  (let [row-errors (get old-errors old-index)
+                        row-errors (if (= old-index index)
+                                     (if (model/blank-ingredient? ingredient)
+                                       nil
+                                       (dissoc row-errors control))
+                                     row-errors)]
+                    (if (seq row-errors) (assoc result new-index row-errors) result)))
+                {} indexes)]
+    (-> db
+        (assoc-in [:form :ingredients] normalized)
+        (assoc :ingredient-errors errors)
+        clear-saved-feedback-when-dirty)))
+
 (rf/reg-event-db
  ::set-ingredient-name
  (fn [db [_ index value]]
-   (if (= :saving (:status db))
+   (if (editing-blocked? db)
      db
-     (-> (update-in db [:form :ingredients]
-                    #(model/normalize-ingredients (assoc-in % [index :name] value)))
-         clear-saved-feedback-when-dirty))))
+     (edit-ingredient db index (assoc (get-in db [:form :ingredients index]) :name value) :name))))
 
 (rf/reg-event-db
  ::set-ingredient-amount-unit
  (fn [db [_ index value]]
-   (if (= :saving (:status db))
+   (if (editing-blocked? db)
      db
      (let [[amount unit optional] (model/parse-amount-unit value)]
-       (-> (update-in db [:form :ingredients]
-                      #(model/normalize-ingredients
-                        (assoc % index (assoc (get % index)
-                                              :amount amount
-                                              :unit unit
-                                              :optional optional))))
-           clear-saved-feedback-when-dirty)))))
+       (edit-ingredient db index (assoc (get-in db [:form :ingredients index])
+                                        :amount amount :unit unit :optional optional)
+                        :amount-unit)))))
 
 (rf/reg-event-db
  ::remove-ingredient
  (fn [db [_ index]]
-   (if (= :saving (:status db))
+   (if (editing-blocked? db)
      db
-     (-> (update-in db [:form :ingredients]
-                    #(model/normalize-ingredients
-                      (vec (concat (subvec % 0 index) (subvec % (inc index))))))
-         clear-saved-feedback-when-dirty))))
+     (let [rows (get-in db [:form :ingredients])
+           indexes (->> rows
+                        (keep-indexed (fn [i row]
+                                        (when (and (not= i index)
+                                                   (not (model/blank-ingredient? row))) i)))
+                        vec)
+           errors (:ingredient-errors db)]
+       (-> db
+           (assoc-in [:form :ingredients] (conj (mapv #(nth rows %) indexes) model/blank-ingredient))
+           (assoc :ingredient-errors
+                  (reduce-kv (fn [result new-index old-index]
+                               (if-let [row-errors (get errors old-index)]
+                                 (assoc result new-index row-errors)
+                                 result))
+                             {} indexes))
+           (update :ingredient-structure-version (fnil inc 0))
+           clear-saved-feedback-when-dirty)))))
 
 (rf/reg-event-fx
  ::save
@@ -236,6 +293,7 @@
    (let [status (:status db)]
      (if (or (not= :allowed (:authorization db))
              (= :saving status)
+             (= :recovering status)
              (= :loading status)
              (= :not-found status)
              (= :error status)
@@ -247,7 +305,10 @@
                       :variables (cond-> {:input (model/form->input (:form db) {:inspirations-online (:inspirations-online db)})}
                                    (= :edit page) (assoc :id (get-in db [:route :id])))
                       :callback [::saved]}]
-         {:db (assoc db :status :saving :name-error? false :feedback nil :save-failed? false)
+         {:db (assoc db :status :saving :name-error? false :ingredient-errors {}
+                     :submitted-ingredient-indexes (model/submitted-ingredient-indexes
+                                                    (get-in db [:form :ingredients]))
+                     :feedback nil :save-failed? false)
           :dispatch [::re-graph/mutate request]})))))
 
 (rf/reg-event-fx
@@ -295,23 +356,34 @@
                page (get-in db [:route :page])
                creating? (and (= :new page) (some #{"recipe-created"} completed-steps))
                updating? (and (= :edit page) (= recipe-id (get-in db [:route :id])))
-               partial? (or creating? updating?)]
+               partial? (or creating? updating?)
+               preserve? (and updating?
+                              (some #{"inspirations-updated"} completed-steps)
+                              (some #(= "schema-validation-failed" (get-in % [:extensions :code])) errors))
+               validation (when preserve?
+                            (model/ingredient-validation-feedback
+                             errors (get-in db [:form :ingredients]) (:submitted-ingredient-indexes db)))]
            (if partial?
              (merge
-              {:db (assoc db
-                          :status :loading
-                          :route (if creating?
-                                   (assoc (:route db) :page :edit :id recipe-id)
-                                   (:route db))
-                          :save-failed? true
-                          :feedback {:kind :error
-                                     :message (str "Recipe " recipe-id
-                                                   " has completed steps: "
-                                                   (str/join ", " completed-steps)
-                                                   ". Review the saved recipe before retrying. "
-                                                   (model/error-message errors)
-                                                   (when (unknown-write-outcome? errors)
-                                                     " The remaining write has an unknown outcome and may still complete."))})
+              {:db (cond-> (assoc db
+                                  :status :loading
+                                  :route (if creating?
+                                           (assoc (:route db) :page :edit :id recipe-id)
+                                           (:route db))
+                                  :save-failed? true
+                                  :feedback {:kind :error
+                                             :message (str "Recipe " recipe-id
+                                                           " has completed steps: "
+                                                           (str/join ", " completed-steps)
+                                                           ". Review the saved recipe before retrying. "
+                                                           (model/error-message errors)
+                                                           (when (unknown-write-outcome? errors)
+                                                             " The remaining write has an unknown outcome and may still complete."))})
+                     preserve? (assoc :preserve-recipe-on-reload? true
+                                      :status :recovering
+                                      :name-error? (boolean (some model/name-validation-error? errors))
+                                      :ingredient-errors (:ingredient-errors validation))
+                     preserve? (assoc-in [:baseline :inspirations] (get-in db [:form :inspirations])))
                :dispatch [::re-graph/query
                           {:id :recipe
                            :query recipe-query
@@ -336,9 +408,12 @@
                              :feedback {:kind :error
                                         :message "The save outcome is unknown; the recipe may already exist. Do not retry until you have checked the recipe overview."})})
                (let [name-error? (boolean (some model/name-validation-error? errors))
-                     message (model/other-validation-message errors)]
+                     {:keys [ingredient-errors message]}
+                     (model/ingredient-validation-feedback
+                      errors (get-in db [:form :ingredients]) (:submitted-ingredient-indexes db))]
                  {:db (assoc db :status :idle
                              :name-error? name-error?
+                             :ingredient-errors ingredient-errors
                              :save-failed? true
                              :feedback (when message {:kind :error :message message}))})))))
 
@@ -366,6 +441,9 @@
 (rf/reg-event-db
  ::discard
  (fn [db _]
-   (if (= :saving (:status db))
+   (if (editing-blocked? db)
      db
-     (assoc db :form (:baseline db) :name-error? false :save-failed? false :feedback nil))))
+     (-> db
+         (assoc :form (:baseline db) :name-error? false :ingredient-errors {}
+                :save-failed? false :feedback nil)
+         (update :ingredient-structure-version (fnil inc 0))))))

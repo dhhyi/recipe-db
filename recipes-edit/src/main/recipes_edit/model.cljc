@@ -56,6 +56,12 @@
                   (seq unit) (conj unit)
                   optional (conj "optional"))))
 
+(defn submitted-ingredient-indexes [ingredients]
+  (->> ingredients
+       (keep-indexed (fn [index ingredient]
+                       (when-not (blank-ingredient? ingredient) index)))
+       vec))
+
 (defn form->input
   ([form]
    (form->input form {:inspirations-online true}))
@@ -63,7 +69,7 @@
    (cond-> {:name name
             :method (when (seq method) method)
             :ingredients (->> ingredients
-                              (remove #(str/blank? (:name %)))
+                              (remove blank-ingredient?)
                               (mapv (fn [{:keys [amount unit name optional]}]
                                       (cond-> {:name name :optional optional}
                                         (seq amount) (assoc :amount amount)
@@ -116,3 +122,35 @@
   (let [messages (keep identity (mapcat #(error-messages % true) errors))]
     (when (seq messages)
       (str/join "; " messages))))
+
+(defn ingredient-validation-feedback [errors ingredients submitted-indexes]
+  (let [result
+        (reduce
+         (fn [result error]
+           (if-let [entries (validation-entries error)]
+             (reduce
+              (fn [result entry]
+                (let [[_ index field] (when (string? (:pointer entry))
+                                        (re-matches #"/ingredients/(0|[1-9][0-9]*)/(name|amount|unit)"
+                                                    (:pointer entry)))
+                      submitted-index (when index
+                                        #?(:cljs (js/Number index)
+                                           :clj (parse-long index)))
+                      row (when (and submitted-index (< submitted-index (count submitted-indexes)))
+                            (nth submitted-indexes submitted-index))
+                      control (if (= field "name") :name :amount-unit)]
+                  (cond
+                    (= "/name" (:pointer entry)) result
+                    (and (some? row) (string? (:detail entry)))
+                    (update-in result [:ingredient-errors row control] (fnil conj [])
+                               (if (and (= field "name")
+                                        (str/blank? (:name (nth ingredients row))))
+                                 "Zutat darf nicht leer sein."
+                                 (:detail entry)))
+                    :else (update result :messages conj (entry-message entry (:message error))))))
+              result entries)
+             (update result :messages conj (:message error))))
+         {:ingredient-errors {} :messages []} errors)
+        messages (keep identity (:messages result))]
+    {:ingredient-errors (:ingredient-errors result)
+     :message (when (seq messages) (str/join "; " messages))}))
