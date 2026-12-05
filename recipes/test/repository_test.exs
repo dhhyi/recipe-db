@@ -231,4 +231,54 @@ defmodule Recipes.RepositoryTest do
     assert patched["createdAt"] == "old"
     assert patched["updatedAt"] != "old"
   end
+
+  test "patch validates and normalizes omitted legacy ingredients", %{repository: repository} do
+    connection = :sys.get_state(repository)
+
+    document = %{
+      "name" => "Meal",
+      "ingredients" => [%{"name" => " Rice ", "amount" => " 2 "}, %{"name" => "  "}],
+      "createdAt" => "old",
+      "updatedAt" => "old"
+    }
+
+    assert {:ok, _} =
+             Exqlite.query(connection, "INSERT INTO recipes (id, document) VALUES (?, ?)", [
+               "legacy-ingredients",
+               Jason.encode!(document)
+             ])
+
+    assert {:ok, current} = Repository.get("legacy-ingredients", repository)
+    assert current["ingredients"] == document["ingredients"]
+
+    assert {:error, {:schema_validation, errors}} =
+             Repository.patch("legacy-ingredients", %{"method" => "Cook"}, repository)
+
+    assert Enum.any?(errors, &(&1["pointer"] == "/ingredients/1/name"))
+    assert {:ok, ^current} = Repository.get("legacy-ingredients", repository)
+
+    assert {:ok, repaired} =
+             Repository.patch(
+               "legacy-ingredients",
+               %{"ingredients" => [%{"name" => " Rice ", "amount" => " 2 "}]},
+               repository
+             )
+
+    assert repaired["ingredients"] == [%{"name" => "Rice", "amount" => "2"}]
+    assert repaired["createdAt"] == "old"
+    assert repaired["updatedAt"] != "old"
+
+    assert {:ok, _} =
+             Exqlite.query(connection, "UPDATE recipes SET document = ? WHERE id = ?", [
+               Jason.encode!(
+                 Map.put(document, "ingredients", [%{"name" => " Rice ", "unit" => " g "}])
+               ),
+               "legacy-ingredients"
+             ])
+
+    assert {:ok, normalized} = Repository.patch("legacy-ingredients", %{}, repository)
+    assert normalized["ingredients"] == [%{"name" => "Rice", "unit" => "g"}]
+    assert normalized["createdAt"] == "old"
+    assert normalized["updatedAt"] != "old"
+  end
 end

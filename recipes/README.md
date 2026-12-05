@@ -12,7 +12,7 @@ Recipes are stored as JSON documents and identified by UUID v4 IDs. Writes valid
 - `PATCH /recipes/:id`
 - `DELETE /recipes/:id`
 
-Create requests use `application/json`. Updates implement JSON Merge Patch (RFC 7396) and require `application/merge-patch+json`. Writes trim the recipe name and validate the complete editable document against [`priv/recipe.schema.json`](priv/recipe.schema.json); a patch must also repair any invalid existing values before it can be saved. Errors use Problem Details (RFC 9457); validation failures include an `errors` array with JSON Pointer locations.
+Create requests use `application/json`. Updates implement JSON Merge Patch (RFC 7396) and require `application/merge-patch+json`. Writes trim the recipe name and ingredient name, amount, and unit strings and validate the complete editable document against [`priv/recipe.schema.json`](priv/recipe.schema.json); a patch must also repair any invalid existing values before it can be saved. Errors use Problem Details (RFC 9457); validation failures include an `errors` array with JSON Pointer locations.
 
 The database defaults to `db/recipes.sqlite3`. Set `DATA_LOCATION` to change its directory.
 

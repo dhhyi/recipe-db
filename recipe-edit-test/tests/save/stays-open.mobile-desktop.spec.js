@@ -8,6 +8,9 @@ test("saving freezes controls and navigation until the existing recipe is saved"
   graphqlGates,
 }) => {
   await page.emulateMedia({ reducedMotion: "no-preference" });
+  if (page.viewportSize().width < 500) {
+    await page.setViewportSize({ width: 390, height: 500 });
+  }
   const gate = graphqlGates.hold("UpdateRecipe");
   let updateCount = 0;
   page.on("request", (request) => {
@@ -41,17 +44,16 @@ test("saving freezes controls and navigation until the existing recipe is saved"
   await expect(save).toHaveText("Speichern");
   await expect(save).toHaveAttribute("aria-busy", "true");
   await expect(page.locator("button[aria-busy='true']")).toHaveCount(1);
-  await expect(name).toBeDisabled();
-  await expect(
+  for (const control of [
+    name,
     page.getByRole("textbox", { name: "Zubereitung" }),
-  ).toBeDisabled();
-  await expect(
     page.getByRole("textbox", { name: "Menge/Einheit" }).first(),
-  ).toBeDisabled();
-  await expect(ingredient).toBeDisabled();
-  await expect(
+    ingredient,
     page.getByRole("textbox", { name: "Link" }).first(),
-  ).toBeDisabled();
+  ]) {
+    await expect(control).toHaveAttribute("readonly", "");
+    await expect(control).not.toBeEditable();
+  }
   await expect(
     page.getByRole("button", { name: "Zutat entfernen" }).first(),
   ).toBeDisabled();
@@ -87,6 +89,15 @@ test("saving freezes controls and navigation until the existing recipe is saved"
       }
     });
   });
+  if (page.viewportSize().width < 500) {
+    await page.evaluate(() =>
+      window.scrollTo(0, document.documentElement.scrollHeight),
+    );
+  }
+  const scrollBeforeResponse = await page.evaluate(() => window.scrollY);
+  if (page.viewportSize().width < 500) {
+    expect(scrollBeforeResponse).toBeGreaterThan(0);
+  }
   gate.release();
 
   const status = page.getByRole("status");
@@ -124,6 +135,11 @@ test("saving freezes controls and navigation until the existing recipe is saved"
     animationFrames.start.transform,
   );
   await expect(page).toHaveURL("/edit/recipe-1");
+  expect(
+    Math.abs(
+      (await page.evaluate(() => window.scrollY)) - scrollBeforeResponse,
+    ),
+  ).toBeLessThanOrEqual(1);
   await expect(name).toHaveValue("Soup updated");
   await expect(save).toBeDisabled();
   await expect(page.locator("main[aria-busy]")).toHaveCount(0);
@@ -145,6 +161,140 @@ test("creation displays and discards to the saved normalized recipe", async ({
   await name.fill("Unsaved");
   await page.getByRole("button", { name: "Änderungen verwerfen" }).click();
   await expect(name).toHaveValue("Soup created");
+});
+
+test.describe("a partial save with recipe validation errors", () => {
+  const recipe = graphqlMocks.find(
+    (mock) => mock.operationName === "RecipeById",
+  );
+  test.use({
+    graphqlMocks: [
+      graphqlMocks.map((mock) => {
+        if (mock.operationName === "RecipeById") {
+          const { response, ...request } = mock;
+          return {
+            ...request,
+            responses: [
+              response,
+              {
+                data: {
+                  ...recipe.response.data,
+                  recipe: {
+                    ...recipe.response.data.recipe,
+                    inspirations: [{ url: "https://example.com" }],
+                  },
+                },
+              },
+            ],
+          };
+        }
+        if (mock.operationName === "UpdateRecipe") {
+          return {
+            ...mock,
+            variables: {
+              id: "recipe-1",
+              input: {
+                name: "Soup",
+                method: "Mix",
+                ingredients: [
+                  { amount: "200", unit: "g", name: "", optional: false },
+                ],
+                inspirations: ["https://example.com"],
+              },
+            },
+            responses: [
+              {
+                data: { updateRecipe: null },
+                errors: [
+                  {
+                    message: "Recipe validation failed.",
+                    extensions: {
+                      code: "schema-validation-failed",
+                      recipeId: "recipe-1",
+                      completedSteps: ["inspirations-updated"],
+                      errors: [
+                        {
+                          pointer: "/ingredients/0/name",
+                          detail: "Must not be empty.",
+                        },
+                      ],
+                    },
+                  },
+                ],
+              },
+            ],
+          };
+        }
+        return mock;
+      }),
+      { scope: "test" },
+    ],
+  });
+
+  test("keeps the form, focus and scroll during the held reload", async ({
+    page,
+    graphqlGates,
+  }) => {
+    if (page.viewportSize().width < 500) {
+      await page.setViewportSize({ width: 390, height: 500 });
+    }
+    await page.goto("/edit/recipe-1");
+    const ingredient = page.getByRole("textbox", { name: "Zutat" }).first();
+    await expect(ingredient).toHaveValue("Salt");
+    await ingredient.fill("");
+    await page
+      .getByRole("textbox", { name: "Link" })
+      .first()
+      .fill("https://example.com");
+    const gate = graphqlGates.hold("RecipeById");
+    await ingredient.focus();
+    if (page.viewportSize().width < 500) {
+      await page.evaluate(() => window.scrollTo(0, 100));
+    }
+    const scrollBefore = await page.evaluate(() => window.scrollY);
+    if (page.viewportSize().width < 500) {
+      expect(scrollBefore).toBeGreaterThan(0);
+    }
+    await ingredient.evaluate((element) => {
+      window.savedIngredient = element;
+    });
+    await ingredient.press("Enter");
+    await gate.started;
+    await expect(ingredient).toBeFocused();
+    await expect(ingredient).toHaveAttribute("readonly", "");
+    await expect(ingredient).toHaveAccessibleDescription(
+      "Zutat darf nicht leer sein.",
+    );
+    await expect(page.getByRole("alert").last()).toContainText(
+      "inspirations-updated",
+    );
+    expect(
+      await ingredient.evaluate(
+        (element) => element === window.savedIngredient,
+      ),
+    ).toBe(true);
+    expect(
+      Math.abs((await page.evaluate(() => window.scrollY)) - scrollBefore),
+    ).toBeLessThanOrEqual(1);
+    gate.release();
+    await expect(ingredient).toBeFocused();
+    await expect(ingredient).not.toHaveAttribute("readonly", "");
+    await expect(ingredient).toHaveValue("");
+    await expect(ingredient).toHaveAccessibleDescription(
+      "Zutat darf nicht leer sein.",
+    );
+    await expect(
+      page.getByRole("textbox", { name: "Link" }).first(),
+    ).toHaveValue("https://example.com");
+    expect(
+      await ingredient.evaluate(
+        (element) => element === window.savedIngredient,
+      ),
+    ).toBe(true);
+    expect(
+      Math.abs((await page.evaluate(() => window.scrollY)) - scrollBefore),
+    ).toBeLessThanOrEqual(1);
+  });
 });
 
 test.describe("a successful write with a failed response read", () => {

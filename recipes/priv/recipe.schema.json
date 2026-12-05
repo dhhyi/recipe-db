@@ -25,7 +25,8 @@
       "required": ["name"],
       "properties": {
         "name": {
-          "type": "string"
+          "type": "string",
+          "minLength": 1
         },
         "amount": {
           "type": ["string", "null"]

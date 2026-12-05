@@ -1,5 +1,6 @@
 (ns recipes-edit.views
-  (:require [re-frame.core :as rf]
+  (:require [clojure.string :as str]
+            [re-frame.core :as rf]
             [reagent.core :as r]
             [recipes-edit.events :as events]
             [recipes-edit.model :as model]
@@ -43,8 +44,9 @@
         (doseq [[source target] (map vector
                                      (array-seq (.querySelectorAll row "input"))
                                      (array-seq (.querySelectorAll ghost "input")))]
-          (set! (.-value target) (.-value source))
-          (.removeAttribute target "id"))
+          (set! (.-value target) (.-value source)))
+        (doseq [node (array-seq (.querySelectorAll ghost "[id]"))]
+          (.removeAttribute node "id"))
         (.setAttribute ghost "aria-hidden" "true")
         (.setAttribute ghost "inert" "")
         (set! (.-cssText (.-style ghost))
@@ -58,26 +60,46 @@
           (set! (.-oncancel animation) cleanup)))))
   (rf/dispatch [::events/remove-ingredient index]))
 
-(defn- ingredient-row [index ingredient on-remove]
-  [:div.flex.flex-row.gap-1.items-center {:key index}
-   [:input.min-w-0
-    {:type "text"
-     :id (str "ingredient-amount-unit-" index)
-     :placeholder "Menge/Einheit"
-     :aria-label "Menge/Einheit"
-     :value (model/format-amount-unit ingredient)
-     :on-change #(rf/dispatch [::events/set-ingredient-amount-unit index (.. % -target -value)])}]
-   [:input.min-w-0
-    {:type "text"
-     :id (str "ingredient-name-" index)
-     :placeholder "Zutat"
-     :aria-label "Zutat"
-     :value (:name ingredient)
-     :on-change #(rf/dispatch [::events/set-ingredient-name index (.. % -target -value)])}]
+(defn- ingredient-control [_index _control _value _messages version _recovering?]
+  (let [last-messages (atom nil)
+        last-version (atom version)]
+    (fn [index control value messages version recovering?]
+      (when (not= version @last-version)
+        (reset! last-messages nil)
+        (reset! last-version version))
+      (when (seq messages) (reset! last-messages messages))
+      (let [name? (= control :name)
+            id (str "ingredient-" (if name? "name-" "amount-unit-") index)
+            helper-id (str id "-helper")
+            label (if name? "Zutat" "Menge/Einheit")]
+        [:div.ingredient-control
+         [:input.min-w-0
+          (cond-> {:type "text"
+                   :id id
+                   :placeholder label
+                   :aria-label label
+                   :read-only recovering?
+                   :value value
+                   :on-change #(rf/dispatch [(if name? ::events/set-ingredient-name
+                                                 ::events/set-ingredient-amount-unit)
+                                             index (.. % -target -value)])}
+            (seq messages) (assoc :aria-invalid "true" :aria-describedby helper-id))]
+         [:div.ingredient-error {:class (when (seq messages) "visible")
+                                 :aria-hidden (when-not (seq messages) "true")}
+          [:div
+           (when @last-messages
+             [:small {:id helper-id :role (when (seq messages) "alert")}
+              (str/join " " @last-messages)])]]]))))
+
+(defn- ingredient-row [index ingredient errors version recovering? on-remove]
+  [:div.flex.flex-row.gap-1.items-start {:key index}
+   [ingredient-control index :amount-unit (model/format-amount-unit ingredient) (:amount-unit errors) version recovering?]
+   [ingredient-control index :name (:name ingredient) (:name errors) version recovering?]
    [:button.outline
     {:type "button"
      :aria-label "Zutat entfernen"
      :title "Zutat entfernen"
+     :disabled recovering?
      :on-click #(on-remove % index ingredient)}
     "-"]])
 
@@ -115,12 +137,12 @@
       :component-will-unmount
       (fn [_] (when @observer (.disconnect @observer)))
       :reagent-render
-      (fn [ingredients]
+      (fn [ingredients errors version recovering?]
         [:div {:ref #(reset! container %)}
          (doall
           (map-indexed
            (fn [index ingredient]
-             (ingredient-row index ingredient
+             (ingredient-row index ingredient (get errors index) version recovering?
                              (fn [event index ingredient]
                                (when-not (model/blank-ingredient? ingredient)
                                  (reset! removing
@@ -139,36 +161,40 @@
 (defn- return-action [{:keys [route status]}]
   [:a
    {:href (if (= :edit (:page route)) (str "/recipe/" (:id route)) "/")
-    :aria-disabled (= :saving status)
-    :tab-index (when (= :saving status) -1)}
+    :aria-disabled (contains? #{:saving :recovering} status)
+    :tab-index (when (contains? #{:saving :recovering} status) -1)}
    (if (= :edit (:page route)) "Zurück zum Rezept" "Zurück zur Übersicht")])
 
-(defn- recipe-form [{:keys [form baseline status name-error? feedback inspirations-online save-failed?] :as state}]
+(defn- recipe-form [{:keys [form baseline status name-error? ingredient-errors ingredient-structure-version feedback inspirations-online save-failed?] :as state}]
   (let [saving? (= :saving status)
+        recovering? (= :recovering status)
+        busy? (or saving? recovering?)
         dirty? (model/dirty? form baseline)]
     [:form
      {:on-submit (fn [event]
                    (.preventDefault event)
                    (rf/dispatch [::events/save]))}
-     [:fieldset {:disabled saving?}
+     [:fieldset
       [:input.min-w-0
        (cond-> {:type "text"
                 :id "name"
                 :name "name"
                 :placeholder "Name"
                 :aria-label "Name"
+                :read-only busy?
                 :value (:name form)
                 :on-change #(rf/dispatch [::events/set-name (.. % -target -value)])}
          name-error? (assoc :aria-invalid "true" :aria-describedby "name-helper"))]
       (when name-error?
         [:small#name-helper {:role "alert"} "Name darf nicht leer sein."])
       [:h2 "Zutaten"]
-      [ingredient-list (:ingredients form)]
+      [ingredient-list (:ingredients form) ingredient-errors ingredient-structure-version busy?]
       [:h2 "Zubereitung"]
       [auto-sizing-textarea
        {:id "method"
         :name "method"
         :aria-label "Zubereitung"
+        :read-only busy?
         :rows 4
         :value (:method form)
         :style {:scrollbar-width "none"}
@@ -187,6 +213,7 @@
                 :id (str "inspiration-" index)
                 :placeholder "Link"
                 :aria-label "Link"
+                :read-only busy?
                 :value inspiration
                 :on-change #(rf/dispatch [::events/set-inspiration index (.. % -target -value)])}]])
            (:inspirations form)))])]
@@ -200,12 +227,12 @@
         (:message feedback)])
      [:div.flex.flex-wrap.gap-2
       [:button.w-auto!.max-w-full
-       (cond-> {:type "submit" :disabled (or saving? (not dirty?))}
-         saving? (assoc :aria-busy "true"))
+       (cond-> {:type "submit" :disabled (or busy? (not dirty?))}
+         busy? (assoc :aria-busy "true"))
        (if save-failed? "Erneut speichern" "Speichern")]
       [:button.outline.w-auto!.max-w-full
        {:type "button"
-        :disabled (or saving? (not dirty?))
+        :disabled (or busy? (not dirty?))
         :on-click #(rf/dispatch [::events/discard])}
        "Änderungen verwerfen"]]
      [:p [return-action state]]]))
