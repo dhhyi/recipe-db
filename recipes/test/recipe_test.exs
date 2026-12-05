@@ -15,4 +15,11 @@ defmodule Recipes.RecipeTest do
              Map.put(original, "ingredients", [%{"name" => "Milk"}, %{"name" => "Rice"}])
            )
   end
+
+  test "merge patch recursively merges objects, removes nulls and replaces arrays" do
+    assert Recipe.merge_patch(
+             %{"object" => %{"a" => 1, "b" => 2}, "array" => [1, 2]},
+             %{"object" => %{"a" => nil, "c" => 3}, "array" => [4]}
+           ) == %{"object" => %{"b" => 2, "c" => 3}, "array" => [4]}
+  end
 end

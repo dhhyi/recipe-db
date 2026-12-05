@@ -9,6 +9,7 @@ defmodule Recipes.Application do
   def start(_type, _args) do
     mode = Recipes.RuntimeMode.from_env!()
     Application.put_env(:recipes, :mode, mode)
+    Recipes.Schema.load!()
 
     children = [
       {Recipes.Repository, []},

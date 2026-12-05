@@ -2,7 +2,7 @@
 
 Recipe storage service implemented in [Elixir](https://elixir-lang.org/) with [Plug](https://hexdocs.pm/plug/), [Bandit](https://hexdocs.pm/bandit/), and [SQLite](https://sqlite.org/) through [Exqlite](https://hexdocs.pm/exqlite/).
 
-Recipes are stored as schemaless JSON documents and identified by UUID v4 IDs. The service exposes the following endpoints on port 5000:
+Recipes are stored as JSON documents and identified by UUID v4 IDs. Writes validate editable documents against the recipe schema; existing documents are left unchanged until a successful update. The service exposes the following endpoints on port 5000:
 
 - `GET /health`
 - `GET /recipes`
@@ -12,7 +12,7 @@ Recipes are stored as schemaless JSON documents and identified by UUID v4 IDs. T
 - `PATCH /recipes/:id`
 - `DELETE /recipes/:id`
 
-Create requests use `application/json`. Updates implement JSON Merge Patch (RFC 7396) and require `application/merge-patch+json`. Errors use Problem Details (RFC 9457).
+Create requests use `application/json`. Updates implement JSON Merge Patch (RFC 7396) and require `application/merge-patch+json`. Writes trim the recipe name and validate the complete editable document against [`priv/recipe.schema.json`](priv/recipe.schema.json); a patch must also repair any invalid existing values before it can be saved. Errors use Problem Details (RFC 9457); validation failures include an `errors` array with JSON Pointer locations.
 
 The database defaults to `db/recipes.sqlite3`. Set `DATA_LOCATION` to change its directory.
 

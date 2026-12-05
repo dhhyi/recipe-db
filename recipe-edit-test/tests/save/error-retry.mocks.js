@@ -21,26 +21,11 @@ export const graphqlMocks = [
   },
   {
     operationName: "RecipeById",
-    query: `query RecipeById($id: ID!) {
-      recipe(id: $id) {
-        name
-        method
-        inspirations {
-          url
-        }
-        ingredients {
-          amount
-          unit
-          name
-          optional
-        }
-      }
-      inspirationsOnline: isServiceOnline(name: "inspirations")
-    }`,
     variables: { id: "recipe-1" },
     response: {
       data: {
         recipe: {
+          id: "recipe-1",
           name: "Soup",
           method: "Mix",
           inspirations: [],
@@ -52,11 +37,6 @@ export const graphqlMocks = [
   },
   {
     operationName: "UpdateRecipe",
-    query: `mutation UpdateRecipe($id: ID!, $input: RecipeInput!) {
-      updateRecipe(id: $id, value: $input) {
-        id
-      }
-    }`,
     variables: {
       id: "recipe-1",
       input: { name: "Soup updated", method: "Mix", ingredients: [] },
@@ -71,7 +51,17 @@ export const graphqlMocks = [
           },
         ],
       },
-      { data: { updateRecipe: { id: "recipe-1" } } },
+      {
+        data: {
+          updateRecipe: {
+            id: "recipe-1",
+            name: "Soup updated",
+            method: "Mix",
+            ingredients: [],
+            inspirations: [],
+          },
+        },
+      },
     ],
   },
 ];

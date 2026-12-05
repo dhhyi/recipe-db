@@ -175,4 +175,60 @@ defmodule Recipes.RepositoryTest do
     GenServer.stop(second_pid)
     File.rm(database)
   end
+
+  test "legacy invalid values are preserved on reads and rejected until repaired", %{
+    repository: repository
+  } do
+    connection = :sys.get_state(repository)
+
+    document = %{
+      "name" => " Padded ",
+      "ingredients" => [%{"name" => "Rice", "amount" => 3}],
+      "createdAt" => "old",
+      "updatedAt" => "old"
+    }
+
+    assert {:ok, _} =
+             Exqlite.query(connection, "INSERT INTO recipes (id, document) VALUES (?, ?)", [
+               "legacy",
+               Jason.encode!(document)
+             ])
+
+    assert {:ok, current} = Repository.get("legacy", repository)
+    assert current["name"] == " Padded "
+
+    assert {:error, {:schema_validation, [%{"pointer" => "/ingredients/0/amount"} | _]}} =
+             Repository.patch("legacy", %{}, repository)
+
+    assert {:ok, ^current} = Repository.get("legacy", repository)
+
+    assert {:ok, repaired} =
+             Repository.patch(
+               "legacy",
+               %{"ingredients" => [%{"name" => "Rice", "amount" => "3"}]},
+               repository
+             )
+
+    assert repaired["name"] == "Padded"
+    assert repaired["createdAt"] == "old"
+    assert repaired["updatedAt"] != "old"
+  end
+
+  test "trimming a legacy name on a no-op patch updates its timestamp", %{repository: repository} do
+    connection = :sys.get_state(repository)
+    document = %{"name" => " Old ", "createdAt" => "old", "updatedAt" => "old"}
+
+    assert {:ok, _} =
+             Exqlite.query(connection, "INSERT INTO recipes (id, document) VALUES (?, ?)", [
+               "padded",
+               Jason.encode!(document)
+             ])
+
+    assert {:ok, current} = Repository.get("padded", repository)
+    assert current["name"] == " Old "
+    assert {:ok, patched} = Repository.patch("padded", %{}, repository)
+    assert patched["name"] == "Old"
+    assert patched["createdAt"] == "old"
+    assert patched["updatedAt"] != "old"
+  end
 end

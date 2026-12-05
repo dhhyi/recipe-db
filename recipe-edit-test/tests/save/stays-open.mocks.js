@@ -20,27 +20,42 @@ export const graphqlMocks = [
     },
   },
   {
-    operationName: "RecipeById",
-    query: `query RecipeById($id: ID!) {
-      recipe(id: $id) {
-        name
-        method
-        inspirations {
-          url
-        }
-        ingredients {
-          amount
-          unit
-          name
-          optional
-        }
-      }
+    operationName: "ServiceOnline",
+    query: `query ServiceOnline {
       inspirationsOnline: isServiceOnline(name: "inspirations")
     }`,
+    variables: {},
+    response: { data: { inspirationsOnline: true } },
+  },
+  {
+    operationName: "CreateRecipe",
+    variables: {
+      input: {
+        name: "  Soup created  ",
+        method: null,
+        ingredients: [],
+        inspirations: [],
+      },
+    },
+    response: {
+      data: {
+        createRecipe: {
+          id: "recipe-2",
+          name: "Soup created",
+          method: null,
+          ingredients: [],
+          inspirations: [],
+        },
+      },
+    },
+  },
+  {
+    operationName: "RecipeById",
     variables: { id: "recipe-1" },
     response: {
       data: {
         recipe: {
+          id: "recipe-1",
           name: "Soup",
           method: "Mix",
           inspirations: [],
@@ -54,15 +69,10 @@ export const graphqlMocks = [
   },
   {
     operationName: "UpdateRecipe",
-    query: `mutation UpdateRecipe($id: ID!, $input: RecipeInput!) {
-      updateRecipe(id: $id, value: $input) {
-        id
-      }
-    }`,
     variables: {
       id: "recipe-1",
       input: {
-        name: "Soup updated",
+        name: "  Soup updated  ",
         method: "Mix",
         ingredients: [
           { amount: "200", unit: "g", name: "Fine salt", optional: false },
@@ -70,6 +80,20 @@ export const graphqlMocks = [
         inspirations: [],
       },
     },
-    responses: [{ data: { updateRecipe: { id: "recipe-1" } } }],
+    responses: [
+      {
+        data: {
+          updateRecipe: {
+            id: "recipe-1",
+            name: "Soup updated",
+            method: "Mix",
+            ingredients: [
+              { amount: "200", unit: "g", name: "Fine salt", optional: false },
+            ],
+            inspirations: [],
+          },
+        },
+      },
+    ],
   },
 ];
