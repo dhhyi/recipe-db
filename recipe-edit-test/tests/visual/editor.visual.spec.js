@@ -80,7 +80,11 @@ for (const role of ["anonymous", "member", "owner"]) {
         });
         await expect(page).toHaveScreenshot(
           role === "owner" ? snapshot : `${role}-${snapshot}`,
-          { fullPage: true },
+          // Fractional button edges rasterize slightly differently on ARM64.
+          {
+            fullPage: true,
+            maxDiffPixels: role === "owner" && pageKind === "edit" ? 200 : 0,
+          },
         );
       });
     });
