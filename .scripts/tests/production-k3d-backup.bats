@@ -55,7 +55,7 @@ load production-k3d-backup-helpers
   [ "$last_normal_stop" -lt "$backup_mode" ]
   [ "$backup_mode" -lt "$cleanup" ]
   [ "$cleanup" -lt "$copy" ]
-  [ "$(grep -c 'create -f .*copy-pod.json' "$MOCK_LOG")" -eq 3 ]
+  [ "$(grep -c 'create -f .*copy-pod.json' "$MOCK_LOG")" -eq 1 ]
   [ "$(grep -c ' MODE=production ' "$MOCK_LOG")" -ge 4 ]
   grep -q 'scale deployment/recipes --replicas=1' "$MOCK_LOG"
 }
