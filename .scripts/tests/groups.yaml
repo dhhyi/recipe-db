@@ -296,6 +296,7 @@ restore:
       - .scripts/write-backup-archive.py
       - .scripts/lib/release-data-cache.sh
       - .scripts/tests/production-k3d-setup.bash
+      - .scripts/tests/production-k3d-transition-double.bash
       - .scripts/lib/production-config.sh
       - .scripts/lib/cluster-operation-lock.sh
       - .scripts/lib/production-storage.sh

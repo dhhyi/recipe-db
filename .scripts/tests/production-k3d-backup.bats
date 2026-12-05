@@ -50,7 +50,7 @@ load production-k3d-backup-helpers
     and all(.inventory[]; (.sha256 | test("^[0-9a-f]{64}$")) and .sizeBytes > 0)
   ' "$snapshot/manifest.json" > /dev/null
   [ ! -e "$MOCK_LOG.lease" ]
-  grep -q 'get --raw /api/v1/namespaces/recipe-db/pods?watch=true&resourceVersion=41&timeoutSeconds=600' "$MOCK_LOG"
+  grep -q 'get --raw /api/v1/namespaces/recipe-db/pods?watch=true&resourceVersion=41&timeoutSeconds=10' "$MOCK_LOG"
   local barrier backup_mode cleanup copy last_submission
   barrier=$(grep -n 'set env deployment/graphql MODE=backup' "$MOCK_LOG" | head -n 1 | cut -d: -f1)
   backup_mode=$(grep -n 'patch deployment/recipes .*"Recreate"' "$MOCK_LOG" | head -n 1 | cut -d: -f1)
@@ -132,7 +132,7 @@ load production-k3d-backup-helpers
   local snapshot="$FIXTURE_ROOT/backups/forced"
   run bash .scripts/production-k3d.sh backup-run "$VALUES" "$ARTIFACT" "$snapshot"
   [ "$status" -ne 0 ]
-  [[ $output == *"termination evidence is missing or unsuccessful"* ]]
+  [[ $output == *"original Pod shutdown was unclean"* ]]
   [ -e "$MOCK_LOG.cleaned" ]
   [ ! -e "$snapshot/manifest.json" ]
   run ! grep -q 'copy-pod.json' "$MOCK_LOG"

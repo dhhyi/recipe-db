@@ -10,6 +10,10 @@ load production-k3d-transition-setup
   export MOCK_TRANSITION_FAULT=stalled
   assert_transition_refused
 }
+@test "transition rejects ProgressDeadlineExceeded even when replica counts look ready" {
+  export MOCK_TRANSITION_FAULT=failed-rollout
+  assert_transition_refused
+}
 @test "transition rejects an original Pod remaining in the final snapshot" {
   export MOCK_TRANSITION_FAULT=original
   assert_transition_refused
@@ -48,5 +52,21 @@ load production-k3d-transition-setup
 }
 @test "transition rejects unrelated users of a selected PVC" {
   export MOCK_TRANSITION_FAULT=pvc-user
+  assert_transition_refused
+}
+@test "transition fails closed on a final Kubernetes API failure" {
+  export MOCK_TRANSITION_FAULT=final-api-error
+  assert_transition_refused
+}
+@test "transition rejects container drift outside image name and mode" {
+  export MOCK_TRANSITION_FAULT=container-drift
+  assert_transition_refused
+}
+@test "transition rejects an otherwise correctly owned ready Pod with an ephemeral writer" {
+  export MOCK_TRANSITION_FAULT=ephemeral
+  assert_transition_refused
+}
+@test "transition refuses a final API check that completes after its deadline" {
+  export MOCK_TRANSITION_FAULT=deadline
   assert_transition_refused
 }

@@ -40,6 +40,36 @@ assert_original_evidence_failure() {
   assert_original_evidence_failure unclean true
 }
 
+@test "read-only maintenance capture failure retains its handoff without cleanup or archives" {
+  export MOCK_BACKUP=true
+  local snapshot="$FIXTURE_ROOT/backups/maintenance"
+  run bash .scripts/production-k3d.sh maintenance-enter "$VALUES" "$ARTIFACT" "$snapshot"
+  [ "$status" -eq 0 ]
+  export MOCK_TRANSITION_PATCH_FAIL=recipes
+  run bash .scripts/production-k3d.sh backup-capture "$VALUES" "$snapshot"
+  [ "$status" -ne 0 ]
+  [ -e "$MOCK_LOG.transition-patch-failed" ]
+  [ ! -e "$snapshot/manifest.json" ]
+  [ -e "$MOCK_LOG.lease" ]
+  jq -e '.status == "recovery-required"' "$snapshot/backup-state.json"
+  run ! grep -Eq 'backup-cleanup-job|copy-pod.json' "$MOCK_LOG"
+  jq -e '.items[] | select(.metadata.name == "graphql") |
+    any(.spec.template.spec.containers[].env[]?;
+      .name == "MODE" and .value == "backup")' "$MOCK_LOG.deployments"
+}
+
+@test "release template drift during the GraphQL barrier cannot authorize cleanup or capture" {
+  export MOCK_BACKUP=true MOCK_TRANSITION_ANCHOR_DRIFT=true
+  local snapshot="$FIXTURE_ROOT/backups/barrier-drift"
+  run bash .scripts/production-k3d.sh backup-run "$VALUES" "$ARTIFACT" "$snapshot"
+  [ "$status" -ne 0 ]
+  [ -e "$MOCK_LOG.anchor-drift" ]
+  [ ! -e "$snapshot/manifest.json" ]
+  run ! grep -Eq 'backup-cleanup-job|copy-pod.json' "$MOCK_LOG"
+  [ -e "$MOCK_LOG.lease" ]
+  jq -e '.status == "recovery-required"' "$snapshot/backup-state.json"
+}
+
 @test "failed partial backup transition recovers production but never cleans or captures" {
   export MOCK_BACKUP=true MOCK_TRANSITION_PATCH_FAIL=recipes
   local snapshot="$FIXTURE_ROOT/backups/transition-recovered"

@@ -1,9 +1,14 @@
 # Kubernetes Deployment defaults and controller ownership used by backup fixtures.
 transition_deployments() {
+  local deployments_file="$MOCK_LOG.deployments"
+  if [[ ${MOCK_RESTORE:-false} == true && -f $MOCK_LOG.restore-deployments ]]; then
+    deployments_file="$MOCK_LOG.restore-deployments"
+  fi
   jq '.items |= map(
     .kind = "Deployment" |
     .metadata.uid //= ("deployment-" + .metadata.name) |
     .metadata.generation //= (.generation // 1) |
+    .metadata.resourceVersion //= (.metadata.generation | tostring) |
     .spec.replicas //= 1 |
     .spec.template.metadata //= {} |
     .spec.template.metadata.labels //= {"app.kubernetes.io/name":.metadata.name} |
@@ -12,12 +17,12 @@ transition_deployments() {
     .status.updatedReplicas //= .spec.replicas |
     .status.availableReplicas //= .status.readyReplicas |
     .status.readyReplicas //= .spec.replicas
-  )' "$MOCK_LOG.deployments"
+  )' "$deployments_file"
 }
 
 transition_pods() {
   transition_deployments | jq --arg args "$*" '
-    {metadata:{resourceVersion:(env.MOCK_TRANSITION_RV // "41")},
+    {kind:"PodList",apiVersion:"v1",metadata:{resourceVersion:(env.MOCK_TRANSITION_RV // "41")},
      items:[.items[] as $d |
        select(($args | contains("recipe-db/backup-id=")) | not) |
        select(($args | contains("app.kubernetes.io/name=") | not) or
@@ -40,7 +45,13 @@ transition_pods() {
             {name:.name,ready:true,state:{running:{}}}],
           initContainerStatuses:[$d.spec.template.spec.initContainers[]? |
             select(.restartPolicy == "Always") |
-            {name:.name,ready:true,state:{running:{}}}]}}]}'
+            {name:.name,ready:true,state:{running:{}}}]}} |
+       if env.MOCK_TRANSITION_FAULT == "late-sidecar" and $d.metadata.generation == 1 then
+         .status.initContainerStatuses=[]
+       elif env.MOCK_TRANSITION_FAULT == "old-ephemeral" and $d.metadata.generation == 1 then
+         .spec.ephemeralContainers=[{name:"debug",image:"debug"}] |
+         .status.ephemeralContainerStatuses=[{name:"debug",state:{running:{}}}]
+       else . end]}'
 }
 
 transition_replicasets() {
@@ -57,7 +68,10 @@ transition_replicasets() {
 }
 
 transition_patch() {
-  local service="" patch="" argument expect=false original_fault=""
+  local service="" patch="" argument expect=false original_fault="" deployments_file="$MOCK_LOG.deployments"
+  if [[ ${MOCK_RESTORE:-false} == true && -f $MOCK_LOG.restore-deployments ]]; then
+    deployments_file="$MOCK_LOG.restore-deployments"
+  fi
   for argument in "$@"; do
     if $expect; then
       patch=$argument
@@ -69,6 +83,19 @@ transition_patch() {
     fi
   done
   [[ -n $service && -n $patch ]] || return 98
+  if [[ ${MOCK_TRANSITION_FAULT:-} == cas ]]; then
+    transition_deployments | jq '.items[0].metadata.resourceVersion="concurrent-update"' \
+      > "$deployments_file.next"
+    mv "$deployments_file.next" "$deployments_file"
+  fi
+  if ! transition_deployments | jq -e --arg service "$service" --argjson patch "$patch" '
+    .items[] | select(.metadata.name == $service) |
+    ($patch.metadata.uid == null or $patch.metadata.uid == .metadata.uid) and
+    ($patch.metadata.resourceVersion == null or
+      $patch.metadata.resourceVersion == .metadata.resourceVersion)' > /dev/null; then
+    printf 'Error from server (Conflict): concurrent Deployment update\n' >&2
+    return 1
+  fi
   printf '%s\t%s\n' "$service" "$patch" >> "$MOCK_LOG.transition-patches"
   if [[ ${MOCK_TRANSITION_PATCH_FAIL:-} == "$service" &&
     ! -e $MOCK_LOG.transition-patch-failed ]]; then
@@ -107,10 +134,11 @@ transition_patch() {
     (.items[] | select(.metadata.name == $service)) |=
       (merge(.;$patch) |
        .metadata.generation += 1 | .generation = .metadata.generation |
+       .metadata.resourceVersion = (.metadata.generation | tostring) |
        .status={observedGeneration:.metadata.generation,replicas:.spec.replicas,
          updatedReplicas:.spec.replicas,readyReplicas:.spec.replicas,
-         availableReplicas:.spec.replicas})' > "$MOCK_LOG.deployments.next"
-  mv "$MOCK_LOG.deployments.next" "$MOCK_LOG.deployments"
+         availableReplicas:.spec.replicas})' > "$deployments_file.next"
+  mv "$deployments_file.next" "$deployments_file"
   if [[ $(jq -r '.spec.replicas' <<< "$patch") == 0 ]]; then
     touch "$MOCK_LOG.$service.stopped"
   else rm -f "$MOCK_LOG.$service.stopped"; fi
