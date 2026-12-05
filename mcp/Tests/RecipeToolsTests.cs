@@ -138,19 +138,27 @@ public sealed class RecipeToolsTests
     }
 
     [Fact]
-    public async Task DeleteRecipeImage_preserves_all_validation_errors_and_partial_effects()
+    public async Task ChangeRecipe_preserves_all_validation_errors_and_partial_effects()
     {
         using var validation = JsonDocument.Parse(
-            """[{"detail":"Name is required.","pointer":"/name"},{"detail":"Expected a string.","pointer":"/ingredients/0/amount"},{"detail":"Unknown property.","pointer":"/a~1b~0c"}]"""
+            """[{"detail":"Expected a string.","pointer":"/ingredients/0/amount"},{"detail":"Unknown property.","pointer":"/a~1b~0c"}]"""
         );
-        var deleteImage = new Mock<IDeleteImageMutation>();
-        deleteImage
-            .Setup(operation => operation.ExecuteAsync("recipe-id", "image-id", It.IsAny<CancellationToken>()))
+        var onlineServices = new Mock<IOnlineServicesQuery>();
+        onlineServices
+            .Setup(operation => operation.ExecuteAsync(It.IsAny<CancellationToken>()))
             .ReturnsAsync(
-                OperationResult<IDeleteImageResult>(
+                OperationResult<IOnlineServicesResult>(new OnlineServicesResult(["inspirations"]))
+            );
+        var updateRecipe = new Mock<IUpdateRecipeMutation>();
+        updateRecipe
+            .Setup(operation =>
+                operation.ExecuteAsync("recipe-id", It.IsAny<RecipeInput>(), It.IsAny<CancellationToken>())
+            )
+            .ReturnsAsync(
+                OperationResult<IUpdateRecipeResult>(
                     null,
                     GraphQLError(
-                        [],
+                        ["updateRecipe"],
                         new Dictionary<string, object?>
                         {
                             ["code"] = "schema-validation-failed",
@@ -161,15 +169,18 @@ public sealed class RecipeToolsTests
                             ["outcome"] = "partial",
                         },
                         "Recipe validation failed."
-                    ),
-                    ImageServiceUnavailableError()
+                    )
                 )
             );
         var client = new Mock<IMcpClient>();
-        client.SetupGet(value => value.DeleteImage).Returns(deleteImage.Object);
+        client.SetupGet(value => value.OnlineServices).Returns(onlineServices.Object);
+        client.SetupGet(value => value.UpdateRecipe).Returns(updateRecipe.Object);
 
         var error = await Assert.ThrowsAsync<McpException>(() =>
-            CreateTools(client.Object).DeleteRecipeImage("recipe-id", "image-id")
+            CreateTools(client.Object).ChangeRecipe(
+                "recipe-id",
+                """{"name":"Soup","inspirations":["https://example.com"]}"""
+            )
         );
 
         Assert.Contains("schema-validation-failed: Recipe validation failed. (status: 422)", error.Message);
@@ -177,7 +188,6 @@ public sealed class RecipeToolsTests
         Assert.Contains("recipeId: \"recipe-id\"", error.Message);
         Assert.Contains("completedSteps: [\"inspirations-updated\"]", error.Message);
         Assert.Contains("outcome: \"partial\"", error.Message);
-        AssertImageServiceUnavailable(error);
     }
 
     [Fact]
