@@ -275,6 +275,8 @@ testcases:
               "https://example.com/\0",
               "not a URL",
               "http://a.LOCALHOST.",
+              "",
+              "  ",
             ]
         response:
           statusCode: 422
@@ -339,6 +341,10 @@ testcases:
                 detail: Remove whitespace within the URL, or encode spaces in the path or query as %20.
               - pointer: /25
                 detail: Use a host outside localhost, local, and home.arpa and their subdomains.
+              - pointer: /26
+                detail: Enter a valid HTTP or HTTPS URL with a multi-label domain name and no credentials.
+              - pointer: /27
+                detail: Enter a valid HTTP or HTTPS URL with a multi-label domain name and no credentials.
       - type: tavern
         request:
           url: "{{.REST_API}}/inspirations/1234"
@@ -367,6 +373,13 @@ testcases:
       - type: tavern
         request:
           url: "{{.REST_API}}/inspirations/1234"
+          method: GET
+        response:
+          statusCode: 200
+          json: ["https://retained.example.com"]
+      - type: tavern
+        request:
+          url: "{{.REST_API}}/inspirations/1234"
           method: PUT
           json: ["https://valid.example.com", null, "invalid"]
         response:
@@ -377,6 +390,13 @@ testcases:
             status: 400
             detail: Input must be a JSON array of strings.
             code: invalid-input
+      - type: tavern
+        request:
+          url: "{{.REST_API}}/inspirations/1234"
+          method: GET
+        response:
+          statusCode: 200
+          json: ["https://retained.example.com"]
       - type: tavern
         request:
           url: "{{.REST_API}}/inspirations/1234"
@@ -400,6 +420,19 @@ testcases:
 
   - name: Reject a non-array without changing the existing inspiration
     steps:
+      - type: tavern
+        request:
+          url: "{{.REST_API}}/inspirations/1234"
+          method: PUT
+          body: '{"1":"https://valid.example.com"}'
+        response:
+          statusCode: 400
+          json:
+            type: about:blank
+            title: Bad Request
+            status: 400
+            detail: Input must be a JSON array of strings.
+            code: invalid-input
       - type: tavern
         request:
           url: "{{.REST_API}}/inspirations/1234"

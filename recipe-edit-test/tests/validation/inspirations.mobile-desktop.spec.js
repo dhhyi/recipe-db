@@ -231,6 +231,23 @@ test("partial creation retains inputs and retries the existing recipe", async ({
   await expect(amount).toHaveValue("");
 });
 
+test("correcting a partial creation saves the existing recipe", async ({
+  page,
+}) => {
+  await page.goto("/edit/new");
+  await page
+    .getByRole("textbox", { name: "Name", exact: true })
+    .fill("New soup");
+  const inspiration = page.locator("#inspiration-0");
+  await inspiration.fill("https://");
+  await page.getByRole("button", { name: "Speichern" }).click();
+  await expect(page).toHaveURL(/\/edit\/created-1$/);
+  await inspiration.fill("https://example.com");
+  await page.getByRole("button", { name: "Erneut speichern" }).click();
+  await expect(inspiration).toHaveValue("https://example.com");
+  await expect(page.getByRole("status")).toHaveText("Gespeichert");
+});
+
 test("retry preserves unnamed ingredient values after partial update", async ({
   page,
 }) => {
