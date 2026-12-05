@@ -11,6 +11,7 @@ load production-k3d-backup-helpers
   local snapshot="$FIXTURE_ROOT/backups/shared"
   run bash .scripts/production-k3d.sh backup-run "$VALUES" "$ARTIFACT" "$snapshot"
   [ "$status" -eq 0 ]
+  jq -e '[.inventory[].service] | sort == ["images","recipes","tags"]' "$snapshot/manifest.json"
   jq -e --slurpfile manifest "$snapshot/manifest.json" '
     . as $pod | $manifest[0].inventory as $inventory |
     ($pod.spec.volumes | length) == ($inventory | length) and
@@ -32,9 +33,84 @@ load production-k3d-backup-helpers
     hash=$(sha256sum "$archive")
     [ "${hash%% *}" = "$(jq -r --arg service "$service" '.inventory[] | select(.service == $service) | .sha256' "$snapshot/manifest.json")" ]
   done < <(jq -r '.inventory[].service' "$snapshot/manifest.json")
+  awk '/exec backup-copy-.*-- tar -C/ { if (copying) exit 1; copying=1; next }
+       /^copy-complete / { if (!copying) exit 1; copying=0 }
+       END { if (copying) exit 1 }' "$MOCK_LOG"
   removed=$(grep -n 'get pod backup-copy-.*--ignore-not-found' "$MOCK_LOG" | head -1 | cut -d: -f1)
   resumed=$(grep -n 'scale deployment/recipes --replicas=1' "$MOCK_LOG" | tail -1 | cut -d: -f1)
   [ "$removed" -lt "$resumed" ]
+}
+
+@test "unconfirmed helper disappearance retains the barrier and Lease" {
+  export MOCK_BACKUP=true MOCK_COPY_GONE_FAIL=true
+  local snapshot="$FIXTURE_ROOT/backups/helper-unconfirmed"
+  run bash .scripts/production-k3d.sh backup-run "$VALUES" "$ARTIFACT" "$snapshot"
+  [ "$status" -ne 0 ]
+  [ ! -e "$snapshot/manifest.json" ]
+  [ -e "$MOCK_LOG.lease" ]
+  jq -e '.status == "recovery-required"' "$snapshot/backup-state.json"
+  jq -e 'all(.items[] | select(.metadata.name == "recipes" or .metadata.name == "images" or .metadata.name == "tags"); .spec.replicas == 0)' "$MOCK_LOG.deployments"
+}
+
+@test "unsafe archive fails validation without publishing and recovers" {
+  export MOCK_BACKUP=true
+  ln -s /etc/passwd "$FIXTURE_ROOT/tar-data/recipes/unsafe-link"
+  local snapshot="$FIXTURE_ROOT/backups/unsafe"
+  run bash .scripts/production-k3d.sh backup-run "$VALUES" "$ARTIFACT" "$snapshot"
+  [ "$status" -ne 0 ]
+  [ ! -e "$snapshot/manifest.json" ]
+  [ ! -e "$MOCK_LOG.lease" ]
+  [ "$(grep -c 'create -f .*copy-pod.json' "$MOCK_LOG")" -eq 1 ]
+  jq -e '.status == "failed" and .phase == "safely-recovered"' "$snapshot/backup-state.json"
+}
+
+@test "bounded writer rejects exhausted headroom, prior staging usage, and write errors" {
+  run python3 - .scripts/write-backup-archive.py "$FIXTURE_ROOT/archive.tar" << 'PY'
+import importlib.util
+import io
+import sys
+from types import SimpleNamespace
+from unittest.mock import patch
+
+spec = importlib.util.spec_from_file_location("writer", sys.argv[1])
+writer = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(writer)
+archive = sys.argv[2]
+headroom = 64 * 1024 * 1024
+
+def run_writer(existing, limit, free, fail_write=False, after_free=None):
+    class FullDisk:
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            return False
+        def fileno(self):
+            return 1
+        def write(self, data):
+            raise OSError("No space left on device")
+
+    input_stream = io.TextIOWrapper(io.BytesIO(b"x" * 100))
+    with patch.object(sys, "argv", ["writer", archive, str(existing), str(limit)]), \
+         patch.object(sys, "stdin", input_stream), \
+         patch.object(writer.os, "fstatvfs", side_effect=[
+             SimpleNamespace(f_bavail=free, f_frsize=1),
+             SimpleNamespace(f_bavail=free if after_free is None else after_free, f_frsize=1),
+         ]):
+        if fail_write:
+            with patch("builtins.open", return_value=FullDisk()):
+                return writer.main()
+        return writer.main()
+
+assert run_writer(0, headroom + 100, headroom + 100) == 0
+assert run_writer(0, headroom + 100, headroom + 99) == 1
+assert run_writer(0, headroom + 100, headroom + 100, after_free=headroom - 1) == 1
+assert run_writer(101, headroom + 200, headroom + 100) == 1
+assert run_writer(0, headroom + 100, headroom + 100, True) == 1
+PY
+  [ "$status" -eq 0 ]
+  [[ $output == *"64 MiB headroom"* ]]
+  [[ $output == *"configured staging limit"* ]]
+  [[ $output == *"No space left on device"* ]]
 }
 
 @test "helper readiness failure does not fall back or publish a manifest" {
@@ -47,6 +123,54 @@ load production-k3d-backup-helpers
   [ "$(grep -c 'create -f .*copy-pod.json' "$MOCK_LOG")" -eq 1 ]
   grep -q 'wait --for=condition=Ready pod/backup-copy-.*--timeout=60s' "$MOCK_LOG"
   run ! grep -q 'exec backup-copy-.*-- tar -C' "$MOCK_LOG"
+}
+
+@test "Pi capture uses the same 60-second readiness bound and retains failure handling" {
+  export MOCK_BACKUP=true MOCK_PI=true MOCK_LAN=true MOCK_HTTPS=true MOCK_COPY_READY_FAIL=true
+  set_value '.target="pi" | .cluster="recipe-db-pi" | .context="explicit-pi" |
+    .storageClass="recipe-db-retained" | .timeoutSeconds=8 |
+    .piStorage={node:"recipe-db-pi",expectedRootUuid:"02f61d5e-92cb-4f9c-a781-099d97795020",dataRoot:"/srv/recipe-db"} |
+    .origin="https://recipes.example.org" | .https={hostname:"recipes.example.org"} |
+    .secrets."acme-account-email"=(.secrets."auth-accounts.json" | sub("auth-accounts.json$"; "acme-account-email"))'
+  jq '. as $config | ["recipes","images","tags"] | to_entries | {
+    items:map(("00000000-0000-0000-0000-00000000000"+(.key|tostring)) as $uid |
+      {metadata:{name:.value,namespace:"recipe-db",uid:$uid,
+         labels:{"app.kubernetes.io/part-of":"recipe-db"}},
+       spec:{storageClassName:"local-path",volumeName:("pvc-"+$uid),
+         accessModes:["ReadWriteOnce"],volumeMode:"Filesystem",
+         resources:{requests:{storage:$config.volumes[.value]}}},
+       status:{phase:"Bound",capacity:{storage:$config.volumes[.value]}}})}' "$VALUES" > "$MOCK_LOG.pvcs"
+  jq '{items:[.items[] | {apiVersion:"v1",kind:"PersistentVolume",
+    metadata:{name:.spec.volumeName,resourceVersion:"1"},
+    spec:{storageClassName:"local-path",capacity:{storage:.spec.resources.requests.storage},
+      accessModes:["ReadWriteOnce"],volumeMode:"Filesystem",persistentVolumeReclaimPolicy:"Retain",
+      hostPath:{path:("/srv/recipe-db/storage/"+.spec.volumeName+"_recipe-db_"+.metadata.name)},
+      claimRef:{namespace:"recipe-db",name:.metadata.name,uid:.metadata.uid},
+      nodeAffinity:{required:{nodeSelectorTerms:[{
+        matchExpressions:[{key:"kubernetes.io/hostname",operator:"In",values:["recipe-db-pi"]}]
+      }]}}},status:{phase:"Bound"}}]}' "$MOCK_LOG.pvcs" > "$MOCK_LOG.pvs"
+  local snapshot="$FIXTURE_ROOT/backups/pi-not-ready"
+  run bash .scripts/production-k3d.sh backup-run "$VALUES" "$ARTIFACT" "$snapshot"
+  [ "$status" -ne 0 ]
+  [ ! -e "$snapshot/manifest.json" ]
+  grep -q 'wait --for=condition=Ready pod/backup-copy-.*--timeout=60s' "$MOCK_LOG"
+  [ "$(grep -c 'create -f .*copy-pod.json' "$MOCK_LOG")" -eq 1 ]
+  [ ! -e "$MOCK_LOG.lease" ]
+}
+
+@test "maintenance capture readiness failure retains its existing blocked operation" {
+  export MOCK_BACKUP=true
+  local snapshot="$FIXTURE_ROOT/backups/maintenance"
+  run bash .scripts/production-k3d.sh maintenance-enter "$VALUES" "$ARTIFACT" "$snapshot"
+  [ "$status" -eq 0 ]
+  export MOCK_COPY_READY_FAIL=true
+  run bash .scripts/production-k3d.sh backup-capture "$VALUES" "$snapshot"
+  [ "$status" -ne 0 ]
+  [ ! -e "$snapshot/manifest.json" ]
+  [ -e "$MOCK_LOG.lease" ]
+  [ "$(grep -c 'create -f .*copy-pod.json' "$MOCK_LOG")" -eq 1 ]
+  grep -q 'wait --for=condition=Ready pod/backup-copy-.*--timeout=60s' "$MOCK_LOG"
+  run ! grep -q 'set env deployment/graphql MODE=production' "$MOCK_LOG"
 }
 
 @test "helper removal failure retains barrier and Lease without publishing" {
@@ -116,6 +240,20 @@ PY
   [ ! -e "$snapshot/manifest.json" ]
   [ ! -e "$MOCK_LOG.lease" ]
   [ "$(grep -c 'exec backup-copy-.*-- tar -C' "$MOCK_LOG")" -eq 1 ]
+}
+
+@test "capture counts prior archives and expanded sparse data against the staging limit" {
+  export MOCK_BACKUP=true RECIPE_DB_BACKUP_MAX_SNAPSHOT_BYTES=$((67108864 + 65536))
+  truncate -s 262144 "$FIXTURE_ROOT/tar-data/tags/sparse"
+  local snapshot="$FIXTURE_ROOT/backups/sparse-limit"
+  run bash .scripts/production-k3d.sh backup-run "$VALUES" "$ARTIFACT" "$snapshot"
+  [ "$status" -ne 0 ]
+  [[ $output == *"snapshot exceeds configured staging limit"* ]]
+  [ -s "$snapshot/recipes.tar" ]
+  [ -s "$snapshot/images.tar" ]
+  [ ! -e "$snapshot/manifest.json" ]
+  [ ! -e "$MOCK_LOG.lease" ]
+  [ "$(grep -c 'exec backup-copy-.*-- tar -C' "$MOCK_LOG")" -eq 3 ]
 }
 
 @test "maintenance entry refuses insufficient capacity before blocking writes" {

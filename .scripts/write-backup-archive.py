@@ -28,6 +28,9 @@ def main():
                         raise OSError("short archive write")
                     view = view[count:]
                 written += size
+                filesystem = os.fstatvfs(output.fileno())
+                if filesystem.f_bavail * filesystem.f_frsize < headroom:
+                    raise ValueError("snapshot filesystem lacks 64 MiB headroom")
     except (OSError, ValueError) as error:
         print(f"production: {error}", file=sys.stderr)
         return 1

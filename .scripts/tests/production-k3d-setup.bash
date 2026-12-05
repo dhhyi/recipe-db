@@ -1230,7 +1230,8 @@ printf 'kubectl %s\n' "$*" >> "$MOCK_LOG"
         fi
         handled=true ;;
       *" get pods "*"-o json"*)
-        if [[ $* == *"recipe-db/backup-id="* && -e $MOCK_LOG.copy-pod-active ]]; then
+        if [[ $* == *"recipe-db/backup-id="* && -e $MOCK_LOG.copy-pod &&
+          ( -e $MOCK_LOG.copy-pod-active || ${MOCK_COPY_GONE_FAIL:-false} == true ) ]]; then
           jq -n --slurpfile pod "$MOCK_LOG.copy-pod" '{items:[$pod[0]]}'
         else
           jq --arg args "$*" '{
@@ -1245,6 +1246,9 @@ printf 'kubectl %s\n' "$*" >> "$MOCK_LOG"
               status:{phase:"Running"},spec:{volumes:$deployment.spec.template.spec.volumes}}]
           }' "$MOCK_LOG.deployments"
         fi
+        handled=true ;;
+      *" get pod backup-copy-"*"--ignore-not-found -o json"*)
+        [[ ${MOCK_COPY_GONE_FAIL:-false} != true ]] || exit 1
         handled=true ;;
       *" get pod "*"--ignore-not-found -o json"*) handled=true ;;
       *" apply -f "*backup-cleanup-job.yml)
@@ -1367,6 +1371,7 @@ printf 'kubectl %s\n' "$*" >> "$MOCK_LOG"
         service="${*: -4:1}"
         service="${service#/data/}"
         tar -C "$FIXTURE_ROOT/tar-data/$service" -cf - .
+        printf 'copy-complete %s\n' "$service" >> "$MOCK_LOG"
         handled=true ;;
     esac
     if $handled; then exit 0; fi
