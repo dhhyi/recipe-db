@@ -2,6 +2,13 @@ local app = require "milua"
 local json = require "dkjson"
 local logger = require("milua_log")
 local url_validator = require "inspirations_url"
+local signal = require "posix.signal"
+
+assert(signal.signal(signal.SIGTERM, function()
+    io.stdout:write("Shutting down inspirations\n")
+    -- Finalize Lua-owned files and native sockets before exiting.
+    os.exit(0, true)
+end))
 
 local mode = os.getenv("MODE") or "production"
 if mode ~= "production" and mode ~= "testing" and mode ~= "backup" then
