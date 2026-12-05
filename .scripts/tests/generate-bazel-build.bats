@@ -1,83 +1,10 @@
 #!/usr/bin/env bats
 
 load test_helper
+load generate-bazel-build-setup
 
 setup() {
-  setup_fixture generate-bazel-build.sh
-  git init -q
-  mkdir -p example deploy .scripts/tests .scripts/templates .scripts/lib .mise/tasks message-bus \
-    graphql/src graphql/testdata graphql/.devcontainer .scripts/tests/fixtures/migrator-packaging \
-    migrators/tags-1-to-2
-  cat > example/.project.yaml << 'EOF'
-name: example
----
-format:
-  - check: echo checked
-    apply: echo formatted
-    files: ["**/*.txt"]
-check: echo checked
-EOF
-  cp "$BATS_TEST_DIRNAME/../test-scripts.sh" .scripts/
-  cp "$BATS_TEST_DIRNAME/../run-script-test.sh" .scripts/
-  chmod +x .scripts/run-script-test.sh
-  cp "$BATS_TEST_DIRNAME/../format-files.sh" .scripts/
-  cp "$BATS_TEST_DIRNAME/../bazel-project-action.sh" .scripts/
-  cp "$BATS_TEST_DIRNAME/../integration-dependencies.py" .scripts/
-  cp "$BATS_TEST_DIRNAME/../project-schema.json" .scripts/
-  cp "$BATS_TEST_DIRNAME/../sync-playwright-profiles.sh" .scripts/
-  cp "$BATS_TEST_DIRNAME/../bazel.sh" .scripts/
-  cp "$BATS_TEST_DIRNAME/../run-integration-tests.sh" .scripts/
-  cp "$BATS_TEST_DIRNAME/../run-integration-suite.sh" .scripts/
-  cp "$BATS_TEST_DIRNAME/../build-integration-images.sh" .scripts/
-  cp "$BATS_TEST_DIRNAME/../prepare-integration-identities.sh" .scripts/
-  cp "$BATS_TEST_DIRNAME/../integration-identities.py" .scripts/
-  cp "$BATS_TEST_DIRNAME/../generate-docker-compose.sh" .scripts/
-  cp "$BATS_TEST_DIRNAME/../refresh-render-inputs.sh" .scripts/
-  cp "$BATS_TEST_DIRNAME/../create-auth-accounts.sh" .scripts/
-  cp "$BATS_TEST_DIRNAME/../create-auth-test-fixture.sh" .scripts/
-  cp "$BATS_TEST_DIRNAME/../lib/project-metadata.sh" .scripts/
-  touch example/main.txt .scripts/tests/example.bats .scripts/tests/other.bats .scripts/tests/test_helper.bash
-  touch .scripts/templates/example.yml deploy/local.yaml deploy/pi.yaml .bazelversion mise.toml \
-    package.json \
-    .mise/config.toml .mise/tasks/project-actions.toml .mise/tasks/script-tests.toml \
-    .mise/tasks/bazel.toml .mise/tasks/compose.toml .mise/tasks/development.toml \
-    .mise/tasks/repository-sync.toml \
-    .mise/tasks/validation.toml .mise/tasks/development.toml .mise/tasks/compose.toml \
-    .scripts/run-bazel-validation.sh .scripts/run-in-devcontainer.sh \
-    .scripts/test-message-bus.sh .scripts/test-migrator-packaging.sh \
-    message-bus/nats.conf graphql/.project.yaml graphql/.devcontainer/devcontainer.json \
-    graphql/.devcontainer/Dockerfile graphql/Cargo.toml graphql/Cargo.lock graphql/src/main.rs \
-    graphql/testdata/events.json .scripts/generate-production-build-metadata.sh \
-    .scripts/create-production-release-inventory.sh .scripts/validate-production-release.sh \
-    .scripts/lib/project-metadata.sh .scripts/migrator-manifest.schema.json \
-    .scripts/templates/kubernetes.lib.yml .scripts/templates/kubernetes-migration-job-test.yml \
-    .scripts/templates/docker-compose-template.yml \
-    .scripts/templates/oauth2-proxy-alpha-template.yml \
-    .scripts/templates/service-template.lib.yml \
-    .scripts/templates/fixtures-service-template.lib.yml \
-    .scripts/templates/traefik-service-template.lib.yml \
-    .scripts/templates/nats-service-template.lib.yml \
-    .scripts/templates/browse-maintenance-template.lib.yml \
-    .scripts/tests/fixtures/migrator-packaging/fixture.json
-  touch .scripts/run-migrator-tests.sh migrators/tags-1-to-2/test-migrator.sh
-  cat > .scripts/tests/groups.yaml << 'EOF'
-compose:
-  tests:
-    - .scripts/tests/example.bats
-  suite_inputs:
-    .scripts/tests/example.bats:
-      - .scripts/templates/example.yml
-      - .scripts/templates/kubernetes-migration-job-test.yml
-      - .scripts/templates/kubernetes.lib.yml
-tooling:
-  tests:
-    - .scripts/tests/other.bats
-  suite_inputs:
-    .scripts/tests/other.bats:
-      - .scripts/generate-bazel-build.sh
-      - deploy/**
-      - "*/.project.yaml"
-EOF
+  setup_bazel_build_fixture
 }
 
 @test "script test rules contain only suite inputs and group targets aggregate suite outputs" {
@@ -385,194 +312,6 @@ EOF
   cmp generated-build BUILD.bazel
 }
 
-@test "manual integration suites are excluded from wildcard Bazel builds" {
-  bazel_bin=$(command -v bazel || command -v bazelisk)
-  printf '%s\n' '8.5.0' > .bazelversion
-  : > MODULE.bazel
-  mkdir -p manual-suite
-  cat > manual-suite/BUILD.bazel << 'EOF'
-genrule(
-    name = "integration_suite_missing_identity",
-    srcs = ["missing-integration-identity.json"],
-    outs = ["integration-suite.ok"],
-    cmd = "touch $@",
-    tags = ["manual", "no-sandbox", "no-remote"],
-)
-EOF
-
-  run "$bazel_bin" --batch \
-    --output_user_root="$BATS_TEST_TMPDIR/bazel-user-root" \
-    --output_base="$BATS_TEST_TMPDIR/bazel-default-build" \
-    build //manual-suite:all
-  [ "$status" -eq 0 ]
-}
-
-@test "real Bazel suite actions reuse identity-matched results and retry failures" {
-  bazel_bin=$(command -v bazel || command -v bazelisk)
-  printf '%s\n' '8.5.0' > .bazelversion
-  : > MODULE.bazel
-  mkdir -p app app-other suite-test suite-other .generated/integration-identities
-  printf '%s\n' 'name: graphql' '---' 'category: api' > graphql/.project.yaml
-  cat > app/.project.yaml << 'EOF'
-name: app
----
-category: frontend
-EOF
-  cat > app-other/.project.yaml << 'EOF'
-name: app-other
----
-category: frontend
-EOF
-  cat > suite-test/.project.yaml << 'EOF'
-name: suite-test
----
-category: test
-integration: echo suite
-integrationDependencies:
-  - app
-  - graphql
-EOF
-  cat > suite-other/.project.yaml << 'EOF'
-name: suite-other
----
-category: test
-integration: echo suite
-integrationDependencies:
-  - app-other
-EOF
-  printf '%s\n' '{"images":["sha256:one"]}' > .generated/integration-identities/suite-test.json
-  printf '%s\n' '{"images":["sha256:other"]}' > .generated/integration-identities/suite-other.json
-  cat > .scripts/run-integration-suite.sh << 'EOF'
-#!/bin/sh
-set -eu
-printf '%s\n' "$1" >> "$INTEGRATION_INVOCATIONS"
-if [ -f "$INTEGRATION_FAIL_MARKER" ]; then
-  rm "$INTEGRATION_FAIL_MARKER"
-  exit 37
-fi
-EOF
-
-  run bash .scripts/generate-bazel-build.sh
-  [ "$status" -eq 0 ]
-
-  invocations="$BATS_TEST_TMPDIR/invocations"
-  cache="$BATS_TEST_TMPDIR/disk-cache"
-  fail_marker="$BATS_TEST_TMPDIR/fail-once"
-  mkdir -p "$cache"
-  export INTEGRATION_INVOCATIONS="$invocations"
-  export INTEGRATION_FAIL_MARKER="$fail_marker"
-
-  run_suite_build() {
-    local base=$1 target=$2
-    "$bazel_bin" --batch \
-      --output_user_root="$BATS_TEST_TMPDIR/bazel-user-root" \
-      --output_base="$BATS_TEST_TMPDIR/$base" \
-      build --disk_cache="$cache" \
-      --action_env="INTEGRATION_INVOCATIONS=$invocations" \
-      --action_env="INTEGRATION_FAIL_MARKER=$fail_marker" \
-      "$target"
-  }
-
-  run run_suite_build first //:integration_suite_suite-test
-  [ "$status" -eq 0 ]
-  [ "$(wc -l < "$invocations")" -eq 1 ]
-
-  run run_suite_build other //:integration_suite_suite-other
-  [ "$status" -eq 0 ]
-  [ "$(wc -l < "$invocations")" -eq 2 ]
-
-  run run_suite_build unchanged //:integration_suite_suite-test
-  [ "$status" -eq 0 ]
-  [ "$(wc -l < "$invocations")" -eq 2 ]
-
-  printf '%s\n' '{"images":["sha256:two"]}' > .generated/integration-identities/suite-test.json
-  run run_suite_build changed //:integration_suite_suite-test
-  [ "$status" -eq 0 ]
-  [ "$(wc -l < "$invocations")" -eq 3 ]
-
-  run run_suite_build unrelated //:integration_suite_suite-other
-  [ "$status" -eq 0 ]
-  [ "$(wc -l < "$invocations")" -eq 3 ]
-
-  printf '%s\n' '# auth configuration changed' >> .scripts/create-auth-accounts.sh
-  run run_suite_build auth-changed //:integration_suite_suite-test
-  [ "$status" -eq 0 ]
-  [ "$(wc -l < "$invocations")" -eq 4 ]
-
-  run run_suite_build auth-unrelated //:integration_suite_suite-other
-  [ "$status" -eq 0 ]
-  [ "$(wc -l < "$invocations")" -eq 4 ]
-
-  printf '%s\n' '# auth fixture changed' >> .scripts/create-auth-test-fixture.sh
-  run run_suite_build auth-fixture-changed //:integration_suite_suite-test
-  [ "$status" -eq 0 ]
-  [ "$(wc -l < "$invocations")" -eq 5 ]
-
-  rm -rf "$cache/ac"
-  run run_suite_build missing-cache-actions //:integration_suite_suite-test
-  [ "$status" -eq 0 ]
-  [ "$(wc -l < "$invocations")" -eq 6 ]
-
-  printf '%s\n' '{"images":["sha256:three"]}' > .generated/integration-identities/suite-test.json
-  touch "$fail_marker"
-  run run_suite_build failure //:integration_suite_suite-test
-  [ "$status" -eq 1 ]
-  [ "$(wc -l < "$invocations")" -eq 7 ]
-
-  run run_suite_build retry //:integration_suite_suite-test
-  [ "$status" -eq 0 ]
-  [ "$(wc -l < "$invocations")" -eq 8 ]
-}
-
-@test "authentication lifecycle validation caches image and fixture inputs" {
-  bazel_bin=$(command -v bazel || command -v bazelisk)
-  printf '%s\n' '8.5.0' > .bazelversion
-  : > MODULE.bazel
-  mkdir -p browse .generated/integration-identities .scripts/tests/fixtures/auth-lifecycle
-  touch browse/.project.yaml .scripts/auth-lifecycle.bats .scripts/traefik-ingress-entrypoint.sh \
-    .scripts/prepare-auth-lifecycle-identity.sh .scripts/templates/traefik-template.yml \
-    .scripts/tests/fixtures/auth-lifecycle/compose.yaml
-  printf '%s\n' '{"images":"first"}' > .generated/integration-identities/auth-lifecycle.json
-  cat > .scripts/run-bazel-validation.sh << 'EOF'
-#!/bin/sh
-set -eu
-test "$1" = test-auth-lifecycle
-test "$AUTH_LIFECYCLE_IDENTITY" = .generated/integration-identities/auth-lifecycle.json
-printf '%s\n' run >> "$AUTH_INVOCATIONS"
-EOF
-  run bash .scripts/generate-bazel-build.sh
-  [ "$status" -eq 0 ]
-  sed -n '/name = "auth_lifecycle_validation"/,/^)/p' BUILD.bazel > auth-rule
-  grep -Fx '        ".generated/integration-identities/auth-lifecycle.json",' auth-rule
-  grep -Fx '        ".scripts/tests/fixtures/auth-lifecycle/compose.yaml",' auth-rule
-  grep -Fx '    tags = ["manual", "no-sandbox", "no-remote"],' auth-rule
-
-  invocations="$BATS_TEST_TMPDIR/auth-invocations"
-  cache="$BATS_TEST_TMPDIR/auth-cache"
-  mkdir -p "$cache"
-  run_auth_build() {
-    "$bazel_bin" --batch \
-      --output_user_root="$BATS_TEST_TMPDIR/bazel-user-root" \
-      --output_base="$BATS_TEST_TMPDIR/$1" \
-      build --disk_cache="$cache" --action_env="AUTH_INVOCATIONS=$invocations" \
-      //:auth_lifecycle_validation
-  }
-  run run_auth_build auth-first
-  [ "$status" -eq 0 ]
-  [ "$(wc -l < "$invocations")" -eq 1 ]
-  run run_auth_build auth-unchanged
-  [ "$status" -eq 0 ]
-  [ "$(wc -l < "$invocations")" -eq 1 ]
-  printf '%s\n' '{"images":"second"}' > .generated/integration-identities/auth-lifecycle.json
-  run run_auth_build auth-image-changed
-  [ "$status" -eq 0 ]
-  [ "$(wc -l < "$invocations")" -eq 2 ]
-  printf '%s\n' changed >> .scripts/tests/fixtures/auth-lifecycle/compose.yaml
-  run run_auth_build auth-fixture-changed
-  [ "$status" -eq 0 ]
-  [ "$(wc -l < "$invocations")" -eq 3 ]
-}
-
 @test "project check targets depend on devcontainer build inputs" {
   mkdir -p example/.devcontainer
   touch example/.devcontainer/devcontainer.json example/.devcontainer/Dockerfile
@@ -630,48 +369,34 @@ EOF
     grep -Fx "        \"$file\"," migrator-tests-rule
   done
   grep -Fx '    cmd = "bash .scripts/run-migrator-tests.sh && touch $@",' migrator-tests-rule
+  grep -Fx '    tags = ["manual", "no-sandbox", "no-remote"],' migrator-tests-rule
   run -1 grep -F 'README.md' message-bus-rule migrator-rule
 
-  touch migrators/tags-1-to-2/new-file.py
-  run bash .scripts/generate-bazel-build.sh
-  [ "$status" -eq 0 ]
-  sed -n '/name = "migrator_tests_validation"/,/^)/p' BUILD.bazel > migrator-tests-rule
-  grep -Fx '        "migrators/tags-1-to-2/new-file.py",' migrator-tests-rule
-  rm migrators/tags-1-to-2/new-file.py
-  run bash .scripts/generate-bazel-build.sh
-  [ "$status" -eq 0 ]
-
-  touch graphql/src/new-test.rs
+  touch migrators/tags-1-to-2/new-file.py graphql/src/new-test.rs \
+    .scripts/tests/fixtures/migrator-packaging/new-fixture.json
   run bash .scripts/generate-bazel-build.sh
   [ "$status" -eq 0 ]
   sed -n '/name = "message_bus_validation"/,/^)/p' BUILD.bazel > message-bus-rule
   sed -n '/name = "migrator_packaging_validation"/,/^)/p' BUILD.bazel > migrator-rule
   sed -n '/name = "migrator_tests_validation"/,/^)/p' BUILD.bazel > migrator-tests-rule
   grep -Fx '        "graphql/src/new-test.rs",' message-bus-rule
-  cmp original-migrator-rule migrator-rule
-  cmp original-migrator-tests-rule migrator-tests-rule
-  rm graphql/src/new-test.rs
-  run bash .scripts/generate-bazel-build.sh
-  [ "$status" -eq 0 ]
-  sed -n '/name = "message_bus_validation"/,/^)/p' BUILD.bazel > message-bus-rule
-  cmp original-message-bus-rule message-bus-rule
+  grep -Fx '        "migrators/tags-1-to-2/new-file.py",' migrator-tests-rule
+  grep -Fx '        ".scripts/tests/fixtures/migrator-packaging/new-fixture.json",' migrator-rule
+  run -1 grep -F 'graphql/src/new-test.rs' migrator-rule migrator-tests-rule
+  run -1 grep -F 'migrators/tags-1-to-2/new-file.py' message-bus-rule migrator-rule
+  run -1 grep -F '.scripts/tests/fixtures/migrator-packaging/new-fixture.json' message-bus-rule migrator-tests-rule
 
-  touch .scripts/tests/fixtures/migrator-packaging/new-fixture.json
+  rm migrators/tags-1-to-2/new-file.py graphql/src/new-test.rs \
+    .scripts/tests/fixtures/migrator-packaging/new-fixture.json
+  touch unrelated.txt
   run bash .scripts/generate-bazel-build.sh
   [ "$status" -eq 0 ]
   sed -n '/name = "message_bus_validation"/,/^)/p' BUILD.bazel > message-bus-rule
   sed -n '/name = "migrator_packaging_validation"/,/^)/p' BUILD.bazel > migrator-rule
   sed -n '/name = "migrator_tests_validation"/,/^)/p' BUILD.bazel > migrator-tests-rule
   cmp original-message-bus-rule message-bus-rule
-  grep -Fx '        ".scripts/tests/fixtures/migrator-packaging/new-fixture.json",' migrator-rule
-  rm .scripts/tests/fixtures/migrator-packaging/new-fixture.json
-  touch unrelated.txt
-  run bash .scripts/generate-bazel-build.sh
-  [ "$status" -eq 0 ]
-  sed -n '/name = "message_bus_validation"/,/^)/p' BUILD.bazel > message-bus-rule
-  sed -n '/name = "migrator_packaging_validation"/,/^)/p' BUILD.bazel > migrator-rule
-  cmp original-message-bus-rule message-bus-rule
   cmp original-migrator-rule migrator-rule
+  cmp original-migrator-tests-rule migrator-tests-rule
 }
 
 @test "includes new untracked tests but excludes ignored files" {
