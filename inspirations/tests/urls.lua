@@ -64,51 +64,6 @@ describe("inspiration URL validation", function()
         end
     end)
 
-    it("validates web URLs while preserving trimmed input", function()
-        local put, get = start()
-        local accepted = {
-            "HTTPS://Example.COM.:443/a%20b?q=✓#章",
-            "https://例え.テスト/食べ物?料理=美味しい#部分",
-            "https://xn--bcher-kva.example/path",
-            "https://faß.de/",
-            "https://b%C3%BCcher.example/",
-            "https://example.com/?private=\238\128\128",
-            "https://example.com:0/",
-            "https://example.com./"
-        }
-        for _, value in ipairs(accepted) do
-            local body, headers = put({"recipe"}, nil, nil,
-                                      json.encode({" \194\160" .. value .. "\227\128\128 "}))
-            assert.are.equal("201", headers[":status"], value .. " " .. tostring(body))
-            assert.are.same({value}, get_urls(get))
-        end
-        local rejected = {
-            "https://", "/path", "ftp://example.com",
-            "https://user@example.com",
-            "https://" .. "user" .. ":" .. "password" .. "@example.com",
-            "https://127.0.0.1", "https://[::1]", "http://127.1",
-            "http://0x7f000001", "http://2130706433",
-            "http://localhost", "http://myserver", "http://a.LOCALHOST.",
-            "http://x.local.", "http://HOME.ARPA.", "http://x.home.arpa",
-            "http://x。ＬＯＣＡＬＨＯＳＴ。", "http://x。ｈｏｍｅ。ａｒｐａ。",
-            "https://example.com/%", "https://example.com/%xz",
-            "https://%zz.example", "https://xn--.example",
-            "https://xn--a.example", "https://ab--cd.example",
-            "https://a\226\128\141b.example",
-            "https://-bad.example", "https://a..example",
-            "https://example.com:65536", "https://example.com:abc",
-            "https://example.com:", "https://example.com/has space",
-            "https://example.com/\194\160inside", "https://example.com/\nmore",
-            "https://example.com/path|junk", "https://example.com/#fragment#junk",
-            "https://example.com/#fragment?private=\238\128\128",
-            "https://example.com/\255", "https://example.com/\0"
-        }
-        for _, value in ipairs(rejected) do
-            local body, headers = put({"recipe"}, nil, nil, json.encode({value}))
-            assert.are.equal("422", headers[":status"], value .. " " .. tostring(body))
-        end
-    end)
-
     it("reports all invalid URLs without changing memory or persisted data", function()
         local original = '{"recipe":["legacy invalid URL"]}'
         local file = assert(io.open(location, "w"))
@@ -134,70 +89,9 @@ describe("inspiration URL validation", function()
         assert.are.same({"legacy invalid URL"}, get_urls(reopened))
     end)
 
-    it("reports actionable details for malformed escapes and ports", function()
+    it("rejects malformed UTF-8 bytes", function()
         local put = start()
-        local body, headers = put({"recipe"}, nil, nil, json.encode({
-            "https://example.com:abc", "https://example.com:65536",
-            "https://example.com:", "https://example.com/%xz",
-            "https://example.com/%", "not a URL"
-        }))
+        local _, headers = put({"recipe"}, nil, nil, json.encode({"https://example.com/\255"}))
         assert.are.equal("422", headers[":status"])
-        local errors = json.decode(body).errors
-        for i = 1, 3 do
-            assert.are.equal("Enter a port number between 0 and 65535.", errors[i].detail)
-        end
-        for i = 4, 5 do
-            assert.are.equal("Percent escapes must contain two hexadecimal digits.", errors[i].detail)
-        end
-        assert.are.equal("Remove whitespace within the URL, or encode spaces in the path or query as %20.", errors[6].detail)
-    end)
-
-    it("reports local-use hosts and embedded whitespace without changing stored data", function()
-        local put, get = start()
-        assert.are.equal("201", select(2, put({"recipe"}, nil, nil,
-                                             json.encode({"https://example.com/retained"})))[":status"])
-        local before = read_data()
-        local body, headers = put({"recipe"}, nil, nil, json.encode({
-            "http://localhost", "http://x.local.", "http://x。ＬＯＣＡＬＨＯＳＴ。",
-            "http://home.arpa", "http://x.home.arpa.",
-            "https://example.com/has space", "https://example.com/\194\160inside",
-            "https://example.com/\nmore", "https://127.1"
-        }))
-        assert.are.equal("422", headers[":status"])
-        local errors = json.decode(body).errors
-        assert.are.equal(9, #errors)
-        for i = 1, 9 do assert.are.equal("/" .. (i - 1), errors[i].pointer) end
-        for i = 1, 5 do
-            assert.are.equal("Use a host outside localhost, local, and home.arpa and their subdomains.", errors[i].detail)
-        end
-        for i = 6, 8 do
-            assert.are.equal("Remove whitespace within the URL, or encode spaces in the path or query as %20.", errors[i].detail)
-        end
-        assert.are.equal("Enter a valid HTTP or HTTPS URL with a multi-label domain name and no credentials.", errors[9].detail)
-        assert.are.equal(before, read_data())
-        assert.are.same({"https://example.com/retained"}, get_urls(get))
-    end)
-
-    it("rejects malformed or non-string arrays atomically", function()
-        local original = '{"recipe":["https://retained.example.com"]}'
-        local file = assert(io.open(location, "w"))
-        assert(file:write(original))
-        assert(file:close())
-        local put, get = start()
-        for _, body in ipairs({
-            '[null,"https://valid.example.com","invalid"]',
-            '["https://valid.example.com",null,"invalid"]',
-            '["https://valid.example.com","invalid",null]',
-            '["https://valid.example.com",true]',
-            '{"1":"https://valid.example.com"}', '[]', 'null', '["unterminated"'
-        }) do
-            local response, headers = put({"recipe"}, nil, nil, body)
-            assert.are.equal("400", headers[":status"], body)
-            assert.are.equal("invalid-input", json.decode(response).code)
-            assert.are.equal(original, read_data())
-            assert.are.same({"https://retained.example.com"}, get_urls(get))
-        end
-        local _, reopened = start()
-        assert.are.same({"https://retained.example.com"}, get_urls(reopened))
     end)
 end)

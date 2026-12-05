@@ -199,7 +199,9 @@ test("partial creation retains inputs and retries the existing recipe", async ({
   await page.goto("/edit/new");
   await page
     .getByRole("textbox", { name: "Name", exact: true })
-    .fill("New soup");
+    .fill("  Padded soup  ");
+  const amount = page.locator("#ingredient-amount-unit-0");
+  await amount.fill("2 g");
   const inspiration = page.locator("#inspiration-0");
   await inspiration.fill("https://");
   const gate = graphqlGates.hold("CreateRecipe");
@@ -207,8 +209,7 @@ test("partial creation retains inputs and retries the existing recipe", async ({
   await gate.started;
   await expect(inspiration).toBeDisabled();
   gate.release();
-
-  await expect(page).toHaveURL(/\/edit\/created-1$/);
+  await expect(page).toHaveURL(/\/edit\/created-padded$/);
   await expect(inspiration).toHaveValue("https://");
   await expect(inspiration).toBeFocused();
   await expect(inspiration).toHaveAccessibleDescription(
@@ -217,24 +218,7 @@ test("partial creation retains inputs and retries the existing recipe", async ({
   await expect(page.getByRole("alert").last()).toContainText(
     "Das Rezept wurde erstellt. Die Inspirationen wurden nicht gespeichert.",
   );
-  await page.locator("#inspiration-0").fill("https://example.com");
-  await page.getByRole("button", { name: "Erneut speichern" }).click();
-  await expect(page.getByRole("status")).toHaveText("Gespeichert");
-});
-
-test("retry preserves unnamed ingredient values after partial creation", async ({
-  page,
-}) => {
-  await page.goto("/edit/new");
-  await page
-    .getByRole("textbox", { name: "Name", exact: true })
-    .fill("  Padded soup  ");
-  const amount = page.locator("#ingredient-amount-unit-0");
-  await amount.fill("2 g");
-  await page.locator("#inspiration-0").fill("https://");
-  await page.getByRole("button", { name: "Speichern" }).click();
-  await expect(page).toHaveURL(/\/edit\/created-padded$/);
-  await page.locator("#inspiration-0").fill("https://example.com");
+  await inspiration.fill("https://example.com");
   await page.getByRole("button", { name: "Erneut speichern" }).click();
   await expect(amount).toHaveValue("2 g");
   await expect(page.getByRole("alert")).toContainText(
@@ -254,13 +238,23 @@ test("retry preserves unnamed ingredient values after partial update", async ({
   const name = page.getByRole("textbox", { name: "Name", exact: true });
   await expect(name).toHaveValue("Soup");
   await name.fill("");
-  await page
-    .getByRole("textbox", { name: "Zubereitung" })
-    .fill("Changed method");
+  const method = page.getByRole("textbox", { name: "Zubereitung" });
+  await method.fill("Changed method");
   const amount = page.locator("#ingredient-amount-unit-0");
   await amount.fill("2 g");
   await page.getByRole("button", { name: "Speichern" }).click();
   await expect(name).toHaveAttribute("aria-invalid", "true");
+  await expect(name).toHaveAccessibleDescription("Name darf nicht leer sein.");
+  await expect(method).toHaveValue("Changed method");
+  await expect(page.locator("#inspiration-0")).toHaveValue(
+    "https://example.com",
+  );
+  await expect(page.getByRole("alert").last()).toContainText(
+    "Die Inspirationen wurden gespeichert. Die Änderungen am Rezept wurden nicht gespeichert.",
+  );
+  await expect(
+    page.getByRole("button", { name: "Erneut speichern" }),
+  ).toBeEnabled();
   await name.fill("Stew");
   await page.getByRole("button", { name: "Erneut speichern" }).click();
   await expect(amount).toHaveValue("2 g");
@@ -514,29 +508,6 @@ test("clean partial creation guards navigation until discarded", async ({
   await expect(page.getByRole("status")).toHaveCount(0);
   await page.getByRole("link", { name: "Zurück zum Rezept" }).click();
   await expect(page).toHaveURL(/\/recipe\/created-clean$/);
-});
-
-test("partial update keeps the core edits and reports saved inspirations", async ({
-  page,
-}) => {
-  await page.goto("/edit/recipe-1");
-  const name = page.getByRole("textbox", { name: "Name", exact: true });
-  const method = page.getByRole("textbox", { name: "Zubereitung" });
-  await expect(name).toHaveValue("Soup");
-  await name.fill("");
-  await method.fill("Changed method");
-  await page.getByRole("button", { name: "Speichern" }).click();
-  await expect(name).toHaveAccessibleDescription("Name darf nicht leer sein.");
-  await expect(method).toHaveValue("Changed method");
-  await expect(page.locator("#inspiration-0")).toHaveValue(
-    "https://example.com",
-  );
-  await expect(page.getByRole("alert").last()).toContainText(
-    "Die Inspirationen wurden gespeichert. Die Änderungen am Rezept wurden nicht gespeichert.",
-  );
-  await expect(
-    page.getByRole("button", { name: "Erneut speichern" }),
-  ).toBeEnabled();
 });
 
 test("discard after partial creation restores only the saved core", async ({
