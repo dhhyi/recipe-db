@@ -407,7 +407,9 @@ func run() error {
 	if url == "" {
 		return errors.New("NATS_URL environment variable not set")
 	}
-	client := graphql.NewClient(graphqlEndpoint, &http.Client{Timeout: 10 * time.Second})
+	client := graphql.NewClient(graphqlEndpoint, &http.Client{
+		Timeout: 10 * time.Second, Transport: requestTransport{public: true},
+	})
 	cache, err := newPageCache(cacheDir, cacheTTL, cacheMaxBytes, func(ctx context.Context, id string) ([]byte, error) {
 		return renderRecipe(ctx, client, id)
 	})

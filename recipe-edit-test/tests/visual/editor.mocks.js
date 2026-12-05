@@ -6,23 +6,6 @@ const capabilitiesQuery = `query MyCapabilities {
   }
 }`;
 
-const recipeQuery = `query RecipeById($id: ID!) {
-  recipe(id: $id) {
-    name
-    method
-    inspirations {
-      url
-    }
-    ingredients {
-      amount
-      unit
-      name
-      optional
-    }
-  }
-  inspirationsOnline: isServiceOnline(name: "inspirations")
-}`;
-
 const serviceQuery = `query ServiceOnline {
   inspirationsOnline: isServiceOnline(name: "inspirations")
 }`;
@@ -49,11 +32,11 @@ export const recipes = Object.fromEntries(
     String(online),
     {
       operationName: "RecipeById",
-      query: recipeQuery,
       variables: { id: "recipe-1" },
       response: {
         data: {
           recipe: {
+            id: "recipe-1",
             name: "E2E Milchreis",
             method:
               "Milchreis und Milch langsam aufkochen.\n\nUnter Rühren garen und mit Salz abschmecken.",

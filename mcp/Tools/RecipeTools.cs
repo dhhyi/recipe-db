@@ -253,6 +253,9 @@ public class RecipeTools(
             var status = error.Extensions?.TryGetValue("status", out var statusValue) == true
                 ? $" (status: {statusValue})"
                 : "";
+            var validationErrors = error.Extensions?.TryGetValue("errors", out var errorsValue) == true
+                ? $" (errors: {JsonSerializer.Serialize(errorsValue, JsonOptions)})"
+                : "";
             var partialEffects = error.Extensions is { } extensions
                 ? new[] { "recipeId", "completedSteps", "outcome" }
                     .Where(extensions.ContainsKey)
@@ -262,7 +265,7 @@ public class RecipeTools(
             var effects = partialEffects.Length == 0
                 ? ""
                 : $" ({string.Join(", ", partialEffects)})";
-            return $"{code}{error.Message}{field}{status}{effects}";
+            return $"{code}{error.Message}{field}{status}{validationErrors}{effects}";
         })));
     }
 

@@ -101,7 +101,7 @@
   (let [db {:status :loading
             :route {:page :edit :id "123"}}
         effects (event-effects db [::events/recipe-loaded
-                                   {:response {:data {:recipe {:name "Soup"
+                                   {:response {:data {:recipe {:id "123" :name "Soup"
                                                                :method "Boil"
                                                                :ingredients []
                                                                :inspirations []}
@@ -117,7 +117,7 @@
   (let [db {:status :loading
             :route {:page :edit :id "123"}}
         next-db (event-db db [::events/recipe-loaded
-                              {:response {:data {:recipe {:name "Soup"
+                              {:response {:data {:recipe {:id "123" :name "Soup"
                                                           :method "Boil"
                                                           :ingredients []
                                                           :inspirations nil}
@@ -272,7 +272,8 @@
             :form form
             :baseline baseline}
         effects (event-effects db [::events/saved
-                                   {:response {:data {:createRecipe {:id "321"}}
+                                   {:response {:data {:createRecipe {:id "321" :name "Soup" :method "Boil"
+                                                                     :ingredients [] :inspirations []}}
                                                :errors []}}])
         next-db (:db effects)
         edited (event-db next-db [::events/set-method "Simmer"])
@@ -285,25 +286,96 @@
     (is (= events/update-mutation (get-in next-save [:dispatch 1 :query])))
     (is (= "321" (get-in next-save [:dispatch 1 :variables :id])))))
 
-(deftest successful-save-removes-unnamed-rows-from-form-and-baseline
-  (doseq [[page response] [[:new {:createRecipe {:id "321"}}]
-                           [:edit {:updateRecipe {:id "321"}}]]]
+(deftest successful-save-synchronizes-form-and-baseline
+  (doseq [[page operation] [[:new :createRecipe] [:edit :updateRecipe]]]
     (let [form (assoc (model/blank-form)
-                      :name "Soup"
+                      :name "  Soup  "
+                      :method "submitted"
+                      :inspirations ["https://example.com/entered" ""]
                       :ingredients [{:name "" :amount "2" :unit "g" :optional true}
                                     {:name " \t " :amount "" :unit "" :optional true}
                                     {:name "Salt" :amount "1" :unit "tl" :optional true}
                                     model/blank-ingredient])
-          db {:status :saving :route {:page page :id "321"} :form form}
-          saved (event-db db [::events/saved {:response {:data response :errors []}}])
-          expected [{:name "Salt" :amount "1" :unit "tl" :optional true}
-                    model/blank-ingredient]
-          edited (event-db saved [::events/set-ingredient-name 0 "Pepper"])
+          recipe {:id "321" :name "Soup" :method "saved"
+                  :ingredients [{:name "Salt" :amount "1" :unit "tl" :optional true}]
+                  :inspirations [{:url "https://example.com/saved"}]}
+          db {:status :saving :route {:page page :id "321"} :form form
+              :baseline (model/blank-form) :inspirations-online true}
+          saved (event-db db [::events/saved {:response {:data {operation recipe} :errors []}}])
+          expected (model/recipe->form recipe)
+          edited (event-db saved [::events/set-name "Unsaved"])
           discarded (event-db edited [::events/discard])]
-      (is (= expected (get-in saved [:form :ingredients])) (str page))
+      (is (= expected (:form saved)) (str page))
       (is (= (:form saved) (:baseline saved)) (str page))
       (is (not (model/dirty? (:form saved) (:baseline saved))) (str page))
-      (is (= expected (get-in discarded [:form :ingredients])) (str page)))))
+      (is (= expected (:form discarded)) (str page)))))
+
+(deftest successful-save-preserves-unsubmitted-offline-inspirations
+  (let [baseline (assoc (model/blank-form) :name "Soup"
+                        :inspirations ["https://example.com/saved" ""])
+        form (assoc baseline :name "  Stew  ")
+        db {:status :saving :route {:page :edit :id "321"} :form form
+            :baseline baseline :inspirations-online false}
+        saved (event-db db [::events/saved
+                            {:response {:data {:updateRecipe {:id "321" :name "Stew"
+                                                              :method nil :ingredients []
+                                                              :inspirations [{:url "https://example.com/saved"}]}}}}])]
+    (is (= "Stew" (get-in saved [:form :name])))
+    (is (= (:inspirations form) (get-in saved [:form :inspirations])))
+    (is (= (:form saved) (:baseline saved)))
+    (is (not (model/dirty? (:form saved) (:baseline saved))))))
+
+(deftest successful-save-uses-returned-inspirations-when-availability-is-stale
+  (let [baseline (assoc (model/blank-form) :name "Soup"
+                        :inspirations ["https://example.com/old" ""])
+        saved (event-db {:status :saving :route {:page :edit :id "321"}
+                         :form (assoc baseline :name "Stew") :baseline baseline
+                         :inspirations-online false}
+                        [::events/saved
+                         {:response {:data {:updateRecipe {:id "321" :name "Stew" :method nil
+                                                           :ingredients []
+                                                           :inspirations [{:url "https://example.com/current"}]}}}}])]
+    (is (= ["https://example.com/current" ""] (get-in saved [:form :inspirations])))
+    (is (= (:form saved) (:baseline saved)))))
+
+(deftest successful-save-does-not-mark-offline-inspiration-edits-as-saved
+  (let [baseline (assoc (model/blank-form) :name "Soup")
+        form (assoc baseline :name "  Stew  " :inspirations ["https://example.com" ""])
+        saved (event-db {:status :saving :route {:page :edit :id "321"} :form form
+                         :baseline baseline :inspirations-online false}
+                        [::events/saved
+                         {:response {:data {:updateRecipe {:id "321" :name "Stew"
+                                                           :method nil :ingredients []
+                                                           :inspirations []}}}}])]
+    (is (= "Stew" (get-in saved [:form :name])))
+    (is (= (:inspirations form) (get-in saved [:form :inspirations])))
+    (is (= (:inspirations baseline) (get-in saved [:baseline :inspirations])))
+    (is (model/dirty? (:form saved) (:baseline saved)))
+    (is (= :error (get-in saved [:feedback :kind])))))
+
+(deftest saved-mutation-with-nested-read-failure-retains-input-and-created-id
+  (doseq [[page operation] [[:new :createRecipe] [:edit :updateRecipe]]]
+    (let [baseline (model/blank-form)
+          form (assoc baseline :name "  Soup  " :inspirations ["https://example.com" ""])
+          db {:status :saving :route {:page page :id "321"} :form form
+              :baseline baseline :inspirations-online true}
+          effects (event-effects db [::events/saved
+                                     {:response {:data {operation {:id "321" :name "Soup"
+                                                                   :method nil :ingredients [] :inspirations nil}}
+                                                 :errors [{:message "Inspirations unavailable"
+                                                           :path [(name operation) "inspirations"]}]}}])
+          saved (:db effects)]
+      (is (= "Soup" (get-in saved [:form :name])) (str page))
+      (is (= (:inspirations form) (get-in saved [:form :inspirations])) (str page))
+      (is (= "Soup" (get-in saved [:baseline :name])) (str page))
+      (is (= (:inspirations baseline) (get-in saved [:baseline :inspirations])) (str page))
+      (is (= {:page :edit :id "321"} (:route saved)) (str page))
+      (is (true? (:save-failed? saved)) (str page))
+      (is (re-find #"recipe was saved" (get-in saved [:feedback :message])) (str page))
+      (is (= (when (= :new page) "/edit/321") (::events/replace-url effects)) (str page))
+      (is (= events/update-mutation (get-in (event-effects (assoc saved :authorization :allowed)
+                                                           [::events/save])
+                                            [:dispatch 1 :query])) (str page)))))
 
 (deftest saved-event-partial-create-opens-the-confirmed-recipe
   (let [db {:status :saving
@@ -339,11 +411,16 @@
                                                :errors [{:message "recipe update failed"
                                                          :extensions {:recipeId "321"
                                                                       :completedSteps ["inspirations-updated"]
-                                                                      :outcome "partial"}}]}}])
+                                                                      :outcome "partial"
+                                                                      :code "schema-validation-failed"
+                                                                      :errors [{:pointer "/name" :detail "Name required."}
+                                                                               {:pointer "/method" :detail "Invalid method."}]}}]}}])
         next-db (:db effects)]
     (is (= :loading (:status next-db)))
     (is (= {:page :edit :id "321"} (:route next-db)))
     (is (re-find #"inspirations-updated" (get-in next-db [:feedback :message])))
+    (is (re-find #"/name: Name required\." (get-in next-db [:feedback :message])))
+    (is (re-find #"/method: Invalid method\." (get-in next-db [:feedback :message])))
     (is (= [::re-graph/query
             {:id :recipe
              :query events/recipe-query
@@ -404,9 +481,17 @@
         name-error-effects (event-effects db [::events/saved
                                               {:response {:data {:createRecipe nil}
                                                           :errors [{:message "Name fehlt"
-                                                                    :extensions {:code "required-field"
-                                                                                 :field "name"}}]}}])
+                                                                    :extensions {:code "schema-validation-failed"
+                                                                                 :errors [{:pointer "/name" :detail "Name fehlt"}]}}]}}])
         name-error-db (:db name-error-effects)
+        multi-error-db (event-db db [::events/saved
+                                     {:response {:data {:createRecipe nil}
+                                                 :errors [{:message "Recipe validation failed."
+                                                           :extensions {:code "schema-validation-failed"
+                                                                        :errors [{:pointer "/name" :detail "Name fehlt"}
+                                                                                 {:pointer "/ingredients/0/amount" :detail "Expected a string."}
+                                                                                 {:pointer "/method" :detail "Invalid method."}]}}
+                                                          {:message "Another failure"}]}}])
         gql-error-effects (event-effects db [::events/saved
                                              {:response {:data {:createRecipe nil}
                                                          :errors [{:message "Invalid ingredient"}]}}])
@@ -415,6 +500,11 @@
     (is (= baseline (:baseline name-error-db)))
     (is (true? (:name-error? name-error-db)))
     (is (nil? (:feedback name-error-db)))
+    (is (= form (:form multi-error-db)))
+    (is (= baseline (:baseline multi-error-db)))
+    (is (true? (:name-error? multi-error-db)))
+    (is (= {:kind :error :message "/ingredients/0/amount: Expected a string.; /method: Invalid method.; Another failure"}
+           (:feedback multi-error-db)))
     (is (= form (:form gql-error-db)))
     (is (= baseline (:baseline gql-error-db)))
     (is (= {:kind :error :message "Invalid ingredient"} (:feedback gql-error-db)))))
@@ -433,7 +523,8 @@
             :form form
             :baseline baseline}
         success-db (:db (event-effects db [::events/saved
-                                           {:response {:data {:updateRecipe {:id "123"}}
+                                           {:response {:data {:updateRecipe {:id "123" :name "Soup updated"
+                                                                             :method "Boil" :ingredients [] :inspirations []}}
                                                        :errors []}}]))
         failure-db (:db (event-effects db [::events/saved
                                            {:response {:data {:updateRecipe nil}
@@ -479,13 +570,15 @@
                   :form first-save-form
                   :baseline initial-form}
         first-saved-db (:db (event-effects start-db [::events/saved
-                                                     {:response {:data {:updateRecipe {:id "123"}}
+                                                     {:response {:data {:updateRecipe {:id "123" :name "First save"
+                                                                                       :method "Boil" :ingredients [] :inspirations []}}
                                                                  :errors []}}]))
         after-second-edit (event-db first-saved-db [::events/set-name "Second save"])
         second-save-effects (event-effects after-second-edit [::events/save])
         second-saving-db (:db second-save-effects)
         second-saved-db (:db (event-effects second-saving-db [::events/saved
-                                                              {:response {:data {:updateRecipe {:id "123"}}
+                                                              {:response {:data {:updateRecipe {:id "123" :name "Second save"
+                                                                                                :method "Boil" :ingredients [] :inspirations []}}
                                                                           :errors []}}]))
         after-unsaved-edit (event-db second-saved-db [::events/set-name "Unsaved edit"])
         discarded-db (event-db after-unsaved-edit [::events/discard])]

@@ -1,16 +1,21 @@
+fragment EditableRecipe on Recipe {
+  id
+  name
+  method
+  inspirations {
+    url
+  }
+  ingredients {
+    amount
+    unit
+    name
+    optional
+  }
+}
+
 query RecipeById($id: ID!) {
   recipe(id: $id) {
-    name
-    method
-    inspirations {
-      url
-    }
-    ingredients {
-      amount
-      unit
-      name
-      optional
-    }
+    ...EditableRecipe
   }
   inspirationsOnline: isServiceOnline(name: "inspirations")
 }
@@ -29,12 +34,12 @@ query MyCapabilities {
 
 mutation CreateRecipe($input: RecipeInput!) {
   createRecipe(value: $input) {
-    id
+    ...EditableRecipe
   }
 }
 
 mutation UpdateRecipe($id: ID!, $input: RecipeInput!) {
   updateRecipe(id: $id, value: $input) {
-    id
+    ...EditableRecipe
   }
 }

@@ -1,7 +1,7 @@
 (ns recipes-edit.graphql
   (:require [clojure.string :as str])
   (:import [graphql Scalars]
-           [graphql.language AstPrinter OperationDefinition]
+           [graphql.language AstPrinter Document FragmentDefinition FragmentSpread Node OperationDefinition]
            [graphql.parser Parser]
            [graphql.schema GraphQLScalarType]
            [graphql.schema.idl RuntimeWiring SchemaGenerator SchemaParser]
@@ -36,12 +36,31 @@
 
 (defn operation-source [operation-name]
   (let [document (validate-operations! (slurp "recipe-db.graphqls")
-                                       (slurp "operations.graphql"))]
+                                       (slurp "operations.graphql"))
+        fragments (into {} (keep #(when (instance? FragmentDefinition %)
+                                    [(.getName ^FragmentDefinition %) %]))
+                        (.getDefinitions document))]
     (if-let [operation (some #(when (and (instance? OperationDefinition %)
                                          (= operation-name (.getName ^OperationDefinition %)))
                                 %)
                              (.getDefinitions document))]
-      (AstPrinter/printAst operation)
+      (loop [pending [operation]
+             included #{}]
+        (if-let [node (first pending)]
+          (let [names (->> (tree-seq #(instance? Node %) #(.getChildren ^Node %) node)
+                           (filter #(instance? FragmentSpread %))
+                           (map #(.getName ^FragmentSpread %))
+                           (remove included)
+                           distinct)]
+            (recur (concat (rest pending) (map fragments names))
+                   (into included names)))
+          (-> (Document/newDocument)
+              (.definitions (into [operation]
+                                  (filter #(and (instance? FragmentDefinition %)
+                                                (contains? included (.getName ^FragmentDefinition %))))
+                                  (.getDefinitions document)))
+              .build
+              AstPrinter/printAst)))
       (throw (ex-info (str "GraphQL operation not found: " operation-name)
                       {:operation-name operation-name})))))
 

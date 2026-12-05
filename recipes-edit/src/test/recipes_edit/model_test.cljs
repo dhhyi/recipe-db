@@ -68,11 +68,28 @@
     (is (= [] (:ingredients (model/form->input
                              (assoc form :ingredients (take 4 (:ingredients form)))))))))
 
-(deftest classifies-empty-name-errors
-  (is (model/empty-name-error?
-       {:extensions {:code "required-field" :field "name"}}))
-  (is (not (model/empty-name-error?
-            {:extensions {:code "required-field" :field "method"}}))))
+(deftest schema-validation-feedback
+  (let [name-entry {:pointer "/name" :detail "Must not be empty."}
+        amount-entry {:pointer "/ingredients/0/amount" :detail "Expected a string."}
+        method-entry {:pointer "/method" :detail "Expected a string or null."}
+        error {:message "Recipe validation failed."
+               :extensions {:code "schema-validation-failed"
+                            :errors [name-entry amount-entry method-entry]}}]
+    (is (model/name-validation-error? error))
+    (is (not (model/name-validation-error?
+              {:extensions {:code "other" :errors [name-entry]}})))
+    (is (nil? (model/other-validation-message
+               [(assoc-in error [:extensions :errors] [name-entry])])))
+    (is (= "/ingredients/0/amount: Expected a string.; /method: Expected a string or null.; Other failure"
+           (model/other-validation-message [error {:message "Other failure"}])))
+    (is (= "/name: Must not be empty.; /ingredients/0/amount: Expected a string.; /method: Expected a string or null."
+           (model/error-message [error])))
+    (is (= "Recipe validation failed."
+           (model/other-validation-message
+            [(assoc-in error [:extensions :errors] [{:pointer "/other"}])])))
+    (is (= "Recipe validation failed."
+           (model/other-validation-message
+            [(assoc-in error [:extensions :errors] [])])))))
 
 (deftest dirty-compares-forms
   (testing "identical forms are not dirty"

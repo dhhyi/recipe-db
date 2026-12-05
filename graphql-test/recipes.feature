@@ -12,13 +12,13 @@ Feature: recipes
     * status 200
     * match response.data == { recipes: [] }
 
-  Scenario: should preserve recipe names and timestamps
+  Scenario: should trim recipe names and preserve timestamps
     * request { query: 'mutation { createRecipe(value: {name: "  A\\u0308pfel ÖL Straße  "}) { id name createdAt updatedAt } }' }
     * method post
     * status 200
     * match response.errors == '#notpresent'
     * def recipe = response.data.createRecipe
-    * match recipe.name == '  A\u0308pfel ÖL Straße  '
+    * match recipe.name == 'A\u0308pfel ÖL Straße'
     * match recipe.updatedAt == recipe.createdAt
 
     * request { query: 'query($id: ID!) { recipe(id: $id) { name createdAt updatedAt } recipes { name } }', variables: { id: '#(recipe.id)' } }
@@ -104,9 +104,10 @@ Feature: recipes
     * match response.data.recipe.createdAt == createdAt
     * match response.data.recipe.updatedAt == initialUpdatedAt
 
-    * request { query: '#(read("graphql/update-recipe.graphql"))', variables: { id: '#(recipeId)', value: { name: 'test2' } } }
+    * request { query: '#(read("graphql/update-recipe.graphql"))', variables: { id: '#(recipeId)', value: { name: '  test2  ' } } }
     * method post
     * status 200
+    * match response.data.updateRecipe.name == 'test2'
     * match response.data.updateRecipe.createdAt == createdAt
     * match response.data.updateRecipe.updatedAt == '#regex \\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{6}Z'
     * def changedAt = response.data.updateRecipe.updatedAt
@@ -171,13 +172,16 @@ Feature: recipes
     * method post
     * status 200
     * match response.data.createRecipe == null
-    * match response.errors[0].message == 'Missing field value for name'
-    * match response.errors[0].extensions.code == 'required-field'
-    * match response.errors[0].extensions.field == 'name'
+    * match response.errors[0].message == 'Recipe validation failed.'
+    * match response.errors[0].extensions.code == 'schema-validation-failed'
+    * match response.errors[0].extensions.status == 422
+    * match response.errors[0].extensions.field == '#notpresent'
+    * match response.errors[0].extensions.errors[*].pointer contains '/name'
 
     Examples:
       | name |
       | ''   |
+      | '  ' |
       | null |
 
   Scenario Outline: should not be able to change the name of recipe to <name>
@@ -191,11 +195,14 @@ Feature: recipes
     * method post
     * status 200
     * match response.data.updateRecipe == null
-    * match response.errors[0].message == 'Missing field value for name'
-    * match response.errors[0].extensions.code == 'required-field'
-    * match response.errors[0].extensions.field == 'name'
+    * match response.errors[0].message == 'Recipe validation failed.'
+    * match response.errors[0].extensions.code == 'schema-validation-failed'
+    * match response.errors[0].extensions.status == 422
+    * match response.errors[0].extensions.field == '#notpresent'
+    * match response.errors[0].extensions.errors[*].pointer contains '/name'
 
     Examples:
       | name |
       | ''   |
+      | '  ' |
       | null |

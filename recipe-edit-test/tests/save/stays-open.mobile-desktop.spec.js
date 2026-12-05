@@ -30,7 +30,7 @@ test("saving freezes controls and navigation until the existing recipe is saved"
     exact: true,
   });
   await expect(name).toHaveValue("Soup");
-  await name.fill("Soup updated");
+  await name.fill("  Soup updated  ");
   await ingredient.fill("Fine salt");
   await expect(save).toBeEnabled();
   await save.click();
@@ -130,4 +130,78 @@ test("saving freezes controls and navigation until the existing recipe is saved"
   await expect(header).not.toHaveAttribute("inert");
   expect(dialogs).toEqual(["beforeunload"]);
   expect(updateCount).toBe(1);
+});
+
+test("creation displays and discards to the saved normalized recipe", async ({
+  page,
+}) => {
+  await page.goto("/edit/new");
+  const name = page.getByRole("textbox", { name: "Name", exact: true });
+  await name.fill("  Soup created  ");
+  await page.getByRole("button", { name: "Speichern", exact: true }).click();
+  await expect(page.getByRole("status")).toHaveText("Gespeichert");
+  await expect(page).toHaveURL("/edit/recipe-2");
+  await expect(name).toHaveValue("Soup created");
+  await name.fill("Unsaved");
+  await page.getByRole("button", { name: "Änderungen verwerfen" }).click();
+  await expect(name).toHaveValue("Soup created");
+});
+
+test.describe("a successful write with a failed response read", () => {
+  test.use({
+    graphqlMocks: [
+      graphqlMocks.map((mock) =>
+        mock.operationName === "CreateRecipe"
+          ? {
+              ...mock,
+              variables: {
+                ...mock.variables,
+                input: {
+                  ...mock.variables.input,
+                  inspirations: ["https://example.com"],
+                },
+              },
+              response: {
+                data: {
+                  createRecipe: {
+                    ...mock.response.data.createRecipe,
+                    inspirations: null,
+                  },
+                },
+                errors: [
+                  {
+                    message: "inspirations service is unavailable",
+                    path: ["createRecipe", "inspirations"],
+                    extensions: {
+                      code: "service-unavailable",
+                      status: 503,
+                      service: "inspirations",
+                    },
+                  },
+                ],
+              },
+            }
+          : mock,
+      ),
+      { scope: "test" },
+    ],
+  });
+
+  test("keeps the input and transitions to the created recipe", async ({
+    page,
+  }) => {
+    await page.goto("/edit/new");
+    const name = page.getByRole("textbox", { name: "Name", exact: true });
+    await name.fill("  Soup created  ");
+    const inspiration = page.getByRole("textbox", { name: "Link" }).first();
+    await inspiration.fill("https://example.com");
+    await page.getByRole("button", { name: "Speichern", exact: true }).click();
+    await expect(page).toHaveURL("/edit/recipe-2");
+    await expect(name).toHaveValue("Soup created");
+    await expect(inspiration).toHaveValue("https://example.com");
+    await expect(page.getByRole("alert")).toContainText("The recipe was saved");
+    await expect(
+      page.getByRole("button", { name: "Erneut speichern" }),
+    ).toBeEnabled();
+  });
 });

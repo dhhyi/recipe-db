@@ -3,7 +3,7 @@ defmodule Recipes.Router do
 
   require Logger
 
-  alias Recipes.{Problem, Recipe, Repository}
+  alias Recipes.{Problem, Repository, Schema}
 
   plug(:normalize_trailing_slash)
   plug(:record_request)
@@ -53,15 +53,15 @@ defmodule Recipes.Router do
 
   post "/recipes" do
     with {:ok, document, conn} <- decode_body(conn, "application/json"),
-         :ok <- Recipe.validate(document),
+         :ok <- Schema.validate_input(document),
          {:ok, recipe} <- Repository.create(document) do
       json(conn, 201, recipe)
     else
       {:error, conn, status, title, detail, code} ->
         Problem.send(conn, status, title, detail, code)
 
-      {:error, code, detail, field} ->
-        Problem.send(conn, 422, "Unprocessable Content", detail, code_string(code), field)
+      {:error, {:schema_validation, errors}} ->
+        Problem.schema_validation(conn, errors)
 
       {:error, error} ->
         database_error(conn, error)
@@ -89,15 +89,15 @@ defmodule Recipes.Router do
 
   patch "/recipes/:id" do
     with {:ok, patch, conn} <- decode_body(conn, "application/merge-patch+json"),
-         :ok <- Recipe.validate_patch(patch),
+         :ok <- Schema.validate_input(patch),
          {:ok, recipe} <- Repository.patch(id, patch) do
       json(conn, 200, recipe)
     else
       {:error, conn, status, title, detail, code} ->
         Problem.send(conn, status, title, detail, code)
 
-      {:error, code, detail, field} ->
-        Problem.send(conn, 422, "Unprocessable Content", detail, code_string(code), field)
+      {:error, {:schema_validation, errors}} ->
+        Problem.schema_validation(conn, errors)
 
       :not_found ->
         recipe_not_found(conn)
@@ -241,6 +241,4 @@ defmodule Recipes.Router do
       do: "GET, POST, DELETE",
       else: "GET, POST"
   end
-
-  defp code_string(code), do: code |> Atom.to_string() |> String.replace("_", "-")
 end

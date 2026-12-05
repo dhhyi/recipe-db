@@ -5,7 +5,7 @@ defmodule Recipes.Repository do
 
   use GenServer
 
-  alias Recipes.Recipe
+  alias Recipes.{Recipe, Schema}
 
   @type result :: {:ok, map()} | :not_found | {:error, term()}
 
@@ -103,7 +103,9 @@ defmodule Recipes.Repository do
 
   def handle_call({:create, document}, _from, connection) do
     reply =
-      with :ok <- Recipe.validate(document),
+      with :ok <- Schema.validate_input(document),
+           document = Recipe.normalize(document),
+           :ok <- Schema.validate(document),
            id = Recipe.new_id(),
            timestamp = timestamp(),
            document =
@@ -138,10 +140,13 @@ defmodule Recipes.Repository do
   def handle_call({:patch, id, patch}, _from, connection) do
     reply =
       Exqlite.transaction(connection, fn transaction ->
-        with {:ok, current} <- get_recipe(transaction, id),
-             :ok <- Recipe.validate_patch(patch),
-             document = current |> Map.drop(["id"]) |> Recipe.merge_patch(patch),
-             :ok <- Recipe.validate(Map.drop(document, ["createdAt", "updatedAt"])),
+        with :ok <- Schema.validate_input(patch),
+             {:ok, current} <- get_recipe(transaction, id),
+             editable = current |> Map.drop(["id", "createdAt", "updatedAt"]),
+             editable = editable |> Recipe.merge_patch(patch) |> Recipe.normalize(),
+             :ok <- Schema.validate(editable),
+             document =
+               Map.merge(editable, Map.take(current, ["createdAt", "updatedAt"])),
              document = update_timestamp(current, document),
              {:ok, encoded} <- Jason.encode(document),
              {:ok, _result} <-
@@ -156,15 +161,11 @@ defmodule Recipes.Repository do
 
           {:error, reason} ->
             Exqlite.rollback(transaction, reason)
-
-          {:error, code, detail, field} ->
-            Exqlite.rollback(transaction, {:validation, code, detail, field})
         end
       end)
       |> case do
         {:ok, result} -> result
         {:error, :not_found} -> :not_found
-        {:error, {:validation, code, detail, field}} -> {:error, code, detail, field}
         {:error, reason} -> {:error, reason}
       end
 

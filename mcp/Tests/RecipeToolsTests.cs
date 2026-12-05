@@ -138,6 +138,59 @@ public sealed class RecipeToolsTests
     }
 
     [Fact]
+    public async Task ChangeRecipe_preserves_all_validation_errors_and_partial_effects()
+    {
+        using var validation = JsonDocument.Parse(
+            """[{"detail":"Expected a string.","pointer":"/ingredients/0/amount"},{"detail":"Unknown property.","pointer":"/a~1b~0c"}]"""
+        );
+        var onlineServices = new Mock<IOnlineServicesQuery>();
+        onlineServices
+            .Setup(operation => operation.ExecuteAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(
+                OperationResult<IOnlineServicesResult>(new OnlineServicesResult(["inspirations"]))
+            );
+        var updateRecipe = new Mock<IUpdateRecipeMutation>();
+        updateRecipe
+            .Setup(operation =>
+                operation.ExecuteAsync("recipe-id", It.IsAny<RecipeInput>(), It.IsAny<CancellationToken>())
+            )
+            .ReturnsAsync(
+                OperationResult<IUpdateRecipeResult>(
+                    null,
+                    GraphQLError(
+                        ["updateRecipe"],
+                        new Dictionary<string, object?>
+                        {
+                            ["code"] = "schema-validation-failed",
+                            ["status"] = 422,
+                            ["errors"] = validation.RootElement.Clone(),
+                            ["recipeId"] = "recipe-id",
+                            ["completedSteps"] = new[] { "inspirations-updated" },
+                            ["outcome"] = "partial",
+                        },
+                        "Recipe validation failed."
+                    )
+                )
+            );
+        var client = new Mock<IMcpClient>();
+        client.SetupGet(value => value.OnlineServices).Returns(onlineServices.Object);
+        client.SetupGet(value => value.UpdateRecipe).Returns(updateRecipe.Object);
+
+        var error = await Assert.ThrowsAsync<McpException>(() =>
+            CreateTools(client.Object).ChangeRecipe(
+                "recipe-id",
+                """{"name":"Soup","inspirations":["https://example.com"]}"""
+            )
+        );
+
+        Assert.Contains("schema-validation-failed: Recipe validation failed. (status: 422)", error.Message);
+        Assert.Contains($"errors: {validation.RootElement.GetRawText()}", error.Message);
+        Assert.Contains("recipeId: \"recipe-id\"", error.Message);
+        Assert.Contains("completedSteps: [\"inspirations-updated\"]", error.Message);
+        Assert.Contains("outcome: \"partial\"", error.Message);
+    }
+
+    [Fact]
     public async Task ReorderRecipeImages_propagates_graphql_write_errors()
     {
         var reorderImages = new Mock<IReorderImagesMutation>();

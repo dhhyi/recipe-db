@@ -14,9 +14,6 @@
 (defn normalize-ingredients [ingredients]
   (conj (vec (remove blank-ingredient? ingredients)) blank-ingredient))
 
-(defn saved-form [form]
-  (update form :ingredients #(normalize-ingredients (remove (comp str/blank? :name) %))))
-
 (defn normalize-inspirations [inspirations]
   (conj (vec (remove str/blank? inspirations)) ""))
 
@@ -92,9 +89,30 @@
   (not= (normalize-form-for-comparison form)
         (normalize-form-for-comparison baseline)))
 
-(defn empty-name-error? [{:keys [extensions]}]
-  (and (= "required-field" (:code extensions))
-       (= "name" (:field extensions))))
+(defn- validation-entries [{:keys [extensions]}]
+  (when (= "schema-validation-failed" (:code extensions))
+    (seq (:errors extensions))))
+
+(defn- entry-message [entry fallback]
+  (if (and (map? entry) (string? (:pointer entry)) (string? (:detail entry)))
+    (str (:pointer entry) ": " (:detail entry))
+    fallback))
+
+(defn- error-messages [error exclude-name?]
+  (if-let [entries (validation-entries error)]
+    (keep (fn [entry]
+            (when-not (and exclude-name? (= "/name" (:pointer entry)))
+              (entry-message entry (:message error))))
+          entries)
+    [(:message error)]))
+
+(defn name-validation-error? [error]
+  (boolean (some #(= "/name" (:pointer %)) (validation-entries error))))
 
 (defn error-message [errors]
-  (str/join "; " (keep :message errors)))
+  (str/join "; " (keep identity (mapcat #(error-messages % false) errors))))
+
+(defn other-validation-message [errors]
+  (let [messages (keep identity (mapcat #(error-messages % true) errors))]
+    (when (seq messages)
+      (str/join "; " messages))))
