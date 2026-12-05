@@ -191,6 +191,7 @@ jobs:
             echo "### Historical baseline result"
             echo "- Failed iterations: $failures/$ITERATIONS"
             echo "- Failed tests: $suite_failure_count (JUnit count known: $failure_count_known)"
+            echo "- Matching failed test cases: $signature_test_failures"
             echo "- Iterations with the client incomplete-read symptom in MCP auth tests: $signature_failures/$ITERATIONS"
             echo "- Same-iteration proxy-log corroboration: $proxy_corroboration_failures/$ITERATIONS"
             echo "- Proxy logs are iteration-level context only and do not determine historical reproduction."
@@ -372,7 +373,7 @@ jobs:
           if [[ "${{ matrix.backend_protocol }}" == "HTTP/2" ]]; then
             backend_service=mcp-h2c
           else
-            backend_service=recipe-db-mcp@docker
+            backend_service=mcp-http1
           fi
           cat > .generated/graphql-mock-routing/mcp-poc.yml <<EOF
           http:
@@ -397,6 +398,10 @@ jobs:
                 service: recipe-db-graphql@docker
                 tls: {}
             services:
+              mcp-http1:
+                loadBalancer:
+                  servers:
+                    - url: http://mcp:5000
               mcp-h2c:
                 loadBalancer:
                   servers:
@@ -519,6 +524,12 @@ jobs:
           }
           incomplete_reads = sum(
               testcase.attrib.get("name") in experiment_tests
+              and not any(
+                  "Transport endpoint: GraphQL"
+                  in f"{element.attrib.get('message', '')} {element.text or ''}"
+                  for element in testcase.iter()
+                  if element.tag in {"failure", "error"}
+              )
               and any(
                   "incomplete chunked read"
                   in f"{element.attrib.get('message', '')} {element.text or ''}".lower()
@@ -591,6 +602,7 @@ jobs:
             echo "### Iteration result"
             echo "- Failures: $failures/$ITERATIONS"
             echo "- Failed tests: $suite_failure_count (JUnit count known: $failure_count_known)"
+            echo "- Matching failed test cases: $correlated_client_failed_tests"
             echo "- Iterations with the HTTP/1 incomplete-read symptom in an MCP experiment test: $correlated_client_failures/$ITERATIONS"
             echo "- Unclassified HTTP/2 transport failures with a matching Traefik request ID: $unclassified_transport_failures/$ITERATIONS"
             echo "- Same-iteration proxy-log context (not request-level): $proxy_corroboration_failures/$ITERATIONS"
@@ -670,11 +682,37 @@ jobs:
             --wait-timeout 60 mcp
           docker compose --profile test run --rm --no-deps \
             --entrypoint python mcp-test -c '
+          import json
           import httpx2
           response = httpx2.get("http://mcp:5001/health", timeout=10, trust_env=False)
           response.raise_for_status()
-          print("HTTP/1-only backend health check passed")
-          '
+          response = httpx2.post(
+              "http://mcp:5001/mcp",
+              headers={"Accept": "application/json, text/event-stream"},
+              json={
+                  "jsonrpc": "2.0", "id": "http1-only", "method": "initialize",
+                  "params": {
+                      "protocolVersion": "2025-03-26", "capabilities": {},
+                      "clientInfo": {"name": "h1-only-probe", "version": "1"},
+                  },
+              },
+              timeout=10, trust_env=False,
+          )
+          assert response.status_code == 200
+          if response.headers.get("content-type", "").startswith("text/event-stream"):
+              messages = [
+                  json.loads(line[5:].strip()) for line in response.text.splitlines()
+                  if line.startswith("data:")
+              ]
+              assert len(messages) == 1
+              message = messages[0]
+          else:
+              message = response.json()
+          assert message["id"] == "http1-only"
+          assert message["result"]["protocolVersion"] == "2025-03-26"
+          print("HTTP/1-only backend served complete initialize response directly")
+          ' > "$RUNNER_TEMP/http1-direct-initialize.log" 2>&1
+          probe_started_at=$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)
           response=$(curl --silent --show-error --insecure --http1.1 \
             --max-time 10 --output "$RUNNER_TEMP/http1-only-probe.body" \
             --write-out '%{http_code} %{http_version}' \
@@ -683,9 +721,17 @@ jobs:
             --header 'MCP-Protocol-Version: 2025-03-26' \
             --data '{"jsonrpc":"2.0","id":"http1-only","method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"h1-only-probe","version":"1"}}}' \
             https://127.0.0.1:8443/mcp)
-          if [[ "$response" != "502 1.1" ]]; then
-            printf 'Expected HTTP 502 via HTTP/2 upstream, got %s\n' "$response" >&2
+          if [[ "$response" != "500 1.1" && "$response" != "502 1.1" ]]; then
+            printf 'Expected an HTTP/2 upstream protocol failure (500/502), got %s\n' "$response" >&2
             cat "$RUNNER_TEMP/http1-only-probe.body" >&2
+            exit 1
+          fi
+          docker compose logs --since "$probe_started_at" --no-color --timestamps traefik \
+            > "$RUNNER_TEMP/upstream-negative.log" 2>&1
+          if ! grep -Eq 'PROTOCOL_ERROR|http2:.*(error|frame)' \
+            "$RUNNER_TEMP/upstream-negative.log"; then
+            echo "Upstream rejection lacks HTTP/2 protocol-error evidence" >&2
+            cat "$RUNNER_TEMP/upstream-negative.log" >&2
             exit 1
           fi
           jq '.backend_negative_probe = "passed"' "$RUNNER_TEMP/result.json" \
@@ -693,7 +739,7 @@ jobs:
           mv "$RUNNER_TEMP/result.tmp" "$RUNNER_TEMP/result.json"
           cp docker-compose.yml \
             "$RUNNER_TEMP/experiment-config/docker-compose-http1-only-peer.yml"
-          echo "- HTTP/1-only backend probe: port 5001 served HTTP/1 directly; Traefik returned HTTP 502 when its upstream was forced to h2c." \
+          echo "- HTTP/1-only backend probe: port 5001 served HTTP/1 directly; Traefik returned $response when its upstream was forced to h2c." \
             >> "$GITHUB_STEP_SUMMARY"
 
       - name: verify HTTP/2-only client rejects an HTTP/1-only ingress
@@ -779,6 +825,11 @@ jobs:
               docker-compose.yml
             docker compose up -d --no-deps --force-recreate --wait \
               --wait-timeout 60 mcp
+            docker compose --profile test run --rm --no-deps \
+              --entrypoint python mcp-test -c '
+          import httpx2
+          httpx2.get("http://mcp:5000/health", timeout=10, trust_env=False).raise_for_status()
+          '
             curl --silent --show-error --fail-with-body --insecure --http1.1 \
               --max-time 10 --dump-header "$RUNNER_TEMP/diagnostics-$mode.headers" \
               --output "$RUNNER_TEMP/diagnostics-$mode.body" \
@@ -829,6 +880,8 @@ jobs:
             ${{ runner.temp }}/iterations/
             ${{ runner.temp }}/result.json
             ${{ runner.temp }}/http1-only-probe.body
+            ${{ runner.temp }}/http1-direct-initialize.log
+            ${{ runner.temp }}/upstream-negative.log
           if-no-files-found: ignore
           retention-days: 7
 
@@ -978,6 +1031,8 @@ jobs:
               "- Candidate client failures are HTTP/1 incomplete-chunked-read symptoms in the selected MCP auth/concurrent-rating or transport experiment tests. Proxy logs are retained as context; they do not prove request-level causation. HTTP/2 protocol/read failures remain unclassified and prevent a successful conclusion.",
               "- A supporting result means HTTP/2 with reuse completed this workload where HTTP/1 reuse failed and Connection: close passed. It is not proof of the underlying race mechanism or a universal fix.",
               "- Historical comparisons use the historical service sources with the same experiment harness in all five variants. Repeat with comparison_stack=current after historical reproduction; no other internal service path is migrated by this PoC.",
+              "- GraphQL transport failures in the mixed test are labelled and excluded from MCP failure signatures. Auth-client TCP counts are logged separately from the initialize probe.",
+              "- The original auth tests retain some created recipes across iterations. All variants use the same creation workload, but failed requests can leave different data counts; this experiment does not establish constant-data latency.",
               "",
               "| Variant | Failed iterations | Failed tests | Candidate client failures | Unclassified transport failures | Same-iteration proxy context | Protocol records | Reuse records | Completed probes | Backend probe | Ingress probe | Diagnostics probe |",
               "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- | --- |",

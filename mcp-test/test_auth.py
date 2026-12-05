@@ -47,11 +47,15 @@ def denied(result, code):
 
 async def rpc(client, method, params, headers=None):
     request_id = next(REQUEST_IDS)
-    response = await client.post(
-        MCP_URL,
-        headers=headers,
-        json={"jsonrpc": "2.0", "id": request_id, "method": method, "params": params},
-    )
+    try:
+        response = await client.post(
+            MCP_URL,
+            headers=headers,
+            json={"jsonrpc": "2.0", "id": request_id, "method": method, "params": params},
+        )
+    except httpx2.RequestError as error:
+        error.add_note("Transport endpoint: MCP")
+        raise
     assert response.status_code == 200
     if MCP_EXPECTED_CLIENT_PROTOCOL:
         assert response.http_version == MCP_EXPECTED_CLIENT_PROTOCOL
@@ -110,11 +114,15 @@ def raw_denied(result, code):
 
 async def graph_ql(client, query, variables, token=None):
     headers = {"Authorization": "Bearer " + token} if token else {}
-    response = await client.post(
-        GRAPHQL_URL,
-        headers=headers,
-        json={"query": query, "variables": variables},
-    )
+    try:
+        response = await client.post(
+            GRAPHQL_URL,
+            headers=headers,
+            json={"query": query, "variables": variables},
+        )
+    except httpx2.RequestError as error:
+        error.add_note("Transport endpoint: GraphQL")
+        raise
     assert response.status_code == 200
     if MCP_EXPECTED_CLIENT_PROTOCOL:
         assert response.http_version == MCP_EXPECTED_CLIENT_PROTOCOL
@@ -123,6 +131,33 @@ async def graph_ql(client, query, variables, token=None):
 
 @pytest.fixture
 def raw_client():
+    client_id = uuid.uuid4().hex
+    tcp_connections = 0
+    responses = 0
+
+    async def trace(event, info):
+        nonlocal tcp_connections
+        if event == "connection.connect_tcp.complete":
+            tcp_connections += 1
+
+    async def record_request(request):
+        if MCP_EXPECTED_CLIENT_PROTOCOL:
+            request.extensions["trace"] = trace
+
+    async def record_response(response):
+        nonlocal responses
+        if MCP_EXPECTED_CLIENT_PROTOCOL:
+            responses += 1
+            if MCP_EXPECTED_CLIENT_PROTOCOL == "HTTP/2":
+                assert tcp_connections == 1
+            print(
+                "MCP_AUTH_CONNECTION_EVIDENCE "
+                f"client_id={client_id} responses={responses} "
+                f"tcp_connections={tcp_connections} "
+                f"client_protocol={response.http_version} "
+                f"backend_connection={response.headers['x-mcp-backend-connection-id']}"
+            )
+
     return httpx2.AsyncClient(
         headers={
             "Accept": "application/json, text/event-stream",
@@ -130,6 +165,7 @@ def raw_client():
             **TRAEFIK_HEADERS,
         },
         timeout=30,
+        event_hooks={"request": [record_request], "response": [record_response]},
         **MCP_CLIENT_OPTIONS,
     )
 

@@ -175,7 +175,7 @@ async def test_transport_experiment_verifies_protocol_reuse_and_matching_respons
         elif event == "http2.send_request_headers.started":
             active_h2_streams.add(info["stream_id"])
             max_active_h2_streams = max(max_active_h2_streams, len(active_h2_streams))
-        elif event == "http2.response_closed.complete":
+        elif event == "http2.response_closed.started":
             active_h2_streams.discard(info["stream_id"])
 
     async def request(client, request_id):
