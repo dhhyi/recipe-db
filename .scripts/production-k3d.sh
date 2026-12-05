@@ -1065,7 +1065,11 @@ backup_stop() {
     select(.metadata.labels["app.kubernetes.io/name"] as $name | $names | index($name)) |
     {uid:.metadata.uid,name:.metadata.name}]' \
     "$work/stopping-pods.json" > "$work/stopping-identities.json" || return 1
-  resource_version=$(jq -er '.metadata.resourceVersion' "$work/stopping-pods.json") || return 1
+  resource_version=$(jq -er '.metadata.resourceVersion | select(type == "string" and length > 0)' \
+    "$work/stopping-pods.json") || {
+    printf 'production: Pod list has no resource version; clean termination cannot be verified\n' >&2
+    return 1
+  }
   kubectl --kubeconfig "$work/kubeconfig" --context "$context" --namespace "$namespace" \
     --request-timeout="${timeout}s" get \
     --raw "/api/v1/namespaces/$namespace/pods?watch=true&resourceVersion=$resource_version&timeoutSeconds=$timeout" \

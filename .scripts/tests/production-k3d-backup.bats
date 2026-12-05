@@ -6,6 +6,32 @@ load production-k3d-setup
 
 load production-k3d-backup-helpers
 
+@test "backup shutdown refuses a Pod list without a nonempty resource version" {
+  local test_work="$FIXTURE_ROOT/watch-version"
+  mkdir -p "$test_work"
+  {
+    sed -n '/^backup_stop() {/,/^}/p' "$BATS_TEST_DIRNAME/../production-k3d.sh"
+    cat << 'EOF'
+work=$1
+pod_watch_pid=
+kube() {
+  if [[ $1 == get ]]; then cat "$work/input.json"; else touch "$work/mutation"; fi
+}
+kubectl() { touch "$work/watch"; }
+backup_stop '["recipes"]'
+EOF
+  } > "$test_work/harness.sh"
+  local metadata
+  for metadata in '{}' '{"resourceVersion":""}' '{"resourceVersion":null}' '{"resourceVersion":1}'; do
+    jq -n --argjson metadata "$metadata" '{metadata:$metadata,items:[]}' > "$test_work/input.json"
+    run bash "$test_work/harness.sh" "$test_work"
+    [ "$status" -ne 0 ]
+    [[ $output == *"Pod list has no resource version"* ]]
+    [ ! -e "$test_work/watch" ]
+    [ ! -e "$test_work/mutation" ]
+  done
+}
+
 @test "backup recovery resets and verifies both storage helper modes" {
   export MOCK_BACKUP=true
   local snapshot="$FIXTURE_ROOT/backups/snapshot-helpers"
