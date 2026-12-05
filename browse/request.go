@@ -145,6 +145,7 @@ type requestTransport struct {
 func (transport requestTransport) RoundTrip(request *http.Request) (*http.Response, error) {
 	request = request.Clone(request.Context())
 	request.Header = request.Header.Clone()
+	request.Close = true
 	values, present := transport.headers[http.CanonicalHeaderKey("Authorization")]
 	if present && !transport.public {
 		for _, value := range values {

@@ -148,6 +148,50 @@ func TestRequestTransportForwardsOnlyTrustedIdentityAndRelaysCookies(t *testing.
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
+func TestRequestTransportClosesTraefikConnections(t *testing.T) {
+	for _, testCase := range []struct {
+		name            string
+		public, testing bool
+	}{
+		{name: "public", public: true},
+		{name: "identity scoped"},
+		{name: "mock session", public: true, testing: true},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			var mu sync.Mutex
+			addresses := make(map[string]bool)
+			payload := strings.Repeat("complete response ", 2000)
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if !r.Close || r.Header.Get("Connection") != "close" {
+					t.Error("Traefik-bound request did not disable HTTP/1 reuse")
+				}
+				mu.Lock()
+				if addresses[r.RemoteAddr] {
+					t.Error("request reused an HTTP/1 connection")
+				}
+				addresses[r.RemoteAddr] = true
+				mu.Unlock()
+				io.WriteString(w, payload)
+			}))
+			defer upstream.Close()
+			client := &http.Client{Transport: requestTransport{
+				public: testCase.public, testing: testCase.testing,
+			}}
+			for range 2 {
+				response, err := client.Post(upstream.URL, "application/json", strings.NewReader("{}"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				body, err := io.ReadAll(response.Body)
+				response.Body.Close()
+				if err != nil || string(body) != payload {
+					t.Fatalf("incomplete response: bytes=%d error=%v", len(body), err)
+				}
+			}
+		})
+	}
+}
+
 func TestRequestTransportPreservesTrailingCookieWhitespaceOnWire(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if got := r.Header.Get("Cookie"); got != "recipe_db_test_auth=token ;" {
