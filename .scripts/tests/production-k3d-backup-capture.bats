@@ -242,6 +242,59 @@ PY
   [ "$(grep -c 'exec backup-copy-.*-- tar -C' "$MOCK_LOG")" -eq 1 ]
 }
 
+@test "prior archives and state make an otherwise fitting archive exceed the limit" {
+  export MOCK_BACKUP=true RECIPE_DB_BACKUP_MAX_SNAPSHOT_BYTES=$((67108864 + 20000))
+  local snapshot="$FIXTURE_ROOT/backups/prior-limit" archive_bytes state_bytes
+  archive_bytes=$(tar -C "$FIXTURE_ROOT/tar-data/images" -cf - . | wc -c)
+  run bash .scripts/production-k3d.sh backup-run "$VALUES" "$ARTIFACT" "$snapshot"
+  [ "$status" -ne 0 ]
+  [[ $output == *"snapshot exceeds configured staging limit"* ]]
+  [ -s "$snapshot/recipes.tar" ]
+  [ ! -e "$snapshot/manifest.json" ]
+  [ ! -e "$MOCK_LOG.lease" ]
+  [ "$(grep -c 'exec backup-copy-.*-- tar -C' "$MOCK_LOG")" -eq 2 ]
+  state_bytes=$(stat -c '%s' "$snapshot/backup-state.json")
+  [ "$((archive_bytes + state_bytes))" -le 20000 ]
+  [ "$((archive_bytes + state_bytes + $(stat -c '%s' "$snapshot/recipes.tar")))" -gt 20000 ]
+}
+
+@test "capture counts state even when the first archive alone fits" {
+  export MOCK_BACKUP=true RECIPE_DB_BACKUP_MAX_SNAPSHOT_BYTES
+  local snapshot="$FIXTURE_ROOT/backups/state-limit" archive_bytes
+  archive_bytes=$(tar -C "$FIXTURE_ROOT/tar-data/recipes" -cf - . | wc -c)
+  RECIPE_DB_BACKUP_MAX_SNAPSHOT_BYTES=$((67108864 + archive_bytes))
+  run bash .scripts/production-k3d.sh backup-run "$VALUES" "$ARTIFACT" "$snapshot"
+  [ "$status" -ne 0 ]
+  [[ $output == *"snapshot exceeds configured staging limit"* ]]
+  [ ! -e "$snapshot/manifest.json" ]
+  [ ! -e "$MOCK_LOG.lease" ]
+  [ "$(grep -c 'exec backup-copy-.*-- tar -C' "$MOCK_LOG")" -eq 1 ]
+}
+
+@test "archive writer failure propagates through capture without publishing" {
+  export MOCK_BACKUP=true MOCK_REAL_PYTHON
+  MOCK_REAL_PYTHON=$(command -v python3)
+  cat > "$FIXTURE_ROOT/bin/python3" << 'EOF'
+#!/usr/bin/env bash
+if [[ ${1:-} == */write-backup-archive.py ]]; then
+  cat > /dev/null
+  printf 'production: simulated archive write error: No space left on device\n' >&2
+  exit 1
+fi
+exec "$MOCK_REAL_PYTHON" "$@"
+EOF
+  chmod +x "$FIXTURE_ROOT/bin/python3"
+  local snapshot="$FIXTURE_ROOT/backups/write-error"
+  run bash .scripts/production-k3d.sh backup-run "$VALUES" "$ARTIFACT" "$snapshot"
+  [ "$status" -ne 0 ]
+  [[ $output == *"No space left on device"* ]]
+  [ ! -e "$snapshot/manifest.json" ]
+  [ ! -e "$MOCK_LOG.lease" ]
+  [ "$(grep -c 'create -f .*copy-pod.json' "$MOCK_LOG")" -eq 1 ]
+  grep -q 'get pod backup-copy-.*--ignore-not-found' "$MOCK_LOG"
+  jq -e '.status == "failed" and .phase == "safely-recovered"' "$snapshot/backup-state.json"
+}
+
 @test "capture counts prior archives and expanded sparse data against the staging limit" {
   export MOCK_BACKUP=true RECIPE_DB_BACKUP_MAX_SNAPSHOT_BYTES=$((67108864 + 65536))
   truncate -s 262144 "$FIXTURE_ROOT/tar-data/tags/sparse"
