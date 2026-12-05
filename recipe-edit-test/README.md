@@ -16,7 +16,7 @@ mise run integration-tests -- --development recipe-edit-test
 
 Other integration projects can change development data. Selecting this project alone does not reset or seed backend data.
 
-Import `test` and `expect` from `fixtures.js`, not directly from Playwright. The fixture intercepts backend requests in each browser context, including popups, until that context is closed. Only editor and Design assets reach the stack; unexpected requests abort and fail the test. GraphQL operations and variables must match a declared mock.
+Import `test` and `expect` from `fixtures.js`, not directly from Playwright. The fixture intercepts backend requests in each browser context, including popups, until that context is closed. Only editor and Design assets reach the stack; unexpected requests abort and fail the test. GraphQL operation names and variables must match a declared mock; an optional `query` also requires an exact document match.
 
 Group tests by behavioral responsibility under `tests/`, starting with `tests/smoke/smoke.spec.js` and its adjacent `smoke.mocks.js`. Each test owns its mocks; do not reuse response data across tests or maintain a shared mock catalogue.
 
@@ -34,4 +34,4 @@ For tests that leave the editor, supply a test-specific `returnDocument` to inte
 mise run --raw in-devcontainer recipe-edit-test check
 ```
 
-`check` validates mock operations, variables and selected response data against the distributed schema and lists browser tests. Playwright runs isolated cases in parallel; the shared integration runner still executes projects sequentially.
+`check` validates mock declarations, validates any explicitly supplied operation documents against the distributed schema, and lists browser tests. During browser tests, the fixture validates each actual operation, its variables and the selected mock response against that schema, without reading the application's operations file. Playwright runs isolated cases in parallel; the shared integration runner still executes projects sequentially.

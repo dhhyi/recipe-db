@@ -5,9 +5,8 @@ ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 RUN npm install -g pnpm@12.6.0 playwright@${PLAYWRIGHT_VERSION}
 WORKDIR /app
 RUN playwright install --with-deps chromium
-COPY recipe-edit-test/package.json recipe-edit-test/pnpm-lock.yaml ./
+COPY package.json pnpm-lock.yaml ./
 RUN pnpm install --frozen-lockfile && local_version="$(pnpm exec playwright --version)" && global_version="$(playwright --version)" && printf 'Playwright versions must match: project=%s, global=%s\n' "$local_version" "$global_version" && test "$local_version" = "$global_version" && chmod -R a+rX /app /ms-playwright
-COPY recipe-edit-test/playwright.config.js recipe-edit-test/playwright-profiles.js recipe-edit-test/fixtures.js recipe-edit-test/mock-gates.js recipe-edit-test/mock-validation.js recipe-edit-test/recipe-db.graphqls ./
-COPY recipes-edit/operations.graphql ./
-COPY recipe-edit-test/tests ./tests
+COPY playwright.config.js playwright-profiles.js fixtures.js mock-gates.js mock-validation.js recipe-db.graphqls ./
+COPY tests ./tests
 CMD ["pnpm", "integration"]

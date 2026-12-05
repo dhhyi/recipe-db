@@ -1,5 +1,3 @@
-import { recipeQuery, updateRecipe } from "../../mock-validation.js";
-
 export const identityHtml =
   '<header-component auth-role="owner"></header-component>';
 
@@ -23,7 +21,6 @@ export const graphqlMocks = [
   },
   {
     operationName: "RecipeById",
-    query: recipeQuery,
     variables: { id: "recipe-1" },
     response: {
       data: {
@@ -40,7 +37,6 @@ export const graphqlMocks = [
   },
   {
     operationName: "UpdateRecipe",
-    query: updateRecipe,
     variables: {
       id: "recipe-1",
       input: { name: "Soup updated", method: "Mix", ingredients: [] },
