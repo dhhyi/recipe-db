@@ -571,7 +571,7 @@ done < <(git ls-files --cached --others --exclude-standard -z -- 'migrators/**' 
   printf '    ],\n'
   printf '    outs = ["migrator_tests_validation.ok"],\n'
   printf '    cmd = "bash .scripts/run-migrator-tests.sh && touch $@",\n'
-  printf '    tags = ["no-sandbox", "no-remote"],\n'
+  printf '    tags = ["manual", "no-sandbox", "no-remote"],\n'
   printf ')\n'
 } >> "$output"
 

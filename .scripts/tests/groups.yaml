@@ -496,6 +496,7 @@ tooling:
     - .scripts/tests/check-forbidden-files.bats
     - .scripts/tests/devcontainer-mise-isolation.bats
     - .scripts/tests/generate-bazel-build.bats
+    - .scripts/tests/generate-bazel-build-execution.bats
     - .scripts/tests/merge-graphql-schemas.bats
     - .scripts/tests/project-schema.bats
     - .scripts/tests/integration-dependencies.bats
@@ -514,7 +515,7 @@ tooling:
       - .scripts/check-forbidden-files.sh
     .scripts/tests/devcontainer-mise-isolation.bats:
       - ":(glob)*/.project.yaml"
-    .scripts/tests/generate-bazel-build.bats:
+    .scripts/tests/generate-bazel-build.bats: &generate_bazel_build_inputs
       - .scripts/generate-bazel-build.sh
       - .scripts/sync-playwright-profiles.sh
       - .scripts/create-auth-accounts.sh
@@ -550,6 +551,8 @@ tooling:
       - .mise/tasks/bazel.toml
       - .mise/tasks/compose.toml
       - .mise/tasks/development.toml
+      - .scripts/tests/generate-bazel-build-setup.bash
+    .scripts/tests/generate-bazel-build-execution.bats: *generate_bazel_build_inputs
     .scripts/tests/merge-graphql-schemas.bats:
       - .scripts/merge-graphql-schemas.sh
       - .scripts/lib/project-metadata.sh
