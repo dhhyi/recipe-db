@@ -675,7 +675,7 @@
                                                          :extensions {:recipeId "321"
                                                                       :completedSteps ["recipe-created"]
                                                                       :outcome "partial"
-                                                                      :code "schema-validation-failed"
+                                                                      :code "invalid-url"
                                                                       :errors [{:pointer "/inspirations/0" :detail "Invalid URL"}]}}]}}])
         next-db (:db effects)]
     (is (= :idle (:status next-db)))
@@ -1008,8 +1008,10 @@
                                  {:response {:errors [{:message "Invalid"
                                                        :extensions {:code "schema-validation-failed"
                                                                     :errors [{:pointer "/ingredients/0/name" :detail "required"}
-                                                                             {:pointer "/inspirations/0" :detail "bad URL"}
-                                                                             {:pointer "/method" :detail "bad method"}]}}]}}])]
+                                                                             {:pointer "/method" :detail "bad method"}]}}
+                                                      {:message "Invalid URL"
+                                                       :extensions {:code "invalid-url"
+                                                                    :errors [{:pointer "/inspirations/0" :detail "bad URL"}]}}]}}])]
     (is (= {0 {:name ["Zutat darf nicht leer sein."]}} (:ingredient-errors failed)))
     (is (= {0 ["bad URL"]} (:inspiration-errors failed)))
     (is (= "/method: bad method" (get-in failed [:feedback :message])))

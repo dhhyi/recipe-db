@@ -200,7 +200,7 @@ public sealed class RecipeToolsTests
         );
         var extensions = new Dictionary<string, object?>
         {
-            ["code"] = "schema-validation-failed",
+            ["code"] = "invalid-url",
             ["status"] = 422,
             ["errors"] = validation.RootElement.Clone(),
         };
@@ -229,7 +229,7 @@ public sealed class RecipeToolsTests
         var error = await Assert.ThrowsAsync<McpException>(() =>
             create ? tools.AddRecipe(recipe) : tools.ChangeRecipe("recipe-id", recipe));
 
-        Assert.Contains("schema-validation-failed: Inspiration validation failed. (status: 422)", error.Message);
+        Assert.Contains("invalid-url: Inspiration validation failed. (status: 422)", error.Message);
         Assert.Contains($"errors: {validation.RootElement.GetRawText()}", error.Message);
         if (create)
         {

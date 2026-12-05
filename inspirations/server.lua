@@ -280,7 +280,7 @@ app.add_handler("PUT", "/inspirations/...", function(captures, _q, _h, body)
     if #errors > 0 then
         return problem_details(422, "Unprocessable Content",
                                "Inspiration URL validation failed.",
-                               "schema-validation-failed", nil, errors)
+                               "invalid-url", nil, errors)
     end
 
     local updated_data = {}

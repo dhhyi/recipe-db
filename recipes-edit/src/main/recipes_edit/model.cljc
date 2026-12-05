@@ -107,7 +107,7 @@
         (normalize-form-for-comparison baseline)))
 
 (defn- validation-entries [{:keys [extensions]}]
-  (when (= "schema-validation-failed" (:code extensions))
+  (when (contains? #{"schema-validation-failed" "invalid-url"} (:code extensions))
     (seq (:errors extensions))))
 
 (defn- entry-message [entry fallback]

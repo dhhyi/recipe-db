@@ -103,7 +103,7 @@
 (deftest inspiration-validation-maps-filtered-rows
   (let [rows ["" "https://" " " "http://bad" ""]
         errors [{:message "Invalid"
-                 :extensions {:code "schema-validation-failed"
+                 :extensions {:code "invalid-url"
                               :errors [{:pointer "/inspirations/0" :detail "First"}
                                        {:pointer "/inspirations/1" :detail "Second"}
                                        {:pointer "/inspirations/9" :detail "Unknown row"}

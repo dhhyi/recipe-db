@@ -75,7 +75,7 @@ testcases:
             title: Unprocessable Content
             status: 422
             detail: Inspiration URL validation failed.
-            code: schema-validation-failed
+            code: invalid-url
             errors:
               - pointer: /0
                 detail: Enter a valid HTTP or HTTPS URL with a multi-label domain name and no credentials.
@@ -139,7 +139,7 @@ testcases:
             title: Unprocessable Content
             status: 422
             detail: Inspiration URL validation failed.
-            code: schema-validation-failed
+            code: invalid-url
             errors:
               - pointer: /0
                 detail: Use a host outside localhost, local, and home.arpa and their subdomains.
@@ -186,7 +186,7 @@ testcases:
             title: Unprocessable Content
             status: 422
             detail: Inspiration URL validation failed.
-            code: schema-validation-failed
+            code: invalid-url
             errors:
               - pointer: /0
                 detail: Enter a port number between 0 and 65535.
@@ -227,7 +227,7 @@ testcases:
             title: Unprocessable Content
             status: 422
             detail: Inspiration URL validation failed.
-            code: schema-validation-failed
+            code: invalid-url
             errors:
               - pointer: /0
                 detail: Remove whitespace within the URL, or encode spaces in the path or query as %20.
@@ -287,7 +287,7 @@ testcases:
             title: Unprocessable Content
             status: 422
             detail: Inspiration URL validation failed.
-            code: schema-validation-failed
+            code: invalid-url
             errors:
               - pointer: /0
                 detail: Enter a valid HTTP or HTTPS URL with a multi-label domain name and no credentials.

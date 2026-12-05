@@ -63,7 +63,7 @@ Feature: inspirations
     * request { query: '#(read("graphql/update-recipe.graphql"))', variables: { id: '#(recipeId)', value: { inspirations: ['https://example.com:65536', 'https://例え.テスト/食べ物', 'http://example.com/%xz'] } } }
     * method post
     * status 200
-    * match response.errors[0].extensions contains { code: 'schema-validation-failed', status: 422 }
+    * match response.errors[0].extensions contains { code: 'invalid-url', status: 422 }
     * match response.errors[0].extensions.errors[*].pointer == ['/inspirations/0', '/inspirations/2']
     * match response.errors[0].extensions.errors[*].detail == ['Enter a port number between 0 and 65535.', 'Percent escapes must contain two hexadecimal digits.']
     * request { query: '#(read("graphql/recipe-inspirations-by-id.graphql"))', variables: { id: '#(recipeId)' } }

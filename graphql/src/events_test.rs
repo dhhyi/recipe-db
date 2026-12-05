@@ -114,7 +114,7 @@ async fn put_inspirations(Path(id): Path<String>, Json(urls): Json<Vec<String>>)
         return (
             StatusCode::UNPROCESSABLE_ENTITY,
             Json(json!({
-                "detail": "Inspiration validation failed.", "code": "schema-validation-failed",
+                "detail": "Inspiration validation failed.", "code": "invalid-url",
                 "errors": [
                     {"detail": "Missing host.", "pointer": "/0"},
                     {"detail": "Expected a web URL.", "pointer": "/2", "extra": true},
@@ -447,10 +447,7 @@ async fn inspiration_validation_preserves_entries_order_and_partial_effects() {
         let error = &response.errors[0];
         assert_eq!(error.message, "Inspiration validation failed.");
         let extensions = error.extensions.as_ref().unwrap();
-        assert_eq!(
-            extensions.get("code"),
-            Some(&"schema-validation-failed".into())
-        );
+        assert_eq!(extensions.get("code"), Some(&"invalid-url".into()));
         assert_eq!(extensions.get("status"), Some(&422.into()));
         assert_eq!(extensions.get("field"), None);
         assert_eq!(

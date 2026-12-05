@@ -206,7 +206,7 @@ export const graphqlMocks = [
         {
           message: "Inspiration URL validation failed.",
           extensions: {
-            code: "schema-validation-failed",
+            code: "invalid-url",
             status: 422,
             errors: [
               { pointer: "/inspirations/0", detail: invalidUrlDetail },
@@ -235,7 +235,7 @@ export const graphqlMocks = [
         {
           message: "Inspiration URL validation failed.",
           extensions: {
-            code: "schema-validation-failed",
+            code: "invalid-url",
             status: 422,
             recipeId: "created-1",
             completedSteps: ["recipe-created"],
@@ -264,7 +264,7 @@ export const graphqlMocks = [
         {
           message: "Inspiration URL validation failed.",
           extensions: {
-            code: "schema-validation-failed",
+            code: "invalid-url",
             status: 422,
             recipeId: "created-padded",
             completedSteps: ["recipe-created"],
