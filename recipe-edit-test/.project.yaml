@@ -48,6 +48,7 @@ traefik:
 ---
 # yaml-language-server: $schema=../.scripts/project-schema.json
 category: test
+dockerContext: "."
 graphqlSchema: "."
 check: |
   pnpm check
