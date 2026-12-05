@@ -110,6 +110,7 @@ jobs:
           suite_failure_count=0
           failure_count_known=true
           signature_failures=0
+          signature_test_failures=0
           proxy_corroboration_failures=0
           for iteration in $(seq "$ITERATIONS"); do
             rm -f mcp-test/target/integration-tests/run.log mcp-test/target/junit.xml
@@ -139,8 +140,7 @@ jobs:
               if element.tag in {"failure", "error"}
           ]
           incomplete_reads = sum(
-              "test_repeated_stateless_sessions_deliver_tool_responses"
-              in testcase.attrib.get("name", "")
+              testcase.attrib.get("classname") == "test_auth"
               and any(
                   "incomplete chunked read"
                   in f"{element.attrib.get('message', '')} {element.text or ''}".lower()
@@ -170,6 +170,7 @@ jobs:
                 > "$RUNNER_TEMP/historical-iterations/traefik-$iteration.log" 2>&1 || true
               if ((incomplete_read_failures > 0)); then
                 signature_failures=$((signature_failures + 1))
+                signature_test_failures=$((signature_test_failures + incomplete_read_failures))
                 if grep -Eiq 'ReverseProxy read error during body copy' \
                   "$RUNNER_TEMP/historical-iterations/traefik-$iteration.log" 2>/dev/null \
                 && grep -Eiq 'use of closed network connection' \
@@ -182,7 +183,7 @@ jobs:
           client_signature_observed=false
           if ((signature_failures > 0 && signature_failures == failures)) \
             && [[ "$failure_count_known" == true ]] \
-            && ((suite_failure_count == signature_failures)); then
+            && ((suite_failure_count == signature_test_failures)); then
             client_signature_observed=true
           fi
           {
@@ -190,7 +191,7 @@ jobs:
             echo "### Historical baseline result"
             echo "- Failed iterations: $failures/$ITERATIONS"
             echo "- Failed tests: $suite_failure_count (JUnit count known: $failure_count_known)"
-            echo "- Iterations with the client incomplete-read symptom: $signature_failures/$ITERATIONS"
+            echo "- Iterations with the client incomplete-read symptom in MCP auth tests: $signature_failures/$ITERATIONS"
             echo "- Same-iteration proxy-log corroboration: $proxy_corroboration_failures/$ITERATIONS"
             echo "- Proxy logs are iteration-level context only and do not determine historical reproduction."
             echo "- Unexplained failed iterations: $((failures - signature_failures))"
@@ -214,7 +215,7 @@ jobs:
               | sort -u \
               | while IFS= read -r image; do
                   docker image inspect "$image" \
-                    --format '{{.Id}} {{join .RepoDigests ","}} {{.RepoTags}}'
+                    --format '{{.Id}} {{json .RepoDigests}} {{json .RepoTags}}'
                 done
             echo '```'
             echo
@@ -299,7 +300,7 @@ jobs:
             echo "- Client Connection: close: ${{ matrix.connection_close }}"
             echo "- Stack: ${{ inputs.comparison_stack }}"
             echo "- Harness revision: ${{ github.sha }}"
-            echo "- Iteration: 200 repeated stateless MCP sessions plus sequential reuse and 8 concurrent MCP initialize requests"
+            echo "- Iteration: the three reproduced MCP auth/concurrent-rating tests plus sequential reuse and 8 concurrent MCP initialize requests"
             echo "- Command: \`mise run integration-tests -- --development mcp-test\`"
             echo "- Iterations: $ITERATIONS"
           } >> "$GITHUB_STEP_SUMMARY"
@@ -322,6 +323,7 @@ jobs:
           set -euo pipefail
           git fetch --no-tags --depth=1 origin "$HARNESS_REF"
           git show "$HARNESS_REF:mcp-test/test_mcp.py" > mcp-test/test_mcp.py
+          git show "$HARNESS_REF:mcp-test/test_auth.py" > mcp-test/test_auth.py
           git show "$HARNESS_REF:mcp-test/requirements.txt" > mcp-test/requirements.txt
           if [[ "${{ inputs.comparison_stack }}" == historical ]]; then
             git show "$HARNESS_REF:mcp/Program.cs" > "$RUNNER_TEMP/harness-program.cs"
@@ -349,7 +351,7 @@ jobs:
           PY
           fi
           mkdir -p "$RUNNER_TEMP/experiment-config"
-          git diff -- mcp/Program.cs mcp-test/test_mcp.py mcp-test/requirements.txt \
+          git diff -- mcp/Program.cs mcp-test/test_mcp.py mcp-test/test_auth.py mcp-test/requirements.txt \
             > "$RUNNER_TEMP/experiment-config/harness.patch"
 
       - name: prepare isolated stack and HTTPS ingress
@@ -436,7 +438,7 @@ jobs:
             .services.mcp-test.environment.MCP_TEST_EXPECT_BACKEND_PROTOCOL = "${{ matrix.backend_protocol }}" |
             .services.mcp-test.environment.MCP_TEST_CONNECTION_CLOSE = "${{ matrix.connection_close }}" |
             .services.mcp-test.environment.MCP_TEST_TLS_VERIFY = "false" |
-            .services.mcp-test.environment.PYTEST_ADDOPTS = "-s -k \"test_repeated_stateless_sessions_deliver_tool_responses or test_transport_experiment_verifies_protocol_reuse_and_matching_responses\""
+            .services.mcp-test.environment.PYTEST_ADDOPTS = "-s -k \"test_cookies_do_not_authenticate_and_bearer_wins or test_concurrent_requests_do_not_share_member_or_owner_identity or test_concurrent_graphql_and_mcp_ratings_preserve_each_identity or test_transport_experiment_verifies_protocol_reuse_and_matching_responses\""
           ' docker-compose.yml
           if [[ "${{ matrix.backend_protocol }}" == "HTTP/2" ]]; then
             mise exec -- yq -i '
@@ -481,6 +483,7 @@ jobs:
           suite_failure_count=0
           failure_count_known=true
           correlated_client_failures=0
+          correlated_client_failed_tests=0
           unclassified_transport_failures=0
           proxy_corroboration_failures=0
           client_protocol="${{ matrix.client_protocol }}"
@@ -509,7 +512,9 @@ jobs:
               element.tag in {"failure", "error"} for element in root.iter()
           )
           experiment_tests = {
-              "test_repeated_stateless_sessions_deliver_tool_responses",
+              "test_cookies_do_not_authenticate_and_bearer_wins",
+              "test_concurrent_requests_do_not_share_member_or_owner_identity",
+              "test_concurrent_graphql_and_mcp_ratings_preserve_each_identity",
               "test_transport_experiment_verifies_protocol_reuse_and_matching_responses",
           }
           incomplete_reads = sum(
@@ -548,6 +553,7 @@ jobs:
               if [[ "$client_protocol" != "HTTP/2" ]] \
                 && ((incomplete_read_failures > 0)); then
                 correlated_client_failures=$((correlated_client_failures + 1))
+                correlated_client_failed_tests=$((correlated_client_failed_tests + incomplete_read_failures))
                 if grep -Fq 'ReverseProxy read error during body copy' \
                     "$RUNNER_TEMP/iterations/traefik-$iteration.log" \
                   && grep -Fq 'use of closed network connection' \
@@ -622,9 +628,9 @@ jobs:
           if [[ "${{ matrix.client_protocol }}" == "HTTP/2" ]]; then
             ingress_probe=failed
           fi
-          printf '{"name":"%s","failures":%d,"suite_failure_count":%d,"failure_count_known":%s,"correlated_client_failures":%d,"unclassified_transport_failures":%d,"proxy_corroboration_failures":%d,"protocol_evidence":%d,"reuse_evidence":%d,"transport_completion_evidence":%d,"backend_negative_probe":"%s","ingress_negative_probe":"%s","diagnostics_probe":"failed"}\n' \
+          printf '{"name":"%s","failures":%d,"suite_failure_count":%d,"failure_count_known":%s,"correlated_client_failures":%d,"correlated_client_failed_tests":%d,"unclassified_transport_failures":%d,"proxy_corroboration_failures":%d,"protocol_evidence":%d,"reuse_evidence":%d,"transport_completion_evidence":%d,"backend_negative_probe":"%s","ingress_negative_probe":"%s","diagnostics_probe":"failed"}\n' \
             "${{ matrix.name }}" "$failures" "$suite_failure_count" "$failure_count_known" \
-            "$correlated_client_failures" "$unclassified_transport_failures" \
+            "$correlated_client_failures" "$correlated_client_failed_tests" "$unclassified_transport_failures" \
             "$proxy_corroboration_failures" "$protocol_evidence" \
             "$reuse_evidence" "$transport_completion_evidence" "$backend_probe" "$ingress_probe" \
             > "$RUNNER_TEMP/result.json"
@@ -643,7 +649,7 @@ jobs:
               | sort -u \
               | while IFS= read -r image; do
                   docker image inspect "$image" \
-                    --format '{{.Id}} {{join .RepoDigests ","}} {{.RepoTags}}'
+                    --format '{{.Id}} {{json .RepoDigests}} {{json .RepoTags}}'
                 done
             echo '```'
             echo
@@ -807,7 +813,7 @@ jobs:
             docker compose version
             docker image inspect \
               traefik:v3.7.16@sha256:1336e85aaed293bd63d005086e0dd013b04078b26aaeb1c18b26a2f928af7e65 \
-              --format '{{.Id}} {{join .RepoDigests ","}}' || true
+              --format '{{.Id}} {{json .RepoDigests}}' || true
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -894,9 +900,9 @@ jobs:
               or results[name]["failures"]
               > results[name]["correlated_client_failures"]
               or results[name]["suite_failure_count"]
-              > results[name]["correlated_client_failures"]
+              > results[name]["correlated_client_failed_tests"]
               or results[name]["suite_failure_count"]
-              < results[name]["correlated_client_failures"]
+              < results[name]["correlated_client_failed_tests"]
               or results[name].get("unclassified_transport_failures", 0) > 0
           ]
           historical_client_signature_observed = (
@@ -931,7 +937,7 @@ jobs:
           if missing:
               connection_finding = f"Missing variants: {', '.join(missing)}."
           elif not historical_client_signature_observed:
-              connection_finding = "Historical ARM64 run did not record the client incomplete-read symptom in the repeated stateless MCP-session test; comparisons ran, but the result is inconclusive."
+              connection_finding = "Historical ARM64 run did not record the client incomplete-read symptom in MCP auth tests; comparisons ran, but the result is inconclusive."
           elif not complete_evidence:
             connection_finding = "At least one variant lacks per-iteration protocol, reuse, or complete transport evidence."
           elif failed_probes:
@@ -969,7 +975,7 @@ jobs:
               "",
               f"- **{outcome}**",
               f"- {connection_finding}",
-              "- Candidate client failures are HTTP/1 incomplete-chunked-read symptoms in the repeated-session or concurrent MCP experiment tests. Proxy logs are retained as context; they do not prove request-level causation. HTTP/2 protocol/read failures remain unclassified and prevent a successful conclusion.",
+              "- Candidate client failures are HTTP/1 incomplete-chunked-read symptoms in the selected MCP auth/concurrent-rating or transport experiment tests. Proxy logs are retained as context; they do not prove request-level causation. HTTP/2 protocol/read failures remain unclassified and prevent a successful conclusion.",
               "- A supporting result means HTTP/2 with reuse completed this workload where HTTP/1 reuse failed and Connection: close passed. It is not proof of the underlying race mechanism or a universal fix.",
               "- Historical comparisons use the historical service sources with the same experiment harness in all five variants. Repeat with comparison_stack=current after historical reproduction; no other internal service path is migrated by this PoC.",
               "",
