@@ -1,6 +1,6 @@
-use async_graphql::Request;
+use async_graphql::{Request, Variables};
 use axum::{
-    extract::{Query, State},
+    extract::{Path, Query, State},
     http::StatusCode,
     routing::get,
     Json, Router,
@@ -18,6 +18,15 @@ struct Fixture {
     created: Option<Value>,
     patches: usize,
     category_name: String,
+    inventory_offline: bool,
+    inventory_reads: usize,
+    search_mode: String,
+    search_queries: Vec<Value>,
+    reindexes: usize,
+    reindex_offline: bool,
+    reindex_slow: bool,
+    deletes: usize,
+    tag_reads: Vec<String>,
 }
 
 fn tags(fixture: &Fixture) -> Value {
@@ -56,10 +65,97 @@ async fn categories(State(state): State<Arc<Mutex<Fixture>>>) -> (StatusCode, Js
 async fn inventory(
     State(state): State<Arc<Mutex<Fixture>>>,
     Query(query): Query<HashMap<String, String>>,
-) -> Json<Value> {
+) -> (StatusCode, Json<Value>) {
     let mut fixture = state.lock().unwrap();
+    fixture.inventory_reads += 1;
     fixture.filter = query.get("category").cloned();
-    Json(tags(&fixture))
+    if fixture.inventory_offline {
+        return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({})));
+    }
+    (StatusCode::OK, Json(tags(&fixture)))
+}
+
+async fn get_tag(
+    State(state): State<Arc<Mutex<Fixture>>>,
+    Path(id): Path<String>,
+) -> (StatusCode, Json<Value>) {
+    let mut fixture = state.lock().unwrap();
+    fixture.tag_reads.push(id.clone());
+    if fixture.inventory_offline {
+        return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({})));
+    }
+    if fixture.tag_mode == "unrouted" {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({"detail": "Route not found", "code": "not-found"})),
+        );
+    }
+    match tags(&fixture)
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tag| tag["id"] == id)
+    {
+        Some(tag) => (StatusCode::OK, Json(tag.clone())),
+        None => (
+            StatusCode::NOT_FOUND,
+            Json(json!({"detail": "Tag not found", "code": "tag-not-found", "field": "tagId"})),
+        ),
+    }
+}
+
+async fn search_tags(
+    State(state): State<Arc<Mutex<Fixture>>>,
+    Json(body): Json<Value>,
+) -> (StatusCode, Json<Value>) {
+    let mut fixture = state.lock().unwrap();
+    fixture.search_queries.push(body.clone());
+    let (status, Json(mut result)) = match fixture.search_mode.as_str() {
+        "offline" => (StatusCode::SERVICE_UNAVAILABLE, Json(json!({}))),
+        "malformed" => (StatusCode::OK, Json(json!({"tagIds": "invalid"}))),
+        "empty" => (StatusCode::OK, Json(json!({"tagIds": []}))),
+        "phase" | "infix-offline" if body["mode"] == "prefix" => {
+            (StatusCode::OK, Json(json!({"tagIds": ["opaque/two"]})))
+        }
+        "infix-offline" if body["mode"] == "infix" => {
+            (StatusCode::SERVICE_UNAVAILABLE, Json(json!({})))
+        }
+        "phase" if body["mode"] == "infix" => (
+            StatusCode::OK,
+            Json(json!({"tagIds": ["opaque/one", "opaque/two"]})),
+        ),
+        _ => (
+            StatusCode::OK,
+            Json(json!({"tagIds": ["opaque/two", "stale", "opaque/one", "opaque/two"]})),
+        ),
+    };
+    if status == StatusCode::OK && fixture.search_mode != "legacy" {
+        if let Some(mode) = body.get("mode") {
+            result["mode"] = mode.clone();
+        }
+    }
+    (status, Json(result))
+}
+
+async fn reindex(State(state): State<Arc<Mutex<Fixture>>>) -> StatusCode {
+    let (offline, slow) = {
+        let mut fixture = state.lock().unwrap();
+        fixture.reindexes += 1;
+        (fixture.reindex_offline, fixture.reindex_slow)
+    };
+    if slow {
+        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    }
+    if offline {
+        StatusCode::SERVICE_UNAVAILABLE
+    } else {
+        StatusCode::ACCEPTED
+    }
+}
+
+async fn delete_tag(State(state): State<Arc<Mutex<Fixture>>>) -> StatusCode {
+    state.lock().unwrap().deletes += 1;
+    StatusCode::NO_CONTENT
 }
 
 async fn create(
@@ -80,6 +176,286 @@ async fn create(
         StatusCode::OK,
         Json(json!({"id": "opaque/one", "category": body["category"], "name": body["name"]})),
     )
+}
+
+#[tokio::test]
+async fn tag_lookup_ranked_search_and_best_effort_reindex() {
+    let _lock = crate::REST_ENDPOINT_TEST_MUTEX.lock().await;
+    let fixture = Arc::new(Mutex::new(Fixture::default()));
+    let app = Router::new()
+        .route("/tags", get(inventory).post(create))
+        .route("/tags/{id}", get(get_tag).delete(delete_tag))
+        .route("/tags/categories", get(categories))
+        .route("/search/tags", axum::routing::post(search_tags))
+        .route("/search/tags/reindex", axum::routing::post(reindex))
+        .with_state(fixture.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let previous_endpoint = std::env::var_os("REST_ENDPOINT");
+    std::env::set_var(
+        "REST_ENDPOINT",
+        format!("http://{}", listener.local_addr().unwrap()),
+    );
+    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let schema = crate::schema::build_schema(crate::mode::RuntimeMode::Testing, None);
+    let execute = |query: &'static str| {
+        schema.execute(Request::new(query).data(crate::test_context("owner")))
+    };
+
+    let response =
+        execute("{ tag(id: \"opaque/one\") { id name category { id name color } } }").await;
+    assert!(response.errors.is_empty(), "{response:?}");
+    assert_eq!(
+        response.data.into_json().unwrap()["tag"],
+        json!({"id": "opaque/one", "name": "First", "category": {"id": "new-category", "name": "New", "color": "#123456"}})
+    );
+    let response = execute("{ tag(id: \"absent\") { id } }").await;
+    assert!(response.errors.is_empty(), "{response:?}");
+    assert_eq!(response.data.into_json().unwrap()["tag"], Value::Null);
+    let response = execute("{ tag(id: \"skipped\") @include(if: false) { id } }").await;
+    assert!(response.errors.is_empty(), "{response:?}");
+    assert_eq!(fixture.lock().unwrap().tag_reads, ["opaque/one", "absent"]);
+    assert_eq!(fixture.lock().unwrap().inventory_reads, 0);
+    fixture.lock().unwrap().tag_mode = "unrouted".into();
+    let response = execute("{ tag(id: \"opaque/one\") { id } }").await;
+    assert_eq!(response.errors.len(), 1);
+    fixture.lock().unwrap().tag_mode.clear();
+    fixture.lock().unwrap().inventory_offline = true;
+    let response = execute("{ tag(id: \"opaque/one\") { id } }").await;
+    assert_eq!(response.errors.len(), 1);
+    assert_eq!(
+        response.errors[0]
+            .extensions
+            .as_ref()
+            .unwrap()
+            .get("service"),
+        Some(&async_graphql::value!("tags"))
+    );
+    fixture.lock().unwrap().inventory_offline = false;
+
+    let response = execute("{ searchTags(query: \"fir\", excludedTagIds: [\"assigned/one\"]) { id name category { id name color } } }").await;
+    assert!(response.errors.is_empty(), "{response:?}");
+    assert_eq!(
+        response.data.into_json().unwrap()["searchTags"],
+        json!([
+            {"id": "opaque/two", "name": "Second", "category": {"id": "new-category", "name": "New", "color": "#123456"}},
+            {"id": "opaque/one", "name": "First", "category": {"id": "new-category", "name": "New", "color": "#123456"}}
+        ])
+    );
+    assert_eq!(
+        fixture.lock().unwrap().search_queries,
+        vec![json!({"query": "fir", "excludedTagIds": [], "mode": "prefix"})]
+    );
+
+    let response =
+        execute("{ searchTags(query: \"fir\", excludedTagIds: [\"opaque/two\"]) { id } }").await;
+    assert!(response.errors.is_empty(), "{response:?}");
+    assert_eq!(
+        response.data.into_json().unwrap()["searchTags"],
+        json!([{"id": "opaque/one"}])
+    );
+    assert_eq!(
+        fixture.lock().unwrap().search_queries[1],
+        json!({"query": "fir", "excludedTagIds": [], "mode": "prefix"})
+    );
+
+    let response =
+        execute("{ searchTags(query: \" \", excludedTagIds: [\"opaque/two\"]) { id } }").await;
+    assert!(response.errors.is_empty(), "{response:?}");
+    assert_eq!(
+        response.data.into_json().unwrap()["searchTags"],
+        json!([{"id": "opaque/one"}])
+    );
+    assert_eq!(
+        fixture.lock().unwrap().search_queries[2],
+        json!({"query": " ", "excludedTagIds": []})
+    );
+    let mut excluded = (0..1000)
+        .map(|index| format!("assigned-{index:04}-long-tag-id"))
+        .collect::<Vec<_>>();
+    excluded.push("opaque/two".into());
+    assert!(
+        serde_json::to_vec(&json!({"query": "", "excludedTagIds": excluded}))
+            .unwrap()
+            .len()
+            > 16384
+    );
+    let response = schema
+        .execute(
+            Request::new("query($excluded: [ID!]!) { searchTags(query: \"\", excludedTagIds: $excluded) { id } }")
+                .variables(Variables::from_json(json!({"excluded": excluded})))
+                .data(crate::test_context("owner")),
+        )
+        .await;
+    assert!(response.errors.is_empty(), "{response:?}");
+    assert_eq!(
+        response.data.into_json().unwrap()["searchTags"],
+        json!([{"id": "opaque/one"}])
+    );
+    assert_eq!(
+        fixture.lock().unwrap().search_queries[3],
+        json!({"query": "", "excludedTagIds": []})
+    );
+    fixture.lock().unwrap().search_mode = "phase".into();
+    let response = execute("{ searchTags(query: \"fir\", excludedTagIds: []) { id } }").await;
+    assert!(response.errors.is_empty(), "{response:?}");
+    assert_eq!(
+        response.data.into_json().unwrap()["searchTags"],
+        json!([{"id": "opaque/two"}])
+    );
+    assert_eq!(fixture.lock().unwrap().search_queries.len(), 5);
+    let request = || {
+        Request::new("query($excluded: [ID!]!) { searchTags(query: \"fir\", excludedTagIds: $excluded) { id } }")
+            .variables(Variables::from_json(json!({"excluded": excluded})))
+            .data(crate::test_context("owner"))
+    };
+    let response = schema.execute(request()).await;
+    assert!(response.errors.is_empty(), "{response:?}");
+    assert_eq!(
+        response.data.into_json().unwrap()["searchTags"],
+        json!([{"id": "opaque/one"}])
+    );
+    assert_eq!(
+        &fixture.lock().unwrap().search_queries[5..7],
+        &[
+            json!({"query": "fir", "excludedTagIds": [], "mode": "prefix"}),
+            json!({"query": "fir", "excludedTagIds": [], "mode": "infix"}),
+        ]
+    );
+    fixture.lock().unwrap().search_mode = "infix-offline".into();
+    let response = schema.execute(request()).await;
+    assert_eq!(response.errors.len(), 1);
+    assert_eq!(response.data, async_graphql::Value::Null);
+    fixture.lock().unwrap().search_mode = "legacy".into();
+    let response = execute("{ searchTags(query: \"fir\", excludedTagIds: []) { id } }").await;
+    assert_eq!(response.errors.len(), 1);
+    assert_eq!(response.data, async_graphql::Value::Null);
+    fixture.lock().unwrap().search_mode = "empty".into();
+    let response = execute(
+        "{ searchTags(query: \"\", excludedTagIds: [\"opaque/one\", \"opaque/two\"]) { id } }",
+    )
+    .await;
+    assert!(response.errors.is_empty(), "{response:?}");
+    assert_eq!(response.data.into_json().unwrap()["searchTags"], json!([]));
+    let response = execute("{ searchTags(query: \"\", excludedTagIds: []) { id } }").await;
+    assert_eq!(response.errors.len(), 1);
+    assert_eq!(
+        response.errors[0]
+            .extensions
+            .as_ref()
+            .unwrap()
+            .get("service"),
+        Some(&async_graphql::value!("search"))
+    );
+    assert_eq!(fixture.lock().unwrap().reindexes, 1);
+    fixture.lock().unwrap().search_mode.clear();
+    let response = execute("{ searchTags(query: \"\", excludedTagIds: []) { id } }").await;
+    assert!(response.errors.is_empty(), "{response:?}");
+    assert_eq!(
+        response.data.into_json().unwrap()["searchTags"],
+        json!([{"id": "opaque/two"}, {"id": "opaque/one"}])
+    );
+    {
+        let mut state = fixture.lock().unwrap();
+        state.reindexes = 0;
+    }
+    fixture.lock().unwrap().search_mode = "offline".into();
+    let response = execute("{ searchTags(query: \"\", excludedTagIds: []) { id } }").await;
+    assert_eq!(response.errors.len(), 1);
+    assert_eq!(response.data, async_graphql::Value::Null);
+    let response = execute("{ searchTags(query: \"fir\", excludedTagIds: []) { id } }").await;
+    assert_eq!(response.errors.len(), 1);
+    assert_eq!(
+        response.errors[0]
+            .extensions
+            .as_ref()
+            .unwrap()
+            .get("service"),
+        Some(&async_graphql::value!("search"))
+    );
+    assert_eq!(response.data, async_graphql::Value::Null);
+
+    fixture.lock().unwrap().search_mode = "malformed".into();
+    let response = execute("{ searchTags(query: \"fir\", excludedTagIds: []) { id } }").await;
+    assert_eq!(response.errors.len(), 1);
+    assert_eq!(response.data, async_graphql::Value::Null);
+    fixture.lock().unwrap().search_mode = "empty".into();
+    let response = execute("{ searchTags(query: \"none\", excludedTagIds: []) { id } }").await;
+    assert!(response.errors.is_empty(), "{response:?}");
+    assert_eq!(response.data.into_json().unwrap()["searchTags"], json!([]));
+
+    {
+        let mut state = fixture.lock().unwrap();
+        state.search_mode.clear();
+        state.inventory_offline = true;
+    }
+    let response = execute("{ searchTags(query: \"fir\", excludedTagIds: []) { id } }").await;
+    assert_eq!(response.errors.len(), 1);
+    assert_eq!(
+        response.errors[0]
+            .extensions
+            .as_ref()
+            .unwrap()
+            .get("service"),
+        Some(&async_graphql::value!("tags"))
+    );
+    {
+        let mut state = fixture.lock().unwrap();
+        state.inventory_offline = false;
+        state.reindex_offline = true;
+    }
+    let response =
+        execute("mutation { createTag(category: \"new-category\", name: \"Written\") { id } }")
+            .await;
+    assert!(response.errors.is_empty(), "{response:?}");
+    assert_eq!(
+        response.data.into_json().unwrap()["createTag"]["id"],
+        "opaque/one"
+    );
+    let response = execute("mutation { deleteTag(id: \"opaque/one\") }").await;
+    assert!(response.errors.is_empty(), "{response:?}");
+    assert_eq!(response.data.into_json().unwrap()["deleteTag"], true);
+    assert_eq!(fixture.lock().unwrap().reindexes, 2);
+    assert_eq!(fixture.lock().unwrap().deletes, 1);
+
+    fixture.lock().unwrap().categories_mode = "offline".into();
+    let response =
+        execute("mutation { createTag(category: \"new-category\", name: \"Written\") { id } }")
+            .await;
+    assert_eq!(response.errors.len(), 1);
+    assert_eq!(
+        response.errors[0]
+            .extensions
+            .as_ref()
+            .unwrap()
+            .get("outcome"),
+        Some(&async_graphql::value!("committed"))
+    );
+    assert_eq!(fixture.lock().unwrap().reindexes, 3);
+    let response =
+        execute("mutation { createTag(category: \"invalid\", name: \"X\") { id } }").await;
+    assert_eq!(response.errors.len(), 1);
+    assert_eq!(fixture.lock().unwrap().reindexes, 3);
+
+    {
+        let mut state = fixture.lock().unwrap();
+        state.categories_mode.clear();
+        state.reindex_offline = false;
+        state.reindex_slow = true;
+    }
+    let response =
+        execute("mutation { createTag(category: \"new-category\", name: \"Slow\") { id } }").await;
+    assert!(response.errors.is_empty(), "{response:?}");
+    assert_eq!(
+        response.data.into_json().unwrap()["createTag"]["id"],
+        "opaque/one"
+    );
+    assert_eq!(fixture.lock().unwrap().reindexes, 4);
+
+    task.abort();
+    match previous_endpoint {
+        Some(value) => std::env::set_var("REST_ENDPOINT", value),
+        None => std::env::remove_var("REST_ENDPOINT"),
+    }
 }
 
 async fn recipe_tags(State(state): State<Arc<Mutex<Fixture>>>) -> Json<Value> {

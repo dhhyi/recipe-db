@@ -19,12 +19,21 @@ export function assignments(id, tags = []) {
   };
 }
 
-export function inventory(tags) {
+export function searchTags(query, tags, assigned = []) {
   return {
-    operationName: "TagInventory",
-    variables: {},
-    response: { data: { tags } },
+    operationName: "SearchTags",
+    variables: { query, excludedTagIds: assigned.map((tag) => tag.id) },
+    response: { data: { searchTags: tags } },
   };
+}
+
+export function emptyTagSearch(tags, assigned = []) {
+  const excluded = new Set(assigned.map((tag) => tag.id));
+  return searchTags(
+    "",
+    tags.filter((tag) => !excluded.has(tag.id)),
+    assigned,
+  );
 }
 
 export function addTag(recipeId, tagId) {

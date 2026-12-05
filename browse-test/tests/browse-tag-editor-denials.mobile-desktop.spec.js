@@ -3,7 +3,8 @@ import { expect, test } from "./graphql-mocks.js";
 import { tagCategory } from "./tag-category-mocks.js";
 import {
   assignments,
-  inventory,
+  emptyTagSearch,
+  searchTags,
   setupTagRecipe,
   openTagDialog,
   tagOptions,
@@ -76,7 +77,7 @@ for (const status of [401, 403]) {
       await graphqlMocks.add([
         assignments(id, assigned),
         assignments(id, assigned),
-        inventory(tags),
+        emptyTagSearch(tags, assigned),
       ]);
       const dialog = await openTagDialog(page);
       const search = dialog.getByRole("searchbox", { name: "Tag suchen" });
@@ -100,7 +101,10 @@ for (const status of [401, 403]) {
           response.request().method() === deniedMethod,
       );
       if (phase === "mutation") {
-        await graphqlMocks.add([assignments(id, assigned), inventory(tags)]);
+        await graphqlMocks.add([
+          assignments(id, assigned),
+          searchTags(choice.name, [choice], assigned),
+        ]);
       }
       await search.fill(choice.name);
       if (phase === "mutation") {

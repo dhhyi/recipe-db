@@ -146,20 +146,10 @@ func browseHandler(client graphql.Client) http.HandlerFunc {
 						}
 					}
 				} else {
-					if tagID, singleTag := components.TagSearchFilterID(request.filterBy); singleTag && request.query == "" {
-						inventory, inventoryErr := gql.TagInventory(r.Context(), client)
-						if inventoryErr != nil {
-							log.Printf("failed to load tag label for filtered search: %v", inventoryErr)
-							status = http.StatusFailedDependency
-							filterExecutionFailed = true
-						} else if inventory != nil {
-							for _, tag := range inventory.Tags {
-								if tag.Id == tagID {
-									state.TagName = tag.Name
-									break
-								}
-							}
-						}
+					tagID, singleTag := components.TagSearchFilterID(request.filterBy)
+					includeTag := singleTag && request.query == ""
+					if !includeTag {
+						tagID = ""
 					}
 					// Load-more fetches only its next batch. Native navigation and history
 					// cache misses reconstruct the loaded depth without a client controller.
@@ -182,7 +172,7 @@ func browseHandler(client graphql.Client) http.HandlerFunc {
 					for page := firstPage; status < http.StatusBadRequest && page <= request.page; page++ {
 						pageRequest := request
 						pageRequest.page = page
-						response, searchErr := gql.BrowseSearch(r.Context(), client, pageRequest.options())
+						response, searchErr := gql.BrowseSearch(r.Context(), client, pageRequest.options(), tagID, includeTag && page == firstPage)
 						optionalOnly := optionalServiceErrors(searchErr)
 						if searchErr != nil && !optionalOnly || response == nil || response.SearchRecipes == nil {
 							log.Printf("failed to search recipes: %v", searchErr)
@@ -202,6 +192,9 @@ func browseHandler(client graphql.Client) http.HandlerFunc {
 						}
 						if searchErr != nil {
 							log.Printf("search results contain unavailable recipe enrichment: %v", searchErr)
+						}
+						if response.Tag != nil {
+							state.TagName = response.Tag.Name
 						}
 						result := response.SearchRecipes
 						if result.Page != page || result.PerPage != browsePageSize || result.Found < 0 {

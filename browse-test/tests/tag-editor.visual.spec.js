@@ -8,7 +8,11 @@ import {
   visualTags,
   visualDetailFragments,
 } from "./visual.helpers.js";
-import { assignments, inventory, openTagDialog } from "./tag-editor.helpers.js";
+import {
+  assignments,
+  emptyTagSearch,
+  openTagDialog,
+} from "./tag-editor.helpers.js";
 
 test.use({ reducedMotion: "reduce" });
 
@@ -21,7 +25,7 @@ test("owner: recipe tag editor", async ({ page, graphqlMocks }) => {
     ...detailLazy(id),
     assignments(id, tags),
     assignments(id, tags),
-    inventory(visualTags),
+    emptyTagSearch(visualTags, tags),
   ]);
   await page.goto(`/recipe/${id}`);
   await expectHeader(page, "owner");

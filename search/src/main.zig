@@ -3,6 +3,7 @@ const c = @import("c.zig").c;
 const Config = @import("config.zig").Config;
 const State = @import("state.zig").State;
 const worker = @import("worker.zig").worker;
+const tags = @import("tags.zig");
 const api = @import("api.zig");
 
 const RuntimeMode = enum { production, testing, backup };
@@ -36,11 +37,14 @@ pub fn main() !void {
         if (c.setgroups(0, null) != 0 or c.setgid(65534) != 0 or c.setuid(65534) != 0) return error.PrivilegeDropFailed;
     }
     var state = State{};
+    var tag_state = State{};
     if (mode != .backup) {
         const thread = try std.Thread.spawn(.{}, worker, .{ cfg, &state });
         thread.detach();
+        const tag_thread = try std.Thread.spawn(.{}, tags.worker, .{ cfg, &tag_state });
+        tag_thread.detach();
     }
-    try api.run(cfg, &state, mode == .backup, mode == .testing);
+    try api.run(cfg, &state, &tag_state, mode == .backup, mode == .testing);
 }
 
 test {

@@ -1,7 +1,6 @@
 import { expect, test } from "./graphql-mocks.js";
 import { browseServices, searchResults } from "./browse-search.helpers.js";
-import { inventory } from "./tag-editor.helpers.js";
-import { visualRecipes, visualTags } from "./visual.helpers.js";
+import { visualRecipes } from "./visual.helpers.js";
 import {
   controls,
   expectHeader,
@@ -18,16 +17,13 @@ for (const role of ["anonymous", "member", "owner"]) {
     const filterBy = `tag_ids:="${tag.id}"`;
     const listing = searchResults("*", 1, 1, []);
     listing.variables.options.filter_by = filterBy;
+    listing.variables.tagId = tag.id;
+    listing.variables.includeTag = true;
+    listing.response.data.tag = tag;
     listing.response.data.searchRecipes.recipes = [recipe];
     const services = browseServices();
     services.response.data.ratingsOnline = true;
-    await graphqlMocks.add([
-      services,
-      inventory(visualTags),
-      listing,
-      controls(role),
-      identity(role),
-    ]);
+    await graphqlMocks.add([services, listing, controls(role), identity(role)]);
     const searchURL = new URL("/", "http://traefik");
     searchURL.searchParams.set("filter_by", filterBy);
     await page.goto(searchURL.pathname + searchURL.search);

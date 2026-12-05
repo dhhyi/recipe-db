@@ -7,7 +7,8 @@ import { tagCategory } from "./tag-category-mocks.js";
 import { searchResults } from "./browse-search.helpers.js";
 import {
   assignments,
-  inventory,
+  emptyTagSearch,
+  searchTags,
   addTag,
   removeTag,
 } from "./tag-editor.helpers.js";
@@ -56,11 +57,10 @@ test("tag changes animate without lifting recipe images or ratings", async ({
     },
     assignments(id),
     assignments(id),
-    inventory([tag]),
+    emptyTagSearch([tag]),
     assignments(id),
-    inventory([tag]),
+    searchTags(tag.name, [tag]),
     assignments(id),
-    inventory([tag]),
     addTag(id, tag.id),
     assignments(id, [tag]),
     assignments(id, [tag]),
