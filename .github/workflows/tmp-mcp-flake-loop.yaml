@@ -415,13 +415,17 @@ jobs:
               "--entrypoints.websecure-http1.address=:8444",
               "--entrypoints.websecure.http.middlewares=identity-strip@docker",
               "--entrypoints.websecure-http1.http.middlewares=identity-strip@docker",
+              "--providers.file.directory=/etc/traefik/dynamic",
+              "--providers.file.watch=true",
               "--log.level=DEBUG",
               "--accesslog=true",
               "--accesslog.format=json",
               "--accesslog.fields.headers.defaultmode=drop",
               "--accesslog.fields.headers.names.X-MCP-PoC-Request-ID=keep"
             ] |
-            .services.traefik.command |= map(select(. != "--log.level=INFO")) |
+            .services.traefik.command |= (map(select(. != "--log.level=INFO")) | unique) |
+            .services.traefik.volumes += ["./.generated/graphql-mock-routing:/etc/traefik/dynamic:ro"] |
+            .services.traefik.volumes |= unique |
             .services.traefik.ports += ["8443:8443"] |
             .services.traefik.ports += ["8444:8444"] |
             .services.mcp.environment.MCP_PROTOCOL_DIAGNOSTICS = "true" |
@@ -658,8 +662,13 @@ jobs:
           ' docker-compose.yml
           docker compose up -d --no-deps --force-recreate --wait \
             --wait-timeout 60 mcp
-          docker exec mcp busybox wget -q -Y off -O /dev/null \
-            http://127.0.0.1:5001/health
+          docker compose --profile test run --rm --no-deps \
+            --entrypoint python mcp-test -c '
+          import httpx2
+          response = httpx2.get("http://mcp:5001/health", timeout=10, trust_env=False)
+          response.raise_for_status()
+          print("HTTP/1-only backend health check passed")
+          '
           response=$(curl --silent --show-error --insecure --http1.1 \
             --max-time 10 --output "$RUNNER_TEMP/http1-only-probe.body" \
             --write-out '%{http_code} %{http_version}' \
