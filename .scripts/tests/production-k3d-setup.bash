@@ -1360,6 +1360,14 @@ printf 'kubectl %s\n' "$*" >> "$MOCK_LOG"
           "$pod_file" > /dev/null || exit 1
         handled=true ;;
       *" wait --for=condition=Ready pod/backup-copy-"*)
+        if [[ ${MOCK_COPY_SCHEDULE_FAIL:-false} == true ]]; then
+          printf 'Error from server (Unschedulable): selected PVCs cannot be mounted together\n' >&2
+          exit 1
+        fi
+        if [[ ${MOCK_COPY_MOUNT_FAIL:-false} == true ]]; then
+          printf 'MountVolume.SetUp failed for a selected PVC\n' >&2
+          exit 1
+        fi
         [[ ${MOCK_COPY_READY_FAIL:-false} != true ]] || exit 1
         handled=true ;;
       *" delete pod backup-copy-"*)

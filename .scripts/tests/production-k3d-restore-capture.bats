@@ -751,6 +751,10 @@ backup_capture() {
   local name
   for name in recipes images tags; do cluster_operation_lock_update "copy-$name"; done
   printf 'capture:%s:%s\n' "$1" "$snapshot" >> "$MOCK_LOG.pipeline"
+  if [[ ${CAPTURE_FAIL:-false} == true ]]; then
+    printf 'injected shared capture failure\n' >&2
+    return 1
+  fi
 }
 backup_write_manifest() { printf 'manifest\n' >> "$MOCK_LOG.pipeline"; }
 restore_backup_publish_snapshot() {
@@ -870,6 +874,22 @@ EOF
   [[ $output == *"progress or retained Lease phase does not permit this action"* ]]
   run grep -q '^capture:' "$MOCK_LOG.pipeline"
   [ "$status" -ne 0 ]
+
+  : > "$MOCK_LOG.pipeline"
+  run env FIXTURE_ROOT="$FIXTURE_ROOT" MOCK_LOG="$MOCK_LOG" CAPTURE_FAIL=true \
+    bash capture-pipeline.sh
+  [ "$status" -ne 0 ]
+  [[ $output == *"injected shared capture failure"* ]]
+  grep -Fxq 'capture:pending:'"$FIXTURE_ROOT"'/capture-work/restore-captures/backup-20261101120000-1/snapshot' \
+    "$MOCK_LOG.pipeline"
+  run grep -Eq '^manifest$|^publish:|^verified-upload:|^restore-maintenance$|^completion$' \
+    "$MOCK_LOG.pipeline"
+  [ "$status" -eq 1 ]
+  [ ! -e "$FIXTURE_ROOT/capture-work/restore-captures/backup-20261101120000-1/snapshot/manifest.json" ]
+  jq -e '.status == "capture-failed" and .phase == "capture" and .failureCode == "operation-failed"' \
+    "$FIXTURE_ROOT/capture-work/restore-captures/backup-20261101120000-1/restore-capture-state.json"
+  jq -e '.metadata.annotations["recipe-db/phase"] == "restore-backup-capture-failed"' \
+    "$FIXTURE_ROOT/lease.json"
 }
 
 @test "restore backup failure advances progress and exact Lease phase" {

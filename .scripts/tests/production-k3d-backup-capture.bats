@@ -113,6 +113,45 @@ PY
   [[ $output == *"No space left on device"* ]]
 }
 
+@test "capture propagates low filesystem headroom from the archive writer" {
+  export MOCK_BACKUP=true
+  local snapshot="$FIXTURE_ROOT/backups/low-filesystem-headroom"
+  local real_python
+  real_python=$(command -v python3)
+  mkdir -p "$FIXTURE_ROOT/low-space-python"
+  cat > "$FIXTURE_ROOT/low-space-python/sitecustomize.py" << 'PY'
+import os
+
+
+class StatVFS:
+    f_bavail = 0
+    f_frsize = 4096
+
+
+os.fstatvfs = lambda _fd: StatVFS()
+PY
+  cat > "$FIXTURE_ROOT/python3" << 'SH'
+#!/usr/bin/env bash
+if [[ ${1:-} == */write-backup-archive.py ]]; then
+  export PYTHONPATH="$FIXTURE_ROOT/low-space-python"
+fi
+exec "$REAL_PYTHON" "$@"
+SH
+  chmod 700 "$FIXTURE_ROOT/python3"
+  export REAL_PYTHON="$real_python"
+  PATH="$FIXTURE_ROOT:$PATH"
+  export PATH
+
+  run bash .scripts/production-k3d.sh backup-run "$VALUES" "$ARTIFACT" "$snapshot"
+  [ "$status" -ne 0 ]
+  [[ $output == *"snapshot filesystem lacks archive capacity plus 64 MiB headroom"* ]]
+  [ ! -e "$snapshot/manifest.json" ]
+  [ "$(grep -c 'create -f .*copy-pod.json' "$MOCK_LOG")" -eq 1 ]
+  [ ! -e "$MOCK_LOG.copy-pod-active" ]
+  [ ! -e "$MOCK_LOG.lease" ]
+  jq -e '.status == "failed" and .phase == "safely-recovered"' "$snapshot/backup-state.json"
+}
+
 @test "helper readiness failure does not fall back or publish a manifest" {
   export MOCK_BACKUP=true MOCK_COPY_READY_FAIL=true
   local snapshot="$FIXTURE_ROOT/backups/not-ready"
@@ -123,6 +162,32 @@ PY
   [ "$(grep -c 'create -f .*copy-pod.json' "$MOCK_LOG")" -eq 1 ]
   grep -q 'wait --for=condition=Ready pod/backup-copy-.*--timeout=60s' "$MOCK_LOG"
   run ! grep -q 'exec backup-copy-.*-- tar -C' "$MOCK_LOG"
+}
+
+@test "unschedulable shared helper fails closed without per-volume fallback" {
+  export MOCK_BACKUP=true MOCK_COPY_SCHEDULE_FAIL=true
+  local snapshot="$FIXTURE_ROOT/backups/unschedulable"
+  run bash .scripts/production-k3d.sh backup-run "$VALUES" "$ARTIFACT" "$snapshot"
+  [ "$status" -ne 0 ]
+  [[ $output == *"selected PVCs cannot be mounted together"* ]]
+  [ ! -e "$snapshot/manifest.json" ]
+  [ "$(grep -c 'create -f .*copy-pod.json' "$MOCK_LOG")" -eq 1 ]
+  [ ! -e "$MOCK_LOG.copy-pod-active" ]
+  run ! grep -q 'exec backup-copy-.*-- tar -C' "$MOCK_LOG"
+  jq -e '.status == "failed" and .phase == "safely-recovered"' "$snapshot/backup-state.json"
+}
+
+@test "selected PVC mount failure fails closed without per-volume fallback" {
+  export MOCK_BACKUP=true MOCK_COPY_MOUNT_FAIL=true
+  local snapshot="$FIXTURE_ROOT/backups/mount-failed"
+  run bash .scripts/production-k3d.sh backup-run "$VALUES" "$ARTIFACT" "$snapshot"
+  [ "$status" -ne 0 ]
+  [[ $output == *"MountVolume.SetUp failed for a selected PVC"* ]]
+  [ ! -e "$snapshot/manifest.json" ]
+  [ "$(grep -c 'create -f .*copy-pod.json' "$MOCK_LOG")" -eq 1 ]
+  [ ! -e "$MOCK_LOG.copy-pod-active" ]
+  run ! grep -q 'exec backup-copy-.*-- tar -C' "$MOCK_LOG"
+  jq -e '.status == "failed" and .phase == "safely-recovered"' "$snapshot/backup-state.json"
 }
 
 @test "Pi capture uses the same 60-second readiness bound and retains failure handling" {
