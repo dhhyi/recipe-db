@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "./graphql-mocks.js";
 import {
   assignments,
-  inventory,
   searchTags,
   addTag,
   removeTag,
@@ -29,7 +28,11 @@ test("tag search guards Enter and preserves click, query, focus, and dialog stat
   );
   const optionsFor = (assigned, query = "", results = tags) => [
     assignments(id, assigned),
-    query ? searchTags(query.trim(), results, assigned) : inventory(tags),
+    searchTags(
+      query.trim(),
+      results.filter((tag) => !assigned.includes(tag)),
+      assigned,
+    ),
   ];
   await page.addInitScript(() => {
     document.startViewTransition = undefined;
@@ -83,7 +86,7 @@ test("tag search guards Enter and preserves click, query, focus, and dialog stat
   await expectTagQuery(dialog, "e2e einzig");
   await expect(options).toHaveCount(1);
   await graphqlMocks.add([
-    ...optionsFor([]),
+    assignments(id),
     addTag(id, tags[0].id),
     assignments(id, [tags[0]]),
     ...optionsFor([tags[0]]),
@@ -108,7 +111,7 @@ test("tag search guards Enter and preserves click, query, focus, and dialog stat
   expect(writes).toHaveLength(1);
   await expect(dialog.locator("[data-tag-remove]")).toHaveCount(1);
   await graphqlMocks.add([
-    ...optionsFor([tags[0]]),
+    assignments(id, [tags[0]]),
     addTag(id, tags[1].id),
     assignments(id, tags.slice(0, 2)),
     ...optionsFor(tags.slice(0, 2), "E2E Paar", [tags[2]]),
@@ -131,7 +134,7 @@ test("tag search guards Enter and preserves click, query, focus, and dialog stat
     0,
   );
   await graphqlMocks.add([
-    ...optionsFor(tags.slice(0, 2)),
+    assignments(id, tags.slice(0, 2)),
     addTag(id, tags[2].id),
     assignments(id, tags),
     ...optionsFor(tags),

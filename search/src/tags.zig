@@ -147,7 +147,10 @@ pub fn search(index: *Index, a: Allocator, query: []const u8, excluded_ids: []co
     const normalized = try name_sort.key(a, query);
     var excluded = std.StringHashMap(void).init(a);
     for (excluded_ids) |id| try excluded.put(try json.text(id), {});
-    if (normalized.len == 0) return json.encode(a, .{ .tagIds = &[_]json.Value{} });
+    if (normalized.len == 0) {
+        const ids = try searchPass(index, a, "*", "off", &excluded);
+        return json.encode(a, .{ .tagIds = ids });
+    }
     var ids = try searchPass(index, a, normalized, "off", &excluded);
     if (ids.len == 0) ids = try searchPass(index, a, normalized, "always", &excluded);
     return json.encode(a, .{ .tagIds = ids });
@@ -260,7 +263,7 @@ test "tag search sends normalized options, paginates and isolates dependency fai
             };
         }
         fn serve(self: *@This()) !void {
-            for (0..4) |step| {
+            for (0..5) |step| {
                 var fds = [_]std.posix.pollfd{.{ .fd = self.server.stream.handle, .events = std.posix.POLL.IN, .revents = 0 }};
                 if (try std.posix.poll(&fds, 5000) == 0) return error.FixtureTimeout;
                 const connection = try self.server.accept();
@@ -280,8 +283,12 @@ test "tag search sends normalized options, paginates and isolates dependency fai
                         else
                             "{\"found\":2,\"search_cutoff\":false,\"hits\":[{\"document\":{\"id\":\"a\"}}]}", .{ .keep_alive = false });
                     },
-                    2 => try request.respond("unavailable", .{ .status = .service_unavailable, .keep_alive = false }),
-                    3 => {
+                    2 => {
+                        try std.testing.expectEqualStrings(collection ++ "/documents/search?q=%2A&query_by=name_key&prefix=true&infix=off&per_page=250&page=1&include_fields=id&highlight_fields=none", request.head.target);
+                        try request.respond("{\"found\":3,\"search_cutoff\":false,\"hits\":[{\"document\":{\"id\":\"b\"}},{\"document\":{\"id\":\"assigned\"}},{\"document\":{\"id\":\"a\"}}]}", .{ .keep_alive = false });
+                    },
+                    3 => try request.respond("unavailable", .{ .status = .service_unavailable, .keep_alive = false }),
+                    4 => {
                         try std.testing.expectEqualStrings("/collections/recipes", request.head.target);
                         try request.respond("{}", .{ .keep_alive = false });
                     },
@@ -303,11 +310,13 @@ test "tag search sends normalized options, paginates and isolates dependency fai
     var fixture = Fixture{ .server = &server };
     const thread = try std.Thread.spawn(.{}, Fixture.run, .{&fixture});
     const result = search(&index, a, "  A\u{0308}PFEL  ", &.{});
+    const empty = search(&index, a, "  ", &.{json.str("assigned")});
     const failure = search(&index, a, "apfel", &.{});
     const recipes = index.typesense(a, "GET", "/collections/recipes", null);
     thread.join();
     if (fixture.failure) |err| return err;
     try std.testing.expectEqualStrings("{\"tagIds\":[\"b\",\"a\"]}", try result);
+    try std.testing.expectEqualStrings("{\"tagIds\":[\"b\",\"a\"]}", try empty);
     try std.testing.expectError(error.TypesenseUnavailable, failure);
     try std.testing.expectEqual(@as(c_long, 200), (try recipes).status);
 }

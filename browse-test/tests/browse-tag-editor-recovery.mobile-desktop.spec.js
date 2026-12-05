@@ -3,7 +3,7 @@ import { expect, test } from "./graphql-mocks.js";
 import { tagCategory } from "./tag-category-mocks.js";
 import {
   assignments,
-  inventory,
+  emptyTagSearch,
   searchTags,
   setupTagRecipe,
   openTagDialog,
@@ -25,7 +25,7 @@ test("failed detail refresh after close can be retried", async ({
   await graphqlMocks.add([
     assignments(id, [tag]),
     assignments(id, [tag]),
-    inventory([tag]),
+    emptyTagSearch([tag], [tag]),
   ]);
   const dialog = await openTagDialog(page);
   let fail = true;
@@ -73,7 +73,7 @@ test("reopening after a failed detail refresh fetches fresh assignments and clea
   await graphqlMocks.add([
     assignments(id, [original]),
     assignments(id, [original]),
-    inventory(tags),
+    emptyTagSearch(tags, [original]),
     assignments(id, [original]),
     searchTags(added.name, [added], [original]),
   ]);
@@ -106,7 +106,7 @@ test("reopening after a failed detail refresh fetches fresh assignments and clea
   await graphqlMocks.add([
     assignments(id, tags),
     assignments(id, tags),
-    inventory(tags),
+    emptyTagSearch(tags, tags),
   ]);
   const freshAssignments = page.waitForResponse(
     (response) =>
@@ -141,7 +141,11 @@ test("options loading failure is distinct from an empty search and can be retrie
     name: "E2E Auswahl",
   };
   await setupTagRecipe(page, graphqlMocks, id);
-  await graphqlMocks.add([assignments(id), assignments(id), inventory([tag])]);
+  await graphqlMocks.add([
+    assignments(id),
+    assignments(id),
+    emptyTagSearch([tag]),
+  ]);
   const dialog = await openTagDialog(page);
   const search = dialog.getByRole("searchbox", { name: "Tag suchen" });
   await expect(tagOptions(dialog)).toHaveCount(1);

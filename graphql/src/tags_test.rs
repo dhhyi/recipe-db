@@ -179,7 +179,6 @@ async fn ranked_tag_search_and_best_effort_reindex() {
         json!({"query": "fir", "excludedTagIds": ["opaque/two"]})
     );
 
-    fixture.lock().unwrap().search_mode = "offline".into();
     let response =
         execute("{ searchTags(query: \" \", excludedTagIds: [\"opaque/two\"]) { id } }").await;
     assert!(response.errors.is_empty(), "{response:?}");
@@ -187,7 +186,14 @@ async fn ranked_tag_search_and_best_effort_reindex() {
         response.data.into_json().unwrap()["searchTags"],
         json!([{"id": "opaque/one"}])
     );
-    assert_eq!(fixture.lock().unwrap().search_queries.len(), 2);
+    assert_eq!(
+        fixture.lock().unwrap().search_queries[2],
+        json!({"query": " ", "excludedTagIds": ["opaque/two"]})
+    );
+    fixture.lock().unwrap().search_mode = "offline".into();
+    let response = execute("{ searchTags(query: \"\", excludedTagIds: []) { id } }").await;
+    assert_eq!(response.errors.len(), 1);
+    assert_eq!(response.data, async_graphql::Value::Null);
     let response = execute("{ searchTags(query: \"fir\", excludedTagIds: []) { id } }").await;
     assert_eq!(response.errors.len(), 1);
     assert_eq!(

@@ -5,6 +5,7 @@ import { controls, identity } from "./degraded.helpers.js";
 import {
   assignments,
   inventory,
+  emptyTagSearch,
   setupTagRecipe,
   openTagDialog,
   closeTagDialog,
@@ -34,7 +35,7 @@ test("detail tags navigate by exact ID while edit mode has only removal controls
   await graphqlMocks.add([
     assignments(id, tags),
     assignments(id, tags),
-    inventory(tags),
+    emptyTagSearch(tags, tags),
     assignments(id, tags),
     browseServices(),
     inventory(tags),

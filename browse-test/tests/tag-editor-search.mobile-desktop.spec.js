@@ -3,7 +3,7 @@ import { expect, test } from "./graphql-mocks.js";
 import { tagCategory } from "./tag-category-mocks.js";
 import {
   assignments,
-  inventory,
+  emptyTagSearch,
   searchTags,
   setupTagRecipe,
   openTagDialog,
@@ -24,7 +24,7 @@ test("ranked search excludes assigned tags, reports failures and retries", async
   await graphqlMocks.add([
     assignments(id, [assigned]),
     assignments(id, [assigned]),
-    inventory([assigned, second, first]),
+    emptyTagSearch([first, second], [assigned]),
   ]);
   const dialog = await openTagDialog(page);
   const search = dialog.getByRole("searchbox", { name: "Tag suchen" });
@@ -65,6 +65,39 @@ test("ranked search excludes assigned tags, reports failures and retries", async
   ).toBeVisible();
 });
 
+test("empty search retries an unavailable index and preserves returned order", async ({
+  page,
+  graphqlMocks,
+}) => {
+  const id = randomUUID();
+  const first = {
+    id: "first",
+    name: "Zitronen",
+    category: tagCategory("course"),
+  };
+  const second = {
+    id: "second",
+    name: "Apfel",
+    category: tagCategory("course"),
+  };
+  await setupTagRecipe(page, graphqlMocks, id);
+  const failure = searchTags("", []);
+  failure.response = {
+    data: null,
+    errors: [{ message: "search unavailable" }],
+  };
+  await graphqlMocks.add([assignments(id), assignments(id), failure]);
+  const dialog = await openTagDialog(page);
+  await expect(dialog.getByRole("alert")).toContainText(
+    "Tag-Auswahl konnte nicht geladen werden.",
+  );
+  await graphqlMocks.add([assignments(id), searchTags("", [first, second])]);
+  await dialog
+    .getByRole("button", { name: "Tag-Auswahl erneut laden" })
+    .click();
+  await expect(tagOptions(dialog)).toHaveText([first.name, second.name]);
+});
+
 test("a delayed older search cannot replace newer results", async ({
   page,
   graphqlMocks,
@@ -76,7 +109,7 @@ test("a delayed older search cannot replace newer results", async ({
   await graphqlMocks.add([
     assignments(id),
     assignments(id),
-    inventory([first, second]),
+    emptyTagSearch([first, second]),
   ]);
   const dialog = await openTagDialog(page);
   await expect(tagOptions(dialog)).toHaveCount(2);

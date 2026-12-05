@@ -3,6 +3,7 @@ Feature: Canonical tag search in the deployed Typesense collection
     When isolated tags are created directly without a search notification
     And the tag search collection is rebuilt
     Then tag search uses normalized ranked prefix and infix matches
+    And an empty tag search uses Typesense ordering and excludes assigned tags
     And short tag queries do not introduce typo matches
     And an excluded prefix match does not hide unassigned infix matches
     When an isolated tag is deleted directly and the tag search collection is rebuilt

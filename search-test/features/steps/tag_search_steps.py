@@ -52,6 +52,22 @@ def normalized_matches(context):
     assert street in tag_query("STRASSE" + suffix)
 
 
+@then("an empty tag search uses Typesense ordering and excludes assigned tags")
+def empty_query(context):
+    ids = context.tag_search_ids
+    result = tag_query("")
+    assert result is not None and all(tag_id in result for tag_id in ids), result
+    excluded = tag_query("  ", [ids[1]])
+    assert excluded == [tag_id for tag_id in result if tag_id != ids[1]], excluded
+    response = gql(
+        "query($excluded: [ID!]!) { searchTags(query: \"\", excludedTagIds: $excluded) { id name category { id } } }",
+        {"excluded": [ids[1]]},
+    )["searchTags"]
+    actual = [tag["id"] for tag in response if tag["id"] in ids]
+    assert actual == [tag_id for tag_id in excluded if tag_id in ids], response
+    assert all(tag["name"] and tag["category"]["id"] for tag in response)
+
+
 @then("short tag queries do not introduce typo matches")
 def short_query(context):
     assert context.tag_search_ids[3] in tag_query("xz")

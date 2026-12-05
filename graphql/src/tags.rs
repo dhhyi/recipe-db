@@ -309,14 +309,6 @@ impl TagsQuery {
         let tags = ctx.data::<TagsApi>()?;
         let snapshot = ctx.data::<CategorySnapshot>()?;
         let excluded: HashSet<&str> = excluded_tag_ids.iter().map(|id| id.as_str()).collect();
-        if query.trim().is_empty() {
-            return Ok(tags
-                .list_tags(None, snapshot)
-                .await?
-                .into_iter()
-                .filter(|tag| !excluded.contains(tag.id.as_str()))
-                .collect());
-        }
         let ids = ctx
             .data::<crate::search::SearchApi>()?
             .tag_ids(&query, &excluded_tag_ids)

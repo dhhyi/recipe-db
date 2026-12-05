@@ -35,6 +35,15 @@ export function searchTags(query, tags, assigned = []) {
   };
 }
 
+export function emptyTagSearch(tags, assigned = []) {
+  const excluded = new Set(assigned.map((tag) => tag.id));
+  return searchTags(
+    "",
+    tags.filter((tag) => !excluded.has(tag.id)),
+    assigned,
+  );
+}
+
 export function addTag(recipeId, tagId) {
   return {
     operationName: "AddRecipeTag",
