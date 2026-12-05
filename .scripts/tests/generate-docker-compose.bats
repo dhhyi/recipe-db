@@ -60,6 +60,8 @@ test: echo local
 integration: echo integrated
 EOF
   done
+  yq -i 'select(documentIndex == 0).traefik.labels.http.services.backend.loadBalancer.server.port = 8001 |
+    select(documentIndex == 0).traefik.labels.http.services.backend.loadBalancer.server.scheme = "h2c"' backend/.project.yaml
   mkdir tooling
   cat > tooling/.project.yaml << 'EOF'
 devcontainer:
@@ -112,6 +114,8 @@ traefik:
       services:
         recipe-db-images:
           loadBalancer:
+            server:
+              scheme: h2c
             healthCheck:
               path: /health
 ---
@@ -320,6 +324,8 @@ assert_compose() {
     and .services.test.profiles == ["test"]
     and (.services.test | has("command") | not)
     and (.services.backend | has("command") | not)
+    and (.services.backend.labels | index("traefik.http.services.backend.loadBalancer.server.port=8001") != null)
+    and (.services.backend.labels | index("traefik.http.services.backend.loadBalancer.server.scheme=h2c") != null)
     and (.services.test | has("integration") | not)
     and .services.test.volumes == ["./test/target:/app/target"]
     and all(.services | to_entries[] | select(.value | has("build"));
@@ -557,6 +563,12 @@ EOF
   # shellcheck disable=SC2016
   jq -e '
     .http.routers["browse-maintenance"].rule as $maintenance_rule |
+    .http.services.backend.loadBalancer.servers == [{"url": "h2c://backend:8001"}]
+    and (.http.services.backend.loadBalancer | has("server") | not)
+    and .http.services["recipe-db-pwa"].loadBalancer.servers == [{"url": "http://pwa:80"}]
+    and .http.services.search.loadBalancer.servers == [{"url": "http://search:8100"}]
+    and .http.services["recipe-db-images"].loadBalancer.servers == [{"url": "h2c://images:8000"}]
+    and
     .http.routers.browse.rule == "PathPrefix(`/`)"
     and .http.routers.browse.service == "recipe-db-browse"
     and .http.routers.browse.middlewares == ["frontend-compress", "browse-unavailable"]

@@ -22,6 +22,17 @@ MCP_SESSION_TIMEOUT_SECONDS = 60
 TRAEFIK_HEADERS = {"Connection": "close"}
 
 
+def test_real_listeners_separate_health_and_h2c():
+    with httpx.Client(trust_env=False, timeout=5) as client:
+        assert client.get("http://mcp:5000/health").status_code == 200
+        assert client.post("http://mcp:5000/mcp").status_code == 404
+        try:
+            response = client.post("http://mcp:5001/mcp")
+        except httpx.RemoteProtocolError:
+            pass
+        else:
+            assert response.status_code in (400, 505)
+
 def test_testing_head_availability_probe_is_empty():
     response = httpx.head(MCP_URL, headers=TRAEFIK_HEADERS, timeout=1)
     assert response.status_code == 204
