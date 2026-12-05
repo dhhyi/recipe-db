@@ -165,7 +165,7 @@ traefik:
   labels:
     http:
       services:
-        graphql:
+        recipe-db-graphql:
           loadBalancer:
             healthCheck:
               path: /health
@@ -174,18 +174,18 @@ traefik:
           rule: "PathPrefix(`/graphql`)"
           entrypoints: web
           priority: 100
-          service: graphql
+          service: recipe-db-graphql
         graphql-cookie:
           rule: "PathPrefix(`/graphql`) && HeaderRegexp(`Cookie`, `(^|;\\s*)_oauth2_proxy(_[^=;\\s]*)?(=|;|\\s|$)`)"
           entrypoints: web
           priority: 200
-          service: graphql
+          service: recipe-db-graphql
           middlewares: oauth2-forward-auth
         graphql-bearer:
           rule: "PathPrefix(`/graphql`) && HeaderRegexp(`Authorization`, `.*`)"
           entrypoints: web
           priority: 300
-          service: graphql
+          service: recipe-db-graphql
       middlewares:
         oauth2-forward-auth:
           forwardAuth:
@@ -308,6 +308,7 @@ assert_compose() {
     and (.services.browse.environment | has("GOOGLE_OAUTH_CLIENT_ID") | not)
     and .services.browse.environment.PUBLIC_ORIGIN == "${PUBLIC_ORIGIN:-http://localhost:8080}"
     and (.services.graphql.labels | all(.[]; startswith("traefik.http.routers.graphql-cookie.") | not))
+    and (.services.graphql.labels | index("traefik.http.routers.graphql.service=recipe-db-graphql") != null)
     and (.services.graphql.labels | index("traefik.http.services.recipe-db-graphql.loadbalancer.server.port=4000") != null)
     and (.services | has("oauth2-proxy") | not)
     and (.services | has("redis") | not)
@@ -354,11 +355,12 @@ assert_compose() {
 }
 
 @test "explicit GraphQL routing port replaces the Compose default" {
-  yq -i 'select(documentIndex == 0).traefik.labels.http.services.graphql.loadBalancer.server.port = 4001' graphql/.project.yaml
+  yq -i 'select(documentIndex == 0).traefik.labels.http.services.recipe-db-graphql.loadBalancer.server.port = 4001' graphql/.project.yaml
   run sh .scripts/generate-docker-compose.sh
   [ "$status" -eq 0 ]
   assert_compose '
-    (.services.graphql.labels | index("traefik.http.services.graphql.loadBalancer.server.port=4001") != null)
+    (.services.graphql.labels | index("traefik.http.routers.graphql.service=recipe-db-graphql") != null)
+    and (.services.graphql.labels | index("traefik.http.services.recipe-db-graphql.loadBalancer.server.port=4001") != null)
     and (.services.graphql.labels | index("traefik.http.services.recipe-db-graphql.loadbalancer.server.port=4000") == null)
   '
 }
