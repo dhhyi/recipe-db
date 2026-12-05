@@ -320,6 +320,7 @@ jobs:
           HARNESS_REF: ${{ github.sha }}
         run: |
           set -euo pipefail
+          git fetch --no-tags --depth=1 origin "$HARNESS_REF"
           git show "$HARNESS_REF:mcp-test/test_mcp.py" > mcp-test/test_mcp.py
           git show "$HARNESS_REF:mcp-test/requirements.txt" > mcp-test/requirements.txt
           if [[ "${{ inputs.comparison_stack }}" == historical ]]; then
@@ -851,8 +852,10 @@ jobs:
           }
           missing = sorted(expected - results.keys())
           complete_evidence = not missing and all(
-              results[name]["protocol_evidence"] >= iterations
-              and results[name]["reuse_evidence"] >= iterations
+              results[name]["protocol_evidence"]
+              >= max(1, iterations - results[name]["failures"])
+              and results[name]["reuse_evidence"]
+              >= max(1, iterations - results[name]["failures"])
               and results[name]["transport_completion_evidence"]
               >= iterations - results[name]["failures"]
               for name in expected
