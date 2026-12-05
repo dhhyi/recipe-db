@@ -190,8 +190,12 @@ fn serve(request: *std.http.Server.Request, a: Allocator, cfg: Config, state: *S
         for (excluded) |id| {
             _ = text(id) catch return problem(request, a, .bad_request, "invalid-search-options", "Expected excludedTagIds to be an array of strings.");
         }
+        const mode: tags.SearchMode = if (options.object.get("mode")) |value| blk: {
+            const name = text(value) catch return problem(request, a, .bad_request, "invalid-search-options", "Expected a tag search mode.");
+            break :blk std.meta.stringToEnum(tags.SearchMode, name) orelse return problem(request, a, .bad_request, "invalid-search-options", "Unknown tag search mode.");
+        } else .automatic;
         var index = Index{ .cfg = cfg };
-        const result = tags.search(&index, a, query, excluded) catch |err| {
+        const result = tags.search(&index, a, query, excluded, mode) catch |err| {
             std.log.err("tag search failed: {s}", .{@errorName(err)});
             return problem(request, a, .service_unavailable, "search-dependency-unavailable", "Tag search could not reach or validate its dependency.");
         };

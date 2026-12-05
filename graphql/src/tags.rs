@@ -350,17 +350,25 @@ impl TagsQuery {
         let excluded: HashSet<&str> = excluded_tag_ids.iter().map(|id| id.as_str()).collect();
         let search = ctx.data::<crate::search::SearchApi>()?;
         let empty_query = query.trim().is_empty();
-        // Text search must exclude assignments before deciding whether to fall back to infix.
-        let search_exclusions = if empty_query {
-            &[][..]
+        let mode = if empty_query {
+            None
         } else {
-            &excluded_tag_ids
+            Some(crate::search::TagSearchMode::Prefix)
         };
-        let ids = search.tag_ids(&query, search_exclusions).await?;
-        let ids = ids
+        let mut ids: Vec<_> = search
+            .tag_ids(&query, mode)
+            .await?
             .into_iter()
             .filter(|id| !excluded.contains(id.as_str()))
             .collect();
+        if !empty_query && ids.is_empty() {
+            ids = search
+                .tag_ids(&query, Some(crate::search::TagSearchMode::Infix))
+                .await?
+                .into_iter()
+                .filter(|id| !excluded.contains(id.as_str()))
+                .collect();
+        }
         match tags
             .ranked_tags(ids, &excluded, empty_query, snapshot)
             .await?

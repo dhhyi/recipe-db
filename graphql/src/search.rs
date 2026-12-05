@@ -3,7 +3,7 @@ use async_graphql::{
     Object, Scalar, ScalarType, SimpleObject, ID,
 };
 use futures::future::join_all;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashSet;
 
@@ -30,6 +30,14 @@ struct SearchResponse {
 #[serde(rename_all = "camelCase")]
 struct TagSearchResponse {
     tag_ids: Vec<String>,
+    mode: Option<TagSearchMode>,
+}
+
+#[derive(Clone, Copy, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TagSearchMode {
+    Prefix,
+    Infix,
 }
 
 #[derive(Deserialize)]
@@ -139,16 +147,28 @@ impl SearchApi {
     pub async fn tag_ids(
         &self,
         query: &str,
-        excluded_tag_ids: &[ID],
+        mode: Option<TagSearchMode>,
     ) -> Result<Vec<String>, Error> {
+        let mut options = serde_json::json!({ "query": query, "excludedTagIds": [] });
+        if let Some(mode) = mode {
+            options["mode"] = serde_json::json!(mode);
+        }
         let response: TagSearchResponse = self
             .client
-            .post_read_only(
-                "tags",
-                &serde_json::json!({ "query": query, "excludedTagIds": excluded_tag_ids }),
-            )
+            .post_read_only("tags", &options)
             .await
             .map_err(RestError::into_error)?;
+        if mode.is_some() && response.mode != mode {
+            return Err(
+                Error::new("Tag search did not confirm the requested mode").extend_with(
+                    |_, extensions| {
+                        extensions.set("code", "service-unavailable");
+                        extensions.set("status", 503);
+                        extensions.set("service", "search");
+                    },
+                ),
+            );
+        }
         Ok(response.tag_ids)
     }
 

@@ -109,16 +109,32 @@ async fn search_tags(
     Json(body): Json<Value>,
 ) -> (StatusCode, Json<Value>) {
     let mut fixture = state.lock().unwrap();
-    fixture.search_queries.push(body);
-    match fixture.search_mode.as_str() {
+    fixture.search_queries.push(body.clone());
+    let (status, Json(mut result)) = match fixture.search_mode.as_str() {
         "offline" => (StatusCode::SERVICE_UNAVAILABLE, Json(json!({}))),
         "malformed" => (StatusCode::OK, Json(json!({"tagIds": "invalid"}))),
         "empty" => (StatusCode::OK, Json(json!({"tagIds": []}))),
+        "phase" | "infix-offline" if body["mode"] == "prefix" => {
+            (StatusCode::OK, Json(json!({"tagIds": ["opaque/two"]})))
+        }
+        "infix-offline" if body["mode"] == "infix" => {
+            (StatusCode::SERVICE_UNAVAILABLE, Json(json!({})))
+        }
+        "phase" if body["mode"] == "infix" => (
+            StatusCode::OK,
+            Json(json!({"tagIds": ["opaque/one", "opaque/two"]})),
+        ),
         _ => (
             StatusCode::OK,
             Json(json!({"tagIds": ["opaque/two", "stale", "opaque/one", "opaque/two"]})),
         ),
+    };
+    if status == StatusCode::OK && fixture.search_mode != "legacy" {
+        if let Some(mode) = body.get("mode") {
+            result["mode"] = mode.clone();
+        }
     }
+    (status, Json(result))
 }
 
 async fn reindex(State(state): State<Arc<Mutex<Fixture>>>) -> StatusCode {
@@ -227,7 +243,7 @@ async fn tag_lookup_ranked_search_and_best_effort_reindex() {
     );
     assert_eq!(
         fixture.lock().unwrap().search_queries,
-        vec![json!({"query": "fir", "excludedTagIds": ["assigned/one"]})]
+        vec![json!({"query": "fir", "excludedTagIds": [], "mode": "prefix"})]
     );
 
     let response =
@@ -239,7 +255,7 @@ async fn tag_lookup_ranked_search_and_best_effort_reindex() {
     );
     assert_eq!(
         fixture.lock().unwrap().search_queries[1],
-        json!({"query": "fir", "excludedTagIds": ["opaque/two"]})
+        json!({"query": "fir", "excludedTagIds": [], "mode": "prefix"})
     );
 
     let response =
@@ -279,6 +295,40 @@ async fn tag_lookup_ranked_search_and_best_effort_reindex() {
         fixture.lock().unwrap().search_queries[3],
         json!({"query": "", "excludedTagIds": []})
     );
+    fixture.lock().unwrap().search_mode = "phase".into();
+    let response = execute("{ searchTags(query: \"fir\", excludedTagIds: []) { id } }").await;
+    assert!(response.errors.is_empty(), "{response:?}");
+    assert_eq!(
+        response.data.into_json().unwrap()["searchTags"],
+        json!([{"id": "opaque/two"}])
+    );
+    assert_eq!(fixture.lock().unwrap().search_queries.len(), 5);
+    let request = || {
+        Request::new("query($excluded: [ID!]!) { searchTags(query: \"fir\", excludedTagIds: $excluded) { id } }")
+            .variables(Variables::from_json(json!({"excluded": excluded})))
+            .data(crate::test_context("owner"))
+    };
+    let response = schema.execute(request()).await;
+    assert!(response.errors.is_empty(), "{response:?}");
+    assert_eq!(
+        response.data.into_json().unwrap()["searchTags"],
+        json!([{"id": "opaque/one"}])
+    );
+    assert_eq!(
+        &fixture.lock().unwrap().search_queries[5..7],
+        &[
+            json!({"query": "fir", "excludedTagIds": [], "mode": "prefix"}),
+            json!({"query": "fir", "excludedTagIds": [], "mode": "infix"}),
+        ]
+    );
+    fixture.lock().unwrap().search_mode = "infix-offline".into();
+    let response = schema.execute(request()).await;
+    assert_eq!(response.errors.len(), 1);
+    assert_eq!(response.data, async_graphql::Value::Null);
+    fixture.lock().unwrap().search_mode = "legacy".into();
+    let response = execute("{ searchTags(query: \"fir\", excludedTagIds: []) { id } }").await;
+    assert_eq!(response.errors.len(), 1);
+    assert_eq!(response.data, async_graphql::Value::Null);
     fixture.lock().unwrap().search_mode = "empty".into();
     let response = execute(
         "{ searchTags(query: \"\", excludedTagIds: [\"opaque/one\", \"opaque/two\"]) { id } }",

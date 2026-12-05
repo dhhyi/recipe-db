@@ -81,6 +81,16 @@ def excluded_prefix(context):
     assert prefix in tag_query(query)
     result = tag_query(query, [prefix])
     assert prefix not in result and exact in result and longer in result, result
+    excluded = [prefix] + [f"excluded-{index:04}-long-tag-id" for index in range(1000)]
+    assert len(json.dumps({"query": query, "excludedTagIds": excluded}).encode()) > 16384
+    tags = gql(
+        "query($query: String!, $excluded: [ID!]!) { searchTags(query: $query, excludedTagIds: $excluded) { id } }",
+        {"query": query, "excluded": excluded},
+    )["searchTags"]
+    assert [tag["id"] for tag in tags] == result, tags
+    status, raw, _ = request(REST + "/search/tags", "POST",
+                             {"query": query, "mode": "unknown"})
+    assert status == 400 and json.loads(raw)["code"] == "invalid-search-options", raw
 
 
 @when("an isolated tag is deleted directly and the tag search collection is rebuilt")

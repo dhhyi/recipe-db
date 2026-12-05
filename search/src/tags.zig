@@ -14,6 +14,8 @@ const schema =
     \\{"name":"tags","fields":[{"name":"name_key","type":"string","infix":true}]}
 ;
 
+pub const SearchMode = enum { automatic, prefix, infix };
+
 fn inventory(root: json.Value) ![]json.Value {
     if (root != .object) return error.InvalidDependencyResponse;
     if (root.object.get("errors")) |errors| {
@@ -143,17 +145,22 @@ fn searchPass(index: *Index, a: Allocator, normalized: []const u8, infix: []cons
     return filtered.items;
 }
 
-pub fn search(index: *Index, a: Allocator, query: []const u8, excluded_ids: []const json.Value) ![]const u8 {
+pub fn search(index: *Index, a: Allocator, query: []const u8, excluded_ids: []const json.Value, mode: SearchMode) ![]const u8 {
     const normalized = try name_sort.key(a, query);
     var excluded = std.StringHashMap(void).init(a);
     for (excluded_ids) |id| try excluded.put(try json.text(id), {});
     if (normalized.len == 0) {
         const ids = try searchPass(index, a, "*", "off", &excluded);
-        return json.encode(a, .{ .tagIds = ids });
+        return encodeResult(a, ids, mode);
     }
-    var ids = try searchPass(index, a, normalized, "off", &excluded);
-    if (ids.len == 0) ids = try searchPass(index, a, normalized, "always", &excluded);
-    return json.encode(a, .{ .tagIds = ids });
+    var ids = try searchPass(index, a, normalized, if (mode == .infix) "always" else "off", &excluded);
+    if (mode == .automatic and ids.len == 0) ids = try searchPass(index, a, normalized, "always", &excluded);
+    return encodeResult(a, ids, mode);
+}
+
+fn encodeResult(a: Allocator, ids: []json.Value, mode: SearchMode) ![]const u8 {
+    if (mode == .automatic) return json.encode(a, .{ .tagIds = ids });
+    return json.encode(a, .{ .tagIds = ids, .mode = @tagName(mode) });
 }
 
 test "tag inventory rejects errors, null and malformed data" {
@@ -218,7 +225,7 @@ test "excluded prefix matches trigger ranked infix fallback" {
             };
         }
         fn serve(self: *@This()) !void {
-            for (0..2) |step| {
+            for (0..4) |step| {
                 var fds = [_]std.posix.pollfd{.{ .fd = self.server.stream.handle, .events = std.posix.POLL.IN, .revents = 0 }};
                 if (try std.posix.poll(&fds, 5000) == 0) return error.FixtureTimeout;
                 const connection = try self.server.accept();
@@ -226,8 +233,8 @@ test "excluded prefix matches trigger ranked infix fallback" {
                 var buffer: [8192]u8 = undefined;
                 var server = std.http.Server.init(connection, &buffer);
                 var request = try server.receiveHead();
-                try std.testing.expect(std.mem.indexOf(u8, request.head.target, if (step == 0) "infix=off" else "infix=always") != null);
-                try request.respond(if (step == 0)
+                try std.testing.expect(std.mem.indexOf(u8, request.head.target, if (step == 0 or step == 2) "infix=off" else "infix=always") != null);
+                try request.respond(if (step == 0 or step == 2)
                     "{\"found\":1,\"search_cutoff\":false,\"hits\":[{\"document\":{\"id\":\"assigned\"}}]}"
                 else
                     "{\"found\":3,\"search_cutoff\":false,\"hits\":[{\"document\":{\"id\":\"assigned\"}},{\"document\":{\"id\":\"infix2\"}},{\"document\":{\"id\":\"infix1\"}}]}", .{ .keep_alive = false });
@@ -246,10 +253,14 @@ test "excluded prefix matches trigger ranked infix fallback" {
     var index = Index{ .cfg = .{ .graphql = base, .typesense = base, .key = "", .nats = "", .port = 0, .state_dir = "", .checkpoint = 0 } };
     var fixture = Fixture{ .server = &server };
     const thread = try std.Thread.spawn(.{}, Fixture.run, .{&fixture});
-    const result = search(&index, a, "apfel", &.{json.str("assigned")});
+    const result = search(&index, a, "apfel", &.{json.str("assigned")}, .automatic);
+    const prefix = search(&index, a, "apfel", &.{json.str("assigned")}, .prefix);
+    const infix = search(&index, a, "apfel", &.{json.str("assigned")}, .infix);
     thread.join();
     if (fixture.failure) |err| return err;
     try std.testing.expectEqualStrings("{\"tagIds\":[\"infix2\",\"infix1\"]}", try result);
+    try std.testing.expectEqualStrings("{\"tagIds\":[],\"mode\":\"prefix\"}", try prefix);
+    try std.testing.expectEqualStrings("{\"tagIds\":[\"infix2\",\"infix1\"],\"mode\":\"infix\"}", try infix);
 }
 
 test "tag search sends normalized options, paginates and isolates dependency failure" {
@@ -309,9 +320,9 @@ test "tag search sends normalized options, paginates and isolates dependency fai
     var index = Index{ .cfg = .{ .graphql = base, .typesense = base, .key = "", .nats = "", .port = 0, .state_dir = "", .checkpoint = 0 } };
     var fixture = Fixture{ .server = &server };
     const thread = try std.Thread.spawn(.{}, Fixture.run, .{&fixture});
-    const result = search(&index, a, "  A\u{0308}PFEL  ", &.{});
-    const empty = search(&index, a, "  ", &.{json.str("assigned")});
-    const failure = search(&index, a, "apfel", &.{});
+    const result = search(&index, a, "  A\u{0308}PFEL  ", &.{}, .automatic);
+    const empty = search(&index, a, "  ", &.{json.str("assigned")}, .automatic);
+    const failure = search(&index, a, "apfel", &.{}, .automatic);
     const recipes = index.typesense(a, "GET", "/collections/recipes", null);
     thread.join();
     if (fixture.failure) |err| return err;
