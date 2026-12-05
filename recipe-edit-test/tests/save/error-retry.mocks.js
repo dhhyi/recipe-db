@@ -1,4 +1,4 @@
-import { recipeQuery, updateRecipe } from "../../operations.js";
+import { recipeQuery, updateRecipe } from "../../mock-validation.js";
 
 export const identityHtml =
   '<header-component auth-role="owner"></header-component>';

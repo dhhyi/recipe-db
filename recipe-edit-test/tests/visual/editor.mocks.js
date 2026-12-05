@@ -1,4 +1,4 @@
-import { recipeQuery } from "../../operations.js";
+import { recipeQuery } from "../../mock-validation.js";
 
 const capabilitiesQuery = `query MyCapabilities {
   maintenance

@@ -1,6 +1,8 @@
+import { readFileSync } from "node:fs";
 import {
   GraphQLNonNull,
   GraphQLString,
+  Kind,
   getNamedType,
   getOperationAST,
   getVariableValues,
@@ -11,9 +13,34 @@ import {
   isObjectType,
   isScalarType,
   parse,
+  print,
+  separateOperations,
   validate,
   valueFromASTUntyped,
 } from "graphql";
+
+const operations = separateOperations(
+  parse(readFileSync(new URL("./operations.graphql", import.meta.url), "utf8")),
+);
+
+function operation(name) {
+  const document = operations[name];
+  return print({
+    ...document,
+    definitions: [
+      ...document.definitions.filter(
+        (definition) => definition.kind === Kind.OPERATION_DEFINITION,
+      ),
+      ...document.definitions.filter(
+        (definition) => definition.kind !== Kind.OPERATION_DEFINITION,
+      ),
+    ],
+  });
+}
+
+export const recipeQuery = operation("RecipeById");
+export const updateRecipe = operation("UpdateRecipe");
+export const createRecipe = operation("CreateRecipe");
 
 function fail(message) {
   throw new Error(`Invalid GraphQL mock: ${message}`);
