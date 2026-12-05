@@ -8,6 +8,9 @@ test("saving freezes controls and navigation until the existing recipe is saved"
   graphqlGates,
 }) => {
   await page.emulateMedia({ reducedMotion: "no-preference" });
+  if (page.viewportSize().width < 500) {
+    await page.setViewportSize({ width: 390, height: 500 });
+  }
   const gate = graphqlGates.hold("UpdateRecipe");
   let updateCount = 0;
   page.on("request", (request) => {
@@ -41,17 +44,16 @@ test("saving freezes controls and navigation until the existing recipe is saved"
   await expect(save).toHaveText("Speichern");
   await expect(save).toHaveAttribute("aria-busy", "true");
   await expect(page.locator("button[aria-busy='true']")).toHaveCount(1);
-  await expect(name).toBeDisabled();
-  await expect(
+  for (const control of [
+    name,
     page.getByRole("textbox", { name: "Zubereitung" }),
-  ).toBeDisabled();
-  await expect(
     page.getByRole("textbox", { name: "Menge/Einheit" }).first(),
-  ).toBeDisabled();
-  await expect(ingredient).toBeDisabled();
-  await expect(
+    ingredient,
     page.getByRole("textbox", { name: "Link" }).first(),
-  ).toBeDisabled();
+  ]) {
+    await expect(control).toHaveAttribute("readonly", "");
+    await expect(control).not.toBeEditable();
+  }
   await expect(
     page.getByRole("button", { name: "Zutat entfernen" }).first(),
   ).toBeDisabled();
@@ -87,6 +89,15 @@ test("saving freezes controls and navigation until the existing recipe is saved"
       }
     });
   });
+  if (page.viewportSize().width < 500) {
+    await page.evaluate(() =>
+      window.scrollTo(0, document.documentElement.scrollHeight),
+    );
+  }
+  const scrollBeforeResponse = await page.evaluate(() => window.scrollY);
+  if (page.viewportSize().width < 500) {
+    expect(scrollBeforeResponse).toBeGreaterThan(0);
+  }
   gate.release();
 
   const status = page.getByRole("status");
@@ -124,6 +135,11 @@ test("saving freezes controls and navigation until the existing recipe is saved"
     animationFrames.start.transform,
   );
   await expect(page).toHaveURL("/edit/recipe-1");
+  expect(
+    Math.abs(
+      (await page.evaluate(() => window.scrollY)) - scrollBeforeResponse,
+    ),
+  ).toBeLessThanOrEqual(1);
   await expect(name).toHaveValue("Soup updated");
   await expect(save).toBeDisabled();
   await expect(page.locator("main[aria-busy]")).toHaveCount(0);
