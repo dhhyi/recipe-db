@@ -383,7 +383,7 @@ EOF
   [[ $output == *"snapshot filesystem needs selected PVC capacity"* ]]
   [ ! -e "$snapshot" ]
   [ ! -e "$MOCK_LOG.lease" ]
-  run ! grep -Eq ' (scale|set env) deployment/' "$MOCK_LOG"
+  run ! grep -Eq ' (scale|set env|patch) deployment/' "$MOCK_LOG"
 }
 
 @test "capture respects the publisher staging bound before copying a PVC archive" {

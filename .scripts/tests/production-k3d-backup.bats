@@ -20,7 +20,14 @@ load production-k3d-backup-helpers
   local mode container
   for mode in backup production; do
     for container in recipes storage-version storage-version-gate; do
-      grep -Fq "set env deployment/recipes MODE=$mode --containers=$container" "$MOCK_LOG"
+      if [[ $mode == backup ]]; then
+        jq -s -e --arg container "$container" 'any(.[];
+          any((.spec.template.spec.containers[]?, .spec.template.spec.initContainers[]?);
+            .name == $container and any(.env[]; .name == "MODE" and .value == "backup")))' \
+          < <(awk -F '\t' '$1 == "recipes" {print $2}' "$MOCK_LOG.transition-patches")
+      else
+        grep -Fq "set env deployment/recipes MODE=$mode --containers=$container" "$MOCK_LOG"
+      fi
     done
   done
   jq -e '.items[] | select(.metadata.name == "recipes") | .spec.template.spec |
@@ -43,16 +50,15 @@ load production-k3d-backup-helpers
     and all(.inventory[]; (.sha256 | test("^[0-9a-f]{64}$")) and .sizeBytes > 0)
   ' "$snapshot/manifest.json" > /dev/null
   [ ! -e "$MOCK_LOG.lease" ]
-  grep -q 'get --raw /api/v1/namespaces/recipe-db/pods?watch=true&resourceVersion=1&timeoutSeconds=600' "$MOCK_LOG"
-  local barrier scale_normal backup_mode cleanup copy last_normal_stop
+  grep -q 'get --raw /api/v1/namespaces/recipe-db/pods?watch=true&resourceVersion=41&timeoutSeconds=600' "$MOCK_LOG"
+  local barrier backup_mode cleanup copy last_submission
   barrier=$(grep -n 'set env deployment/graphql MODE=backup' "$MOCK_LOG" | head -n 1 | cut -d: -f1)
-  scale_normal=$(grep -n 'scale deployment/recipes --replicas=0' "$MOCK_LOG" | head -n 1 | cut -d: -f1)
-  backup_mode=$(grep -n 'set env deployment/recipes MODE=backup' "$MOCK_LOG" | head -n 1 | cut -d: -f1)
-  last_normal_stop=$(awk -v limit="$backup_mode" 'NR < limit && /scale deployment\/(recipes|images|tags) --replicas=0/ {line=NR} END {print line}' "$MOCK_LOG")
+  backup_mode=$(grep -n 'patch deployment/recipes .*"Recreate"' "$MOCK_LOG" | head -n 1 | cut -d: -f1)
+  last_submission=$(grep -n 'patch deployment/' "$MOCK_LOG" | head -n 5 | tail -n 1 | cut -d: -f1)
   cleanup=$(grep -n 'wait --for=condition=complete job/backup-cleanup' "$MOCK_LOG" | head -n 1 | cut -d: -f1)
   copy=$(grep -n 'create -f .*copy-pod.json' "$MOCK_LOG" | head -n 1 | cut -d: -f1)
-  [ "$barrier" -lt "$scale_normal" ]
-  [ "$last_normal_stop" -lt "$backup_mode" ]
+  [ "$barrier" -lt "$backup_mode" ]
+  [ "$last_submission" -lt "$cleanup" ]
   [ "$backup_mode" -lt "$cleanup" ]
   [ "$cleanup" -lt "$copy" ]
   [ "$(grep -c 'create -f .*copy-pod.json' "$MOCK_LOG")" -eq 1 ]
@@ -68,7 +74,7 @@ load production-k3d-backup-helpers
   [ "$status" -ne 0 ]
   [[ $output == *"cannot be acquired"* ]]
   [ ! -e "$snapshot/manifest.json" ]
-  run ! grep -Eq 'set env|scale deployment' "$MOCK_LOG"
+  run ! grep -Eq 'set env|scale deployment|patch deployment' "$MOCK_LOG"
 }
 
 @test "backup cleanup exhaustion restores production and never publishes a snapshot" {
@@ -121,10 +127,12 @@ load production-k3d-backup-helpers
 
 @test "forced termination prevents capture and preserves actionable recovery state" {
   export MOCK_BACKUP=true MOCK_FORCED_TERMINATION=capture
+  jq '.timeoutSeconds=2' "$VALUES" > values.next
+  mv values.next "$VALUES"
   local snapshot="$FIXTURE_ROOT/backups/forced"
   run bash .scripts/production-k3d.sh backup-run "$VALUES" "$ARTIFACT" "$snapshot"
   [ "$status" -ne 0 ]
-  [[ $output == *"force-killed"* ]]
+  [[ $output == *"termination evidence is missing or unsuccessful"* ]]
   [ -e "$MOCK_LOG.cleaned" ]
   [ ! -e "$snapshot/manifest.json" ]
   run ! grep -q 'copy-pod.json' "$MOCK_LOG"

@@ -503,27 +503,21 @@ assert_backup_preopen_drift_blocks() {
       any(.env[]?; .name == "MODE" and .value == "backup")))' "$MOCK_LOG.deployments"
 }
 
-@test "backup mode selects the storage sidecar for an unlisted PVC owner" {
+@test "backup mode submits every saved participant and stops nonparticipants together" {
   local test_work="$FIXTURE_ROOT/start-modes"
   mkdir -p "$test_work"
   printf 'legacy\n' > "$test_work/startup-mode"
   jq -n '[{name:"future-storage",replicas:2}]' > "$test_work/prior-workloads.json"
+  printf '["future-storage","search"]\n' > "$test_work/maintenance-workloads.json"
   printf '{"name":"future-storage"}\n' > "$test_work/backup-pvcs.jsonl"
-  jq -n '{items:[{metadata:{name:"future-storage"},spec:{template:{spec:{
-    containers:[{name:"future-storage"},{name:"storage-version"}],
-    initContainers:[{name:"storage-version-gate",env:[{name:"MODE",value:"production"}]},
-      {name:"unrelated",env:[{name:"MODE",value:"custom"}]}]}}}}]}' \
-    > "$test_work/deployments.json"
   cat > "$test_work/harness.sh" << 'EOF'
-backup_scale_zero() { printf 'stop backends\n' >> "$FIXTURE_ROOT/start-modes/commands.log"; }
-kube() {
+backup_transition_run() {
   printf '%s\n' "$*" >> "$FIXTURE_ROOT/start-modes/commands.log"
-  if [[ $* == "get deployments -o json" ]]; then cat "$FIXTURE_ROOT/start-modes/deployments.json"; fi
+  cp "$1" "$FIXTURE_ROOT/start-modes/submitted.json"
+  [[ $2 == "$FIXTURE_ROOT/start-modes/backup-pvcs.jsonl" ]]
 }
 EOF
   {
-    sed -n '/^backup_mode_containers() {/,/^}/p' "$BATS_TEST_DIRNAME/../production-k3d.sh"
-    sed -n '/^backup_set_backend_mode() {/,/^}/p' "$BATS_TEST_DIRNAME/../production-k3d.sh"
     sed -n '/^backup_require_active_participants() {/,/^}/p' "$BATS_TEST_DIRNAME/../production-k3d.sh"
     sed -n '/^backup_start_modes() {/,/^}/p' "$BATS_TEST_DIRNAME/../production-k3d.sh"
     cat << 'EOF'
@@ -535,21 +529,9 @@ EOF
 
   run bash "$test_work/harness.sh"
   [ "$status" -eq 0 ]
-  for container in future-storage storage-version storage-version-gate; do
-    grep -Fqx "set env deployment/future-storage MODE=backup --containers=$container" "$test_work/commands.log"
-  done
-  run ! grep -q 'containers=.*,' "$test_work/commands.log"
-  grep -Fqx 'scale deployment/future-storage --replicas=2' "$test_work/commands.log"
-  jq '(.items[0].spec.template.spec.initContainers[0].name)="storage-version" |
-    .items[0].spec.template.spec.containers |= map(select(.name != "storage-version"))' \
-    "$test_work/deployments.json" > "$test_work/legacy.json"
-  mv "$test_work/legacy.json" "$test_work/deployments.json"
-  : > "$test_work/commands.log"
-  run bash "$test_work/harness.sh"
-  [ "$status" -eq 0 ]
-  grep -Fqx 'set env deployment/future-storage MODE=backup --containers=future-storage' "$test_work/commands.log"
-  grep -Fqx 'set env deployment/future-storage MODE=backup --containers=storage-version' "$test_work/commands.log"
-  run ! grep -q 'storage-version-gate\|unrelated' "$test_work/commands.log"
+  jq -e '. == [{name:"future-storage",mode:"backup",replicas:2},
+    {name:"search",replicas:0}]' "$test_work/submitted.json"
+  [ "$(wc -l < "$test_work/commands.log")" -eq 1 ]
   printf '[{"name":"future-storage","replicas":0}]\n' > "$test_work/prior-workloads.json"
   : > "$test_work/commands.log"
   run bash "$test_work/harness.sh"

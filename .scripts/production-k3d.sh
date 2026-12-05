@@ -118,6 +118,8 @@ restore_backup_snapshot=
 restore_backup_started=false
 restore_backup_current_graphql_mode=
 pod_watch_pid=
+backup_transition_sequence=0
+backup_transition_dir=
 release_recovery_reopen_cleanup() {
   local result=$1 failed=false
   [[ ${command:-} == release-recovery-reopen &&
@@ -147,6 +149,9 @@ release_recovery_reopen_cleanup() {
 cleanup() {
   local result=$?
   trap - EXIT
+  if ! backup_transition_cleanup; then
+    ((result != 0)) || result=1
+  fi
   restore_cleanup "$result"
   recovery_cleanup "$result"
   restore_backup_record_cleanup_failure "$result"
@@ -168,10 +173,6 @@ cleanup() {
       printf 'production: could not safely release migration command claim; inspect it before continuing\n' >&2
       [[ $result -ne 0 ]] || result=1
     fi
-  fi
-  if [[ -n $pod_watch_pid ]]; then
-    kill "$pod_watch_pid" 2> /dev/null || true
-    wait "$pod_watch_pid" 2> /dev/null || true
   fi
   if [[ $result -ne 0 ]] && $locked && $retain_lock \
     && [[ $command != release-migration-* ]] \
@@ -1053,56 +1054,360 @@ backup_cleanup_job() {
   return 1
 }
 
-backup_stop() {
-  local names=$1 name resource_version deadline
+backup_transition_cleanup() {
+  local deadline result=0 signalled=false
   if [[ -n $pod_watch_pid ]]; then
-    kill "$pod_watch_pid" 2> /dev/null || true
-    wait "$pod_watch_pid" 2> /dev/null || true
+    if kill "$pod_watch_pid" 2> /dev/null; then signalled=true; fi
+    deadline=$((SECONDS + 3))
+    while kill -0 "$pod_watch_pid" 2> /dev/null && ((SECONDS < deadline)); do sleep 0.1; done
+    if kill -0 "$pod_watch_pid" 2> /dev/null; then
+      kill -KILL "$pod_watch_pid" 2> /dev/null || true
+    fi
+    wait "$pod_watch_pid" 2> /dev/null || result=$?
     pod_watch_pid=
+    if ((result != 0)) && { ! $signalled || ((result != 143 && result != 137)); }; then
+      return 1
+    fi
   fi
-  kube get pods -o json > "$work/stopping-pods.json" || return 1
-  jq --argjson names "$names" '[.items[] |
-    select(.metadata.labels["app.kubernetes.io/name"] as $name | $names | index($name)) |
-    {uid:.metadata.uid,name:.metadata.name}]' \
-    "$work/stopping-pods.json" > "$work/stopping-identities.json" || return 1
-  resource_version=$(jq -er '.metadata.resourceVersion' "$work/stopping-pods.json") || return 1
+  return 0
+}
+
+backup_transition_begin() {
+  local desired=$1 resource_version
+  backup_transition_cleanup || return 1
+  backup_transition_sequence=$((${backup_transition_sequence:-0} + 1))
+  backup_transition_dir="$work/transition-$backup_transition_sequence"
+  mkdir "$backup_transition_dir" || return 1
+  cp "$desired" "$backup_transition_dir/desired.json" || return 1
+  jq -e 'type == "array" and length > 0
+    and (map(.name) | length == (unique | length))
+    and all(.[]; (.name | type == "string" and test("^[a-z][a-z0-9-]*$"))
+      and (.replicas | type == "number" and floor == . and . >= 0)
+      and (if has("mode") then
+        (.mode == "backup" or .mode == "production") and .replicas > 0
+        else .replicas == 0 end))' "$backup_transition_dir/desired.json" > /dev/null || return 1
+  kube get deployments -o json > "$backup_transition_dir/initial-deployments.json" || return 1
+  kube get replicasets -o json > "$backup_transition_dir/initial-replicasets.json" || return 1
+  kube get pods -o json > "$backup_transition_dir/initial-pods.json" || return 1
+  jq -e --slurpfile desired "$backup_transition_dir/desired.json" '
+    .items as $deployments | all($desired[0][]; . as $want |
+      [$deployments[] | select(.metadata.name == $want.name)] as $found |
+      ($found | length) == 1 and
+      ($found[0].metadata.uid | type == "string" and length > 0))
+  ' "$backup_transition_dir/initial-deployments.json" > /dev/null || return 1
+  jq --slurpfile desired "$backup_transition_dir/desired.json" \
+    --slurpfile deployments "$backup_transition_dir/initial-deployments.json" \
+    --slurpfile replicasets "$backup_transition_dir/initial-replicasets.json" '
+    [$deployments[0].items[] |
+      select(.metadata.name as $name | any($desired[0][]; .name == $name)) |
+      .metadata.uid] as $deploymentUIDs |
+    [$replicasets[0].items[] |
+      select(any(.metadata.ownerReferences[]?; .controller == true and .kind == "Deployment"
+        and (.uid as $uid | $deploymentUIDs | index($uid)))) |
+      .metadata.uid] as $replicaSetUIDs |
+    [.items[] |
+      select((.metadata.labels["app.kubernetes.io/name"] as $name |
+        any($desired[0][]; .name == $name)) or
+        any(.metadata.ownerReferences[]?; .controller == true and .kind == "ReplicaSet"
+          and (.uid as $uid | $replicaSetUIDs | index($uid)))) |
+      {uid:.metadata.uid,name:.metadata.name,
+        containers:([.spec.containers[].name] +
+          [. as $pod | .spec.initContainers[]? |
+            select(.restartPolicy == "Always") | .name as $name |
+            select(any($pod.status.initContainerStatuses[]?;
+              .name == $name and (.state.running != null or .state.terminated != null
+                or (.restartCount // 0) > 0))) | .name])}]
+  ' "$backup_transition_dir/initial-pods.json" > "$backup_transition_dir/original-identities.json" || return 1
+  jq -e 'all(.[]; (.uid | type == "string" and length > 0)
+    and (.containers | length > 0)) and (map(.uid) | length == (unique | length))' \
+    "$backup_transition_dir/original-identities.json" > /dev/null || return 1
+  resource_version=$(jq -er '.metadata.resourceVersion |
+    select(type == "string" and length > 0)' "$backup_transition_dir/initial-pods.json") || {
+    printf 'production: Pod list has no resource version; transition is prohibited\n' >&2
+    return 1
+  }
+  : > "$backup_transition_dir/termination-events.json"
+  : > "$backup_transition_dir/watch-error"
+  backup_transition_deadline=$((SECONDS + timeout))
+  # Already-stopped workloads have no shutdown whose history must be watched.
+  if jq -e 'length == 0' "$backup_transition_dir/original-identities.json" > /dev/null; then
+    return 0
+  fi
+  # The resource version covers changes even if the watch connects after submission.
   kubectl --kubeconfig "$work/kubeconfig" --context "$context" --namespace "$namespace" \
     --request-timeout="${timeout}s" get \
     --raw "/api/v1/namespaces/$namespace/pods?watch=true&resourceVersion=$resource_version&timeoutSeconds=$timeout" \
-    > "$work/termination-events.json" 2> "$work/termination-watch-error" &
+    > "$backup_transition_dir/termination-events.json" 2> "$backup_transition_dir/watch-error" &
   pod_watch_pid=$!
-  while IFS= read -r name; do
-    kube scale "deployment/$name" --replicas=0 > /dev/null || return 1
-  done < <(jq -r '.[]' <<< "$names")
-  while IFS= read -r name; do backup_wait_pods_gone "$name" || return 1; done \
-    < <(jq -r '.[]' <<< "$names")
-  deadline=$((SECONDS + timeout))
-  while ! jq -se --slurpfile expected "$work/stopping-identities.json" '
-    . as $events | all($expected[0][]; . as $pod |
-      any($events[]; .type == "DELETED" and .object.metadata.uid == $pod.uid))
-  ' "$work/termination-events.json" > /dev/null 2>&1; do
-    if ((SECONDS >= deadline)) || ! kill -0 "$pod_watch_pid" 2> /dev/null; then
-      printf 'production: clean Pod termination could not be observed; capture is prohibited\n' >&2
+}
+
+backup_transition_submit() {
+  local desired name patch
+  : > "$backup_transition_dir/submitted.jsonl"
+  while IFS= read -r desired; do
+    name=$(jq -er .name <<< "$desired") || return 1
+    patch=$(jq -cn --argjson desired "$desired" \
+      --slurpfile deployments "$backup_transition_dir/initial-deployments.json" '
+      def mode($mode): {name:.name,env:[{name:"MODE",value:$mode}]};
+      if $desired | has("mode") then
+        ($deployments[0].items[] | select(.metadata.name == $desired.name) |
+          .spec.template.spec) as $spec |
+        {spec:{replicas:$desired.replicas,strategy:{type:"Recreate",rollingUpdate:null},
+          template:{spec:{
+            containers:[$spec.containers[] |
+              select(.name == $desired.name or .name == "storage-version") | mode($desired.mode)],
+            initContainers:[$spec.initContainers[]? |
+              select(.name == "storage-version" or .name == "storage-version-gate") | mode($desired.mode)]
+          }}}}
+      else {spec:{replicas:$desired.replicas}} end') || return 1
+    kube patch "deployment/$name" --type=strategic -p "$patch" -o json \
+      > "$backup_transition_dir/submitted-$name.json" || return 1
+    jq -e --argjson desired "$desired" \
+      --slurpfile initial "$backup_transition_dir/initial-deployments.json" '
+      def normalize:
+        .spec.containers |= (map(.env = ((.env // []) | sort_by(.name))) | sort_by(.name)) |
+        .spec.initContainers |= ((. // []) |
+          map(.env = ((.env // []) | sort_by(.name))) | sort_by(.name));
+      ($initial[0].items[] | select(.metadata.name == $desired.name)) as $old |
+      ($old.spec.template |
+        if $desired | has("mode") then
+          .spec.containers |= map(if .name == $desired.name or .name == "storage-version" then
+            .env = ([.env[]? | select(.name != "MODE")] + [{name:"MODE",value:$desired.mode}])
+            else . end) |
+          if .spec.initContainers then
+            .spec.initContainers |= map(if .name == "storage-version" or .name == "storage-version-gate" then
+              .env = ([.env[]? | select(.name != "MODE")] + [{name:"MODE",value:$desired.mode}])
+              else . end)
+          else . end
+        else . end | normalize) as $expected |
+      .metadata.name == $desired.name and .metadata.uid == $old.metadata.uid
+      and (.metadata.generation | type == "number" and . >= 1 and floor == .)
+      and .spec.replicas == $desired.replicas
+      and (.spec.template | normalize) == $expected
+      and (if $desired | has("mode") then .spec.strategy.type == "Recreate" else true end)
+    ' "$backup_transition_dir/submitted-$name.json" > /dev/null || {
+      printf 'production: Deployment update did not establish the intended state: %s\n' "$name" >&2
+      return 1
+    }
+    jq -c . "$backup_transition_dir/submitted-$name.json" >> "$backup_transition_dir/submitted.jsonl" || return 1
+  done < <(jq -c '.[]' "$backup_transition_dir/desired.json")
+}
+
+backup_transition_watch_ok() {
+  local result
+  [[ ! -s $backup_transition_dir/watch-error ]] || {
+    printf 'production: Pod termination watch failed; transition is prohibited\n' >&2
+    return 1
+  }
+  if jq -se 'any(.[]; .type == "ERROR")' \
+    "$backup_transition_dir/termination-events.json" > /dev/null 2>&1; then
+    printf 'production: Pod termination watch history is unavailable or failed\n' >&2
+    return 1
+  fi
+  if [[ -n $pod_watch_pid ]] && ! kill -0 "$pod_watch_pid" 2> /dev/null; then
+    result=0
+    wait "$pod_watch_pid" || result=$?
+    pod_watch_pid=
+    if ((result != 0)); then
+      printf 'production: Pod termination watch exited unsuccessfully\n' >&2
+      return 1
+    fi
+  fi
+  # A completed stream must be valid; a live stream may end mid-event.
+  if [[ -z $pod_watch_pid ]]; then
+    jq -se 'all(.[]; .type == "ADDED" or .type == "MODIFIED" or .type == "DELETED"
+      or .type == "BOOKMARK")' "$backup_transition_dir/termination-events.json" > /dev/null || return 1
+  fi
+}
+
+backup_transition_evidence() {
+  local evidence
+  evidence=$(jq -s --slurpfile expected "$backup_transition_dir/original-identities.json" '
+    def clean:
+      .state.terminated as $end |
+      $end != null and ($end.finishedAt | type == "string" and length > 0)
+      and ($end.exitCode == 0 or ($end.exitCode == 143 and ($end.signal // 15) == 15))
+      and ($end.signal // 0) != 9 and $end.reason != "OOMKilled";
+    . as $events |
+    [$expected[0][] | . as $pod |
+      [$events[] | select(.type == "DELETED" and .object.metadata.uid == $pod.uid)] as $deleted |
+      {observed:($deleted | length > 0),
+        clean:all($deleted[];
+          ([.object.status.containerStatuses[]?, .object.status.initContainerStatuses[]?]) as $statuses |
+          all($pod.containers[]; . as $name |
+            [$statuses[] | select(.name == $name)] as $found |
+            ($found | length) == 1 and ($found[0] | clean)))}] |
+    if any(.[]; .observed and (.clean | not)) then 2
+    elif all(.[]; .observed and .clean) then 0 else 1 end
+  ' "$backup_transition_dir/termination-events.json" 2> /dev/null) || return 1
+  return "$evidence"
+}
+
+backup_transition_check() {
+  kube get pods -o json > "$backup_transition_dir/current-pods.json" || return 2
+  kube get deployments -o json > "$backup_transition_dir/current-deployments.json" || return 2
+  kube get replicasets -o json > "$backup_transition_dir/current-replicasets.json" || return 2
+  jq -en --slurpfile desired "$backup_transition_dir/desired.json" \
+    --slurpfile submitted "$backup_transition_dir/submitted.jsonl" \
+    --slurpfile originals "$backup_transition_dir/original-identities.json" \
+    --slurpfile pods "$backup_transition_dir/current-pods.json" \
+    --slurpfile deployments "$backup_transition_dir/current-deployments.json" \
+    --slurpfile replicasets "$backup_transition_dir/current-replicasets.json" '
+    def controller($kind):
+      [.metadata.ownerReferences[]? | select(.controller == true)] |
+      if length == 1 and .[0].kind == $kind and .[0].apiVersion == "apps/v1"
+        then .[0] else null end;
+    def template: del(.metadata.labels["pod-template-hash"]);
+    def owned($pod; $deployment):
+      ($pod | controller("ReplicaSet")) as $owner |
+      [$replicasets[0].items[] | select(.metadata.uid == $owner.uid
+        and .metadata.name == $owner.name)] as $rs |
+      ($rs[0] | controller("Deployment")) as $parent |
+      $owner != null and ($rs | length) == 1 and $parent != null
+      and $parent.uid == $deployment.metadata.uid
+      and $parent.name == $deployment.metadata.name;
+    def replacement($pod; $deployment; $want):
+      ($pod | controller("ReplicaSet")) as $owner |
+      [$replicasets[0].items[] | select(.metadata.uid == $owner.uid
+        and .metadata.name == $owner.name)] as $rs |
+      owned($pod; $deployment)
+      and ($pod.metadata.uid | type == "string" and length > 0)
+      and $pod.metadata.labels["app.kubernetes.io/name"] == $want.name
+      and ($pod.metadata.labels["pod-template-hash"] | type == "string" and length > 0)
+      and $pod.metadata.labels["pod-template-hash"] == $rs[0].metadata.labels["pod-template-hash"]
+      and $pod.metadata.labels["pod-template-hash"] == $rs[0].spec.template.metadata.labels["pod-template-hash"]
+      and $pod.metadata.deletionTimestamp == null
+      and $pod.status.phase == "Running"
+      and any($pod.status.conditions[]?; .type == "Ready" and .status == "True")
+      and ($pod.metadata.uid as $uid | all($originals[0][]; .uid != $uid))
+      and ($rs[0].spec.template | template) == ($deployment.spec.template | template)
+      and all(($deployment.spec.template.metadata.labels // {} | to_entries)[];
+        . as $label | $pod.metadata.labels[$label.key] == $label.value)
+      and all(($deployment.spec.template.metadata.annotations // {} | to_entries)[];
+        . as $annotation | $pod.metadata.annotations[$annotation.key] == $annotation.value)
+      and ($pod.spec.containers | map({name, image, env}) | sort_by(.name)) ==
+        ($deployment.spec.template.spec.containers | map({name, image, env}) | sort_by(.name))
+      and ($pod.spec.initContainers // []) == ($deployment.spec.template.spec.initContainers // [])
+      and ($pod.spec.volumes // []) == ($deployment.spec.template.spec.volumes // [])
+      and all(($pod.spec.containers[] |
+          select(.name == $want.name or .name == "storage-version")),
+        ($pod.spec.initContainers[]? |
+          select(.name == "storage-version" or .name == "storage-version-gate"));
+        [.env[]? | select(.name == "MODE")] == [{name:"MODE",value:$want.mode}]);
+    all($originals[0][]; . as $old |
+      all($pods[0].items[]; .metadata.uid != $old.uid))
+    and all($desired[0][]; . as $want |
+      [$submitted[] | select(.metadata.name == $want.name)] as $sent |
+      [$deployments[0].items[] | select(.metadata.name == $want.name)] as $current |
+      [$pods[0].items[] |
+        select(owned(.; $sent[0]) or .metadata.labels["app.kubernetes.io/name"] == $want.name)] as $users |
+      ($sent | length) == 1 and ($current | length) == 1
+      and $current[0].metadata.uid == $sent[0].metadata.uid
+      and $current[0].spec == $sent[0].spec
+      and ($current[0].status.observedGeneration // 0) >= $current[0].metadata.generation
+      and ($current[0].status.replicas // 0) == $want.replicas
+      and ($current[0].status.readyReplicas // 0) == $want.replicas
+      and (if $want.replicas > 0 then
+        ($current[0].status.updatedReplicas // 0) == $want.replicas
+        and ($current[0].status.availableReplicas // 0) == $want.replicas
+        and (all($current[0].status.conditions[]?;
+          .type != "Progressing" or .reason != "ProgressDeadlineExceeded"))
+        else true end)
+      and ($users | length) == $want.replicas
+      and all($users[]; replacement(.; $sent[0]; $want)))
+  ' > /dev/null || return 1
+  [[ -f $backup_transition_dir/pvcs.jsonl ]] || return 0
+  jq -en --slurpfile desired "$backup_transition_dir/desired.json" \
+    --slurpfile submitted "$backup_transition_dir/submitted.jsonl" \
+    --slurpfile pvcs "$backup_transition_dir/pvcs.jsonl" \
+    --slurpfile pods "$backup_transition_dir/current-pods.json" \
+    --slurpfile replicasets "$backup_transition_dir/current-replicasets.json" '
+    all($pvcs[]; . as $pvc |
+      [$desired[0][] | select(.name == $pvc.name and .mode == "backup")] as $want |
+      [$submitted[] | select(.metadata.name == $pvc.name)] as $deployment |
+      [$pods[0].items[] |
+        select(any(.spec.volumes[]?; .persistentVolumeClaim.claimName == $pvc.pvc))] as $users |
+      ($want | length) == 1 and ($deployment | length) == 1
+      and ($users | length) == $want[0].replicas
+      and all($users[]; . as $pod |
+        [.metadata.ownerReferences[]? | select(.controller == true and .kind == "ReplicaSet")] as $owner |
+        ($owner | length) == 1 and
+        any($replicasets[0].items[]; .metadata.uid == $owner[0].uid
+          and .metadata.name == $owner[0].name
+          and any(.metadata.ownerReferences[]?; .controller == true and .kind == "Deployment"
+            and .uid == $deployment[0].metadata.uid and .name == $pvc.name))
+        and $pod.metadata.labels["app.kubernetes.io/name"] == $pvc.name))
+  ' > /dev/null
+}
+
+backup_transition_wait() {
+  local result
+  while :; do
+    backup_transition_watch_ok || return 1
+    if backup_transition_evidence; then
+      break
+    else
+      result=$?
+    fi
+    if ((result == 2)); then
+      printf 'production: original Pod shutdown was unclean or its terminal status incomplete; transition is prohibited\n' >&2
+      return 1
+    fi
+    if ((SECONDS >= backup_transition_deadline)) || [[ -z $pod_watch_pid ]]; then
+      printf 'production: clean original Pod termination evidence is missing or unsuccessful; transition is prohibited\n' >&2
       return 1
     fi
     sleep 1
   done
-  kill "$pod_watch_pid" 2> /dev/null || true
-  wait "$pod_watch_pid" 2> /dev/null || true
-  pod_watch_pid=
-  jq -se --slurpfile expected "$work/stopping-identities.json" '
-    . as $events | all($expected[0][]; . as $pod |
-      any($events[]; .type == "DELETED" and .object.metadata.uid == $pod.uid and
-        (.object.status.containerStatuses | length) > 0 and
-        all(.object.status.containerStatuses[];
-          .state.terminated != null and
-          (.state.terminated.exitCode == 0 or
-            (.state.terminated.exitCode == 143 and (.state.terminated.signal // 15) == 15)) and
-          .state.terminated.reason != "OOMKilled")))
-  ' "$work/termination-events.json" > /dev/null || {
-    printf 'production: workload was force-killed or failed its bounded drain; capture is prohibited\n' >&2
-    return 1
-  }
+  while :; do
+    backup_transition_watch_ok || return 1
+    if backup_transition_check; then
+      backup_transition_watch_ok || return 1
+      return 0
+    else
+      result=$?
+    fi
+    if ((result == 2)); then
+      printf 'production: cannot inspect final transition state; transition is prohibited\n' >&2
+      return 1
+    fi
+    if ((SECONDS >= backup_transition_deadline)); then
+      printf 'production: workload or PVC users did not converge to the submitted state; transition is prohibited\n' >&2
+      return 1
+    fi
+    sleep 1
+  done
+}
+
+backup_transition_run() {
+  local desired=$1 pvcs=${2:-} result=0
+  if backup_transition_begin "$desired"; then
+    if [[ -n $pvcs ]]; then
+      cp "$pvcs" "$backup_transition_dir/pvcs.jsonl" || result=1
+    fi
+    if ((result == 0)); then
+      backup_transition_submit && backup_transition_wait || result=$?
+    fi
+  else
+    result=$?
+  fi
+  if ! backup_transition_cleanup; then
+    ((result != 0)) || result=1
+  fi
+  if ((result == 0)); then
+    backup_transition_watch_ok && backup_transition_evidence || result=1
+  fi
+  return "$result"
+}
+
+backup_stop() {
+  local names=$1 desired
+  desired="$work/stop-desired-$((${backup_transition_sequence:-0} + 1)).json"
+  jq -cn --argjson names "$names" '$names | map({name:.,replicas:0})' > "$desired" || return 1
+  if [[ $names == '[]' ]]; then
+    return 0
+  fi
+  backup_transition_run "$desired"
 }
 
 backup_scale_zero() {
@@ -1142,7 +1447,7 @@ backup_require_active_participants() {
 }
 
 backup_start_modes() {
-  local name replicas startup_mode
+  local startup_mode
   startup_mode=$(cat "$work/startup-mode") || return 1
   [[ $startup_mode == legacy || $startup_mode == grouped ]] || return 1
   jq -rse 'map(.name) | select(length > 0 and length == (unique | length) and
@@ -1156,23 +1461,16 @@ backup_start_modes() {
       all($names[]; . as $name | any($inventory[]; .name == $name))' \
       "$work/startup-inventory.json" > /dev/null || return 1
   fi
-  # Every normal backend is gone before any backup-mode process can mount a data PVC.
-  backup_scale_zero || return 1
-  kube get deployments -o json > "$work/mode-deployments.json" || return 1
-  while IFS= read -r name; do
-    backup_set_backend_mode "$name" backup "$work/mode-deployments.json" || return 1
-    replicas=$(jq -er --arg name "$name" '.[] | select(.name == $name) | .replicas' \
-      "$work/prior-workloads.json") || return 1
-    kube scale "deployment/$name" "--replicas=$replicas" > /dev/null || return 1
-    if [[ $startup_mode == legacy ]]; then
-      kube rollout status "deployment/$name" --timeout="${timeout}s" || return 1
-    fi
-  done < "$work/backup-mode-workloads"
-  if [[ $startup_mode == grouped ]]; then
-    while IFS= read -r name; do
-      kube rollout status "deployment/$name" --timeout="${timeout}s" || return 1
-    done < "$work/backup-mode-workloads"
-  fi
+  jq -cn --slurpfile maintenance "$work/maintenance-workloads.json" \
+    --slurpfile participants "$work/backup-pvcs.jsonl" \
+    --slurpfile prior "$work/prior-workloads.json" '
+    ($maintenance[0] + [$participants[].name] | unique) |
+    map(. as $name |
+      if any($participants[]; .name == $name) then
+        {name:$name,mode:"backup",replicas:($prior[0][] | select(.name == $name) | .replicas)}
+      else {name:$name,replicas:0} end)
+  ' > "$work/backup-desired.json" || return 1
+  backup_transition_run "$work/backup-desired.json" "$work/backup-pvcs.jsonl"
 }
 
 backup_copy_pvc() {
@@ -5446,16 +5744,40 @@ release_finalize() {
 }
 
 backup_establish_barrier() {
-  local replicas
+  local replicas original_identities
   cluster_operation_lock_update barrier || return 1
   barrier_touched=true
   backup_stop '["graphql"]' || return 1
+  original_identities="$backup_transition_dir/original-identities.json"
   kube set env deployment/graphql MODE=backup --containers=graphql > /dev/null || return 1
   replicas=$(jq -er '.[] | select(.name == "graphql") | .replicas' "$work/prior-workloads.json") || return 1
   kube scale deployment/graphql "--replicas=$replicas" > /dev/null || return 1
   kube rollout status deployment/graphql --timeout="${timeout}s" || return 1
+  backup_verify_graphql_barrier "$replicas" "$original_identities" || return 1
   barrier_established=true
   [[ $command == maintenance-restore ]] || backup_state_write barrier graphql-barrier || return 1
+}
+
+backup_verify_graphql_barrier() {
+  local replicas=$1 identities=$2 deadline=$((SECONDS + timeout)) result
+  local backup_transition_dir="$work/graphql-barrier-verification"
+  mkdir -p "$backup_transition_dir" || return 1
+  kube get deployments -o json > "$backup_transition_dir/barrier-deployments.json" || return 1
+  backup_verify_recovered_workloads '["graphql"]' backup \
+    "$backup_transition_dir/barrier-deployments.json" || return 1
+  jq -cn --argjson replicas "$replicas" \
+    '[{name:"graphql",replicas:$replicas,mode:"backup"}]' > "$backup_transition_dir/desired.json" || return 1
+  jq -c '.items[] | select(.metadata.name == "graphql")' \
+    "$backup_transition_dir/barrier-deployments.json" > "$backup_transition_dir/submitted.jsonl" || return 1
+  cp "$identities" "$backup_transition_dir/original-identities.json" || return 1
+  while :; do
+    if backup_transition_check; then return 0; else result=$?; fi
+    if ((result == 2 || SECONDS >= deadline)); then
+      printf 'production: GraphQL backup barrier could not be verified\n' >&2
+      return 1
+    fi
+    sleep 1
+  done
 }
 
 backup_run_locked() {

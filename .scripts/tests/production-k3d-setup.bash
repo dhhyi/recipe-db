@@ -50,6 +50,8 @@ smoke_verifier_cleanup_retained() {
 EOF
   use_mise_tools
   setup_mock_bin
+  cp "$BATS_TEST_DIRNAME/production-k3d-transition-double.bash" bin/transition-double.bash
+  export MOCK_TRANSITION_DOUBLE="$FIXTURE_ROOT/bin/transition-double.bash"
   export XDG_CACHE_HOME="$BATS_TEST_TMPDIR/cache"
   export VALUES="$FIXTURE_ROOT/values.yaml"
   export ARTIFACT="ghcr.io/dhhyi/recipe-db-releases@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -224,6 +226,7 @@ jq -n --arg foreign "$MOCK_FOREIGN" --arg public "$MOCK_PUBLIC" \
 EOF
   cat > bin/kubectl << 'EOF'
 #!/usr/bin/env bash
+source "$MOCK_TRANSITION_DOUBLE"
 default_migration_job() {
   local uid=$1 input=$2
   jq --arg uid "$uid" '
@@ -1127,17 +1130,24 @@ printf 'kubectl %s\n' "$*" >> "$MOCK_LOG"
       *" wait --for=condition=complete job/nats-init "*)
         [[ ${MOCK_NATS_INIT_FAIL:-false} != true ]] || exit 1
         handled=true ;;
-      *" get --raw /api/v1/namespaces/recipe-db/pods?watch=true&resourceVersion=1&timeoutSeconds="*)
+      *" get --raw /api/v1/namespaces/recipe-db/pods?watch=true&resourceVersion="*)
+        touch "$MOCK_LOG.watch-started"
         while true; do
           if [[ -f $MOCK_LOG.events ]]; then cat "$MOCK_LOG.events"; fi
           sleep 0.1
         done ;;
       *" get deployments -o json"*)
-        jq --arg drift "${MOCK_RECOVERY_DRIFT:-false}" --arg cleaned "$([[ -e $MOCK_LOG.cleaned ]] && echo true || echo false)" '
+        transition_deployments | jq --arg drift "${MOCK_RECOVERY_DRIFT:-false}" --arg cleaned "$([[ -e $MOCK_LOG.cleaned ]] && echo true || echo false)" '
           if $drift == "true" and $cleaned == "true" then
             (.items[] | select(.metadata.name == "tags").status.readyReplicas)=0
           else . end
-        ' "$MOCK_LOG.deployments"
+        '
+        handled=true ;;
+      *" get replicasets -o json"*)
+        transition_replicasets
+        handled=true ;;
+      *" patch deployment/"*)
+        transition_patch "$@" || exit $?
         handled=true ;;
       *"apply -f "*staged-application.yml)
         last="${*: -1}"
@@ -1150,7 +1160,11 @@ printf 'kubectl %s\n' "$*" >> "$MOCK_LOG"
         if [[ ${MOCK_RESTORE:-false} == true && -f $MOCK_LOG.restore-deployments ]]; then
           deployment_file="$MOCK_LOG.restore-deployments"
         fi
-        jq --arg name "$name" '.items[] | select(.metadata.name == $name)' "$deployment_file"
+        if [[ $deployment_file == "$MOCK_LOG.deployments" ]]; then
+          transition_deployments | jq --arg name "$name" '.items[] | select(.metadata.name == $name)'
+        else
+          jq --arg name "$name" '.items[] | select(.metadata.name == $name)' "$deployment_file"
+        fi
         handled=true ;;
       *" get configmap recipe-db-release -o json"*)
         release_artifact=$(jq -r '.items[0].spec.template.metadata.annotations["recipe-db/release"]' \
@@ -1234,17 +1248,7 @@ printf 'kubectl %s\n' "$*" >> "$MOCK_LOG"
           ( -e $MOCK_LOG.copy-pod-active || ${MOCK_COPY_GONE_FAIL:-false} == true ) ]]; then
           jq -n --slurpfile pod "$MOCK_LOG.copy-pod" '{items:[$pod[0]]}'
         else
-          jq --arg args "$*" '{
-          metadata:{resourceVersion:"1"},
-          items:[.items[] | . as $deployment |
-            select(($args | contains("recipe-db/backup-id=")) | not) |
-            select(($args | contains("app.kubernetes.io/name=") | not) or
-              ($args | contains("app.kubernetes.io/name=" + $deployment.metadata.name))) |
-            range(.spec.replicas) | . as $replica |
-            {metadata:{name:($deployment.metadata.name+"-pod"),uid:($deployment.metadata.name+"-"+($deployment.generation|tostring)+"-"+($replica|tostring)),
-              labels:{"app.kubernetes.io/name":$deployment.metadata.name}},
-              status:{phase:"Running"},spec:{volumes:$deployment.spec.template.spec.volumes}}]
-          }' "$MOCK_LOG.deployments"
+          transition_pods "$*"
         fi
         handled=true ;;
       *" get pod backup-copy-"*"--ignore-not-found -o json"*)

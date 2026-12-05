@@ -1,0 +1,52 @@
+#!/usr/bin/env bats
+# shellcheck disable=SC2030,SC2031,SC2153,SC2154
+load production-k3d-transition-setup
+
+@test "transition rejects stale observed generation despite ready replica counts" {
+  export MOCK_TRANSITION_FAULT=stale
+  assert_transition_refused
+}
+@test "transition rejects a stalled rollout" {
+  export MOCK_TRANSITION_FAULT=stalled
+  assert_transition_refused
+}
+@test "transition rejects an original Pod remaining in the final snapshot" {
+  export MOCK_TRANSITION_FAULT=original
+  assert_transition_refused
+}
+@test "transition rejects a terminating final Pod" {
+  export MOCK_TRANSITION_FAULT=terminating
+  assert_transition_refused
+}
+@test "transition rejects a Pod outside the submitted ReplicaSet ownership chain" {
+  export MOCK_TRANSITION_FAULT=wrong-owner
+  assert_transition_refused
+}
+@test "transition rejects a ReplicaSet owned by a different Deployment UID" {
+  export MOCK_TRANSITION_FAULT=wrong-deployment
+  assert_transition_refused
+}
+@test "transition rejects a ReplicaSet from an older template" {
+  export MOCK_TRANSITION_FAULT=wrong-template
+  assert_transition_refused
+}
+@test "transition rejects missing final replicas" {
+  export MOCK_TRANSITION_FAULT=missing
+  assert_transition_refused
+}
+@test "transition rejects extra final replicas" {
+  export MOCK_TRANSITION_FAULT=extra
+  assert_transition_refused
+}
+@test "transition rejects wrong final application mode" {
+  export MOCK_TRANSITION_FAULT=wrong-mode
+  assert_transition_refused
+}
+@test "transition rejects unready final Pods" {
+  export MOCK_TRANSITION_FAULT=not-ready
+  assert_transition_refused
+}
+@test "transition rejects unrelated users of a selected PVC" {
+  export MOCK_TRANSITION_FAULT=pvc-user
+  assert_transition_refused
+}
