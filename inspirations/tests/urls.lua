@@ -64,7 +64,7 @@ describe("inspiration URL validation", function()
         end
     end)
 
-    it("preserves legacy data in memory and on disk after rejection", function()
+    it("preserves legacy data in memory and on disk after rejections", function()
         local original = '{"recipe":["legacy invalid URL"]}'
         local file = assert(io.open(location, "w"))
         assert(file:write(original))
@@ -76,6 +76,11 @@ describe("inspiration URL validation", function()
         assert.are.equal("422", headers[":status"])
         local problem = json.decode(body)
         assert.is_nil(problem.field)
+        assert.are.equal(original, read_data())
+        assert.are.same({"legacy invalid URL"}, get_urls(get))
+        local _, malformed_headers = put({"recipe"}, nil, nil,
+                                         '[null,"https://valid.example.com","invalid"]')
+        assert.are.equal("400", malformed_headers[":status"])
         assert.are.equal(original, read_data())
         assert.are.same({"legacy invalid URL"}, get_urls(get))
         local _, reopened = start()
