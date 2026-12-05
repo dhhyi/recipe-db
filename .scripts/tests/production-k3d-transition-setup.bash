@@ -32,12 +32,22 @@ namespace=recipe-db
 context=test
 pod_watch_pid=
 timeout=2
+artifact=test
 trap 'backup_transition_cleanup; exit 143' TERM
 trap 'backup_transition_cleanup; exit 130' INT
 kube() {
   printf '%s\n' "$*" >> "$MOCK_LOG"
   case "$*" in
     "get deployments -o json")
+      if [[ $MOCK_TRANSITION_FAULT == barrier-entry-* && ! -e $MOCK_LOG.transition-patches ||
+        $MOCK_TRANSITION_FAULT == barrier-final-* && -e $MOCK_LOG.transition-patches ]]; then
+        echo "fault:$MOCK_TRANSITION_FAULT" >> "$MOCK_LOG"
+        transition_deployments | jq --arg fault "$MOCK_TRANSITION_FAULT" '
+          if $fault | endswith("mode") then
+            (.items[] | select(.metadata.name == "graphql").spec.template.spec.containers[0].env[0].value)="production"
+          else (.items[] | select(.metadata.name == "graphql").spec.replicas)=2 end'
+        return
+      fi
       if [[ $MOCK_TRANSITION_FAULT == deadline && -e $MOCK_LOG.transition-patches ]]; then
         echo fault:deadline >> "$MOCK_LOG"
         sleep 3
@@ -115,8 +125,7 @@ kube() {
       printf '%s\n' "$BASHPID" > "$MOCK_LOG.watch-pid"
       touch "$MOCK_LOG.watch-started"
       case "$MOCK_TRANSITION_FAULT" in
-        disconnected | history | watch-error | malformed | truncated-eof | missing-evidence |
-          unclean | incomplete-evidence | late-sidecar | old-ephemeral | cancelled-unknown)
+        disconnected | history | watch-error | malformed | truncated-eof | missing-evidence | unclean | incomplete-evidence | late-sidecar | old-ephemeral | cancelled-unknown | cancelled-error)
           echo "fault:$MOCK_TRANSITION_FAULT" >> "$MOCK_LOG" ;;
       esac
       if [[ $MOCK_TRANSITION_FAULT == ignores-term ]]; then trap '' TERM; fi
@@ -148,9 +157,11 @@ kube() {
             jq -c '.object.status.ephemeralContainerStatuses=[{name:"debug",
               state:{terminated:{exitCode:137,finishedAt:"2026-12-05T22:00:00Z"}}}]' "$MOCK_LOG.events"
           else cat "$MOCK_LOG.events"; fi
-          if [[ $MOCK_TRANSITION_FAULT == cancelled-partial || $MOCK_TRANSITION_FAULT == cancelled-unknown ]]; then
+          if [[ $MOCK_TRANSITION_FAULT == cancelled-partial || $MOCK_TRANSITION_FAULT == cancelled-unknown ||
+            $MOCK_TRANSITION_FAULT == cancelled-error ]]; then
             if [[ $MOCK_TRANSITION_FAULT == cancelled-partial ]]; then
               printf '{"type":"MODIFIED","object":{'
+            elif [[ $MOCK_TRANSITION_FAULT == cancelled-error ]]; then printf '{"type":"ERROR","object":{'
             else printf '{"type":"ER'; fi
             while :; do sleep 0.05; done
           fi
@@ -161,6 +172,8 @@ kube() {
   esac
 }
 export -f kube transition_deployments transition_pods transition_replicasets transition_patch
+backup_validate_workload_images() { :; }
+backup_validate_startup_inventory() { :; }
 EOF
   cat > bin/kubectl << 'EOF'
 #!/usr/bin/env bash
@@ -176,8 +189,21 @@ EOF
   sed -n '/^backup_mode_containers() {/,/^}/p' "$BATS_TEST_DIRNAME/../production-k3d.sh" \
     >> "$TRANSITION_WORK/harness.sh"
   cat >> "$TRANSITION_WORK/harness.sh" << 'EOF'
-backup_transition_run "$work/desired.json" "$work/backup-pvcs.jsonl"
+backup_transition_run "$work/desired.json" "$work/backup-pvcs.jsonl" "${MOCK_TRANSITION_ANCHOR:-}"
 EOF
+}
+
+prepare_anchored_transition() {
+  # shellcheck source=.scripts/tests/production-k3d-transition-double.bash
+  source "$MOCK_TRANSITION_DOUBLE"
+  jq '.items += [{metadata:{name:"graphql"},spec:{replicas:1,template:{metadata:{},
+    spec:{containers:[{name:"graphql",image:"immutable",env:[{name:"MODE",value:"backup"}]}],
+      volumes:[]}}}}]' "$MOCK_LOG.deployments" > deployments.next
+  mv deployments.next "$MOCK_LOG.deployments"
+  jq '. += [{name:"graphql",replicas:1}]' "$TRANSITION_WORK/prior-workloads.json" > prior.next
+  mv prior.next "$TRANSITION_WORK/prior-workloads.json"
+  export MOCK_TRANSITION_ANCHOR="$TRANSITION_WORK/anchor.json"
+  transition_deployments > "$MOCK_TRANSITION_ANCHOR"
 }
 
 run_transition() {

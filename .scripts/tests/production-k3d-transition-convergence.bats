@@ -70,3 +70,27 @@ load production-k3d-transition-setup
   export MOCK_TRANSITION_FAULT=deadline
   assert_transition_refused
 }
+@test "anchored transition rejects a reopened GraphQL barrier before submission" {
+  prepare_anchored_transition
+  export MOCK_TRANSITION_FAULT=barrier-entry-mode
+  assert_transition_refused
+  [ ! -e "$MOCK_LOG.transition-patches" ]
+}
+@test "anchored transition rejects changed GraphQL replicas before submission" {
+  prepare_anchored_transition
+  export MOCK_TRANSITION_FAULT=barrier-entry-count
+  assert_transition_refused
+  [ ! -e "$MOCK_LOG.transition-patches" ]
+}
+@test "anchored transition rejects a reopened GraphQL barrier during final verification" {
+  prepare_anchored_transition
+  export MOCK_TRANSITION_FAULT=barrier-final-mode
+  assert_transition_refused
+  [ -e "$MOCK_LOG.transition-patches" ]
+}
+@test "anchored transition rejects changed GraphQL replicas during final verification" {
+  prepare_anchored_transition
+  export MOCK_TRANSITION_FAULT=barrier-final-count
+  assert_transition_refused
+  [ -e "$MOCK_LOG.transition-patches" ]
+}

@@ -110,6 +110,10 @@ load production-k3d-transition-setup
   export MOCK_TRANSITION_FAULT=cancelled-unknown
   assert_transition_refused
 }
+@test "transition refuses cancellation during an identifiable partial ERROR event" {
+  export MOCK_TRANSITION_FAULT=cancelled-error
+  assert_transition_refused
+}
 @test "transition rejects a successful API response with an unexpected template" {
   export MOCK_TRANSITION_FAULT=corrupt-response
   assert_transition_refused
