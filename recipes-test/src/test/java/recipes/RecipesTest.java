@@ -356,7 +356,7 @@ class RecipesTest {
         .body("", hasSize(1));
 
     given().header("Connection", "close")
-        .contentType(MERGE_PATCH)
+        .contentType(MERGE_PATCH + "; charset=UTF-8")
         .body("{\"name\":\"  A\\u0308pfel ÖL Straße  \"}")
         .patch("/recipes/{id}", recipeId)
         .then()
