@@ -39,7 +39,7 @@ load production-k3d-transition-setup
 @test "transition switches and proves clean shutdown of a native storage sidecar" {
   jq '.items[0].spec.template.spec |=
     (.containers |= map(select(.name != "storage-version")) |
-     .initContainers += [{name:"storage-version",restartPolicy:"Always",
+     .initContainers += [{name:"storage-version",image:"immutable",restartPolicy:"Always",
        env:[{name:"MODE",value:"production"}]}])' "$MOCK_LOG.deployments" > deployments.next
   mv deployments.next "$MOCK_LOG.deployments"
   run_transition
@@ -53,7 +53,7 @@ load production-k3d-transition-setup
     .items[0].spec.template.spec |=
       (.containers |= map(select(.name != "storage-version") |
         .name="future-storage") |
-       .initContainers=[{name:"storage-version",restartPolicy:"Always",
+       .initContainers=[{name:"storage-version",image:"immutable",restartPolicy:"Always",
          env:[{name:"MODE",value:"production"}]}])' "$MOCK_LOG.deployments" > deployments.next
   mv deployments.next "$MOCK_LOG.deployments"
   printf '[{"name":"future-storage","replicas":2,"mode":"backup"},{"name":"search","replicas":0}]\n' \
@@ -66,7 +66,7 @@ load production-k3d-transition-setup
 @test "transition rejects an unclean native sidecar that started after the initial list" {
   jq '.items[0].spec.template.spec |=
     (.containers |= map(select(.name != "storage-version")) |
-     .initContainers += [{name:"storage-version",restartPolicy:"Always",
+     .initContainers += [{name:"storage-version",image:"immutable",restartPolicy:"Always",
        env:[{name:"MODE",value:"production"}]}])' "$MOCK_LOG.deployments" > deployments.next
   mv deployments.next "$MOCK_LOG.deployments"
   export MOCK_TRANSITION_FAULT=late-sidecar
@@ -105,6 +105,10 @@ load production-k3d-transition-setup
   export MOCK_TRANSITION_FAULT=cancelled-partial
   run_transition
   [ "$status" -eq 0 ]
+}
+@test "transition refuses cancellation with an unknown partial event type" {
+  export MOCK_TRANSITION_FAULT=cancelled-unknown
+  assert_transition_refused
 }
 @test "transition rejects a successful API response with an unexpected template" {
   export MOCK_TRANSITION_FAULT=corrupt-response

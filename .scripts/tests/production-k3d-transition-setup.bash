@@ -12,9 +12,9 @@ setup() {
     {metadata:{name:"recipes"},spec:{replicas:2,template:{metadata:{},
       spec:{containers:[{name:"recipes",image:"immutable",
         env:[{name:"MODE",value:"production"},{name:"UNCHANGED",value:"yes"}]},
-        {name:"storage-version",env:[{name:"MODE",value:"production"}]}],
-        initContainers:[{name:"storage-version-gate",env:[{name:"MODE",value:"production"}]},
-          {name:"unrelated",env:[{name:"MODE",value:"custom"}]}],
+        {name:"storage-version",image:"immutable",env:[{name:"MODE",value:"production"}]}],
+        initContainers:[{name:"storage-version-gate",image:"immutable",env:[{name:"MODE",value:"production"}]},
+          {name:"unrelated",image:"immutable",env:[{name:"MODE",value:"custom"}]}],
         volumes:[{name:"data",persistentVolumeClaim:{claimName:"recipes"}}]}}}},
     {metadata:{name:"search"},spec:{replicas:1,template:{metadata:{},
       spec:{containers:[{name:"search",image:"immutable"}],volumes:[]}}}}
@@ -38,7 +38,10 @@ kube() {
   printf '%s\n' "$*" >> "$MOCK_LOG"
   case "$*" in
     "get deployments -o json")
-      if [[ $MOCK_TRANSITION_FAULT == deadline && -e $MOCK_LOG.transition-patches ]]; then sleep 3; fi
+      if [[ $MOCK_TRANSITION_FAULT == deadline && -e $MOCK_LOG.transition-patches ]]; then
+        echo fault:deadline >> "$MOCK_LOG"
+        sleep 3
+      fi
       if [[ $MOCK_TRANSITION_FAULT == final-api-error && -e $MOCK_LOG.transition-patches ]]; then
         echo fault:final-api-error >> "$MOCK_LOG"
         return 1
@@ -104,11 +107,18 @@ kube() {
       if [[ $MOCK_TRANSITION_FAULT == corrupt-response ]]; then
         echo fault:corrupt-response >> "$MOCK_LOG"
         transition_patch "$@" | jq '.spec.template.spec.containers[0].image="unexpected"'
-      else transition_patch "$@"; fi ;;
+      else
+        [[ $MOCK_TRANSITION_FAULT != cas ]] || echo fault:cas >> "$MOCK_LOG"
+        transition_patch "$@"
+      fi ;;
     "get --raw "*)
       printf '%s\n' "$BASHPID" > "$MOCK_LOG.watch-pid"
       touch "$MOCK_LOG.watch-started"
-      echo "fault:$MOCK_TRANSITION_FAULT" >> "$MOCK_LOG"
+      case "$MOCK_TRANSITION_FAULT" in
+        disconnected | history | watch-error | malformed | truncated-eof | missing-evidence |
+          unclean | incomplete-evidence | late-sidecar | old-ephemeral | cancelled-unknown)
+          echo "fault:$MOCK_TRANSITION_FAULT" >> "$MOCK_LOG" ;;
+      esac
       if [[ $MOCK_TRANSITION_FAULT == ignores-term ]]; then trap '' TERM; fi
       [[ $MOCK_TRANSITION_FAULT != disconnected ]] || return 1
       if [[ $MOCK_TRANSITION_FAULT == history ]]; then
@@ -138,8 +148,10 @@ kube() {
             jq -c '.object.status.ephemeralContainerStatuses=[{name:"debug",
               state:{terminated:{exitCode:137,finishedAt:"2026-12-05T22:00:00Z"}}}]' "$MOCK_LOG.events"
           else cat "$MOCK_LOG.events"; fi
-          if [[ $MOCK_TRANSITION_FAULT == cancelled-partial ]]; then
-            printf '{"type":'
+          if [[ $MOCK_TRANSITION_FAULT == cancelled-partial || $MOCK_TRANSITION_FAULT == cancelled-unknown ]]; then
+            if [[ $MOCK_TRANSITION_FAULT == cancelled-partial ]]; then
+              printf '{"type":"MODIFIED","object":{'
+            else printf '{"type":"ER'; fi
             while :; do sleep 0.05; done
           fi
         fi
