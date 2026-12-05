@@ -107,14 +107,13 @@ The pre-commit hook may apply formatting fixes and then abort the commit with `F
 
 ### Cloud-agent checkpoints
 
-For GitHub Actions-backed Copilot cloud agents, configure the repository's Agents variable `RECIPE_DB_SKIP_PRECOMMIT=1`. GitHub exposes it to the agent's commands; the pre-commit script logs the bypass and returns without running checks. Unset, empty, and other values preserve normal checks. Do not set this variable yourself to bypass checks in other environments.
+For GitHub Actions-backed Copilot cloud agents, unless the user asks to leave changes uncommitted:
 
-When `RECIPE_DB_SKIP_PRECOMMIT=1` is already configured, and the user has not asked to leave changes uncommitted:
-
-- Commit and publish the first meaningful implementation change before starting expensive validation. Use ordinary commits; `--no-verify` is unnecessary.
-- Commit and publish each coherent implementation step before moving to another step. Use the environment's supported publishing mechanism; local commits alone are not a durable checkpoint.
+- Commit and publish the first meaningful implementation change before starting expensive validation.
+- Commit and publish each coherent implementation step before moving to another step. Use normal Git commands; local commits alone are not a durable checkpoint.
+- Attempt a normal commit first. Diagnose and fix hook failures when possible, and retry after reviewing and staging any formatter changes. If a pre-commit failure cannot be resolved in the agent's environment, use `git commit --no-verify` to preserve the work, unless the user prohibits bypassing hooks. This skips Git commit hooks and does not mean validation passed.
 - Preserve useful partial work even when tests fail. Identify known failures or pending validation in checkpoint messages; do not describe checkpoints as verified.
-- Run targeted tests during development; leave exhaustive checks to CI rather than manually running the skipped hook.
+- Run targeted tests during development; leave exhaustive checks to CI. Report any bypassed hook, its failure, and outstanding validation.
 - Before ending the session, commit and publish remaining useful changes and report unfinished work and validation.
 
 CI checks remain required before merging. Keep `[WIP]` in the title while a PR should stay in draft. Remove it when requesting CI feedback: the PR metadata workflow marks the PR ready, and Publish validates ready PRs.

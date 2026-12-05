@@ -8,8 +8,8 @@ description: Commit staged or unstaged changes. Use when asked to commit, save w
 ## Guidelines
 
 - **Never amend existing commits** without asking.
-- **Never force-push or push** without explicit user approval.
-- **Never skip pre-commit hooks** (do not use `--no-verify`).
+- **Never force-push** without explicit user approval. Push without explicit approval only for GitHub Actions-backed Copilot cloud-agent checkpoints as described in [AGENTS.md](../../../AGENTS.md#cloud-agent-checkpoints).
+- **Never skip pre-commit hooks** except for the GitHub Actions-backed Copilot cloud-agent checkpoint case in [AGENTS.md](../../../AGENTS.md#cloud-agent-checkpoints).
 - **Never skip signing commits** (do not use `--no-gpg-sign`).
 - **Never revert, reset, or discard user changes** unless the user explicitly asked for that.
 - Check for obvious secrets or generated artifacts that should not be committed. If something looks risky - ask the user.
@@ -52,5 +52,5 @@ git commit -m "<subject>" -m "<body>"
 
 - Check the commit output and exit status.
 - If hooks aborted because formatters changed files, review those edits, stage only formatter changes belonging to the intended commit, and retry the commit without asking again. Preserve unrelated unstaged changes.
-- For other failures, diagnose and address the reported error before retrying; do not treat them as formatting failures or bypass hooks.
+- For other failures, diagnose and address the reported error before retrying; do not treat them as formatting failures. Only the cloud-agent checkpoint exception in [AGENTS.md](../../../AGENTS.md#cloud-agent-checkpoints) permits bypassing hooks.
 - After success, run `git status --short` and `git log --oneline -1`; report the commit and any remaining changes.

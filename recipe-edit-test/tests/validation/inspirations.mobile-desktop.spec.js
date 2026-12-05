@@ -62,7 +62,9 @@ for (const reducedMotion of ["no-preference", "reduce"]) {
     await submittedInput.focus();
     await submittedInput.press("Enter");
     await gate.started;
-    await expect(submittedInput).toBeDisabled();
+    await expect(submittedInput).toHaveAttribute("readonly", "");
+    await expect(submittedInput).toBeFocused();
+    await expect(submittedInput).not.toBeEditable();
     await page.evaluate(() => window.scrollTo(0, 100));
     const scrollBeforeReveal = await page.evaluate(() => window.scrollY);
     expect(scrollBeforeReveal).toBeGreaterThan(0);
@@ -201,13 +203,17 @@ test("partial creation retains inputs and retries the existing recipe", async ({
     .getByRole("textbox", { name: "Name", exact: true })
     .fill("  Padded soup  ");
   const amount = page.locator("#ingredient-amount-unit-0");
+  const ingredient = page.locator("#ingredient-name-0");
   await amount.fill("2 g");
+  await ingredient.fill("  Salt  ");
   const inspiration = page.locator("#inspiration-0");
   await inspiration.fill("https://");
   const gate = graphqlGates.hold("CreateRecipe");
   await inspiration.press("Enter");
   await gate.started;
-  await expect(inspiration).toBeDisabled();
+  await expect(inspiration).toHaveAttribute("readonly", "");
+  await expect(inspiration).toBeFocused();
+  await expect(inspiration).not.toBeEditable();
   gate.release();
   await expect(page).toHaveURL(/\/edit\/created-padded$/);
   await expect(inspiration).toHaveValue("https://");
@@ -219,16 +225,25 @@ test("partial creation retains inputs and retries the existing recipe", async ({
     "Das Rezept wurde erstellt. Die Inspirationen wurden nicht gespeichert.",
   );
   await inspiration.fill("https://example.com");
+  await ingredient.fill("");
   await page.getByRole("button", { name: "Erneut speichern" }).click();
   await expect(amount).toHaveValue("2 g");
-  await expect(page.getByRole("alert")).toContainText(
-    "ingredients without a name",
+  await expect(ingredient).toHaveAccessibleDescription(
+    "Zutat darf nicht leer sein.",
   );
-  await expect(page.getByRole("status")).toHaveText(
-    "Ungespeicherte Änderungen.",
+  await expect(page.getByRole("alert").last()).toContainText(
+    "Die Inspirationen wurden gespeichert. Die Änderungen am Rezept wurden nicht gespeichert.",
   );
+  await expect(ingredient).toBeEditable();
+  await expect(inspiration).toHaveValue("https://example.com");
+  await ingredient.fill(" Pepper ");
+  await page.getByRole("button", { name: "Erneut speichern" }).click();
+  await expect(page.getByRole("status")).toHaveText("Gespeichert");
+  await expect(ingredient).toHaveValue("Pepper");
+  await ingredient.fill("Unsaved");
   await page.getByRole("button", { name: "Änderungen verwerfen" }).click();
-  await expect(amount).toHaveValue("");
+  await expect(ingredient).toHaveValue("Pepper");
+  await expect(amount).toHaveValue("2 g");
 });
 
 test("correcting a partial creation saves the existing recipe", async ({
@@ -258,10 +273,15 @@ test("retry preserves unnamed ingredient values after partial update", async ({
   const method = page.getByRole("textbox", { name: "Zubereitung" });
   await method.fill("Changed method");
   const amount = page.locator("#ingredient-amount-unit-0");
+  const ingredient = page.locator("#ingredient-name-0");
   await amount.fill("2 g");
   await page.getByRole("button", { name: "Speichern" }).click();
   await expect(name).toHaveAttribute("aria-invalid", "true");
   await expect(name).toHaveAccessibleDescription("Name darf nicht leer sein.");
+  await expect(ingredient).toHaveAccessibleDescription(
+    "Zutat darf nicht leer sein.",
+  );
+  await expect(ingredient).toBeEditable();
   await expect(method).toHaveValue("Changed method");
   await expect(page.locator("#inspiration-0")).toHaveValue(
     "https://example.com",
@@ -275,14 +295,18 @@ test("retry preserves unnamed ingredient values after partial update", async ({
   await name.fill("Stew");
   await page.getByRole("button", { name: "Erneut speichern" }).click();
   await expect(amount).toHaveValue("2 g");
-  await expect(page.getByRole("alert")).toContainText(
-    "ingredients without a name",
+  await expect(ingredient).toHaveAccessibleDescription(
+    "Zutat darf nicht leer sein.",
   );
-  await expect(page.getByRole("status")).toHaveText(
-    "Ungespeicherte Änderungen.",
-  );
+  await expect(ingredient).toBeEditable();
+  await ingredient.fill(" Pepper ");
+  await page.getByRole("button", { name: "Erneut speichern" }).click();
+  await expect(page.getByRole("status")).toHaveText("Gespeichert");
+  await expect(ingredient).toHaveValue("Pepper");
+  await ingredient.fill("Unsaved");
   await page.getByRole("button", { name: "Änderungen verwerfen" }).click();
-  await expect(amount).toHaveValue("");
+  await expect(ingredient).toHaveValue("Pepper");
+  await expect(amount).toHaveValue("2 g");
 });
 
 test("retry with failed inspirations read discards to the confirmed submitted list", async ({
@@ -533,8 +557,10 @@ test("discard after partial creation restores only the saved core", async ({
   await page.goto("/edit/new");
   const name = page.getByRole("textbox", { name: "Name", exact: true });
   const amount = page.locator("#ingredient-amount-unit-0");
+  const ingredient = page.locator("#ingredient-name-0");
   await name.fill("  Padded soup  ");
   await amount.fill("2 g");
+  await ingredient.fill("  Salt  ");
   await page.locator("#inspiration-0").fill("https://");
   await page.getByRole("button", { name: "Speichern" }).click();
   await expect(page).toHaveURL(/\/edit\/created-padded$/);
@@ -543,9 +569,12 @@ test("discard after partial creation restores only the saved core", async ({
   await expect(page.getByRole("status")).toContainText(
     "Ungespeicherte Änderungen.",
   );
+  await amount.fill("3 g");
+  await ingredient.fill("Unsaved");
   await page.getByRole("button", { name: "Änderungen verwerfen" }).click();
   await expect(name).toHaveValue("Padded soup");
-  await expect(amount).toHaveValue("");
+  await expect(amount).toHaveValue("2 g");
+  await expect(ingredient).toHaveValue("Salt");
   await expect(page.locator("#inspiration-0")).toHaveValue("");
   await expect(page.getByRole("status")).toHaveCount(0);
 });

@@ -1,6 +1,9 @@
 (ns recipes-edit.views-test
   (:require [cljs.test :refer [deftest is testing]]
+            [re-frame.core :as rf]
+            [re-frame.db :as db]
             [reagent.core :as r]
+            [recipes-edit.model :as model]
             [recipes-edit.views :as views]))
 
 (deftest authorization-screen-preserves-conflict-form
@@ -66,3 +69,35 @@
         (testing "unmounted refs are safe"
           (ref nil)
           ((:component-did-update lifecycle) nil))))))
+
+(deftest ingredient-control-connects-inline-errors
+  (let [render (#'views/ingredient-control 2 :name "" ["Zutat darf nicht leer sein."] 0 false)
+        [_ [_ props] [_ wrapper [_ helper]]] (render 2 :name "" ["Zutat darf nicht leer sein."] 0 false)
+        [_ [_ cleared-props] [_ cleared-wrapper [_ retained-helper]]] (render 2 :name "Salz" nil 0 false)
+        [_ _ [_ _ [_ removed-helper]]] (render 2 :name "Pepper" nil 1 false)]
+    (is (= "true" (:aria-invalid props)))
+    (is (= "ingredient-name-2-helper" (:aria-describedby props)))
+    (is (= "ingredient-name-2-helper" (get-in helper [1 :id])))
+    (is (= "alert" (get-in helper [1 :role])))
+    (is (= "visible" (:class wrapper)))
+    (is (nil? (:aria-invalid cleared-props)))
+    (is (nil? (:aria-describedby cleared-props)))
+    (is (= "true" (:aria-hidden cleared-wrapper)))
+    (is (= "Zutat darf nicht leer sein." (last retained-helper)))
+    (is (nil? removed-helper))))
+
+(deftest saving-keeps-form-mounted-and-controls-read-only
+  (let [state {:authorization :allowed :route {:page :edit :id "123"}
+               :status :saving :form (model/blank-form) :baseline (model/blank-form)}
+        previous @db/app-db]
+    (try
+      (reset! db/app-db state)
+      (let [app (views/app)
+            form (#'views/recipe-form-content state (fn [_]))]
+        (is (= @#'views/recipe-form (first (nth app 2))))
+        (is (not (map? (get-in form [2 1]))))
+        (is (true? (get-in form [2 1 1 :read-only])))
+        (is (true? (get-in form [2 4 4]))))
+      (finally
+        (reset! db/app-db previous)
+        (rf/clear-subscription-cache!)))))

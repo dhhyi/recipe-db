@@ -252,7 +252,9 @@ export const graphqlMocks = [
       input: {
         name: "  Padded soup  ",
         method: null,
-        ingredients: [],
+        ingredients: [
+          { name: "  Salt  ", amount: "2", unit: "g", optional: false },
+        ],
         inspirations: ["https://"],
       },
     },
@@ -427,7 +429,39 @@ export const graphqlMocks = [
       input: {
         name: "  Padded soup  ",
         method: null,
-        ingredients: [],
+        ingredients: [{ name: "", amount: "2", unit: "g", optional: false }],
+        inspirations: ["https://example.com"],
+      },
+    },
+    response: {
+      data: { updateRecipe: null },
+      errors: [
+        {
+          message: "Invalid recipe",
+          extensions: {
+            code: "schema-validation-failed",
+            status: 422,
+            recipeId: "created-padded",
+            completedSteps: ["inspirations-updated"],
+            outcome: "partial",
+            errors: [
+              { pointer: "/ingredients/0/name", detail: "Must not be empty." },
+            ],
+          },
+        },
+      ],
+    },
+  },
+  {
+    operationName: "UpdateRecipe",
+    variables: {
+      id: "created-padded",
+      input: {
+        name: "  Padded soup  ",
+        method: null,
+        ingredients: [
+          { name: " Pepper ", amount: "2", unit: "g", optional: false },
+        ],
         inspirations: ["https://example.com"],
       },
     },
@@ -437,7 +471,9 @@ export const graphqlMocks = [
           id: "created-padded",
           name: "Padded soup",
           method: null,
-          ingredients: [],
+          ingredients: [
+            { name: "Pepper", amount: "2", unit: "g", optional: false },
+          ],
           inspirations: [{ url: "https://example.com" }],
         },
       },
@@ -480,30 +516,7 @@ export const graphqlMocks = [
       input: {
         name: "Stew",
         method: "Changed method",
-        ingredients: [],
-        inspirations: ["https://example.com"],
-      },
-    },
-    response: {
-      data: {
-        updateRecipe: {
-          id: "recipe-1",
-          name: "Stew",
-          method: "Changed method",
-          ingredients: [],
-          inspirations: [{ url: "https://example.com" }],
-        },
-      },
-    },
-  },
-  {
-    operationName: "UpdateRecipe",
-    variables: {
-      id: "recipe-1",
-      input: {
-        name: "",
-        method: "Changed method",
-        ingredients: [],
+        ingredients: [{ name: "", amount: "2", unit: "g", optional: false }],
         inspirations: ["https://example.com"],
       },
     },
@@ -518,7 +531,67 @@ export const graphqlMocks = [
             recipeId: "recipe-1",
             completedSteps: ["inspirations-updated"],
             outcome: "partial",
-            errors: [{ pointer: "/name", detail: "Name required." }],
+            errors: [
+              { pointer: "/ingredients/0/name", detail: "Must not be empty." },
+            ],
+          },
+        },
+      ],
+    },
+  },
+  {
+    operationName: "UpdateRecipe",
+    variables: {
+      id: "recipe-1",
+      input: {
+        name: "Stew",
+        method: "Changed method",
+        ingredients: [
+          { name: " Pepper ", amount: "2", unit: "g", optional: false },
+        ],
+        inspirations: ["https://example.com"],
+      },
+    },
+    response: {
+      data: {
+        updateRecipe: {
+          id: "recipe-1",
+          name: "Stew",
+          method: "Changed method",
+          ingredients: [
+            { name: "Pepper", amount: "2", unit: "g", optional: false },
+          ],
+          inspirations: [{ url: "https://example.com" }],
+        },
+      },
+    },
+  },
+  {
+    operationName: "UpdateRecipe",
+    variables: {
+      id: "recipe-1",
+      input: {
+        name: "",
+        method: "Changed method",
+        ingredients: [{ name: "", amount: "2", unit: "g", optional: false }],
+        inspirations: ["https://example.com"],
+      },
+    },
+    response: {
+      data: { updateRecipe: null },
+      errors: [
+        {
+          message: "Invalid recipe",
+          extensions: {
+            code: "schema-validation-failed",
+            status: 422,
+            recipeId: "recipe-1",
+            completedSteps: ["inspirations-updated"],
+            outcome: "partial",
+            errors: [
+              { pointer: "/name", detail: "Name required." },
+              { pointer: "/ingredients/0/name", detail: "Must not be empty." },
+            ],
           },
         },
       ],

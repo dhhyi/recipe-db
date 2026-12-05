@@ -44,6 +44,27 @@ load production-k3d-backup-helpers
   cmp "$MOCK_LOG.deployments" before-deployments.json
 }
 
+@test "shared helper readiness failure retains post-release recovery state and Lease" {
+  prepare_candidate_release
+  complete_candidate_release_with_start
+  run bash .scripts/production-k3d.sh release-website-result "$VALUES" "$STATE" \
+    "$CANDIDATE" passed "Checked changed public recipe feature" "WEBSITE-$HOLDER-passed"
+  [ "$status" -eq 0 ]
+
+  export MOCK_COPY_READY_FAIL=true
+  : > "$MOCK_LOG"
+  run bash .scripts/production-k3d.sh release-backup-capture "$VALUES" "$STATE" "$CANDIDATE"
+  [ "$status" -ne 0 ]
+  [[ $output == *"post-release capture failed; recovery state and Lease are retained"* ]]
+  [ ! -e "$STATE/post-release-backup/manifest.json" ]
+  [ "$(grep -c 'create -f .*copy-pod.json' "$MOCK_LOG")" -eq 1 ]
+  [ ! -e "$MOCK_LOG.copy-pod-active" ]
+  jq -e '.status == "recovery-required" and .phase == "post-release-backup-failed"
+    and .postReleaseBackup == null' "$STATE/backup-state.json" > /dev/null
+  jq -e '.metadata.annotations["recipe-db/phase"] == "recovery-required"' \
+    "$MOCK_LOG.lease" > /dev/null
+}
+
 @test "changed release requires uploaded storage markers and publication before cleanup" {
   prepare_candidate_release
   complete_candidate_release_with_start

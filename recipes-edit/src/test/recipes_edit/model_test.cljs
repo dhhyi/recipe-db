@@ -53,7 +53,7 @@
                            model/blank-ingredient]}
             {:inspirations-online false})))))
 
-(deftest omits-unnamed-ingredients-from-input
+(deftest submits-partially-filled-ingredients
   (let [form {:name "Soup"
               :method ""
               :inspirations []
@@ -65,12 +65,17 @@
                             {:name "Pepper" :amount "" :unit "" :optional false}
                             model/blank-ingredient]}
         input (model/form->input form)]
-    (is (= [{:name "Salt" :amount "1" :unit "tl" :optional true}
+    (is (= [{:name "" :amount "2" :optional false}
+            {:name "" :unit "g" :optional false}
+            {:name "" :optional true}
+            {:name " \t " :amount "3" :unit "ml" :optional true}
+            {:name "Salt" :amount "1" :unit "tl" :optional true}
             {:name "Pepper" :optional false}]
            (:ingredients input)))
+    (is (= [0 1 2 3 4 5] (model/submitted-ingredient-indexes (:ingredients form))))
     (is (= [] (:ingredients (model/form->input (assoc form :ingredients [])))))
     (is (= [] (:ingredients (model/form->input
-                             (assoc form :ingredients (take 4 (:ingredients form)))))))))
+                             (assoc form :ingredients [model/blank-ingredient])))))))
 
 (deftest schema-validation-feedback
   (let [name-entry {:pointer "/name" :detail "Must not be empty."}
