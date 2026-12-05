@@ -16,14 +16,18 @@ function isRecord(value) {
 }
 
 function sendJson(response, status, body) {
-  response.writeHead(status, { "Content-Type": "application/json" });
-  response.end(JSON.stringify(body));
+  const bytes = Buffer.from(JSON.stringify(body));
+  response.writeHead(status, {
+    "Content-Type": "application/json",
+    "Content-Length": bytes.length,
+  });
+  response.end(bytes);
 }
 
 async function readJson(request) {
-  let body = "";
-  for await (const chunk of request) body += chunk;
-  return JSON.parse(body);
+  const chunks = [];
+  for await (const chunk of request) chunks.push(chunk);
+  return JSON.parse(Buffer.concat(chunks).toString("utf8"));
 }
 
 function validateOperation(schema, body) {

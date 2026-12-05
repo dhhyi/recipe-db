@@ -58,6 +58,62 @@ function expectation(maintenance) {
   };
 }
 
+test("fragmented UTF-8 requests and large responses preserve exact JSON bytes", async () => {
+  const id = await createSession();
+  const responseBody = { data: { myEmail: "Küche ".repeat(16000) } };
+  const body = Buffer.from(
+    JSON.stringify({
+      expectations: [
+        {
+          operationName: "Email",
+          variables: {},
+          response: responseBody,
+        },
+      ],
+    }),
+  );
+  const split = body.indexOf(Buffer.from("ü")) + 1;
+  try {
+    const received = new Promise((resolve) => {
+      server.once("request", (incoming) => incoming.once("data", resolve));
+    });
+    const registered = new Promise((resolve, reject) => {
+      const request = httpRequest(
+        `${origin}${route(id, "expectations")}`,
+        { method: "POST", headers: { "Content-Type": "application/json" } },
+        (response) => {
+          response.resume();
+          response.on("end", () => resolve(response.statusCode));
+        },
+      );
+      request.on("error", reject);
+      request.write(body.subarray(0, split));
+      received.then(() => request.end(body.subarray(split)));
+    });
+    assert.equal(await registered, 201);
+
+    const response = await post(
+      "/graphql",
+      {
+        operationName: "Email",
+        query: "query Email { myEmail }",
+        variables: {},
+      },
+      id,
+    );
+    const expected = Buffer.from(JSON.stringify(responseBody));
+    assert.equal(response.status, 200);
+    assert.equal(
+      response.headers.get("content-length"),
+      String(expected.length),
+    );
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), expected);
+    assert.equal((await post(route(id, "verify"))).status, 200);
+  } finally {
+    await removeSession(id);
+  }
+});
+
 test("concurrent sessions isolate matching, failures, verification, and cleanup", async () => {
   const [a, b] = await Promise.all([createSession(), createSession()]);
   assert.notEqual(a, b);
