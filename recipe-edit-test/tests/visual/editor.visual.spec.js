@@ -42,7 +42,8 @@ for (const role of ["anonymous", "member", "owner"]) {
             name: "Inspirationen",
             exact: true,
           });
-          if (online) await expect(inspirations).toBeVisible();
+          if (online || pageKind === "edit")
+            await expect(inspirations).toBeVisible();
           else await expect(inspirations).toHaveCount(0);
           await expect(
             page.locator("main .editor-actions, main .editor-buttons"),
