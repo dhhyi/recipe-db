@@ -20,6 +20,7 @@ setup() {
   cp "$BATS_TEST_DIRNAME/../lib/release-data-cache.sh" .scripts/lib/
   cp "$BATS_TEST_DIRNAME/../validate-production-image-index.sh" .scripts/
   cp "$BATS_TEST_DIRNAME/../validate-backup-snapshot.py" .scripts/
+  cp "$BATS_TEST_DIRNAME/../write-backup-archive.py" .scripts/
   cat > .scripts/lib/smoke-kubernetes.sh << 'EOF'
 smoke_verifier_run() {
   printf 'smoke-verifier %s %s %s private=%s\n' "$1" "$2" "$3" \
@@ -1229,7 +1230,10 @@ printf 'kubectl %s\n' "$*" >> "$MOCK_LOG"
         fi
         handled=true ;;
       *" get pods "*"-o json"*)
-        jq --arg args "$*" '{
+        if [[ $* == *"recipe-db/backup-id="* && -e $MOCK_LOG.copy-pod-active ]]; then
+          jq -n --slurpfile pod "$MOCK_LOG.copy-pod" '{items:[$pod[0]]}'
+        else
+          jq --arg args "$*" '{
           metadata:{resourceVersion:"1"},
           items:[.items[] | . as $deployment |
             select(($args | contains("recipe-db/backup-id=")) | not) |
@@ -1239,7 +1243,8 @@ printf 'kubectl %s\n' "$*" >> "$MOCK_LOG"
             {metadata:{name:($deployment.metadata.name+"-pod"),uid:($deployment.metadata.name+"-"+($deployment.generation|tostring)+"-"+($replica|tostring)),
               labels:{"app.kubernetes.io/name":$deployment.metadata.name}},
               status:{phase:"Running"},spec:{volumes:$deployment.spec.template.spec.volumes}}]
-        }' "$MOCK_LOG.deployments"
+          }' "$MOCK_LOG.deployments"
+        fi
         handled=true ;;
       *" get pod "*"--ignore-not-found -o json"*) handled=true ;;
       *" apply -f "*backup-cleanup-job.yml)
@@ -1341,6 +1346,8 @@ printf 'kubectl %s\n' "$*" >> "$MOCK_LOG"
         handled=true ;;
       *" create -f "*copy-pod.json)
         pod_file="${*: -1}"
+        cp "$pod_file" "$MOCK_LOG.copy-pod"
+        touch "$MOCK_LOG.copy-pod-active"
         jq -e --arg command "trap 'exit 0' TERM QUIT; while :; do sleep 1; done" \
           '.spec.volumes[0].persistentVolumeClaim.readOnly == true and
           .spec.containers[0].volumeMounts[0].readOnly == true and
@@ -1348,21 +1355,17 @@ printf 'kubectl %s\n' "$*" >> "$MOCK_LOG"
           .spec.containers[0].command == ["sh","-ec",$command]' \
           "$pod_file" > /dev/null || exit 1
         handled=true ;;
-      *" exec backup-copy-"*"sh -ec"*)
-        if [[ -n ${MOCK_ARCHIVE_BYTES:-} ]]; then
-          printf '%s\n' "$MOCK_ARCHIVE_BYTES"
-        else
-          service="${*: -5:1}"
-          service="${service#backup-copy-}"
-          service="${service%-*}"
-          tar -C "$FIXTURE_ROOT/tar-data/$service" -cf - . | wc -c
-        fi
+      *" wait --for=condition=Ready pod/backup-copy-"*)
+        [[ ${MOCK_COPY_READY_FAIL:-false} != true ]] || exit 1
         handled=true ;;
-      *" exec backup-copy-"*"tar -C /data -cf - ."*)
+      *" delete pod backup-copy-"*)
+        [[ ${MOCK_COPY_DELETE_FAIL:-false} != true ]] || exit 1
+        rm -f "$MOCK_LOG.copy-pod-active"
+        handled=true ;;
+      *" exec backup-copy-"*"tar -C /data/"*" -cf - ."*)
         [[ $MOCK_COPY_FAIL != true ]] || exit 1
-        service="${*: -8:1}"
-        service="${service#backup-copy-}"
-        service="${service%-*}"
+        service="${*: -4:1}"
+        service="${service#/data/}"
         tar -C "$FIXTURE_ROOT/tar-data/$service" -cf - .
         handled=true ;;
     esac

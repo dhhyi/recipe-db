@@ -123,6 +123,7 @@ release:
       - .scripts/validate-production-image-index.sh
       - .scripts/validate-production-release.sh
       - .scripts/validate-backup-snapshot.py
+      - .scripts/write-backup-archive.py
       - .scripts/validate-backup-package.py
       - provisioning/files/backup-upload.py
       - provisioning/files/release-files.py
@@ -170,6 +171,7 @@ deploy:
       - package.json
     .scripts/tests/production-k3d-deploy.bats:
       - .scripts/production-k3d.sh
+      - .scripts/write-backup-archive.py
       - .scripts/lib/release-data-cache.sh
       - .scripts/tests/production-k3d-setup.bash
       - .scripts/lib/production-config.sh
@@ -279,6 +281,7 @@ restore:
     .scripts/tests/production-k3d-restore.bats: &production-k3d-restore-inputs
       - .scripts/tests/production-k3d-restore-setup.bash
       - .scripts/production-k3d.sh
+      - .scripts/write-backup-archive.py
       - .scripts/lib/release-data-cache.sh
       - .scripts/tests/production-k3d-setup.bash
       - .scripts/lib/production-config.sh
