@@ -164,6 +164,19 @@ async def test_transport_experiment_verifies_protocol_reuse_and_matching_respons
         "MCP-Protocol-Version": "2025-03-26",
         **TRAEFIK_HEADERS,
     }
+    tcp_connections = 0
+    active_h2_streams = set()
+    max_active_h2_streams = 0
+
+    async def trace(event, info):
+        nonlocal tcp_connections, max_active_h2_streams
+        if event == "connection.connect_tcp.complete":
+            tcp_connections += 1
+        elif event == "http2.send_request_headers.started":
+            active_h2_streams.add(info["stream_id"])
+            max_active_h2_streams = max(max_active_h2_streams, len(active_h2_streams))
+        elif event == "http2.response_closed.complete":
+            active_h2_streams.discard(info["stream_id"])
 
     async def request(client, request_id):
         request_headers = {**headers, "X-MCP-PoC-Request-ID": str(request_id)}
@@ -172,6 +185,7 @@ async def test_transport_experiment_verifies_protocol_reuse_and_matching_respons
             response = await client.post(
                 MCP_URL,
                 headers=request_headers,
+                extensions={"trace": trace},
                 json={
                     "jsonrpc": "2.0",
                     "id": request_id,
@@ -274,6 +288,7 @@ async def test_transport_experiment_verifies_protocol_reuse_and_matching_respons
         expected_result = first_message["result"]
         connection_reused = first_client_connection is second_client_connection
         assert connection_reused == (not MCP_CONNECTION_CLOSE)
+        assert tcp_connections == (2 if MCP_CONNECTION_CLOSE else 1)
         backend_connection_reused = first_backend_connection == second_backend_connection
         assert backend_connection_reused
         assert second_message == {
@@ -283,6 +298,7 @@ async def test_transport_experiment_verifies_protocol_reuse_and_matching_respons
         }
         print(
             "TRANSPORT_REUSE_EVIDENCE "
+            f"client_tcp_connections={tcp_connections} "
             f"client_connection_reused={connection_reused} "
             f"backend_connection_reused={backend_connection_reused}"
         )
@@ -332,6 +348,8 @@ async def test_transport_experiment_verifies_protocol_reuse_and_matching_respons
         )
         if MCP_HTTP2:
             assert concurrent_client_h2_shared_connection
+            assert tcp_connections == 1
+            assert max_active_h2_streams > 1
         if MCP_EXPECTED_BACKEND_PROTOCOL == "HTTP/2":
             assert concurrent_backend_h2_shared_connection
         print(
@@ -342,6 +360,8 @@ async def test_transport_experiment_verifies_protocol_reuse_and_matching_respons
             f"sequential_backend_connection_reused={backend_connection_reused} "
             f"concurrent_client_connections={len(concurrent_client_connections)} "
             f"concurrent_client_h2_shared_connection={concurrent_client_h2_shared_connection} "
+            f"client_tcp_connections={tcp_connections} "
+            f"max_active_client_h2_streams={max_active_h2_streams} "
             f"concurrent_backend_connections={len(concurrent_backend_connections)} "
             f"concurrent_backend_h2_shared_connection={concurrent_backend_h2_shared_connection} "
             f"concurrent_max_client_response_ms={max(concurrent_response_times_ms):.3f} "

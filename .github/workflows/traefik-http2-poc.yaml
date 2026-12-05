@@ -7,6 +7,14 @@ on:
         required: true
         default: 17593de70812414068c3b04db626be701136cfe1
         type: string
+      comparison_stack:
+        description: Compare on historical first; repeat on current after reproduction
+        required: true
+        default: historical
+        type: choice
+        options:
+          - historical
+          - current
 permissions:
   contents: read
 
@@ -274,7 +282,7 @@ jobs:
       - name: checkout
         uses: actions/checkout@v7
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ inputs.comparison_stack == 'historical' && inputs.historical_ref || github.sha }}
           lfs: true
 
       - name: verify native ARM64 runner
@@ -289,7 +297,9 @@ jobs:
             echo "- Client to Traefik: ${{ matrix.client_protocol }}"
             echo "- Traefik to MCP backend: ${{ matrix.backend_protocol }}"
             echo "- Client Connection: close: ${{ matrix.connection_close }}"
-            echo "- Iteration: full \`mcp-test\` integration suite, including 8 concurrent protocol probes"
+            echo "- Stack: ${{ inputs.comparison_stack }}"
+            echo "- Harness revision: ${{ github.sha }}"
+            echo "- Iteration: 200 repeated stateless MCP sessions plus sequential reuse and 8 concurrent MCP initialize requests"
             echo "- Command: \`mise run integration-tests -- --development mcp-test\`"
             echo "- Iterations: $ITERATIONS"
           } >> "$GITHUB_STEP_SUMMARY"
@@ -300,8 +310,46 @@ jobs:
           install: false
           cache: true
 
-      - name: install Compose generation tools
-        run: mise --no-hooks install jq yq ytt oras
+      - name: install dependencies and Compose generation tools
+        run: |
+          mise install
+          mise --no-hooks install jq yq ytt oras
+
+      - name: install identical MCP experiment harness
+        env:
+          HARNESS_REF: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          git show "$HARNESS_REF:mcp-test/test_mcp.py" > mcp-test/test_mcp.py
+          git show "$HARNESS_REF:mcp-test/requirements.txt" > mcp-test/requirements.txt
+          if [[ "${{ inputs.comparison_stack }}" == historical ]]; then
+            git show "$HARNESS_REF:mcp/Program.cs" > "$RUNNER_TEMP/harness-program.cs"
+            python3 - <<'PY'
+          import os
+          from pathlib import Path
+
+          path = Path("mcp/Program.cs")
+          original = path.read_text()
+          harness = (Path(os.environ["RUNNER_TEMP"]) / "harness-program.cs").read_text()
+          diagnostics = harness.split("if (protocolDiagnostics)\n", 1)[1].split(
+              '\napp.MapGet("/health"', 1
+          )[0]
+          marker = "var app = builder.Build();"
+          assert original.count(marker) == 1
+          original = original.replace(
+              marker,
+              marker
+              + '\n\nvar protocolDiagnostics = mode == "testing"\n'
+              + '    && builder.Configuration.GetValue<bool>("MCP_PROTOCOL_DIAGNOSTICS");\n'
+              + "if (protocolDiagnostics)\n"
+              + diagnostics,
+          )
+          path.write_text(original)
+          PY
+          fi
+          mkdir -p "$RUNNER_TEMP/experiment-config"
+          git diff -- mcp/Program.cs mcp-test/test_mcp.py mcp-test/requirements.txt \
+            > "$RUNNER_TEMP/experiment-config/harness.patch"
 
       - name: prepare isolated stack and HTTPS ingress
         run: |
@@ -383,7 +431,7 @@ jobs:
             .services.mcp-test.environment.MCP_TEST_EXPECT_BACKEND_PROTOCOL = "${{ matrix.backend_protocol }}" |
             .services.mcp-test.environment.MCP_TEST_CONNECTION_CLOSE = "${{ matrix.connection_close }}" |
             .services.mcp-test.environment.MCP_TEST_TLS_VERIFY = "false" |
-            .services.mcp-test.environment.PYTEST_ADDOPTS = "-s"
+            .services.mcp-test.environment.PYTEST_ADDOPTS = "-s -k \"test_repeated_stateless_sessions_deliver_tool_responses or test_transport_experiment_verifies_protocol_reuse_and_matching_responses\""
           ' docker-compose.yml
           if [[ "${{ matrix.backend_protocol }}" == "HTTP/2" ]]; then
             mise exec -- yq -i '
@@ -428,7 +476,6 @@ jobs:
           suite_failure_count=0
           failure_count_known=true
           correlated_client_failures=0
-          request_level_proxy_failures=0
           unclassified_transport_failures=0
           proxy_corroboration_failures=0
           client_protocol="${{ matrix.client_protocol }}"
@@ -443,20 +490,39 @@ jobs:
               cp mcp-test/target/integration-tests/run.log \
                 "$RUNNER_TEMP/iterations/run-$iteration.log"
             fi
+            incomplete_read_failures=0
             if [[ -f mcp-test/target/junit.xml ]]; then
               cp mcp-test/target/junit.xml \
                 "$RUNNER_TEMP/iterations/junit-$iteration.xml"
-              failed_tests=$(python3 - \
+              failure_summary=$(python3 - \
                 "$RUNNER_TEMP/iterations/junit-$iteration.xml" <<'PY'
           import sys
           import xml.etree.ElementTree as ET
 
           root = ET.parse(sys.argv[1]).getroot()
-          print(sum(element.tag in {"failure", "error"} for element in root.iter()))
+          failed_tests = sum(
+              element.tag in {"failure", "error"} for element in root.iter()
+          )
+          experiment_tests = {
+              "test_repeated_stateless_sessions_deliver_tool_responses",
+              "test_transport_experiment_verifies_protocol_reuse_and_matching_responses",
+          }
+          incomplete_reads = sum(
+              testcase.attrib.get("name") in experiment_tests
+              and any(
+                  "incomplete chunked read"
+                  in f"{element.attrib.get('message', '')} {element.text or ''}".lower()
+                  for element in testcase.iter()
+                  if element.tag in {"failure", "error"}
+              )
+              for testcase in root.iter("testcase")
+          )
+          print(failed_tests, incomplete_reads)
           PY
               )
               parse_status=$?
               if ((parse_status == 0)); then
+                read -r failed_tests incomplete_read_failures <<< "$failure_summary"
                 suite_failure_count=$((suite_failure_count + failed_tests))
               else
                 failure_count_known=false
@@ -474,6 +540,16 @@ jobs:
                 --no-color --timestamps \
                 mcp \
                 > "$RUNNER_TEMP/iterations/mcp-$iteration.log" 2>&1 || true
+              if [[ "$client_protocol" != "HTTP/2" ]] \
+                && ((incomplete_read_failures > 0)); then
+                correlated_client_failures=$((correlated_client_failures + 1))
+                if grep -Fq 'ReverseProxy read error during body copy' \
+                    "$RUNNER_TEMP/iterations/traefik-$iteration.log" \
+                  && grep -Fq 'use of closed network connection' \
+                    "$RUNNER_TEMP/iterations/traefik-$iteration.log"; then
+                  proxy_corroboration_failures=$((proxy_corroboration_failures + 1))
+                fi
+              fi
               request_ids=$(grep -hEo 'TRANSPORT_REQUEST_FAILURE request_id=[^ ]+' \
                 "$RUNNER_TEMP/iterations/runner-$iteration.log" \
                 "$RUNNER_TEMP/iterations/run-$iteration.log" 2>/dev/null \
@@ -485,24 +561,7 @@ jobs:
                   request_failure=$(grep -hF "TRANSPORT_REQUEST_FAILURE request_id=$request_id" \
                     "$RUNNER_TEMP/iterations/runner-$iteration.log" \
                     "$RUNNER_TEMP/iterations/run-$iteration.log" 2>/dev/null || true)
-                  if [[ "$client_protocol" != "HTTP/2" ]] \
-                    && grep -Eiq 'incomplete chunked read' <<< "$request_failure"; then
-                    correlated_client_failures=$((correlated_client_failures + 1))
-                    if grep -Fq 'ReverseProxy read error during body copy' \
-                        "$RUNNER_TEMP/iterations/traefik-$iteration.log" \
-                      && grep -Fq 'use of closed network connection' \
-                        "$RUNNER_TEMP/iterations/traefik-$iteration.log"; then
-                      proxy_corroboration_failures=$((proxy_corroboration_failures + 1))
-                    fi
-                    request_proxy_errors=$(grep -F "$request_id" \
-                      "$RUNNER_TEMP/iterations/traefik-$iteration.log" || true)
-                    if grep -Fq 'ReverseProxy read error during body copy' \
-                        <<< "$request_proxy_errors" \
-                      && grep -Fq 'use of closed network connection' \
-                        <<< "$request_proxy_errors"; then
-                      request_level_proxy_failures=$((request_level_proxy_failures + 1))
-                    fi
-                  elif [[ "$client_protocol" == "HTTP/2" ]] \
+                  if [[ "$client_protocol" == "HTTP/2" ]] \
                     && grep -Eiq 'error=(RemoteProtocolError|ReadError|ProtocolError)' \
                       <<< "$request_failure"; then
                     unclassified_transport_failures=$((unclassified_transport_failures + 1))
@@ -521,12 +580,11 @@ jobs:
             echo "### Iteration result"
             echo "- Failures: $failures/$ITERATIONS"
             echo "- Failed tests: $suite_failure_count (JUnit count known: $failure_count_known)"
-            echo "- Protocol-specific client transport failures with a matching Traefik request ID: $correlated_client_failures/$ITERATIONS"
-            echo "- Failures with both Traefik proxy errors on the same request ID: $request_level_proxy_failures/$ITERATIONS"
+            echo "- Iterations with the HTTP/1 incomplete-read symptom in an MCP experiment test: $correlated_client_failures/$ITERATIONS"
             echo "- Unclassified HTTP/2 transport failures with a matching Traefik request ID: $unclassified_transport_failures/$ITERATIONS"
             echo "- Same-iteration proxy-log context (not request-level): $proxy_corroboration_failures/$ITERATIONS"
-            echo "- Outcome rule: every candidate HTTP/1 failure must have both proxy errors logged with that request ID; otherwise the result is inconclusive."
-            echo "- Client symptoms without request-level proxy errors remain observations, not causal evidence of the Traefik race."
+            echo "- Outcome rule: HTTP/1 reuse must fail, the close control must pass, and HTTP/2 must pass with verified reuse under the same workload."
+            echo "- Proxy errors are retained as context, not request-level causal proof. Unrelated failures cannot establish a successful comparison."
             echo "- Per-iteration concurrent response latency and connection evidence:"
             grep -h 'TRANSPORT_EVIDENCE' "$RUNNER_TEMP/iterations"/run-*.log || true
           } >> "$GITHUB_STEP_SUMMARY"
@@ -559,10 +617,9 @@ jobs:
           if [[ "${{ matrix.client_protocol }}" == "HTTP/2" ]]; then
             ingress_probe=failed
           fi
-          printf '{"name":"%s","failures":%d,"suite_failure_count":%d,"failure_count_known":%s,"correlated_client_failures":%d,"request_level_proxy_failures":%d,"unclassified_transport_failures":%d,"proxy_corroboration_failures":%d,"protocol_evidence":%d,"reuse_evidence":%d,"transport_completion_evidence":%d,"backend_negative_probe":"%s","ingress_negative_probe":"%s","diagnostics_probe":"failed"}\n' \
+          printf '{"name":"%s","failures":%d,"suite_failure_count":%d,"failure_count_known":%s,"correlated_client_failures":%d,"unclassified_transport_failures":%d,"proxy_corroboration_failures":%d,"protocol_evidence":%d,"reuse_evidence":%d,"transport_completion_evidence":%d,"backend_negative_probe":"%s","ingress_negative_probe":"%s","diagnostics_probe":"failed"}\n' \
             "${{ matrix.name }}" "$failures" "$suite_failure_count" "$failure_count_known" \
-            "$correlated_client_failures" "$request_level_proxy_failures" \
-            "$unclassified_transport_failures" \
+            "$correlated_client_failures" "$unclassified_transport_failures" \
             "$proxy_corroboration_failures" "$protocol_evidence" \
             "$reuse_evidence" "$transport_completion_evidence" "$backend_probe" "$ingress_probe" \
             > "$RUNNER_TEMP/result.json"
@@ -797,8 +854,7 @@ jobs:
               results[name]["protocol_evidence"] >= iterations
               and results[name]["reuse_evidence"] >= iterations
               and results[name]["transport_completion_evidence"]
-              + results[name]["correlated_client_failures"]
-              == iterations
+              >= iterations - results[name]["failures"]
               for name in expected
           )
           failed_probes = []
@@ -831,12 +887,6 @@ jobs:
               < results[name]["correlated_client_failures"]
               or results[name].get("unclassified_transport_failures", 0) > 0
           ]
-          missing_request_level_proxy_evidence = [
-              name
-              for name in sorted(expected & results.keys())
-              if results[name].get("request_level_proxy_failures", 0)
-              != results[name].get("correlated_client_failures", 0)
-          ]
           historical_client_signature_observed = (
               "${{ needs.historical-baseline.outputs.client_signature_observed }}" == "true"
           )
@@ -855,7 +905,6 @@ jobs:
               or not complete_evidence
               or failed_probes
               or unexplained_failures
-              or missing_request_level_proxy_evidence
               or baseline == 0
               or close_control > 0
           ):
@@ -877,10 +926,8 @@ jobs:
               connection_finding = f"Required protocol probes did not pass: {', '.join(failed_probes)}."
           elif unexplained_failures:
               connection_finding = f"Uncorrelated or protocol-unclassified failures occurred in: {', '.join(unexplained_failures)}."
-          elif missing_request_level_proxy_evidence:
-              connection_finding = "Candidate client failures lack both Traefik proxy errors with the same request ID in: " + ", ".join(missing_request_level_proxy_evidence) + ". Client symptoms are not causal evidence of the Traefik race."
           elif baseline == 0:
-              connection_finding = "Current HTTP/1 keep-alive baseline did not reproduce a correlated client failure."
+              connection_finding = "The comparison's HTTP/1 keep-alive baseline did not reproduce the MCP incomplete-read symptom."
           elif close_control > 0:
               connection_finding = "The HTTP/1 Connection: close control also had correlated client failures."
           else:
@@ -906,24 +953,25 @@ jobs:
                   connection_finding += " External HTTP/1 remained affected in the HTTP/2-backend variant."
 
           lines = [
-              "## HTTP/2 PoC outcome",
+              "## HTTP/2 PoC outcome (${{ inputs.comparison_stack }} stack)",
               "",
               f"- **{outcome}**",
               f"- {connection_finding}",
-              "- Candidate client failures are HTTP/1 incomplete-chunked-read signatures matched to request IDs in Traefik access logs. A conclusive outcome additionally requires both documented Traefik proxy errors to contain that same request ID. HTTP/2 protocol/read failures remain unclassified and make the result inconclusive.",
-              "- This is evidence for the recorded workload only, not a universal proof.",
+              "- Candidate client failures are HTTP/1 incomplete-chunked-read symptoms in the repeated-session or concurrent MCP experiment tests. Proxy logs are retained as context; they do not prove request-level causation. HTTP/2 protocol/read failures remain unclassified and prevent a successful conclusion.",
+              "- A supporting result means HTTP/2 with reuse completed this workload where HTTP/1 reuse failed and Connection: close passed. It is not proof of the underlying race mechanism or a universal fix.",
+              "- Historical comparisons use the historical service sources with the same experiment harness in all five variants. Repeat with comparison_stack=current after historical reproduction; no other internal service path is migrated by this PoC.",
               "",
-              "| Variant | Failed iterations | Failed tests | Candidate client failures | Request-level proxy failures | Unclassified transport failures | Same-iteration proxy context | Protocol records | Reuse records | Completed probes | Backend probe | Ingress probe | Diagnostics probe |",
-              "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- | --- |",
+              "| Variant | Failed iterations | Failed tests | Candidate client failures | Unclassified transport failures | Same-iteration proxy context | Protocol records | Reuse records | Completed probes | Backend probe | Ingress probe | Diagnostics probe |",
+              "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- | --- |",
           ]
           for name in sorted(expected):
               item = results.get(name)
               if item:
                   lines.append(
-                      f"| {name} | {item['failures']} | {item.get('suite_failure_count', 'unknown')} | {item.get('correlated_client_failures', 'missing')} | {item.get('request_level_proxy_failures', 'missing')} | {item.get('unclassified_transport_failures', 'missing')} | {item.get('proxy_corroboration_failures', 'missing')} | {item['protocol_evidence']} | {item.get('reuse_evidence', 'missing')} | {item.get('transport_completion_evidence', 'missing')} | {item.get('backend_negative_probe', 'missing')} | {item.get('ingress_negative_probe', 'missing')} | {item.get('diagnostics_probe', 'missing')} |"
+                      f"| {name} | {item['failures']} | {item.get('suite_failure_count', 'unknown')} | {item.get('correlated_client_failures', 'missing')} | {item.get('unclassified_transport_failures', 'missing')} | {item.get('proxy_corroboration_failures', 'missing')} | {item['protocol_evidence']} | {item.get('reuse_evidence', 'missing')} | {item.get('transport_completion_evidence', 'missing')} | {item.get('backend_negative_probe', 'missing')} | {item.get('ingress_negative_probe', 'missing')} | {item.get('diagnostics_probe', 'missing')} |"
                   )
               else:
-                  lines.append(f"| {name} | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable |")
+                  lines.append(f"| {name} | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable | unavailable |")
           Path("${{ runner.temp }}/report.md").write_text("\n".join(lines) + "\n")
           with open("${{ github.step_summary }}", "a") as summary:
               summary.write("\n".join(lines) + "\n")
