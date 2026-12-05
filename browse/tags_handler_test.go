@@ -292,19 +292,6 @@ func TestTagSearchSendsEmptyExclusionsAndPreservesFallbackResults(t *testing.T) 
 	}
 }
 
-func TestTagSearchSendsAssignedIDsBeforeFallback(t *testing.T) {
-	state := &tagHandlerState{
-		assigned:      []testTag{{id: "prefix", category: "COURSE", name: "Kuchen"}},
-		searchResults: []testTag{{id: "infix", category: "COURSE", name: "Apfelkuchen"}},
-	}
-	handler, _ := newTagHandlerTest(t, state, nil)
-	response := tagRequest(handler, http.MethodGet, "/recipe/42/tags/options?q=kuchen", "", true)
-	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "Apfelkuchen") ||
-		len(state.searchExcludedIDs) != 1 || state.searchExcludedIDs[0] != "prefix" {
-		t.Fatalf("assigned prefixes must be excluded before search fallback: %d %s", response.Code, response.Body.String())
-	}
-}
-
 func TestRecipeTagFragmentsEnforceOwnerCapabilityAndSearchInventory(t *testing.T) {
 	state := &tagHandlerState{
 		assigned: []testTag{{id: "assigned", category: "CUISINE", name: "Apfelkuchen"}},

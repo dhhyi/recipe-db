@@ -432,6 +432,12 @@ func TestBrowseSearchTagLookup(t *testing.T) {
 						t.Errorf("unexpected tag lookup variables: %+v", request.Variables)
 					}
 					data := map[string]any{"searchRecipes": map[string]any{"recipes": []any{}, "found": 0, "page": 1, "perPage": browsePageSize}}
+					if tc.failure {
+						data["searchRecipes"] = map[string]any{
+							"recipes": []any{map[string]any{"id": "partial-result", "name": "Partial result", "tags": []any{}}},
+							"found":   1, "page": 1, "perPage": browsePageSize,
+						}
+					}
 					if tc.include && !tc.missing && !tc.failure {
 						data["tag"] = map[string]any{"id": tc.tagID, "name": "Vegan", "category": map[string]any{"id": "course", "name": "Gang", "color": "#d8b4fe"}}
 					}
@@ -460,6 +466,10 @@ func TestBrowseSearchTagLookup(t *testing.T) {
 			browseHandler(graphql.NewClient(upstream.URL, upstream.Client())).ServeHTTP(response, httptest.NewRequest("GET", path, nil))
 			if response.Code != tc.status || searchCalls != 1 || (tc.heading != "" && !strings.Contains(html.UnescapeString(response.Body.String()), tc.heading)) {
 				t.Fatalf("unexpected browse result: status=%d calls=%d body=%s", response.Code, searchCalls, response.Body.String())
+			}
+			if tc.failure && (!strings.Contains(response.Body.String(), "Suchfilter konnten nicht angewendet werden.") ||
+				strings.Contains(response.Body.String(), `data-recipe-id=`)) {
+				t.Fatalf("tag lookup failure must not display partial recipes: %s", response.Body.String())
 			}
 		})
 	}
