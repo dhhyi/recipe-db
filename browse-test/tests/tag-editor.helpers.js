@@ -19,14 +19,6 @@ export function assignments(id, tags = []) {
   };
 }
 
-export function inventory(tags) {
-  return {
-    operationName: "TagInventory",
-    variables: {},
-    response: { data: { tags } },
-  };
-}
-
 export function searchTags(query, tags, assigned = []) {
   return {
     operationName: "SearchTags",

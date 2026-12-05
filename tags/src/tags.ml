@@ -394,6 +394,11 @@ let select_tags db ?category () =
       in
       collect [])
 
+let select_tag db id =
+  with_statement db "SELECT id, category, name FROM tags WHERE id = ?" (fun statement ->
+      bind_text db statement 1 id;
+      if step db statement then Some (tag_of_statement statement) else None)
+
 let tag_exists db id =
   with_statement db "SELECT 1 FROM tags WHERE id = ?" (fun statement ->
       bind_text db statement 1 id;
@@ -858,12 +863,17 @@ let handle mode db request =
               empty ())
        | _ -> Lwt.return (method_not_allowed [ "PUT"; "DELETE" ]))
   | [ "tags"; tag_id ] -> (
-      match allowed [ "DELETE" ] with
-      | Some response -> Lwt.return response
-      | None ->
+      match method_ with
+      | "GET" ->
+          respond (fun () ->
+              match select_tag db tag_id with
+              | Some tag -> json_response (tag_json tag) |> Lwt.return
+              | None -> unknown_tag tag_id)
+      | "DELETE" ->
           respond (fun () ->
               delete_tag db tag_id;
-              empty ()))
+              empty ())
+      | _ -> Lwt.return (method_not_allowed [ "GET"; "DELETE" ]))
   | _ -> Lwt.return (not_found ())
 
 let router ~mode db =

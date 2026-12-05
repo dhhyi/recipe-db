@@ -4,7 +4,6 @@ import { browseServices, searchResults } from "./browse-search.helpers.js";
 import { controls, identity } from "./degraded.helpers.js";
 import {
   assignments,
-  inventory,
   emptyTagSearch,
   setupTagRecipe,
   openTagDialog,
@@ -31,6 +30,9 @@ test("detail tags navigate by exact ID while edit mode has only removal controls
   const filterBy = `tag_ids:="${tag.id}"`;
   const filtered = searchResults("*", 1, 1, [id]);
   filtered.variables.options.filter_by = filterBy;
+  filtered.variables.tagId = tag.id;
+  filtered.variables.includeTag = true;
+  filtered.response.data.tag = tag;
   await setupTagRecipe(page, graphqlMocks, id, tags);
   await graphqlMocks.add([
     assignments(id, tags),
@@ -38,7 +40,6 @@ test("detail tags navigate by exact ID while edit mode has only removal controls
     emptyTagSearch(tags, tags),
     assignments(id, tags),
     browseServices(),
-    inventory(tags),
     filtered,
     controls("owner"),
     identity("owner"),

@@ -1,6 +1,6 @@
 use async_graphql::Request;
 use axum::{
-    extract::{Query, State},
+    extract::{Path, Query, State},
     http::StatusCode,
     routing::get,
     Json, Router,
@@ -19,12 +19,14 @@ struct Fixture {
     patches: usize,
     category_name: String,
     inventory_offline: bool,
+    inventory_reads: usize,
     search_mode: String,
     search_queries: Vec<Value>,
     reindexes: usize,
     reindex_offline: bool,
     reindex_slow: bool,
     deletes: usize,
+    tag_reads: Vec<String>,
 }
 
 fn tags(fixture: &Fixture) -> Value {
@@ -65,11 +67,41 @@ async fn inventory(
     Query(query): Query<HashMap<String, String>>,
 ) -> (StatusCode, Json<Value>) {
     let mut fixture = state.lock().unwrap();
+    fixture.inventory_reads += 1;
     fixture.filter = query.get("category").cloned();
     if fixture.inventory_offline {
         return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({})));
     }
     (StatusCode::OK, Json(tags(&fixture)))
+}
+
+async fn get_tag(
+    State(state): State<Arc<Mutex<Fixture>>>,
+    Path(id): Path<String>,
+) -> (StatusCode, Json<Value>) {
+    let mut fixture = state.lock().unwrap();
+    fixture.tag_reads.push(id.clone());
+    if fixture.inventory_offline {
+        return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({})));
+    }
+    if fixture.tag_mode == "unrouted" {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({"detail": "Route not found", "code": "not-found"})),
+        );
+    }
+    match tags(&fixture)
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tag| tag["id"] == id)
+    {
+        Some(tag) => (StatusCode::OK, Json(tag.clone())),
+        None => (
+            StatusCode::NOT_FOUND,
+            Json(json!({"detail": "Tag not found", "code": "tag-not-found", "field": "tagId"})),
+        ),
+    }
 }
 
 async fn search_tags(
@@ -131,12 +163,12 @@ async fn create(
 }
 
 #[tokio::test]
-async fn ranked_tag_search_and_best_effort_reindex() {
+async fn tag_lookup_ranked_search_and_best_effort_reindex() {
     let _lock = crate::REST_ENDPOINT_TEST_MUTEX.lock().await;
     let fixture = Arc::new(Mutex::new(Fixture::default()));
     let app = Router::new()
         .route("/tags", get(inventory).post(create))
-        .route("/tags/{id}", axum::routing::delete(delete_tag))
+        .route("/tags/{id}", get(get_tag).delete(delete_tag))
         .route("/tags/categories", get(categories))
         .route("/search/tags", axum::routing::post(search_tags))
         .route("/search/tags/reindex", axum::routing::post(reindex))
@@ -152,6 +184,37 @@ async fn ranked_tag_search_and_best_effort_reindex() {
     let execute = |query: &'static str| {
         schema.execute(Request::new(query).data(crate::test_context("owner")))
     };
+
+    let response =
+        execute("{ tag(id: \"opaque/one\") { id name category { id name color } } }").await;
+    assert!(response.errors.is_empty(), "{response:?}");
+    assert_eq!(
+        response.data.into_json().unwrap()["tag"],
+        json!({"id": "opaque/one", "name": "First", "category": {"id": "new-category", "name": "New", "color": "#123456"}})
+    );
+    let response = execute("{ tag(id: \"absent\") { id } }").await;
+    assert!(response.errors.is_empty(), "{response:?}");
+    assert_eq!(response.data.into_json().unwrap()["tag"], Value::Null);
+    let response = execute("{ tag(id: \"skipped\") @include(if: false) { id } }").await;
+    assert!(response.errors.is_empty(), "{response:?}");
+    assert_eq!(fixture.lock().unwrap().tag_reads, ["opaque/one", "absent"]);
+    assert_eq!(fixture.lock().unwrap().inventory_reads, 0);
+    fixture.lock().unwrap().tag_mode = "unrouted".into();
+    let response = execute("{ tag(id: \"opaque/one\") { id } }").await;
+    assert_eq!(response.errors.len(), 1);
+    fixture.lock().unwrap().tag_mode.clear();
+    fixture.lock().unwrap().inventory_offline = true;
+    let response = execute("{ tag(id: \"opaque/one\") { id } }").await;
+    assert_eq!(response.errors.len(), 1);
+    assert_eq!(
+        response.errors[0]
+            .extensions
+            .as_ref()
+            .unwrap()
+            .get("service"),
+        Some(&async_graphql::value!("tags"))
+    );
+    fixture.lock().unwrap().inventory_offline = false;
 
     let response = execute("{ searchTags(query: \"fir\", excludedTagIds: [\"assigned/one\"]) { id name category { id name color } } }").await;
     assert!(response.errors.is_empty(), "{response:?}");

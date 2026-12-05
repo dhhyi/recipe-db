@@ -119,6 +119,22 @@ impl TagsApi {
         self.resolve_tags(tags, snapshot).await
     }
 
+    pub async fn get_tag(
+        &self,
+        id: &str,
+        snapshot: &CategorySnapshot,
+    ) -> Result<Option<Tag>, Error> {
+        let path = RestClient::encode_path_segment(id);
+        let tag: RestTag = match self.client.get(&path).await {
+            Ok(tag) => tag,
+            Err(error) if error.confirms_absence("tag-not-found") => return Ok(None),
+            Err(error) => return Err(error.into_error()),
+        };
+        Ok(Some(
+            self.resolve_tags(vec![tag], snapshot).await?.remove(0),
+        ))
+    }
+
     pub async fn ranked_tags(
         &self,
         ids: Vec<String>,
@@ -297,6 +313,24 @@ pub struct TagsQuery;
 
 #[Object]
 impl TagsQuery {
+    async fn tag(&self, ctx: &Context<'_>, id: ID) -> Option<Result<Option<Tag>, Error>> {
+        let request = match ctx.data::<crate::auth::RequestContext>() {
+            Ok(request) => request,
+            Err(error) => return Some(Err(error)),
+        };
+        if let Err(error) = request.require(crate::auth::Capability::ReadPublic) {
+            return Some(Err(error.into_graphql_error()));
+        }
+        Some(
+            async {
+                ctx.data::<TagsApi>()?
+                    .get_tag(id.as_str(), ctx.data::<CategorySnapshot>()?)
+                    .await
+            }
+            .await,
+        )
+    }
+
     async fn search_tags(
         &self,
         ctx: &Context<'_>,
