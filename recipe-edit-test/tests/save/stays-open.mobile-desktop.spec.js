@@ -202,6 +202,9 @@ test.describe("a successful write with a failed response read", () => {
     await expect(page.getByRole("alert")).toContainText("The recipe was saved");
     await expect(
       page.getByRole("button", { name: "Erneut speichern" }),
-    ).toBeEnabled();
+    ).toBeDisabled();
+    await inspiration.fill("https://example.net");
+    await page.getByRole("button", { name: "Änderungen verwerfen" }).click();
+    await expect(inspiration).toHaveValue("https://example.com");
   });
 });

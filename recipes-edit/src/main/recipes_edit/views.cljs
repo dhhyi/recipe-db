@@ -1,5 +1,6 @@
 (ns recipes-edit.views
-  (:require [re-frame.core :as rf]
+  (:require [clojure.string :as str]
+            [re-frame.core :as rf]
             [reagent.core :as r]
             [recipes-edit.events :as events]
             [recipes-edit.model :as model]
@@ -143,12 +144,15 @@
     :tab-index (when (= :saving status) -1)}
    (if (= :edit (:page route)) "Zurück zum Rezept" "Zurück zur Übersicht")])
 
-(defn- recipe-form [{:keys [form baseline status name-error? feedback inspirations-online save-failed?] :as state}]
+(defn- recipe-form-content [{:keys [form baseline status name-error? inspiration-errors pending-save? unresolved-saved-fields inspirations-conflict? feedback inspirations-online save-failed?] :as state} remember-focus!]
   (let [saving? (= :saving status)
-        dirty? (model/dirty? form baseline)]
+        authorized? (= :allowed (:authorization state))
+        dirty? (or pending-save? inspirations-conflict? (seq unresolved-saved-fields) (model/dirty? form baseline))]
     [:form
-     {:on-submit (fn [event]
+     {:no-validate true
+      :on-submit (fn [event]
                    (.preventDefault event)
+                   (remember-focus! event)
                    (rf/dispatch [::events/save]))}
      [:fieldset {:disabled saving?}
       [:input.min-w-0
@@ -175,23 +179,49 @@
         :on-change (fn [event]
                      (resize-textarea! (.-target event))
                      (rf/dispatch [::events/set-method (.. event -target -value)]))}]
-      (when inspirations-online
+      (when (or inspirations-online (contains? unresolved-saved-fields :inspirations))
         [:<>
          [:h2 "Inspirationen"]
          (doall
           (map-indexed
            (fn [index inspiration]
-             [:div {:key index}
-              [:input.min-w-0
-               {:type "url"
-                :id (str "inspiration-" index)
-                :placeholder "Link"
-                :aria-label "Link"
-                :value inspiration
-                :on-change #(rf/dispatch [::events/set-inspiration index (.. % -target -value)])}]])
-           (:inspirations form)))])]
+             (let [errors (get inspiration-errors index)
+                   helper-id (str "inspiration-helper-" index)]
+               [:div {:key index}
+                [:input.min-w-0
+                 (cond-> {:type "url"
+                          :id (str "inspiration-" index)
+                          :placeholder "Link"
+                          :aria-label "Link"
+                          :value inspiration
+                          :on-change #(rf/dispatch [::events/set-inspiration index (.. % -target -value)])}
+                   (seq errors) (assoc :aria-invalid "true" :aria-describedby helper-id))]
+                [:div.inspiration-error {:data-visible (boolean (seq errors))
+                                         :aria-hidden (not (seq errors))}
+                 [:div
+                  [:small (cond-> {:id helper-id}
+                            (seq errors) (assoc :role "alert"))
+                   "Bitte eine gültige HTTP- oder HTTPS-URL eingeben. "
+                   (str/join " " errors)]]]]))
+           (:inspirations form)))
+         (when inspirations-conflict?
+           [:section {:aria-labelledby "inspirations-conflict-title"}
+            [:h3#inspirations-conflict-title "Gespeicherte Inspirationen gefunden"]
+            [:p "Deine Eingaben unterscheiden sich von den gespeicherten Inspirationen. Wähle, welche Liste du behalten möchtest, bevor du speicherst."]
+            (if-let [urls (seq (remove str/blank? (:inspirations baseline)))]
+              [:ul (doall (map-indexed (fn [index url] ^{:key index} [:li url]) urls))]
+              [:p "Es sind keine Inspirationen gespeichert."])
+            [:button.outline {:type "button"
+                              :on-click #(rf/dispatch [::events/resolve-inspirations-conflict :saved])}
+             "Gespeicherte Inspirationen übernehmen"]
+            [:button.outline {:type "button"
+                              :on-click #(rf/dispatch [::events/resolve-inspirations-conflict :draft])}
+             "Eigene Inspirationen verwenden und gespeicherte ersetzen"]])])]
      (when (= :error (:kind feedback))
        [:p.feedback.error {:role "alert"} (:message feedback)])
+     (when (seq unresolved-saved-fields)
+       [:p.feedback.warning {:role "status" :aria-live "polite"}
+        "Gespeicherte Werte konnten nicht geladen werden. Diese Eingaben bleiben beim Verwerfen erhalten."])
      (when dirty?
        [:p.feedback.warning {:role "status" :aria-live "polite"}
         "Ungespeicherte Änderungen."])
@@ -200,7 +230,7 @@
         (:message feedback)])
      [:div.flex.flex-wrap.gap-2
       [:button.w-auto!.max-w-full
-       (cond-> {:type "submit" :disabled (or saving? (not dirty?))}
+       (cond-> {:type "submit" :disabled (or saving? inspirations-conflict? (not authorized?) (not dirty?))}
          saving? (assoc :aria-busy "true"))
        (if save-failed? "Erneut speichern" "Speichern")]
       [:button.outline.w-auto!.max-w-full
@@ -210,6 +240,36 @@
        "Änderungen verwerfen"]]
      [:p [return-action state]]]))
 
+(defn- recipe-form []
+  (let [focused (atom nil)]
+    (r/create-class
+     {:component-did-update
+      (fn [this old-argv]
+        (let [previous (second old-argv)
+              current (second (r/argv this))
+              target @focused
+              active (.-activeElement js/document)]
+          (when (and (= :saving (:status previous))
+                     (= :idle (:status current))
+                     (:save-failed? current)
+                     target
+                     (.-isConnected target)
+                     (not (.-disabled target))
+                     (or (nil? active) (= active (.-body js/document))))
+            (.focus target #js {:preventScroll true}))
+          (when (and (= :saving (:status previous))
+                     (not= :saving (:status current)))
+            (reset! focused nil))))
+      :reagent-render
+      (fn [state]
+        [recipe-form-content state
+         (fn [event]
+           (let [target (.-activeElement js/document)]
+             (reset! focused (when (.contains (.-currentTarget event) target) target))))])})))
+
+(defn- retain-form? [state]
+  (or (:pending-save? state) (:inspirations-conflict? state) (seq (:unresolved-saved-fields state))))
+
 (defn app []
   (let [{:keys [route status feedback] :as state} @(rf/subscribe [::subs/state])]
     (case (:authorization state)
@@ -218,17 +278,20 @@
       [:<>
        [:h1 "Anmeldung erforderlich"]
        [:p.feedback.error {:role "alert"} "Zum Bearbeiten von Rezepten ist eine Anmeldung erforderlich."]
-       [return-action state]]
+       (if (retain-form? state)
+         [recipe-form state] [return-action state])]
       :maintenance
       [:<>
        [:h1 "Wartungsarbeiten"]
        [:p.feedback.warning {:role "status"} "Während der Wartungsarbeiten ist das Bearbeiten vorübergehend deaktiviert. Lesen bleibt verfügbar; es kann zu Unterbrechungen kommen."]
-       [return-action state]]
+       (if (retain-form? state)
+         [recipe-form state] [return-action state])]
       :forbidden
       [:<>
        [:h1 "Keine Berechtigung"]
        [:p.feedback.error {:role "alert"} "Dein Konto darf Rezepte nicht bearbeiten."]
-       [return-action state]]
+       (if (retain-form? state)
+         [recipe-form state] [return-action state])]
       :error
       [:<>
        [:h1 "Zugriff nicht verfügbar"]

@@ -34,7 +34,7 @@ static class RecipeSchema
         {
             properties["inspirations"] = new JsonSchemaBuilder()
                 .Type(SchemaValueType.Array)
-                .Items(new JsonSchemaBuilder().Type(SchemaValueType.String).Format(Formats.Uri));
+                .Items(new JsonSchemaBuilder().Type(SchemaValueType.String));
         }
 
         var builder = new JsonSchemaBuilder()

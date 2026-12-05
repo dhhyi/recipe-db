@@ -85,6 +85,20 @@ public sealed class SchemaValidationTests
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Inspiration_prevalidation_checks_shape_not_url_syntax(bool create)
+    {
+        var online = create ? RecipeSchema.BuildForCreate(true) : RecipeSchema.BuildForUpdate(true);
+        var offline = create ? RecipeSchema.BuildForCreate(false) : RecipeSchema.BuildForUpdate(false);
+        using var strings = JsonDocument.Parse("""{"name":"soup","inspirations":["https://例え.テスト/食事?味=甘い#料理","https://","not-a-url"]}""");
+        using var wrongType = JsonDocument.Parse("""{"name":"soup","inspirations":["https://example.com",42]}""");
+        Assert.True(online.Evaluate(strings.RootElement).IsValid);
+        Assert.False(online.Evaluate(wrongType.RootElement).IsValid);
+        Assert.False(offline.Evaluate(strings.RootElement).IsValid);
+    }
+
+    [Theory]
     [InlineData("{\"name\":\"soup\",\"ingredients\":[{\"name\":\"salt\",\"amount\":2}]}", "amount", "string")]
     [InlineData("{\"name\":\"soup\",\"unexpected\":true}", "unexpected", "not allowed")]
     [InlineData("{\"name\":\"soup\",\"ingredients\":[{\"name\":\"salt\",\"unexpected\":true}]}", "unexpected", "not allowed")]

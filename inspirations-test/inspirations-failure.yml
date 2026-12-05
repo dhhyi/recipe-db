@@ -20,6 +20,53 @@ testcases:
         response:
           statusCode: 201
 
+  - name: Accept and trim Unicode URLs
+    steps:
+      - type: tavern
+        request:
+          url: "{{.REST_API}}/inspirations/unicode"
+          method: PUT
+          json: [" https://例え.テスト/食べ物?料理=美味しい#部分　"]
+        response:
+          statusCode: 201
+      - type: tavern
+        request:
+          url: "{{.REST_API}}/inspirations/unicode"
+          method: GET
+        response:
+          statusCode: 200
+          json: ["https://例え.テスト/食べ物?料理=美味しい#部分"]
+
+  - name: Reject all invalid URLs without changing the existing inspiration
+    steps:
+      - type: tavern
+        request:
+          url: "{{.REST_API}}/inspirations/1234"
+          method: PUT
+          json: ["https://", "https://example.com", "http://127.1"]
+        response:
+          statusCode: 422
+          headers:
+            Content-Type: application/problem+json
+          json:
+            type: about:blank
+            title: Unprocessable Content
+            status: 422
+            detail: Inspiration URL validation failed.
+            code: schema-validation-failed
+            errors:
+              - pointer: /0
+                detail: Enter a valid HTTP or HTTPS URL with a multi-label domain name and no credentials.
+              - pointer: /2
+                detail: Enter a valid HTTP or HTTPS URL with a multi-label domain name and no credentials.
+      - type: tavern
+        request:
+          url: "{{.REST_API}}/inspirations/1234"
+          method: GET
+        response:
+          statusCode: 200
+          json: ["https://retained.example.com"]
+
   - name: Reject malformed JSON without changing the existing inspiration
     steps:
       - type: tavern
@@ -31,6 +78,225 @@ testcases:
           statusCode: 400
           headers:
             Content-Type: application/problem+json
+          json:
+            type: about:blank
+            title: Bad Request
+            status: 400
+            detail: Input must be a JSON array of strings.
+            code: invalid-input
+      - type: tavern
+        request:
+          url: "{{.REST_API}}/inspirations/1234"
+          method: GET
+        response:
+          statusCode: 200
+          json: ["https://retained.example.com"]
+
+  - name: Accept equivalent IDNA domains and valid encoded URL components
+    steps:
+      - type: tavern
+        request:
+          url: "{{.REST_API}}/inspirations/equivalent"
+          method: PUT
+          json:
+            [
+              "https://bücher.example./a%20b?q=%E2%9C%93#part",
+              "https://xn--bcher-kva.example/a%20b",
+              "https://b%C3%BCcher.example/",
+            ]
+        response:
+          statusCode: 201
+      - type: tavern
+        request:
+          url: "{{.REST_API}}/inspirations/equivalent"
+          method: GET
+        response:
+          statusCode: 200
+          json:
+            [
+              "https://bücher.example./a%20b?q=%E2%9C%93#part",
+              "https://xn--bcher-kva.example/a%20b",
+              "https://b%C3%BCcher.example/",
+            ]
+
+  - name: Reject equivalent local names and alternate IP forms atomically
+    steps:
+      - type: tavern
+        request:
+          url: "{{.REST_API}}/inspirations/1234"
+          method: PUT
+          json:
+            [
+              "http://x.localhost.",
+              "http://x。ＬＯＣＡＬＨＯＳＴ。",
+              "http://x.home.arpa.",
+              "http://127.1",
+              "http://0x7f000001",
+              "http://2130706433",
+              "http://[::1]",
+            ]
+        response:
+          statusCode: 422
+          headers:
+            Content-Type: application/problem+json
+          json:
+            type: about:blank
+            title: Unprocessable Content
+            status: 422
+            detail: Inspiration URL validation failed.
+            code: schema-validation-failed
+            errors:
+              - pointer: /0
+                detail: Use a host outside localhost, local, and home.arpa and their subdomains.
+              - pointer: /1
+                detail: Use a host outside localhost, local, and home.arpa and their subdomains.
+              - pointer: /2
+                detail: Use a host outside localhost, local, and home.arpa and their subdomains.
+              - pointer: /3
+                detail: Enter a valid HTTP or HTTPS URL with a multi-label domain name and no credentials.
+              - pointer: /4
+                detail: Enter a valid HTTP or HTTPS URL with a multi-label domain name and no credentials.
+              - pointer: /5
+                detail: Enter a valid HTTP or HTTPS URL with a multi-label domain name and no credentials.
+              - pointer: /6
+                detail: Enter a valid HTTP or HTTPS URL with a multi-label domain name and no credentials.
+      - type: tavern
+        request:
+          url: "{{.REST_API}}/inspirations/1234"
+          method: GET
+        response:
+          statusCode: 200
+          json: ["https://retained.example.com"]
+
+  - name: Reject policy violations and malformed URLs atomically
+    steps:
+      - type: tavern
+        request:
+          url: "{{.REST_API}}/inspirations/1234"
+          method: PUT
+          json:
+            [
+              "https://example.com:65536",
+              "https://example.com/%xz",
+              "http://x.local",
+              "https://user@example.com",
+              "https://127.0.0.1",
+            ]
+        response:
+          statusCode: 422
+          headers:
+            Content-Type: application/problem+json
+          json:
+            type: about:blank
+            title: Unprocessable Content
+            status: 422
+            detail: Inspiration URL validation failed.
+            code: schema-validation-failed
+            errors:
+              - pointer: /0
+                detail: Enter a port number between 0 and 65535.
+              - pointer: /1
+                detail: Percent escapes must contain two hexadecimal digits.
+              - pointer: /2
+                detail: Use a host outside localhost, local, and home.arpa and their subdomains.
+              - pointer: /3
+                detail: Enter a valid HTTP or HTTPS URL with a multi-label domain name and no credentials.
+              - pointer: /4
+                detail: Enter a valid HTTP or HTTPS URL with a multi-label domain name and no credentials.
+      - type: tavern
+        request:
+          url: "{{.REST_API}}/inspirations/1234"
+          method: GET
+        response:
+          statusCode: 200
+          json: ["https://retained.example.com"]
+
+  - name: Reject embedded whitespace with actionable detail
+    steps:
+      - type: tavern
+        request:
+          url: "{{.REST_API}}/inspirations/1234"
+          method: PUT
+          json:
+            [
+              "https://example.com/a b",
+              "https://example.com/a b",
+              "https://example.com/a%20b",
+            ]
+        response:
+          statusCode: 422
+          headers:
+            Content-Type: application/problem+json
+          json:
+            type: about:blank
+            title: Unprocessable Content
+            status: 422
+            detail: Inspiration URL validation failed.
+            code: schema-validation-failed
+            errors:
+              - pointer: /0
+                detail: Remove whitespace within the URL, or encode spaces in the path or query as %20.
+              - pointer: /1
+                detail: Remove whitespace within the URL, or encode spaces in the path or query as %20.
+      - type: tavern
+        request:
+          url: "{{.REST_API}}/inspirations/1234"
+          method: GET
+        response:
+          statusCode: 200
+          json: ["https://retained.example.com"]
+
+  - name: Reject null at every array position atomically
+    steps:
+      - type: tavern
+        request:
+          url: "{{.REST_API}}/inspirations/1234"
+          method: PUT
+          json: [null, "https://valid.example.com", "invalid"]
+        response:
+          statusCode: 400
+          headers:
+            Content-Type: application/problem+json
+          json:
+            type: about:blank
+            title: Bad Request
+            status: 400
+            detail: Input must be a JSON array of strings.
+            code: invalid-input
+      - type: tavern
+        request:
+          url: "{{.REST_API}}/inspirations/1234"
+          method: GET
+        response:
+          statusCode: 200
+          json: ["https://retained.example.com"]
+      - type: tavern
+        request:
+          url: "{{.REST_API}}/inspirations/1234"
+          method: PUT
+          json: ["https://valid.example.com", null, "invalid"]
+        response:
+          statusCode: 400
+          json:
+            type: about:blank
+            title: Bad Request
+            status: 400
+            detail: Input must be a JSON array of strings.
+            code: invalid-input
+      - type: tavern
+        request:
+          url: "{{.REST_API}}/inspirations/1234"
+          method: GET
+        response:
+          statusCode: 200
+          json: ["https://retained.example.com"]
+      - type: tavern
+        request:
+          url: "{{.REST_API}}/inspirations/1234"
+          method: PUT
+          json: ["https://valid.example.com", "invalid", null]
+        response:
+          statusCode: 400
           json:
             type: about:blank
             title: Bad Request

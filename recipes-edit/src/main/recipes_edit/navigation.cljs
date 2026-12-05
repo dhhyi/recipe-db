@@ -18,7 +18,8 @@
                   (.removeEventListener js/window "beforeunload" before-unload))))
             (sync-state! [state]
               (let [saving? (= :saving (:status state))]
-                (set-guard! (or saving? (model/dirty? (:form state) (:baseline state))))
+                (set-guard! (or saving? (:pending-save? state) (:inspirations-conflict? state) (seq (:unresolved-saved-fields state))
+                                (model/dirty? (:form state) (:baseline state))))
                 (when-let [header (.querySelector js/document "header-component")]
                   (set! (.-inert header) saving?))))
             (after-swap! [_]

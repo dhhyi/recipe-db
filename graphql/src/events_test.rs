@@ -109,6 +109,24 @@ async fn inspirations(Path(id): Path<String>) -> StatusCode {
     }
 }
 
+async fn put_inspirations(Path(id): Path<String>, Json(urls): Json<Vec<String>>) -> Response {
+    if urls == ["https://", "https://例え.テスト/食事", "not-a-url"] {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({
+                "detail": "Inspiration validation failed.", "code": "schema-validation-failed",
+                "errors": [
+                    {"detail": "Missing host.", "pointer": "/0"},
+                    {"detail": "Expected a web URL.", "pointer": "/2", "extra": true},
+                    {"detail": "Unmapped.", "pointer": "/other"}
+                ]
+            })),
+        )
+            .into_response();
+    }
+    inspirations(Path(id)).await.into_response()
+}
+
 #[derive(Default)]
 struct BackendState {
     offline: String,
@@ -269,7 +287,7 @@ async fn mock_backend(state: Arc<Mutex<BackendState>>) -> Backend {
         )
         .route(
             "/inspirations/{id}",
-            put(inspirations)
+            put(put_inspirations)
                 .get(|| async { Json(json!(["https://example.com"])) })
                 .delete(inspirations),
         )
@@ -395,6 +413,76 @@ async fn denied_mutations_have_no_backend_side_effects() {
     } else {
         std::env::remove_var("REST_ENDPOINT");
     }
+}
+
+#[tokio::test]
+async fn inspiration_validation_preserves_entries_order_and_partial_effects() {
+    let _lock = crate::REST_ENDPOINT_TEST_MUTEX.lock().await;
+    let state = Arc::new(Mutex::new(BackendState::default()));
+    let _backend = mock_backend(state.clone()).await;
+    let publisher = EventPublisher::new(ConnectionSettings {
+        url: "nats://127.0.0.1:1".into(),
+    });
+    let schema = crate::schema::build_schema(
+        crate::mode::RuntimeMode::Production,
+        Some(publisher.clone()),
+    );
+    for (query, expected_requests, partial) in [
+        (
+            r#"mutation { createRecipe(value: {name: "Recipe", inspirations: ["https://", "https://例え.テスト/食事", "not-a-url"]}) { id } }"#,
+            vec![("POST", "/recipes"), ("PUT", "/inspirations/42")],
+            true,
+        ),
+        (
+            r#"mutation { updateRecipe(id: "42", value: {name: "Recipe", inspirations: ["https://", "https://例え.テスト/食事", "not-a-url"]}) { id } }"#,
+            vec![("PUT", "/inspirations/42")],
+            false,
+        ),
+    ] {
+        state.lock().unwrap().requests.clear();
+        let response = schema
+            .execute(Request::new(query).data(crate::test_context("owner")))
+            .await;
+        assert_eq!(response.errors.len(), 1, "{response:?}");
+        let error = &response.errors[0];
+        assert_eq!(error.message, "Inspiration validation failed.");
+        let extensions = error.extensions.as_ref().unwrap();
+        assert_eq!(
+            extensions.get("code"),
+            Some(&"schema-validation-failed".into())
+        );
+        assert_eq!(extensions.get("status"), Some(&422.into()));
+        assert_eq!(extensions.get("field"), None);
+        assert_eq!(
+            extensions.get("errors"),
+            Some(&async_graphql::value!([
+                {"detail": "Missing host.", "pointer": "/inspirations/0"},
+                {"detail": "Expected a web URL.", "pointer": "/inspirations/2", "extra": true},
+                {"detail": "Unmapped.", "pointer": "/other"}
+            ]))
+        );
+        assert_eq!(
+            extensions.get("recipeId"),
+            partial.then_some(&async_graphql::value!("42"))
+        );
+        assert_eq!(
+            extensions.get("completedSteps"),
+            partial.then_some(&async_graphql::value!(["recipe-created"]))
+        );
+        assert_eq!(
+            extensions.get("outcome"),
+            partial.then_some(&async_graphql::value!("partial"))
+        );
+        assert_eq!(
+            state.lock().unwrap().requests,
+            expected_requests
+                .into_iter()
+                .map(|(method, path)| (method.to_owned(), path.to_owned()))
+                .collect::<Vec<_>>(),
+        );
+    }
+    assert_eq!(publisher.status().published, 0);
+    assert_eq!(publisher.status().failed, 1);
 }
 
 #[tokio::test]

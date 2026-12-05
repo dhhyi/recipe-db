@@ -1,2 +1,4 @@
 lua_modules
 db.json
+*.o
+*.so

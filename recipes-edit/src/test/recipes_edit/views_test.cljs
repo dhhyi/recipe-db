@@ -3,6 +3,13 @@
             [reagent.core :as r]
             [recipes-edit.views :as views]))
 
+(deftest authorization-screen-preserves-conflict-form
+  (doseq [authorization [:authentication-required :forbidden :maintenance]]
+    (let [state {:authorization authorization :status :idle :pending-save? false
+                 :unresolved-saved-fields #{} :inspirations-conflict? true}
+          keep? (#'views/retain-form? state)]
+      (is keep? (str authorization)))))
+
 (defn- with-computed-style [style f]
   (let [window (.-window js/globalThis)]
     (set! (.-window js/globalThis) #js {:getComputedStyle (fn [_] style)})

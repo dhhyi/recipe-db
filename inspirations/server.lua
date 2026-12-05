@@ -1,6 +1,7 @@
 local app = require "milua"
 local json = require "dkjson"
 local logger = require("milua_log")
+local url_validator = require "inspirations_url"
 
 local mode = os.getenv("MODE") or "production"
 if mode ~= "production" and mode ~= "testing" and mode ~= "backup" then
@@ -88,17 +89,25 @@ local function save_data(updated_data)
 end
 
 local function check_input(array)
-    if array == nil or type(array) ~= "table" or #array == 0 then
+    if type(array) ~= "table" or not getmetatable(array) or
+        getmetatable(array).__jsontype ~= "array" or #array == 0 then
         return false
     end
 
-    for _, v in pairs(array) do if type(v) ~= "string" then return false end end
+    local count = 0
+    for k, v in pairs(array) do
+        if type(k) ~= "number" or k < 1 or k % 1 ~= 0 or type(v) ~= "string" then
+            return false
+        end
+        count = count + 1
+    end
+    if count ~= #array then return false end
 
     return true
 end
 
 -- RFC 9457 Problem Details body, mirroring the recipes service's error shape.
-local function problem_details(status, title, detail, code, field)
+local function problem_details(status, title, detail, code, field, errors)
     local problem = {
         type = "about:blank",
         title = title,
@@ -107,6 +116,7 @@ local function problem_details(status, title, detail, code, field)
         code = code
     }
     if field then problem.field = field end
+    if errors then problem.errors = errors end
     local body = json.encode(problem)
     return body, {
         ["Content-Type"] = "application/problem+json",
@@ -236,18 +246,39 @@ app.add_handler("PUT", "/inspirations/...", function(captures, _q, _h, body)
     end
     local recipe_id = captures[1]
 
-    local decoded = json.decode(body)
+    local decoded, next_position, decode_error
+    if type(body) == "string" then
+        decoded, next_position, decode_error = json.decode(body, 1, json.null)
+    end
 
-    if not check_input(decoded) then
+    if decode_error or not next_position or not check_input(decoded) then
         return problem_details(400, "Bad Request",
                                "Input must be a JSON array of strings.",
                                "invalid-input")
     end
 
+    local normalized, errors = {}, {}
+    for index, value in ipairs(decoded) do
+        local trimmed = url_validator.trim(value)
+        normalized[index] = trimmed
+        local valid, detail = url_validator.valid(trimmed)
+        if not valid then
+            table.insert(errors, {
+                pointer = "/" .. (index - 1),
+                detail = detail or
+                    "Enter a valid HTTP or HTTPS URL with a multi-label domain name and no credentials."
+            })
+        end
+    end
+    if #errors > 0 then
+        return problem_details(422, "Unprocessable Content",
+                               "Inspiration URL validation failed.",
+                               "schema-validation-failed", nil, errors)
+    end
+
     local updated_data = {}
     for key, values in pairs(data) do updated_data[key] = values end
-    updated_data[recipe_id] = {}
-    for _, v in pairs(decoded) do table.insert(updated_data[recipe_id], v) end
+    updated_data[recipe_id] = normalized
     local saved, save_error = save_data(updated_data)
     if not saved then
         io.stderr:write("Cannot save inspirations file: ", tostring(save_error),
