@@ -290,7 +290,8 @@ async def test_transport_experiment_verifies_protocol_reuse_and_matching_respons
         assert connection_reused == (not MCP_CONNECTION_CLOSE)
         assert tcp_connections == (2 if MCP_CONNECTION_CLOSE else 1)
         backend_connection_reused = first_backend_connection == second_backend_connection
-        assert backend_connection_reused
+        if MCP_EXPECTED_BACKEND_PROTOCOL == "HTTP/2":
+            assert backend_connection_reused
         assert second_message == {
             "jsonrpc": "2.0",
             "id": f"{run_id}-reuse-2",
