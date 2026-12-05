@@ -518,20 +518,25 @@ EOF
       print "      VERSION: 7"
       next
     }
-    /^category: backend$/ {
-      print
-      print "dockerContext: ."
-      next
-    }
     { print }
   ' backend/.project.yaml > backend/.project.yaml.tmp
   mv backend/.project.yaml.tmp backend/.project.yaml
+  mkdir design
+  cat > design/.project.yaml << 'EOF'
+devcontainer:
+  ports: [80]
+traefik: {}
+---
+category: frontend
+EOF
 
   run sh .scripts/generate-docker-compose.sh
   [ "$status" -eq 0 ]
   assert_compose '
-    .services.backend.build.context == "."
-    and .services.backend.build.dockerfile == "backend/Dockerfile"
+    .services.backend.build.context == "backend"
+    and (.services.backend.build | has("dockerfile") | not)
+    and .services.design.build.context == "."
+    and .services.design.build.dockerfile == "design/Dockerfile"
     and .services.backend.build.args.VERSION == "7"
     and .services.browse.depends_on["nats-init"].condition == "service_completed_successfully"
     and .services["browse-maintenance"].read_only == true

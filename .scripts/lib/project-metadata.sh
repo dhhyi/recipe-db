@@ -20,12 +20,15 @@ project_metadata_to_jsonl() {
          | .repository = env(REPOSITORY)' \
       "$project_metadata_file" \
       | mise exec -- jq -c '
+        # Design is a known exception because Tailwind tooling consumes other project
+        # source sets. Repository-root contexts must not become the default approach for
+        # broadening build inputs.
         .buildInputs = {
-          context: (.dockerContext // .name),
+          context: (if .name == "design" then "." else .name end),
           dockerfile: (
-            if (.dockerContext // .name) == .name
-            then "Dockerfile"
-            else .name + "/Dockerfile"
+            if .name == "design"
+            then "design/Dockerfile"
+            else "Dockerfile"
             end
           ),
           args: ((.devcontainer.build.args // {}) | with_entries(.value |= tostring)),

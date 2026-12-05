@@ -33,7 +33,6 @@ devcontainer:
       VERSION: 7
 ---
 category: api
-dockerContext: .
 EOF
         ;;
       *)
@@ -156,13 +155,21 @@ EOF
 }
 
 @test "build metadata selects application categories and preserves build inputs" {
+  mkdir design
+  cat > design/.project.yaml << 'EOF'
+devcontainer: {}
+---
+category: frontend
+EOF
   run sh .scripts/generate-production-build-metadata.sh "$REVISION" linux/arm64 metadata.json true
 
   [ "$status" -eq 0 ]
   jq -e --arg revision "$REVISION" '
-    (.target | keys | sort) == ["api", "backend", "frontend"]
-    and .target.api.context == "."
-    and .target.api.dockerfile == "api/Dockerfile"
+    (.target | keys | sort) == ["api", "backend", "design", "frontend"]
+    and .target.api.context == "api"
+    and .target.api.dockerfile == "Dockerfile"
+    and .target.design.context == "."
+    and .target.design.dockerfile == "design/Dockerfile"
     and .target.api.args.VERSION == "7"
     and .target.api.tags == ["ghcr.io/dhhyi/recipe-db-api:sha-" + $revision + "-arm64"]
     and .target.api.platforms == ["linux/arm64"]
