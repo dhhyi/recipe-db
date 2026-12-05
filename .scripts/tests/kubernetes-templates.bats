@@ -35,6 +35,21 @@ render() {
     --data-values-file "$1" -o json | jq -s '{items: .}' > manifests.json
 }
 
+@test "explicit routing port is exposed without changing HTTP health probes or defaults" {
+  render values.json
+  jq -e '
+    any(.items[]; .kind == "Service" and .metadata.name == "mcp"
+      and .spec.ports == [
+        {"name":"http","port":5000,"targetPort":5000},
+        {"name":"route-5001","port":5001,"targetPort":5001}])
+    and any(.items[]; .kind == "Deployment" and .metadata.name == "mcp"
+      and .spec.template.spec.containers[0].readinessProbe.httpGet.port == 5000
+      and .spec.template.spec.containers[0].livenessProbe.httpGet.port == 5000)
+    and any(.items[]; .kind == "Service" and .metadata.name == "browse"
+      and .spec.ports == [{"name":"http","port":3000,"targetPort":3000}])
+  ' manifests.json
+}
+
 @test "local, Pi and Compose use the same pinned Traefik image" {
   local image
   image=$(yq -r '.infrastructure.traefik' "$ROOT/deploy/local.yaml")

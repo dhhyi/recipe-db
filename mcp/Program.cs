@@ -1,9 +1,15 @@
 using System.Net.Http.Headers;
 using Mcp;
+using Microsoft.AspNetCore.Server.Kestrel.Core;
 using ModelContextProtocol;
 using ModelContextProtocol.AspNetCore;
 
 var builder = WebApplication.CreateBuilder(args);
+builder.WebHost.ConfigureKestrel(options =>
+{
+    options.ListenAnyIP(5000, listener => listener.Protocols = HttpProtocols.Http1);
+    options.ListenAnyIP(5001, listener => listener.Protocols = HttpProtocols.Http2);
+});
 ToolValidation.ConfigureMessages();
 var mode = Environment.GetEnvironmentVariable("MODE") ?? "production";
 if (mode is not ("production" or "testing" or "backup"))
@@ -40,6 +46,16 @@ builder.Services.AddMcpServer()
 
 var app = builder.Build();
 
+app.Use(async (context, next) =>
+{
+    if (context.Connection.LocalPort == 5000 && context.Request.Path != "/health")
+    {
+        context.Response.StatusCode = StatusCodes.Status404NotFound;
+        return;
+    }
+
+    await next();
+});
 app.MapGet("/health", () => Results.Ok());
 if (mode == "testing")
 {

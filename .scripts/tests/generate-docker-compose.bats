@@ -60,6 +60,10 @@ test: echo local
 integration: echo integrated
 EOF
   done
+  yq -i 'select(documentIndex == 0).traefik.labels.http.services.backend.loadBalancer.server.port = 8001 |
+    select(documentIndex == 0).traefik.labels.http.services.backend.loadBalancer.server.scheme = "h2c" |
+    select(documentIndex == 0).traefik.labels.http.services.backend.loadBalancer.healthCheck.port = 8000 |
+    select(documentIndex == 0).traefik.labels.http.services.backend.loadBalancer.healthCheck.scheme = "http"' backend/.project.yaml
   mkdir tooling
   cat > tooling/.project.yaml << 'EOF'
 devcontainer:
@@ -112,6 +116,8 @@ traefik:
       services:
         recipe-db-images:
           loadBalancer:
+            server:
+              scheme: h2c
             healthCheck:
               path: /health
 ---
@@ -159,7 +165,7 @@ traefik:
   labels:
     http:
       services:
-        graphql:
+        recipe-db-graphql:
           loadBalancer:
             healthCheck:
               path: /health
@@ -168,18 +174,18 @@ traefik:
           rule: "PathPrefix(`/graphql`)"
           entrypoints: web
           priority: 100
-          service: graphql
+          service: recipe-db-graphql
         graphql-cookie:
           rule: "PathPrefix(`/graphql`) && HeaderRegexp(`Cookie`, `(^|;\\s*)_oauth2_proxy(_[^=;\\s]*)?(=|;|\\s|$)`)"
           entrypoints: web
           priority: 200
-          service: graphql
+          service: recipe-db-graphql
           middlewares: oauth2-forward-auth
         graphql-bearer:
           rule: "PathPrefix(`/graphql`) && HeaderRegexp(`Authorization`, `.*`)"
           entrypoints: web
           priority: 300
-          service: graphql
+          service: recipe-db-graphql
       middlewares:
         oauth2-forward-auth:
           forwardAuth:
@@ -302,6 +308,8 @@ assert_compose() {
     and (.services.browse.environment | has("GOOGLE_OAUTH_CLIENT_ID") | not)
     and .services.browse.environment.PUBLIC_ORIGIN == "${PUBLIC_ORIGIN:-http://localhost:8080}"
     and (.services.graphql.labels | all(.[]; startswith("traefik.http.routers.graphql-cookie.") | not))
+    and (.services.graphql.labels | index("traefik.http.routers.graphql.service=recipe-db-graphql") != null)
+    and (.services.graphql.labels | index("traefik.http.services.recipe-db-graphql.loadbalancer.server.port=4000") != null)
     and (.services | has("oauth2-proxy") | not)
     and (.services | has("redis") | not)
     and .services.traefik.ports == ["8080:80", "3000:3000"]
@@ -320,6 +328,8 @@ assert_compose() {
     and .services.test.profiles == ["test"]
     and (.services.test | has("command") | not)
     and (.services.backend | has("command") | not)
+    and (.services.backend.labels | index("traefik.http.services.backend.loadBalancer.server.port=8001") != null)
+    and (.services.backend.labels | index("traefik.http.services.backend.loadBalancer.server.scheme=h2c") != null)
     and (.services.test | has("integration") | not)
     and .services.test.volumes == ["./test/target:/app/target"]
     and all(.services | to_entries[] | select(.value | has("build"));
@@ -342,6 +352,17 @@ assert_compose() {
   [ -s oauth2-proxy-alpha.yml ]
   [ ! -e .secrets ]
   [ ! -s "$MOCK_LOG" ]
+}
+
+@test "explicit GraphQL routing port replaces the Compose default" {
+  yq -i 'select(documentIndex == 0).traefik.labels.http.services.recipe-db-graphql.loadBalancer.server.port = 4001' graphql/.project.yaml
+  run sh .scripts/generate-docker-compose.sh
+  [ "$status" -eq 0 ]
+  assert_compose '
+    (.services.graphql.labels | index("traefik.http.routers.graphql.service=recipe-db-graphql") != null)
+    and (.services.graphql.labels | index("traefik.http.services.recipe-db-graphql.loadBalancer.server.port=4001") != null)
+    and (.services.graphql.labels | index("traefik.http.services.recipe-db-graphql.loadbalancer.server.port=4000") == null)
+  '
 }
 
 @test "removed modes fail before generated outputs or input state change" {
@@ -557,6 +578,13 @@ EOF
   # shellcheck disable=SC2016
   jq -e '
     .http.routers["browse-maintenance"].rule as $maintenance_rule |
+    .http.services.backend.loadBalancer.servers == [{"url": "h2c://backend:8001"}]
+    and (.http.services.backend.loadBalancer | has("server") | not)
+    and .http.services.backend.loadBalancer.healthCheck == {"port": 8000, "scheme": "http"}
+    and .http.services["recipe-db-pwa"].loadBalancer.servers == [{"url": "http://pwa:80"}]
+    and .http.services.search.loadBalancer.servers == [{"url": "http://search:8100"}]
+    and .http.services["recipe-db-images"].loadBalancer.servers == [{"url": "h2c://images:8000"}]
+    and
     .http.routers.browse.rule == "PathPrefix(`/`)"
     and .http.routers.browse.service == "recipe-db-browse"
     and .http.routers.browse.middlewares == ["frontend-compress", "browse-unavailable"]
