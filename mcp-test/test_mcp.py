@@ -27,11 +27,12 @@ def test_real_listeners_separate_health_and_h2c():
         assert client.get("http://mcp:5000/health").status_code == 200
         assert client.post("http://mcp:5000/mcp").status_code == 404
         try:
-            response = client.post("http://mcp:5001/mcp")
+            response = client.get("http://mcp:5001/health")
         except httpx.RemoteProtocolError:
             pass
         else:
             assert response.status_code in (400, 505)
+
 
 def test_testing_head_availability_probe_is_empty():
     response = httpx.head(MCP_URL, headers=TRAEFIK_HEADERS, timeout=1)
