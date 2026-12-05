@@ -1,26 +1,11 @@
+import { recipeQuery } from "../../operations.js";
+
 const capabilitiesQuery = `query MyCapabilities {
   maintenance
   myCapabilities {
     role
     canManageRecipes
   }
-}`;
-
-const recipeQuery = `query RecipeById($id: ID!) {
-  recipe(id: $id) {
-    name
-    method
-    inspirations {
-      url
-    }
-    ingredients {
-      amount
-      unit
-      name
-      optional
-    }
-  }
-  inspirationsOnline: isServiceOnline(name: "inspirations")
 }`;
 
 const serviceQuery = `query ServiceOnline {
@@ -54,6 +39,7 @@ export const recipes = Object.fromEntries(
       response: {
         data: {
           recipe: {
+            id: "recipe-1",
             name: "E2E Milchreis",
             method:
               "Milchreis und Milch langsam aufkochen.\n\nUnter Rühren garen und mit Salz abschmecken.",

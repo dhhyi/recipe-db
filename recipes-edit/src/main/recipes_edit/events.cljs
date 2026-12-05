@@ -77,6 +77,27 @@
     (assoc db :feedback nil)
     db))
 
+(defn- synchronized-save [db recipe inspirations-error]
+  (let [saved-form (model/recipe->form recipe)
+        unsent-inspirations? (and (not (:inspirations-online db))
+                                  (not= (get-in db [:form :inspirations])
+                                        (get-in db [:baseline :inspirations])))
+        form (cond-> saved-form
+               (or inspirations-error unsent-inspirations?)
+               (assoc :inspirations (get-in db [:form :inspirations])))
+        baseline (cond-> saved-form
+                   inspirations-error (assoc :inspirations (get-in db [:baseline :inspirations])))]
+    {:form form
+     :baseline baseline
+     :feedback (cond
+                 inspirations-error {:kind :error
+                                     :message (str "The recipe was saved, but its inspirations could not be loaded. "
+                                                   "Your entered inspirations are retained. "
+                                                   (model/error-message inspirations-error))}
+                 (model/dirty? form baseline) {:kind :error
+                                               :message "The recipe was saved, but offline inspirations were not saved."}
+                 :else {:kind :success :message "Gespeichert"})}))
+
 (rf/reg-event-fx
  ::initialize
  (fn [{:keys [db]} [_ route]]
@@ -232,8 +253,38 @@
 (rf/reg-event-fx
  ::saved
  (fn [{:keys [db]} [_ {:keys [response]}]]
-   (let [{:keys [data errors]} (normalize-response response)]
+   (let [{:keys [data errors]} (normalize-response response)
+         creating? (= :new (get-in db [:route :page]))
+         operation (if creating? :createRecipe :updateRecipe)
+         recipe (get data operation)
+         id (:id recipe)
+         inspirations-error (when (and id (seq errors)
+                                       (every? #(= [(name operation) "inspirations"] (:path %)) errors))
+                              errors)
+         read-errors? (and id (seq errors)
+                           (every? #(and (= (name operation) (first (:path %)))
+                                         (< 1 (count (:path %))))
+                                   errors))]
      (cond
+       inspirations-error
+       (merge
+        {:db (merge db (synchronized-save db recipe inspirations-error)
+                    {:status :idle
+                     :route (if creating? (assoc (:route db) :page :edit :id id) (:route db))
+                     :save-failed? true})}
+        (when creating? {::replace-url (str "/edit/" id)}))
+
+       read-errors?
+       (merge
+        {:db (assoc db :status :idle
+                    :route (if creating? (assoc (:route db) :page :edit :id id) (:route db))
+                    :save-failed? true
+                    :feedback {:kind :error
+                               :message (str "The recipe was saved, but its saved values could not be loaded. "
+                                             "Your entered values are retained. "
+                                             (model/error-message errors))})}
+        (when creating? {::replace-url (str "/edit/" id)}))
+
        (seq errors)
        (if-let [authorization (authorization-state errors)]
          {:db (assoc db
@@ -291,30 +342,21 @@
                              :save-failed? true
                              :feedback (when message {:kind :error :message message}))})))))
 
-       (= :new (get-in db [:route :page]))
-       (if-let [id (get-in data [:createRecipe :id])]
-         (let [form (model/saved-form (:form db))]
-           {:db (assoc db
-                       :status :idle
-                       :name-error? false
-                       :route (assoc (:route db) :page :edit :id id)
-                       :form form
-                       :baseline form
-                       :save-failed? false
-                       :feedback {:kind :success :message "Gespeichert"})
-            ::replace-url (str "/edit/" id)})
+       creating?
+       (if id
+         {:db (merge db (synchronized-save db recipe nil)
+                     {:status :idle
+                      :name-error? false
+                      :route (assoc (:route db) :page :edit :id id)
+                      :save-failed? false})
+          ::replace-url (str "/edit/" id)}
          {:db (assoc db :status :idle
                      :save-failed? true
                      :feedback {:kind :error :message "no recipe created"})})
 
-       (get-in data [:updateRecipe :id])
-       (let [form (model/saved-form (:form db))]
-         {:db (assoc db :status :idle
-                     :name-error? false
-                     :form form
-                     :baseline form
-                     :save-failed? false
-                     :feedback {:kind :success :message "Gespeichert"})})
+       id
+       {:db (merge db (synchronized-save db recipe nil)
+                   {:status :idle :name-error? false :save-failed? false})}
 
        :else
        {:db (assoc db :status :idle

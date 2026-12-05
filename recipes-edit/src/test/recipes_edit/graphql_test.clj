@@ -5,8 +5,15 @@
 (deftest extracts-validated-operations
   (doseq [operation-name ["RecipeById" "CreateRecipe" "UpdateRecipe"]]
     (testing operation-name
-      (is (re-find (re-pattern operation-name)
-                   (graphql/operation-source operation-name))))))
+      (let [source (graphql/operation-source operation-name)]
+        (is (re-find (re-pattern operation-name) source))
+        (is (re-find #"fragment EditableRecipe" source))
+        (graphql/validate-operations! (slurp "recipe-db.graphqls") source)))))
+
+(deftest unrelated-operation-does-not-include-fragment
+  (let [source (graphql/operation-source "ServiceOnline")]
+    (is (not (re-find #"fragment EditableRecipe" source)))
+    (graphql/validate-operations! (slurp "recipe-db.graphqls") source)))
 
 (deftest rejects-an-unknown-operation
   (is (thrown-with-msg? clojure.lang.ExceptionInfo

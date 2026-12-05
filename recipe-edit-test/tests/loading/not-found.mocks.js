@@ -1,3 +1,5 @@
+import { recipeQuery } from "../../operations.js";
+
 export const identityHtml =
   '<header-component auth-role="owner"></header-component>';
 
@@ -21,22 +23,7 @@ export const graphqlMocks = [
   },
   {
     operationName: "RecipeById",
-    query: `query RecipeById($id: ID!) {
-      recipe(id: $id) {
-        name
-        method
-        inspirations {
-          url
-        }
-        ingredients {
-          amount
-          unit
-          name
-          optional
-        }
-      }
-      inspirationsOnline: isServiceOnline(name: "inspirations")
-    }`,
+    query: recipeQuery,
     variables: { id: "missing-recipe" },
     response: {
       data: { recipe: null, inspirationsOnline: true },

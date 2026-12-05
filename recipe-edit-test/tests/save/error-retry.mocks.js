@@ -1,3 +1,5 @@
+import { recipeQuery, updateRecipe } from "../../operations.js";
+
 export const identityHtml =
   '<header-component auth-role="owner"></header-component>';
 
@@ -21,26 +23,12 @@ export const graphqlMocks = [
   },
   {
     operationName: "RecipeById",
-    query: `query RecipeById($id: ID!) {
-      recipe(id: $id) {
-        name
-        method
-        inspirations {
-          url
-        }
-        ingredients {
-          amount
-          unit
-          name
-          optional
-        }
-      }
-      inspirationsOnline: isServiceOnline(name: "inspirations")
-    }`,
+    query: recipeQuery,
     variables: { id: "recipe-1" },
     response: {
       data: {
         recipe: {
+          id: "recipe-1",
           name: "Soup",
           method: "Mix",
           inspirations: [],
@@ -52,11 +40,7 @@ export const graphqlMocks = [
   },
   {
     operationName: "UpdateRecipe",
-    query: `mutation UpdateRecipe($id: ID!, $input: RecipeInput!) {
-      updateRecipe(id: $id, value: $input) {
-        id
-      }
-    }`,
+    query: updateRecipe,
     variables: {
       id: "recipe-1",
       input: { name: "Soup updated", method: "Mix", ingredients: [] },
@@ -71,7 +55,17 @@ export const graphqlMocks = [
           },
         ],
       },
-      { data: { updateRecipe: { id: "recipe-1" } } },
+      {
+        data: {
+          updateRecipe: {
+            id: "recipe-1",
+            name: "Soup updated",
+            method: "Mix",
+            ingredients: [],
+            inspirations: [],
+          },
+        },
+      },
     ],
   },
 ];
