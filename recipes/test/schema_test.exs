@@ -16,7 +16,7 @@ defmodule Recipes.SchemaTest do
                "name" => "Recipe",
                "method" => nil,
                "ingredients" => [
-                 %{"name" => "", "amount" => nil, "unit" => nil, "optional" => nil}
+                 %{"name" => "Rice", "amount" => nil, "unit" => nil, "optional" => nil}
                ]
              })
 

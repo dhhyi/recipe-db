@@ -10,10 +10,29 @@ defmodule Recipes.Recipe do
   def new_id, do: Uniq.UUID.uuid4()
 
   def normalize(document) do
+    document = trim_strings(document, ["name"])
+
     case document do
-      %{"name" => name} when is_binary(name) -> Map.put(document, "name", String.trim(name))
-      _ -> document
+      %{"ingredients" => ingredients} when is_list(ingredients) ->
+        Map.put(document, "ingredients", Enum.map(ingredients, &normalize_ingredient/1))
+
+      _ ->
+        document
     end
+  end
+
+  defp normalize_ingredient(ingredient) when is_map(ingredient),
+    do: trim_strings(ingredient, ["name", "amount", "unit"])
+
+  defp normalize_ingredient(ingredient), do: ingredient
+
+  defp trim_strings(document, fields) do
+    Enum.reduce(fields, document, fn field, result ->
+      case result do
+        %{^field => value} when is_binary(value) -> Map.put(result, field, String.trim(value))
+        _ -> result
+      end
+    end)
   end
 
   @spec core_changed?(document(), document()) :: boolean()
