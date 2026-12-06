@@ -15,6 +15,7 @@ use subtle::ConstantTimeEq;
 
 pub mod auth;
 mod backup_cleanup;
+mod error_mapping;
 mod events;
 mod image_inline;
 mod images;
