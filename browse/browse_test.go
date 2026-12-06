@@ -403,7 +403,7 @@ func TestBrowseSearchTagLookup(t *testing.T) {
 	}{
 		{"no filter", "", "", "", "Alle Rezepte", false, false, false, http.StatusOK},
 		{"text with tag filter", "Apfel", `tag_ids:="vegan"`, "", "0 Rezepte für 'Apfel'", false, false, false, http.StatusOK},
-		{"other filter", "", `has_image:=true`, "", "Gefilterte Suchergebnisse", false, false, false, http.StatusOK},
+		{"other filter", "", `ingredients:=Kartoffeln`, "", "Gefilterte Suchergebnisse", false, false, false, http.StatusOK},
 		{"no matches", "", `tag_ids:="vegan"`, "vegan", "Suchergebnisse für Tag „Vegan“", true, false, false, http.StatusOK},
 		{"missing tag", "", `tag_ids:="vegan"`, "vegan", "Gefilterte Suchergebnisse", true, true, false, http.StatusOK},
 		{"tag service failure", "", `tag_ids:="vegan"`, "vegan", "", true, false, true, http.StatusFailedDependency},

@@ -18,10 +18,10 @@ const operations = @import("operations.zig");
 
 pub const collection = "/collections/recipes";
 
-fn tagFieldPresent(schema: Value, name: []const u8, facet: bool) !bool {
+fn fieldPresent(schema: Value, name: []const u8, field_type: []const u8, facet: bool) !bool {
     for (try array(try get(schema, "fields"))) |field| {
         if (!std.mem.eql(u8, try text(try get(field, "name")), name)) continue;
-        if (!std.mem.eql(u8, try text(try get(field, "type")), "string[]") or
+        if (!std.mem.eql(u8, try text(try get(field, "type")), field_type) or
             try get(field, "facet") != .bool or (try get(field, "facet")).bool != facet or
             try get(field, "optional") != .bool or !(try get(field, "optional")).bool)
             return error.TypesenseSchema;
@@ -30,10 +30,20 @@ fn tagFieldPresent(schema: Value, name: []const u8, facet: bool) !bool {
     return false;
 }
 
+fn tagFieldPresent(schema: Value, name: []const u8, facet: bool) !bool {
+    return fieldPresent(schema, name, "string[]", facet);
+}
+
 fn tagSchemaPresent(schema: Value) !bool {
     const ids = try tagFieldPresent(schema, "tag_ids", true);
     const names = try tagFieldPresent(schema, "tag_names", false);
     return ids and names;
+}
+
+fn recipeSchemaPresent(schema: Value) !bool {
+    const tags = try tagSchemaPresent(schema);
+    const thumbnail = try fieldPresent(schema, "thumbnail_url", "string", false);
+    return tags and thumbnail;
 }
 
 const OptionalSource = enum { rating, image, inspirations, tags };
@@ -117,20 +127,17 @@ pub const Index = struct {
             const current = try parse(a, existing.body);
             const ids = try tagFieldPresent(current, "tag_ids", true);
             const names = try tagFieldPresent(current, "tag_names", false);
-            if (ids and names) return;
-            const migrated = try self.typesense(a, "PATCH", collection, try std.fmt.allocPrint(
-                a,
-                "{{\"fields\":[{s}{s}{s}]}}",
-                .{
-                    if (ids) "" else "{\"name\":\"tag_ids\",\"type\":\"string[]\",\"optional\":true,\"facet\":true}",
-                    if (!ids and !names) "," else "",
-                    if (names) "" else "{\"name\":\"tag_names\",\"type\":\"string[]\",\"optional\":true,\"facet\":false,\"locale\":\"de\"}",
-                },
-            ));
+            const thumbnail = try fieldPresent(current, "thumbnail_url", "string", false);
+            if (ids and names and thumbnail) return;
+            var fields = std.ArrayList(Value).init(a);
+            if (!ids) try fields.append(try parse(a, "{\"name\":\"tag_ids\",\"type\":\"string[]\",\"optional\":true,\"facet\":true}"));
+            if (!names) try fields.append(try parse(a, "{\"name\":\"tag_names\",\"type\":\"string[]\",\"optional\":true,\"facet\":false,\"locale\":\"de\"}"));
+            if (!thumbnail) try fields.append(try parse(a, "{\"name\":\"thumbnail_url\",\"type\":\"string\",\"optional\":true,\"facet\":false}"));
+            const migrated = try self.typesense(a, "PATCH", collection, try encode(a, .{ .fields = fields.items }));
             if (migrated.status != 200) return error.TypesenseSchema;
             // Confirm the deployed schema, not merely acceptance of the update.
             const updated = try self.typesense(a, "GET", collection, null);
-            if (updated.status != 200 or !try tagSchemaPresent(try parse(a, updated.body))) return error.TypesenseSchema;
+            if (updated.status != 200 or !try recipeSchemaPresent(try parse(a, updated.body))) return error.TypesenseSchema;
             return;
         }
         if (existing.status != 404) return error.TypesenseUnavailable;
@@ -216,7 +223,7 @@ fn recipeDocument(a: Allocator, recipe: Value, failed: std.EnumSet(OptionalSourc
     try doc.object.put("ingredients", .{ .array = ingredients });
     try doc.object.put("ingredient_units", .{ .array = units });
     try optional(a, &doc, old, recipe, failed, .rating, &.{ "rating_average", "rating_count" });
-    try optional(a, &doc, old, recipe, failed, .image, &.{"has_image"});
+    try optional(a, &doc, old, recipe, failed, .image, &.{"thumbnail_url"});
     try optional(a, &doc, old, recipe, failed, .inspirations, &.{"inspiration_urls"});
     try optional(a, &doc, old, recipe, failed, .tags, &.{ "tag_ids", "tag_names" });
     return doc;
@@ -250,7 +257,7 @@ fn optional(a: Allocator, doc: *Value, old: ?Value, recipe: Value, failed: std.E
         },
         .image => {
             if (value != .null and value != .object) return error.InvalidDependencyResponse;
-            try doc.object.put("has_image", .{ .bool = value != .null });
+            if (value != .null) try doc.object.put("thumbnail_url", str(try text(try get(value, "thumbUrl"))));
         },
         .inspirations => {
             var urls = std.ArrayList(Value).init(a);
@@ -378,11 +385,36 @@ test "tag IDs and names are unique, empty success clears, and errors or null req
     }
 }
 
+test "image projection follows the default and preserves previous images during outages" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var recipe = try parse(a, recipeFixture);
+    const healthy = std.EnumSet(OptionalSource).initEmpty();
+    const absent = try recipeDocument(a, recipe, healthy, null, "r1");
+    try recipe.object.put("image", try parse(a, "{\"thumbUrl\":\"/first\"}"));
+    const added = try recipeDocument(a, recipe, healthy, absent, "r1");
+    try std.testing.expectEqualStrings("/first", try text(try get(added, "thumbnail_url")));
+    try recipe.object.put("image", try parse(a, "{\"thumbUrl\":\"/second\"}"));
+    const reordered = try recipeDocument(a, recipe, healthy, added, "r1");
+    try std.testing.expectEqualStrings("/second", try text(try get(reordered, "thumbnail_url")));
+    var failed = healthy;
+    failed.insert(.image);
+    const preserved = try recipeDocument(a, recipe, failed, reordered, "r1");
+    try std.testing.expectEqualStrings("/second", try text(try get(preserved, "thumbnail_url")));
+    const preserved_absence = try recipeDocument(a, recipe, failed, absent, "r1");
+    try std.testing.expect(!preserved_absence.object.contains("thumbnail_url"));
+    try recipe.object.put("image", .null);
+    const deleted = try recipeDocument(a, recipe, healthy, reordered, "r1");
+    try std.testing.expect(!deleted.object.contains("thumbnail_url"));
+}
+
 test "tag schema reconciliation requires an optional faceted string array" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     try std.testing.expect(try tagSchemaPresent(try parse(a, @embedFile("schema.json"))));
+    try std.testing.expect(try recipeSchemaPresent(try parse(a, @embedFile("schema.json"))));
     try std.testing.expect(!try tagSchemaPresent(try parse(a, "{\"fields\":[]}")));
     for ([_][]const u8{
         \\{"name":"tag_ids","type":"string","optional":true,"facet":true}
@@ -415,7 +447,7 @@ const recipeFixture =
 ;
 const previousFixture =
     \\{"id":"r1","name":"Old","method":"Old method","rating_average":3,"rating_count":1,
-    \\"has_image":true,"inspiration_urls":["https://old.example"],"tag_ids":["old-tag"],"tag_names":["Old tag"]}
+    \\"thumbnail_url":"/old-thumb","inspiration_urls":["https://old.example"],"tag_ids":["old-tag"],"tag_names":["Old tag"]}
 ;
 
 test "mixed GraphQL success updates healthy sources and preserves only failed sources" {
@@ -441,7 +473,11 @@ test "mixed GraphQL success updates healthy sources and preserves only failed so
         const doc = try recipeDocument(a, recipe, response.failed, old, "r1");
         try std.testing.expectEqualStrings("Updated", try text(try get(doc, "name")));
         try std.testing.expect(!doc.object.contains("method"));
-        try std.testing.expectEqual(source == .image, (try get(doc, "has_image")).bool);
+        if (source == .image) {
+            try std.testing.expectEqualStrings("/old-thumb", try text(try get(doc, "thumbnail_url")));
+        } else {
+            try std.testing.expect(!doc.object.contains("thumbnail_url"));
+        }
         try std.testing.expectEqual(@as(i64, if (source == .rating) 3 else 5), (try get(doc, "rating_average")).integer);
         try std.testing.expectEqual(@as(i64, if (source == .rating) 1 else 2), (try get(doc, "rating_count")).integer);
         const urls = try array(try get(doc, "inspiration_urls"));
@@ -464,11 +500,11 @@ test "null optional sources preserve old values while confirmed absence clears t
     const doc = try recipeDocument(a, recipe, failed, old, "r1");
     try std.testing.expectEqual(@as(i64, 3), (try get(doc, "rating_average")).integer);
     try std.testing.expectEqual(@as(i64, 1), (try get(doc, "rating_count")).integer);
-    try std.testing.expect(!(try get(doc, "has_image")).bool);
+    try std.testing.expect(!doc.object.contains("thumbnail_url"));
     try std.testing.expectEqualStrings("https://old.example", try text((try array(try get(doc, "inspiration_urls")))[0]));
     try std.testing.expectError(error.OptionalSourceUnavailableWithoutPreviousDocument, recipeDocument(a, recipe, failed, null, "r1"));
     const fresh = try recipeDocument(a, try parse(a, recipeFixture), failed, null, "r1");
-    try std.testing.expect(!(try get(fresh, "has_image")).bool);
+    try std.testing.expect(!fresh.object.contains("thumbnail_url"));
     try std.testing.expectEqual(@as(usize, 0), (try array(try get(fresh, "inspiration_urls"))).len);
 }
 
@@ -486,7 +522,7 @@ test "multiple optional errors preserve all affected sources without hiding core
     const response = try graphqlResponse(root, true);
     const doc = try recipeDocument(a, try get(response.data, "recipe"), response.failed, try parse(a, previousFixture), "r1");
     try std.testing.expectEqualStrings("Updated", try text(try get(doc, "name")));
-    try std.testing.expect((try get(doc, "has_image")).bool);
+    try std.testing.expectEqualStrings("/old-thumb", try text(try get(doc, "thumbnail_url")));
     try std.testing.expectEqual(@as(i64, 3), (try get(doc, "rating_average")).integer);
     try std.testing.expectEqual(@as(usize, 1), (try array(try get(doc, "inspiration_urls"))).len);
     try std.testing.expectError(error.InvalidDependencyResponse, recipeDocument(a, try get(response.data, "recipe"), response.failed, null, "wrong-id"));
@@ -538,7 +574,7 @@ test "only error-free null recipes confirm deletion and malformed errors fail cl
     ), true));
 }
 
-test "reload uses one GraphQL request and writes a mixed-success document" {
+test "recoverable image outage preserves the thumbnail until a later reload without blocking other work" {
     const Fixture = struct {
         server: *std.net.Server,
         failure: ?anyerror = null,
@@ -552,7 +588,7 @@ test "reload uses one GraphQL request and writes a mixed-success document" {
             var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
             defer arena.deinit();
             const a = arena.allocator();
-            for (0..3) |step| {
+            for (0..11) |step| {
                 var fds = [_]std.posix.pollfd{.{ .fd = self.server.stream.handle, .events = std.posix.POLL.IN, .revents = 0 }};
                 if (try std.posix.poll(&fds, 5000) == 0) return error.FixtureTimeout;
                 const connection = try self.server.accept();
@@ -595,9 +631,41 @@ test "reload uses one GraphQL request and writes a mixed-success document" {
                         try std.testing.expectEqualStrings("r1", try text(try get(doc, "recipe_id_sort")));
                         try std.testing.expectEqual(@as(i64, 1791464400123456), (try get(doc, "created_at")).integer);
                         try std.testing.expectEqual(try @import("timestamp.zig").microseconds("2026-10-09T14:00:00.654321Z"), (try get(doc, "updated_at")).integer);
-                        try std.testing.expect((try get(doc, "has_image")).bool);
+                        try std.testing.expectEqualStrings("/old-thumb", try text(try get(doc, "thumbnail_url")));
                         try std.testing.expectEqual(@as(i64, 5), (try get(doc, "rating_average")).integer);
                         try std.testing.expectEqual(@as(usize, 0), (try array(try get(doc, "inspiration_urls"))).len);
+                        try request.respond("{}", .{ .keep_alive = false });
+                    },
+                    3, 8 => {
+                        try std.testing.expectEqualStrings("/graphql", request.head.target);
+                        const payload = try parse(a, body);
+                        const id = if (step == 3) "r2" else "r1";
+                        try std.testing.expectEqualStrings(id, try text(try get(try get(payload, "variables"), "id")));
+                        var recipe = try parse(a, recipeFixture);
+                        try recipe.object.put("id", str(id));
+                        try recipe.object.put("image", try parse(a, "{\"thumbUrl\":\"/recovered\"}"));
+                        try request.respond(try encode(a, .{ .data = .{ .recipe = recipe } }), .{ .keep_alive = false });
+                    },
+                    4, 9 => {
+                        try std.testing.expectEqualStrings(if (step == 4) collection ++ "/documents/r2" else collection ++ "/documents/r1", request.head.target);
+                        try request.respond(previousFixture, .{ .keep_alive = false });
+                    },
+                    5, 10 => {
+                        try std.testing.expectEqualStrings(collection ++ "/documents?action=upsert", request.head.target);
+                        const doc = try parse(a, body);
+                        try std.testing.expectEqualStrings(if (step == 5) "r2" else "r1", try text(try get(doc, "id")));
+                        try std.testing.expectEqualStrings("/recovered", try text(try get(doc, "thumbnail_url")));
+                        try request.respond("{}", .{ .keep_alive = false });
+                    },
+                    6 => {
+                        try std.testing.expectEqualStrings("/graphql", request.head.target);
+                        const payload = try parse(a, body);
+                        try std.testing.expectEqualStrings("r3", try text(try get(try get(payload, "variables"), "id")));
+                        try request.respond("{\"data\":{\"recipe\":null}}", .{ .keep_alive = false });
+                    },
+                    7 => {
+                        try std.testing.expectEqualStrings(collection ++ "/documents/r3", request.head.target);
+                        try std.testing.expectEqual(.DELETE, request.head.method);
                         try request.respond("{}", .{ .keep_alive = false });
                     },
                     else => unreachable,
@@ -625,9 +693,15 @@ test "reload uses one GraphQL request and writes a mixed-success document" {
     } };
     const thread = try std.Thread.spawn(.{}, Fixture.run, .{&fixture});
     const result = index.reload(a, "r1");
+    const unrelated = index.reload(a, "r2");
+    const deleted = index.reload(a, "r3");
+    const recovered = index.reload(a, "r1");
     thread.join();
     if (fixture.failure) |err| return err;
     try std.testing.expect(try result);
+    try std.testing.expect(try unrelated);
+    try std.testing.expect(!try deleted);
+    try std.testing.expect(try recovered);
 }
 
 test "startup rebuild creates the recipe collection from the current schema" {
@@ -695,6 +769,122 @@ test "startup rebuild creates the recipe collection from the current schema" {
     try result;
 }
 
+test "thumbnail migration retries an image outage without a previous document" {
+    const Fixture = struct {
+        server: *std.net.Server,
+        failure: ?anyerror = null,
+
+        fn run(self: *@This()) void {
+            self.serve() catch |err| {
+                self.failure = err;
+            };
+        }
+        fn serve(self: *@This()) !void {
+            var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+            defer arena.deinit();
+            const a = arena.allocator();
+            const paths = [_][]const u8{
+                collection, collection, collection, "/graphql",                    "/graphql",                               collection ++ "/documents/r1",
+                collection, "/graphql", "/graphql", collection ++ "/documents/r1", collection ++ "/documents?action=upsert", collection ++ "/documents/export",
+                collection, "/graphql", "/graphql", collection ++ "/documents/r1", collection ++ "/documents?action=upsert", collection ++ "/documents/export",
+                collection, "/graphql", "/graphql", collection ++ "/documents/r1", collection ++ "/documents?action=upsert", collection ++ "/documents/export",
+            };
+            for (paths, 0..) |path, step| {
+                var fds = [_]std.posix.pollfd{.{ .fd = self.server.stream.handle, .events = std.posix.POLL.IN, .revents = 0 }};
+                if (try std.posix.poll(&fds, 5000) == 0) return error.FixtureTimeout;
+                const connection = try self.server.accept();
+                defer connection.stream.close();
+                var buffer: [8192]u8 = undefined;
+                var server = std.http.Server.init(connection, &buffer);
+                var request = try server.receiveHead();
+                const body = try (try request.reader()).readAllAlloc(a, 8192);
+                try std.testing.expectEqualStrings(path, request.head.target);
+                switch (step) {
+                    0 => {
+                        var legacy = try parse(a, @embedFile("schema.json"));
+                        const fields = &legacy.object.getPtr("fields").?.array;
+                        var i: usize = 0;
+                        while (i < fields.items.len) {
+                            const name = try text(try get(fields.items[i], "name"));
+                            if (std.mem.eql(u8, name, "thumbnail_url")) {
+                                _ = fields.orderedRemove(i);
+                            } else i += 1;
+                        }
+                        try legacy.object.put("num_documents", .{ .integer = 1 });
+                        try request.respond(try encode(a, legacy), .{ .keep_alive = false });
+                    },
+                    1 => {
+                        try std.testing.expectEqual(.PATCH, request.head.method);
+                        const patch = try parse(a, body);
+                        try std.testing.expectEqual(@as(usize, 1), (try array(try get(patch, "fields"))).len);
+                        try std.testing.expect(try fieldPresent(patch, "thumbnail_url", "string", false));
+                        try request.respond("{}", .{ .keep_alive = false });
+                    },
+                    2, 6, 12, 18 => try request.respond(@embedFile("schema.json"), .{ .keep_alive = false }),
+                    3, 7, 13, 19 => try request.respond("{\"data\":{\"recipes\":[{\"id\":\"r1\"}]}}", .{ .keep_alive = false }),
+                    4, 14 => try request.respond(try std.fmt.allocPrint(a,
+                        \\{{"data":{{"recipe":{s}}},
+                        \\"errors":[{{"message":"offline","path":["recipe","image"],"extensions":{{"code":"service-unavailable","status":503,"service":"images"}}}}]}}
+                    , .{recipeFixture}), .{ .keep_alive = false }),
+                    5 => try request.respond("{}", .{ .status = .not_found, .keep_alive = false }),
+                    9 => try request.respond(previousFixture, .{ .keep_alive = false }),
+                    8, 20 => {
+                        var recipe = try parse(a, recipeFixture);
+                        try recipe.object.put("image", try parse(a, "{\"thumbUrl\":\"/recovered\"}"));
+                        try request.respond(try encode(a, .{ .data = .{ .recipe = recipe } }), .{ .keep_alive = false });
+                    },
+                    15, 21 => try request.respond("{}", .{ .keep_alive = false }),
+                    16 => {
+                        const doc = try parse(a, body);
+                        try std.testing.expect(!doc.object.contains("thumbnail_url"));
+                        try request.respond("{}", .{ .keep_alive = false });
+                    },
+                    10, 22 => {
+                        try std.testing.expectEqualStrings("/recovered", try text(try get(try parse(a, body), "thumbnail_url")));
+                        try request.respond("{}", .{ .keep_alive = false });
+                    },
+                    11, 17, 23 => try request.respond("{\"id\":\"r1\"}\n", .{ .keep_alive = false }),
+                    else => unreachable,
+                }
+            }
+        }
+    };
+    if (c.curl_global_init(c.CURL_GLOBAL_DEFAULT) != c.CURLE_OK) return error.CurlInit;
+    defer c.curl_global_cleanup();
+    var server = try (try std.net.Address.parseIp("127.0.0.1", 0)).listen(.{});
+    defer server.deinit();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const base = try std.fmt.allocPrint(a, "http://127.0.0.1:{d}", .{server.listen_address.getPort()});
+    var index = Index{ .cfg = .{
+        .graphql = try std.mem.concat(a, u8, &.{ base, "/graphql" }),
+        .typesense = base,
+        .key = "",
+        .nats = "",
+        .port = 0,
+        .state_dir = "",
+        .checkpoint = 0,
+    } };
+    var fixture = Fixture{ .server = &server };
+    const thread = try std.Thread.spawn(.{}, Fixture.run, .{&fixture});
+    const first = index.rebuild(a);
+    var state = @import("state.zig").State{};
+    state.complete(1, if (first) null else |err| @errorName(err));
+    try std.testing.expect(!state.ready);
+    const retry = index.rebuild(a);
+    state.complete(2, if (retry) null else |err| @errorName(err));
+    const outage = index.rebuild(a);
+    const recovered = index.rebuild(a);
+    thread.join();
+    if (fixture.failure) |err| return err;
+    try std.testing.expectError(error.OptionalSourceUnavailableWithoutPreviousDocument, first);
+    try retry;
+    try std.testing.expect(state.ready);
+    try outage;
+    try recovered;
+}
+
 test "legacy migration retries across restart and manual rebuild clears a private source reset" {
     const Fixture = struct {
         server: *std.net.Server,
@@ -736,6 +926,7 @@ test "legacy migration retries across restart and manual rebuild clears a privat
                         const patch = try parse(a, body);
                         try std.testing.expect(!try tagFieldPresent(patch, "tag_ids", true));
                         try std.testing.expect(try tagFieldPresent(patch, "tag_names", false));
+                        try std.testing.expect(try fieldPresent(patch, "thumbnail_url", "string", false));
                         try request.respond("{}", .{ .keep_alive = false });
                     },
                     2, 6, 12, 18 => try request.respond(@embedFile("schema.json"), .{ .keep_alive = false }),
@@ -815,17 +1006,14 @@ test "unavailable optional source requires a previous document, including known 
     defer arena.deinit();
     const a = arena.allocator();
     var doc = object(a);
-    try std.testing.expectError(error.OptionalSourceUnavailableWithoutPreviousDocument, preserve(&doc, null, &.{"has_image"}));
+    try std.testing.expectError(error.OptionalSourceUnavailableWithoutPreviousDocument, preserve(&doc, null, &.{"thumbnail_url"}));
     var old = object(a);
-    try old.object.put("has_image", .{ .bool = false });
-    try preserve(&doc, old, &.{"has_image"});
-    try std.testing.expect(!(try get(doc, "has_image")).bool);
-    try old.object.put("has_image", .{ .bool = true });
-    try preserve(&doc, old, &.{"has_image"});
-    try std.testing.expect((try get(doc, "has_image")).bool);
+    try old.object.put("thumbnail_url", str("/thumbnail"));
+    try preserve(&doc, old, &.{"thumbnail_url"});
+    try std.testing.expectEqualStrings("/thumbnail", try text(try get(doc, "thumbnail_url")));
     var absent = object(a);
-    try preserve(&absent, object(a), &.{"has_image"});
-    try std.testing.expect(!absent.object.contains("has_image"));
+    try preserve(&absent, object(a), &.{"thumbnail_url"});
+    try std.testing.expect(!absent.object.contains("thumbnail_url"));
 }
 
 test "checkpoint persists across reloads and failed writes do not advance it" {
