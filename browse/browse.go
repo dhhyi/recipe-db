@@ -173,7 +173,7 @@ func browseHandler(client graphql.Client) http.HandlerFunc {
 						pageRequest := request
 						pageRequest.page = page
 						response, searchErr := gql.BrowseSearch(r.Context(), client, pageRequest.options(), tagID, includeTag && page == firstPage)
-						optionalOnly := searchHitTagErrorsOnly(searchErr)
+						optionalOnly := browseTagEnrichmentErrorsOnly(searchErr, includeTag && page == firstPage)
 						if searchErr != nil && !optionalOnly || response == nil || response.SearchRecipes == nil {
 							log.Printf("failed to search recipes: %v", searchErr)
 							status = http.StatusBadGateway

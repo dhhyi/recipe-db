@@ -43,16 +43,26 @@ func tagErrorsOnly(err error) bool {
 	return serviceUnavailableOnly(err, map[string]string{"tags": "tags,tagCategories"})
 }
 
-func searchHitTagErrorsOnly(err error) bool {
+func browseTagEnrichmentErrorsOnly(err error, includeTag bool) bool {
 	var list gqlerror.List
 	if !errors.As(err, &list) || len(list) == 0 {
 		return false
 	}
 	for _, gqlErr := range list {
-		if gqlErr == nil || gqlErr.Extensions["code"] != "service-unavailable" ||
-			statusCode(gqlErr.Extensions["status"]) != http.StatusServiceUnavailable ||
-			gqlErr.Extensions["service"] != "tags" || len(gqlErr.Path) != 4 ||
-			gqlErr.Path[0] != ast.PathName("searchRecipes") ||
+		if gqlErr == nil {
+			return false
+		}
+		status := statusCode(gqlErr.Extensions["status"])
+		if status >= 400 && status < 500 ||
+			gqlErr.Extensions["code"] == "authentication-required" ||
+			gqlErr.Extensions["code"] == "forbidden" ||
+			gqlErr.Extensions["code"] == "invalid-credentials" {
+			return false
+		}
+		if includeTag && len(gqlErr.Path) == 1 && gqlErr.Path[0] == ast.PathName("tag") {
+			continue
+		}
+		if len(gqlErr.Path) != 4 || gqlErr.Path[0] != ast.PathName("searchRecipes") ||
 			gqlErr.Path[1] != ast.PathName("hits") ||
 			gqlErr.Path[3] != ast.PathName("tags") {
 			return false

@@ -407,7 +407,7 @@ func TestBrowseSearchTagLookup(t *testing.T) {
 		{"other filter", "", `ingredients:=Kartoffeln`, "", "Gefilterte Suchergebnisse", false, false, false, http.StatusOK},
 		{"no matches", "", `tag_ids:="vegan"`, "vegan", "Suchergebnisse für Tag „Vegan“", true, false, false, http.StatusOK},
 		{"missing tag", "", `tag_ids:="vegan"`, "vegan", "Gefilterte Suchergebnisse", true, true, false, http.StatusOK},
-		{"tag service failure", "", `tag_ids:="vegan"`, "vegan", "", true, false, true, http.StatusFailedDependency},
+		{"tag service failure", "", `tag_ids:="vegan"`, "vegan", "Gefilterte Suchergebnisse", true, false, true, http.StatusOK},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			searchCalls := 0
@@ -435,7 +435,7 @@ func TestBrowseSearchTagLookup(t *testing.T) {
 					data := map[string]any{"searchRecipes": map[string]any{"hits": []any{}, "found": 0, "page": 1, "perPage": browsePageSize}}
 					if tc.failure {
 						data["searchRecipes"] = map[string]any{
-							"hits":  []any{map[string]any{"id": "partial-result", "name": "Partial result", "tags": []any{}}},
+							"hits":  []any{map[string]any{"id": "partial-result", "name": "Partial result", "tags": nil}},
 							"found": 1, "page": 1, "perPage": browsePageSize,
 						}
 					}
@@ -444,7 +444,10 @@ func TestBrowseSearchTagLookup(t *testing.T) {
 					}
 					result := map[string]any{"data": data}
 					if tc.failure {
-						result["errors"] = []any{map[string]any{"message": "tags unavailable", "path": []any{"tag"}, "extensions": map[string]any{"code": "service-unavailable", "status": 503, "service": "tags"}}}
+						result["errors"] = []any{
+							map[string]any{"message": "tags unavailable", "path": []any{"tag"}, "extensions": map[string]any{"code": "service-unavailable", "status": 503, "service": "tags"}},
+							map[string]any{"message": "tags unavailable", "path": []any{"searchRecipes", "hits", 0, "tags"}, "extensions": map[string]any{"code": "service-unavailable", "status": 503, "service": "tags"}},
+						}
 					}
 					_ = json.NewEncoder(w).Encode(result)
 				default:
@@ -468,9 +471,10 @@ func TestBrowseSearchTagLookup(t *testing.T) {
 			if response.Code != tc.status || searchCalls != 1 || (tc.heading != "" && !strings.Contains(html.UnescapeString(response.Body.String()), tc.heading)) {
 				t.Fatalf("unexpected browse result: status=%d calls=%d body=%s", response.Code, searchCalls, response.Body.String())
 			}
-			if tc.failure && (!strings.Contains(response.Body.String(), "Suchfilter konnten nicht angewendet werden.") ||
-				strings.Contains(response.Body.String(), `data-recipe-id=`)) {
-				t.Fatalf("tag lookup failure must not display partial recipes: %s", response.Body.String())
+			if tc.failure && (strings.Contains(response.Body.String(), "Suchfilter konnten nicht angewendet werden.") ||
+				!strings.Contains(response.Body.String(), `data-recipe-id="partial-result"`) ||
+				strings.Contains(response.Body.String(), "data-recipe-tag")) {
+				t.Fatalf("tag lookup failure must preserve untagged results: %s", response.Body.String())
 			}
 		})
 	}
@@ -919,7 +923,9 @@ func TestBrowseKeepsCardsOnPartialTagErrors(t *testing.T) {
 					}}
 				case "BrowseSearch", "Overview":
 					recipes := []any{
-						map[string]any{"id": "empty", "name": "Empty", "tags": []any{}},
+						map[string]any{"id": "empty", "name": "Empty", "tags": []any{
+							map[string]any{"id": "present", "name": "Present", "category": map[string]any{"id": "course", "name": "Course", "color": "#abcdef"}},
+						}},
 						map[string]any{"id": "failed", "name": "Failed", "tags": nil},
 					}
 					if request.OperationName == "BrowseSearch" {
@@ -961,7 +967,7 @@ func TestBrowseKeepsCardsOnPartialTagErrors(t *testing.T) {
 			body := html.UnescapeString(response.Body.String())
 			if response.Code != http.StatusOK || strings.Count(body, `data-recipe-id=`) != 2 ||
 				strings.Contains(body, "Tags nicht verfügbar") ||
-				strings.Contains(body, "data-recipe-tag") ||
+				strings.Count(body, "data-recipe-tag") != 1 ||
 				!strings.Contains(body, `data-recipe-id="empty"`) ||
 				!strings.Contains(body, `aria-label="Rezept Failed"`) ||
 				!strings.Contains(body, `data-kind="`+wantKind+`"`) {

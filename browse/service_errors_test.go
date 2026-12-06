@@ -1,11 +1,40 @@
 package main
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/vektah/gqlparser/v2/ast"
 	"github.com/vektah/gqlparser/v2/gqlerror"
 )
+
+func TestBrowseTagEnrichmentErrorsOnly(t *testing.T) {
+	hitTags := ast.Path{ast.PathName("searchRecipes"), ast.PathName("hits"), ast.PathIndex(0), ast.PathName("tags")}
+	tag := &gqlerror.Error{Message: "invalid inventory", Path: hitTags}
+	heading := &gqlerror.Error{Message: "tags unavailable", Path: ast.Path{ast.PathName("tag")}, Extensions: map[string]interface{}{"status": 503}}
+	for _, tc := range []struct {
+		name       string
+		err        error
+		includeTag bool
+		want       bool
+	}{
+		{"unstructured inventory error", gqlerror.List{tag}, false, true},
+		{"backend error", gqlerror.List{{Path: hitTags, Extensions: map[string]interface{}{"code": "internal-error", "status": 500}}}, false, true},
+		{"combined heading and hit errors", gqlerror.List{tag, heading}, true, true},
+		{"unexpected heading error", gqlerror.List{heading}, false, false},
+		{"authorization", gqlerror.List{{Path: hitTags, Extensions: map[string]interface{}{"code": "forbidden", "status": 403}}}, false, false},
+		{"authorization without status", gqlerror.List{{Path: hitTags, Extensions: map[string]interface{}{"code": "authentication-required"}}}, false, false},
+		{"mixed search error", gqlerror.List{tag, {Path: ast.Path{ast.PathName("searchRecipes")}}}, true, false},
+		{"rating error", gqlerror.List{{Path: ast.Path{ast.PathName("searchRecipes"), ast.PathName("hits"), ast.PathIndex(0), ast.PathName("rating")}}}, false, false},
+		{"transport error", errors.New("connection failed"), true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := browseTagEnrichmentErrorsOnly(tc.err, tc.includeTag); got != tc.want {
+				t.Fatalf("got %t, want %t", got, tc.want)
+			}
+		})
+	}
+}
 
 func TestTagErrorsOnlyAcceptsStructuredTagOutageErrors(t *testing.T) {
 	err := gqlerror.List{{
