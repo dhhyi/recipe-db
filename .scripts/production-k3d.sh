@@ -1085,8 +1085,12 @@ backup_transition_begin() {
   mkdir "$backup_transition_dir" || return 1
   cp "$desired" "$backup_transition_dir/desired.json" || return 1
   backup_transition_watch_cancelled=false
+  : > "$backup_transition_dir/barrier.jsonl"
   if [[ -n $anchor ]]; then
     cp "$anchor" "$backup_transition_dir/anchor-deployments.json" || return 1
+    cp "$work/graphql-barrier-verification/submitted.jsonl" "$backup_transition_dir/barrier.jsonl" || return 1
+    jq -se 'length == 1 and .[0].metadata.name == "graphql" and .[0].spec.replicas > 0' \
+      "$backup_transition_dir/barrier.jsonl" > /dev/null || return 1
   fi
   jq -e 'type == "array" and length > 0
     and (map(.name) | length == (unique | length))
@@ -1339,6 +1343,7 @@ backup_transition_check() {
   backup_transition_validate_anchor "$backup_transition_dir/current-deployments.json" || return 2
   jq -en --slurpfile desired "$backup_transition_dir/desired.json" \
     --slurpfile submitted "$backup_transition_dir/submitted.jsonl" \
+    --slurpfile barrier "$backup_transition_dir/barrier.jsonl" \
     --slurpfile originals "$backup_transition_dir/original-identities.json" \
     --slurpfile pods "$backup_transition_dir/current-pods.json" \
     --slurpfile deployments "$backup_transition_dir/current-deployments.json" \
@@ -1386,8 +1391,8 @@ backup_transition_check() {
         [.env[]? | select(.name == "MODE")] == [{name:"MODE",value:$want.mode}]);
     all($originals[0][]; . as $old |
       all($pods[0].items[]; .metadata.uid != $old.uid))
-    and all($desired[0][]; . as $want |
-      [$submitted[] | select(.metadata.name == $want.name)] as $sent |
+    and all(($desired[0] + [$barrier[] | {name:"graphql",mode:"backup",replicas:.spec.replicas}])[]; . as $want |
+      [($submitted + $barrier)[] | select(.metadata.name == $want.name)] as $sent |
       [$deployments[0].items[] | select(.metadata.name == $want.name)] as $current |
       [$pods[0].items[] |
         select(owned(.; $sent[0]) or .metadata.labels["app.kubernetes.io/name"] == $want.name)] as $users |

@@ -38,6 +38,13 @@ load production-k3d-transition-setup
   export MOCK_TRANSITION_FAULT=missing
   assert_transition_refused
 }
+@test "transition rejects a ready replacement that does not use its selected PVC" {
+  jq '.items[0].spec.template.spec.volumes[0].persistentVolumeClaim.claimName="other"' \
+    "$MOCK_LOG.deployments" > deployments.next
+  mv deployments.next "$MOCK_LOG.deployments"
+  run_transition
+  [ "$status" -ne 0 ]
+}
 @test "transition rejects extra final replicas" {
   export MOCK_TRANSITION_FAULT=extra
   assert_transition_refused
@@ -70,6 +77,11 @@ load production-k3d-transition-setup
   export MOCK_TRANSITION_FAULT=deadline
   assert_transition_refused
 }
+@test "anchored transition accepts the unchanged ready GraphQL backup barrier" {
+  prepare_anchored_transition
+  run_transition
+  [ "$status" -eq 0 ]
+}
 @test "anchored transition rejects a reopened GraphQL barrier before submission" {
   prepare_anchored_transition
   export MOCK_TRANSITION_FAULT=barrier-entry-mode
@@ -91,6 +103,18 @@ load production-k3d-transition-setup
 @test "anchored transition rejects changed GraphQL replicas during final verification" {
   prepare_anchored_transition
   export MOCK_TRANSITION_FAULT=barrier-final-count
+  assert_transition_refused
+  [ -e "$MOCK_LOG.transition-patches" ]
+}
+@test "anchored transition rejects a stale GraphQL rollout during final verification" {
+  prepare_anchored_transition
+  export MOCK_TRANSITION_FAULT=barrier-final-generation
+  assert_transition_refused
+  [ -e "$MOCK_LOG.transition-patches" ]
+}
+@test "anchored transition rejects a production GraphQL Pod behind a backup template" {
+  prepare_anchored_transition
+  export MOCK_TRANSITION_FAULT=barrier-final-pod
   assert_transition_refused
   [ -e "$MOCK_LOG.transition-patches" ]
 }

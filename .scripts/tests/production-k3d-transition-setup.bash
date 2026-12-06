@@ -60,6 +60,9 @@ kube() {
       if [[ $MOCK_TRANSITION_FAULT == stale && -e $MOCK_LOG.transition-patches ]]; then
         echo fault:stale >> "$MOCK_LOG"
         transition_deployments | jq '.items[0].status.observedGeneration=0'
+      elif [[ $MOCK_TRANSITION_FAULT == barrier-final-generation && -e $MOCK_LOG.transition-patches ]]; then
+        echo fault:barrier-final-generation >> "$MOCK_LOG"
+        transition_deployments | jq '(.items[] | select(.metadata.name == "graphql").status.observedGeneration)=0'
       elif [[ $MOCK_TRANSITION_FAULT == stalled && -e $MOCK_LOG.transition-patches ]]; then
         echo fault:stalled >> "$MOCK_LOG"
         transition_deployments | jq '.items[0].status.readyReplicas=0'
@@ -88,7 +91,7 @@ kube() {
         transition_pods "" | tee "$MOCK_LOG.original-pods"
       else
         case "$MOCK_TRANSITION_FAULT" in
-          terminating | original | missing | extra | wrong-owner | wrong-mode | not-ready | pvc-user | container-drift | ephemeral)
+          terminating | original | missing | extra | wrong-owner | wrong-mode | not-ready | pvc-user | container-drift | ephemeral | barrier-final-pod)
             echo "fault:$MOCK_TRANSITION_FAULT" >> "$MOCK_LOG" ;;
         esac
         transition_pods "" | jq --arg fault "$MOCK_TRANSITION_FAULT" \
@@ -105,6 +108,9 @@ kube() {
           elif $fault == "not-ready" then .items[0].status.conditions[0].status="False"
           elif $fault == "container-drift" then .items[0].spec.containers[0].command=["foreign-writer"]
           elif $fault == "ephemeral" then .items[0].spec.ephemeralContainers=[{name:"debug",image:"writer"}]
+          elif $fault == "barrier-final-pod" then
+            (.items[] | select(.metadata.labels["app.kubernetes.io/name"] == "graphql")
+              .spec.containers[0].env[0].value)="production"
           elif $fault == "pvc-user" then .items += [{
             metadata:{name:"foreign",uid:"foreign"},spec:{containers:[{name:"foreign"}],
               volumes:[{persistentVolumeClaim:{claimName:"recipes"}}]},
@@ -212,6 +218,9 @@ prepare_anchored_transition() {
   mv prior.next "$TRANSITION_WORK/prior-workloads.json"
   export MOCK_TRANSITION_ANCHOR="$TRANSITION_WORK/anchor.json"
   transition_deployments > "$MOCK_TRANSITION_ANCHOR"
+  mkdir -p "$TRANSITION_WORK/graphql-barrier-verification"
+  jq -c '.items[] | select(.metadata.name == "graphql")' "$MOCK_TRANSITION_ANCHOR" \
+    > "$TRANSITION_WORK/graphql-barrier-verification/submitted.jsonl"
 }
 
 run_transition() {
