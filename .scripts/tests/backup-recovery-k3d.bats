@@ -1260,7 +1260,11 @@ preservation_manifest_argument() {
 }
 upload=upload.py
 root=$PWD driver=driver.sh capture_command="$result_directory/capture-command"
-run_logged() { shift; "$@"; }
+run_logged() {
+  local log=$1
+  shift
+  "$@" > "$log" 2>&1
+}
 die() { printf '%s\n' "$*" >&2; exit 1; }
 mark() { :; }
 sleep() { :; }
@@ -1317,6 +1321,12 @@ run_release_verifier() {
       [[ -z $4 ]]
     fi
   fi
+  if [[ ${TRANSIENT_READ_FAIL:-false} == true && $3 == read-only &&
+    $5 == retained-candidate-read-only && ! -e $result_directory/transient-read-attempt ]]; then
+    : > "$result_directory/transient-read-attempt"
+    printf 'smoke-test failed: GraphQL request returned errors: search service is unavailable\n'
+    return 1
+  fi
   [[ ${FAIL_READ:-false} != true ]] || return 1
   verifier_last_status=${VERIFIER_STATUS:-passed}
 }
@@ -1341,6 +1351,15 @@ SH
   fi
   [ "$status" -eq 0 ]
   [ "$(cat "$result_directory/operations")" = $'maintenance-enter\nbackup-capture\nrelease-stage\nrelease-migration-plan\nrelease-start\nverifier read-only retained-candidate-read-only\nrelease-readonly-result\nrelease-reopen\nverifier read-write retained-candidate-read-write\npreserve candidate-reopened\nrelease-website-result' ]
+
+  rm -rf "$result_directory/state/maintenance"
+  : > "$result_directory/operations"
+  run env TRANSIENT_READ_FAIL=true bash retained-release-test.sh
+  [ "$status" -eq 0 ]
+  [ "$(cat "$result_directory/operations")" = $'maintenance-enter\nbackup-capture\nrelease-stage\nrelease-migration-plan\nrelease-start\nverifier read-only retained-candidate-read-only\nverifier read-only retained-candidate-read-only\nrelease-readonly-result\nrelease-reopen\nverifier read-write retained-candidate-read-write\npreserve candidate-reopened\nrelease-website-result' ]
+  grep -Fxq 'smoke-test failed: GraphQL request returned errors: search service is unavailable' \
+    "$result_directory/logs/candidate-read-only.log"
+  [ ! -s "$result_directory/logs/candidate-read-only-retry.log" ]
 
   rm -rf "$result_directory/state/maintenance"
   : > "$result_directory/operations"

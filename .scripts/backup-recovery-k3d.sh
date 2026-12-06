@@ -888,9 +888,17 @@ while ! jq -e '.migrationResult.outcome == "migration-succeeded"
 done
 run_logged "$result_directory/logs/release-start.log" \
   release_lifecycle release-start "$target_values" "$release_state" "$candidate_release"
-run_logged "$result_directory/logs/candidate-read-only.log" \
+if ! run_logged "$result_directory/logs/candidate-read-only.log" \
   run_release_verifier "$candidate_inventory" "$candidate_release" read-only \
-  "$(preservation_manifest_argument)" retained-candidate-read-only
+  "$(preservation_manifest_argument)" retained-candidate-read-only; then
+  grep -Fxq 'smoke-test failed: GraphQL request returned errors: search service is unavailable' \
+    "$result_directory/logs/candidate-read-only.log" \
+    || die 'candidate smoke verifier failed for a non-retryable reason'
+  sleep 30
+  run_logged "$result_directory/logs/candidate-read-only-retry.log" \
+    run_release_verifier "$candidate_inventory" "$candidate_release" read-only \
+    "$(preservation_manifest_argument)" retained-candidate-read-only
+fi
 candidate_read_only_status=$verifier_last_status
 [[ $candidate_read_only_status == passed || $candidate_read_only_status == unavailable ]] \
   || die 'candidate smoke verifier returned an invalid read-only result'
