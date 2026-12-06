@@ -1,5 +1,7 @@
+import datetime
 import json
 import os
+import socket
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -650,6 +652,30 @@ async def test_advanced_search_discovery_validation_and_indexed_results():
         assert next_page["hits"] == [{"id": second, "name": token + " beta"}]
 
 
+def jetstream_request(subject, payload):
+    payload = json.dumps(payload).encode()
+    with socket.create_connection(("nats", 4222), timeout=5) as connection:
+        stream = connection.makefile("rb")
+        assert stream.readline().startswith(b"INFO ")
+        inbox = f"_INBOX.mcp_test.{uuid.uuid4().hex}"
+        connection.sendall(
+            b'CONNECT {"verbose":false,"pedantic":false}\r\n'
+            + f"SUB {inbox} 1\r\nPUB {subject} {inbox} {len(payload)}\r\n".encode()
+            + payload + b"\r\n"
+        )
+        while True:
+            line = stream.readline()
+            if line == b"PING\r\n":
+                connection.sendall(b"PONG\r\n")
+            elif line.startswith(b"MSG "):
+                result = json.loads(stream.read(int(line.split()[-1])))
+                assert stream.read(2) == b"\r\n"
+                assert "error" not in result, result
+                return result
+            elif line.startswith(b"-ERR") or not line:
+                raise AssertionError(f"NATS request failed: {line!r}")
+
+
 async def test_advanced_search_omits_stale_indexed_tag_id():
     token = "staletag" + uuid.uuid4().hex
     async with mcp_session() as owner:
@@ -677,22 +703,28 @@ async def test_advanced_search_omits_stale_indexed_tag_id():
             await anyio.sleep(0.2)
         assert {tag["id"] for tag in result["hits"][0]["tags"]} == {live["id"], stale["id"]}
 
-        # Bus counters are refreshed every ten seconds; wait for an inspection after assignment.
-        await anyio.sleep(11)
+        # A marker acknowledged by the durable consumer proves preceding recipe events completed.
+        marker = jetstream_request("recipes.events.v1", {
+            "version": 1,
+            "eventId": str(uuid.uuid4()),
+            "occurredAt": datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z"),
+            "recipeId": recipe_id,
+            "kind": "recipe.changed",
+        })["seq"]
         async with httpx.AsyncClient(headers=TRAEFIK_HEADERS, timeout=5) as rest:
             deadline = time.monotonic() + 25
             while True:
+                consumer = jetstream_request("$JS.API.CONSUMER.INFO.RECIPE_EVENTS.search-index-v1", {})
                 status_response = await rest.get(f"{REST_API}/search/reindex")
                 assert status_response.status_code == 200, status_response.text
                 status = status_response.json()
                 if (
-                    status["ready"]
+                    consumer["ack_floor"]["stream_seq"] >= marker
+                    and status["ready"]
                     and status["connected"]
                     and status["eventError"] is None
                     and status["lastError"] is None
                     and not status["retentionGap"]
-                    and status["pendingMessages"] == 0
-                    and status["outstandingAcks"] == 0
                     and status["active"] == 0
                     and status["requested"] == status["completed"]
                 ):
