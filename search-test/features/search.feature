@@ -158,18 +158,6 @@ Feature: Search recipes on the deployed stack
       {"found": 0}
       """
 
-  Scenario: Image presence survives a rebuild
-    When I search for scoped recipes with images
-    Then the results are empty
-    When I upload the fixture image to "soup" through GraphQL
-    And I search for scoped recipes with images
-    Then eventually the results are exactly "soup"
-    When I search for scoped recipes without images
-    Then the results contain exactly "salad, cake" in any order
-    When I rebuild the search index successfully
-    And I search for scoped recipes with images
-    Then the results are exactly "soup"
-
   Scenario: Indexed thumbnail follows image addition, reorder and deletion
     Then eventually the hit for "soup" has no thumbnail
     When I upload two distinct images to "soup" through GraphQL
@@ -182,9 +170,6 @@ Feature: Search recipes on the deployed stack
     Then eventually the hit for "soup" has the thumbnail for image 2
     When I delete image 2 from "soup" through GraphQL
     Then eventually the hit for "soup" has no thumbnail
-    When I search for scoped recipes without images
-    Then eventually the results include "soup"
-
   Scenario: A rebuild recovers direct REST writes without events
     When I update "soup" directly through REST:
       """

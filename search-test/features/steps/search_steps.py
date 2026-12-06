@@ -108,16 +108,6 @@ def search_all(context):
     search(context)
 
 
-@when("I search for scoped recipes with images")
-def search_with_images(context):
-    search(context, filter_by=context.client.filter + " && has_image:=true")
-
-
-@when("I search for scoped recipes without images")
-def search_without_images(context):
-    search(context, filter_by=context.client.filter + " && has_image:=false")
-
-
 @then('the results are exactly "{recipes}"')
 def results_exactly(context, recipes):
     expected = recipe_ids(context, recipes)

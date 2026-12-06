@@ -14,10 +14,6 @@ fn deadline(now: i64, succeeded: bool) i64 {
     return now + if (succeeded) @as(i64, 24 * 60 * 60) else @as(i64, 30);
 }
 
-fn imageDeadline(now: i64, more: bool) i64 {
-    return now + if (more) @as(i64, 1) else @as(i64, 30);
-}
-
 fn inspectBus(bus: *Bus, state: *State, checkpoint: u64) !bool {
     var info: ?*c.jsConsumerInfo = null;
     try natsCheck(c.js_GetConsumerInfo(&info, bus.js, "RECIPE_EVENTS", durable, null, null));
@@ -52,8 +48,6 @@ pub fn worker(cfg: Config, state: *State) void {
     var messages: c.natsMsgList = std.mem.zeroes(c.natsMsgList);
     defer c.natsMsgList_Destroy(&messages);
     var next_event_retry: i64 = 0;
-    var next_image_retry: i64 = 0;
-    var image_page: u64 = 1;
     while (true) {
         index.message = if (messages.Count > 0) messages.Msgs[0] else null;
         if (bus.sub == null) {
@@ -120,15 +114,6 @@ pub fn worker(cfg: Config, state: *State) void {
                 std.log.err("rebuild {d} FAILED: {s}", .{ job, @errorName(err) });
             }
             state.mutex.unlock();
-        }
-        if (now >= next_image_retry) {
-            var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
-            const more = index.reconcileImage(arena.allocator(), &image_page) catch |err| failed: {
-                std.log.warn("image reconciliation failed: {s}", .{@errorName(err)});
-                break :failed false;
-            };
-            arena.deinit();
-            next_image_retry = imageDeadline(std.time.timestamp(), more);
         }
         if (now < next_event_retry) {
             std.Thread.sleep(std.time.ns_per_s);
@@ -198,8 +183,6 @@ fn process(index: *Index, a: Allocator, e: Event, msg: ?*c.natsMsg) !void {
 test "daily schedule, failed rebuild retry and overlapping jobs" {
     try std.testing.expectEqual(@as(i64, 86410), deadline(10, true));
     try std.testing.expectEqual(@as(i64, 40), deadline(10, false));
-    try std.testing.expectEqual(@as(i64, 11), imageDeadline(10, true));
-    try std.testing.expectEqual(@as(i64, 40), imageDeadline(10, false));
     var state = State{};
     try std.testing.expectEqual(@as(u64, 1), state.request());
     state.active = 1;
