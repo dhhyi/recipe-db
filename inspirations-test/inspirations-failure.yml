@@ -370,6 +370,9 @@ testcases:
             status: 400
             detail: Input must be a JSON array of strings.
             code: invalid-input
+            errors:
+              - pointer: /0
+                detail: Input must be a JSON array of strings.
       - type: tavern
         request:
           url: "{{.REST_API}}/inspirations/1234"
@@ -390,6 +393,9 @@ testcases:
             status: 400
             detail: Input must be a JSON array of strings.
             code: invalid-input
+            errors:
+              - pointer: /1
+                detail: Input must be a JSON array of strings.
       - type: tavern
         request:
           url: "{{.REST_API}}/inspirations/1234"
@@ -410,6 +416,9 @@ testcases:
             status: 400
             detail: Input must be a JSON array of strings.
             code: invalid-input
+            errors:
+              - pointer: /2
+                detail: Input must be a JSON array of strings.
       - type: tavern
         request:
           url: "{{.REST_API}}/inspirations/1234"
