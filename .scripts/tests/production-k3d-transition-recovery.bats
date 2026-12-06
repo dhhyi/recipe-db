@@ -106,6 +106,7 @@ assert_original_evidence_failure() {
     run bash .scripts/production-k3d.sh backup-run "$VALUES" "$ARTIFACT" "$snapshot"
     [ "$status" -ne 0 ]
     [ -e "$MOCK_LOG.convergence-observed" ]
+    [[ $output == *"workload or PVC users did not converge"* ]]
     [ ! -e "$snapshot/manifest.json" ]
     [ ! -e "$MOCK_LOG.lease" ]
     jq -e '.status == "failed" and .phase == "safely-recovered"' \
