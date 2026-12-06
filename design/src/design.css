@@ -70,7 +70,7 @@
   }
 
   :where(main)
-    :where(ul ul):not(
+    :where(ul, ol):not(
       nav *,
       aside *,
       details.dropdown *,
@@ -82,25 +82,13 @@
       .unlist,
       .unlist-all,
       .unlist-all *
-    ) {
-    list-style-type: circle;
-  }
+    )
+    > li {
+    list-style-type: inherit;
 
-  :where(main)
-    :where(ul ul ul):not(
-      nav *,
-      aside *,
-      details.dropdown *,
-      [popover],
-      [role="list"],
-      .flex,
-      :has(> li.list-none),
-      .markerless,
-      .unlist,
-      .unlist-all,
-      .unlist-all *
-    ) {
-    list-style-type: square;
+    &::marker {
+      font-family: sans-serif;
+    }
   }
 
   :where(main)
@@ -118,40 +106,6 @@
       .unlist-all *
     ) {
     list-style-type: decimal;
-  }
-
-  :where(main)
-    :where(ol ol):not(
-      nav *,
-      aside *,
-      details.dropdown *,
-      [popover],
-      [role="list"],
-      .flex,
-      :has(> li.list-none),
-      .markerless,
-      .unlist,
-      .unlist-all,
-      .unlist-all *
-    ) {
-    list-style-type: lower-alpha;
-  }
-
-  :where(main)
-    :where(ol ol ol):not(
-      nav *,
-      aside *,
-      details.dropdown *,
-      [popover],
-      [role="list"],
-      .flex,
-      :has(> li.list-none),
-      .markerless,
-      .unlist,
-      .unlist-all,
-      .unlist-all *
-    ) {
-    list-style-type: lower-roman;
   }
 }
 

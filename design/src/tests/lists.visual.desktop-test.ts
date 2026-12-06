@@ -7,7 +7,11 @@ import { Bulleted, Ordered } from "../stories/Lists.stories.ts";
 
 type Story = StoryObj;
 
-async function assertListScreenshot(name: string, story: Story) {
+async function assertListScreenshot(
+  name: string,
+  story: Story,
+  markerType: "decimal" | "disc",
+) {
   const canvas = document.createElement("div");
   document.body.replaceChildren(canvas);
   const storyRender = story.render;
@@ -19,6 +23,12 @@ async function assertListScreenshot(name: string, story: Story) {
     ),
     canvas,
   );
+  for (const list of canvas.querySelectorAll("main ol, main ul")) {
+    expect(getComputedStyle(list).listStyleType).toBe(markerType);
+    for (const item of list.children) {
+      expect(getComputedStyle(item).listStyleType).toBe(markerType);
+    }
+  }
   await document.fonts.ready;
   await new Promise<void>((resolve) =>
     requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
@@ -31,12 +41,12 @@ async function assertListScreenshot(name: string, story: Story) {
 describe("shared list visual baselines", () => {
   it("matches the ordered list story", async () => {
     await page.viewport(800, 600);
-    await assertListScreenshot("ordered", Ordered);
+    await assertListScreenshot("ordered", Ordered, "decimal");
   });
 
   it("matches the bulleted list story", async () => {
     await page.viewport(800, 600);
-    await assertListScreenshot("bulleted", Bulleted);
+    await assertListScreenshot("bulleted", Bulleted, "disc");
   });
 
   it("preserves intentionally unmarked list layouts", () => {
