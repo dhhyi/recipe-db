@@ -574,7 +574,7 @@ test "only error-free null recipes confirm deletion and malformed errors fail cl
     ), true));
 }
 
-test "recoverable image outage preserves the thumbnail without blocking other reloads and deletion" {
+test "recoverable image outage preserves the thumbnail until a later reload without blocking other work" {
     const Fixture = struct {
         server: *std.net.Server,
         failure: ?anyerror = null,
@@ -588,7 +588,7 @@ test "recoverable image outage preserves the thumbnail without blocking other re
             var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
             defer arena.deinit();
             const a = arena.allocator();
-            for (0..8) |step| {
+            for (0..11) |step| {
                 var fds = [_]std.posix.pollfd{.{ .fd = self.server.stream.handle, .events = std.posix.POLL.IN, .revents = 0 }};
                 if (try std.posix.poll(&fds, 5000) == 0) return error.FixtureTimeout;
                 const connection = try self.server.accept();
@@ -636,24 +636,24 @@ test "recoverable image outage preserves the thumbnail without blocking other re
                         try std.testing.expectEqual(@as(usize, 0), (try array(try get(doc, "inspiration_urls"))).len);
                         try request.respond("{}", .{ .keep_alive = false });
                     },
-                    3 => {
+                    3, 8 => {
                         try std.testing.expectEqualStrings("/graphql", request.head.target);
                         const payload = try parse(a, body);
-                        const id = "r2";
+                        const id = if (step == 3) "r2" else "r1";
                         try std.testing.expectEqualStrings(id, try text(try get(try get(payload, "variables"), "id")));
                         var recipe = try parse(a, recipeFixture);
                         try recipe.object.put("id", str(id));
                         try recipe.object.put("image", try parse(a, "{\"thumbUrl\":\"/recovered\"}"));
                         try request.respond(try encode(a, .{ .data = .{ .recipe = recipe } }), .{ .keep_alive = false });
                     },
-                    4 => {
-                        try std.testing.expectEqualStrings(collection ++ "/documents/r2", request.head.target);
+                    4, 9 => {
+                        try std.testing.expectEqualStrings(if (step == 4) collection ++ "/documents/r2" else collection ++ "/documents/r1", request.head.target);
                         try request.respond(previousFixture, .{ .keep_alive = false });
                     },
-                    5 => {
+                    5, 10 => {
                         try std.testing.expectEqualStrings(collection ++ "/documents?action=upsert", request.head.target);
                         const doc = try parse(a, body);
-                        try std.testing.expectEqualStrings("r2", try text(try get(doc, "id")));
+                        try std.testing.expectEqualStrings(if (step == 5) "r2" else "r1", try text(try get(doc, "id")));
                         try std.testing.expectEqualStrings("/recovered", try text(try get(doc, "thumbnail_url")));
                         try request.respond("{}", .{ .keep_alive = false });
                     },
@@ -695,11 +695,13 @@ test "recoverable image outage preserves the thumbnail without blocking other re
     const result = index.reload(a, "r1");
     const unrelated = index.reload(a, "r2");
     const deleted = index.reload(a, "r3");
+    const recovered = index.reload(a, "r1");
     thread.join();
     if (fixture.failure) |err| return err;
     try std.testing.expect(try result);
     try std.testing.expect(try unrelated);
     try std.testing.expect(!try deleted);
+    try std.testing.expect(try recovered);
 }
 
 test "startup rebuild creates the recipe collection from the current schema" {
