@@ -31,6 +31,7 @@ struct Fixture {
     mutable_inventory: bool,
     deleted: bool,
     added: Option<Value>,
+    uncertain_write: bool,
 }
 
 fn tags(fixture: &Fixture) -> Value {
@@ -173,7 +174,11 @@ async fn delete_tag(State(state): State<Arc<Mutex<Fixture>>>) -> StatusCode {
     if fixture.mutable_inventory {
         fixture.deleted = true;
     }
-    StatusCode::NO_CONTENT
+    if fixture.uncertain_write {
+        StatusCode::SERVICE_UNAVAILABLE
+    } else {
+        StatusCode::NO_CONTENT
+    }
 }
 
 async fn create(
@@ -193,6 +198,9 @@ async fn create(
     if fixture.mutable_inventory {
         fixture.added =
             Some(json!({"id":"created","category":body["category"],"name":body["name"]}));
+        if fixture.uncertain_write {
+            return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({})));
+        }
         return (StatusCode::OK, Json(fixture.added.clone().unwrap()));
     }
     (
@@ -814,6 +822,20 @@ async fn inventory_backoff_recovery_and_nullable_errors() {
     let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let api = super::TagsApi::new();
     assert_eq!(fixture.lock().unwrap().inventory_reads, 0);
+    for mode in [
+        crate::mode::RuntimeMode::Production,
+        crate::mode::RuntimeMode::Testing,
+        crate::mode::RuntimeMode::Backup,
+    ] {
+        let schema = crate::schema::build_schema(mode, None);
+        assert!(schema.sdl().contains("tagCategories: [TagCategory!]"));
+        let response = schema
+            .execute(Request::new("{ maintenance }").data(mode))
+            .await;
+        assert!(response.errors.is_empty(), "{response:?}");
+    }
+    assert_eq!(fixture.lock().unwrap().inventory_reads, 0);
+    assert_eq!(fixture.lock().unwrap().category_reads, 0);
     for failures in 1..=8 {
         let before = tokio::time::Instant::now();
         assert!(api.list_tags(None).await.is_err());
@@ -1009,6 +1031,148 @@ async fn mutation_invalidates_before_reindex_and_discards_in_flight_load() {
     assert!(api.list_tags(None).await.unwrap().is_empty());
     reindex_release.add_permits(1);
     assert!(mutation.await.unwrap());
+    server.abort();
+    match previous {
+        Some(value) => std::env::set_var("REST_ENDPOINT", value),
+        None => std::env::remove_var("REST_ENDPOINT"),
+    }
+}
+
+#[tokio::test]
+async fn uncertain_writes_invalidate_warm_inventory_and_keep_unknown_errors() {
+    let _lock = crate::REST_ENDPOINT_TEST_MUTEX.lock().await;
+    let fixture = Arc::new(Mutex::new(Fixture {
+        mutable_inventory: true,
+        uncertain_write: true,
+        ..Fixture::default()
+    }));
+    let app = Router::new()
+        .route("/tags", get(inventory).post(create))
+        .route("/tags/{id}", get(get_tag).delete(delete_tag))
+        .route("/tags/categories", get(categories))
+        .route("/search/tags/reindex", axum::routing::post(reindex))
+        .with_state(fixture.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let previous = std::env::var_os("REST_ENDPOINT");
+    std::env::set_var(
+        "REST_ENDPOINT",
+        format!("http://{}", listener.local_addr().unwrap()),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let schema = crate::schema::build_schema(crate::mode::RuntimeMode::Testing, None);
+    let execute = |query: &'static str| {
+        schema.execute(Request::new(query).data(crate::test_context("owner")))
+    };
+    assert!(execute("{ tags { id } }").await.errors.is_empty());
+    for (mutation, expected) in [
+        (
+            "mutation { createTag(category: \"new-category\", name: \"Added\") { id } }",
+            json!([{"id":"opaque/one"},{"id":"opaque/two"},{"id":"created"}]),
+        ),
+        (
+            "mutation { deleteTag(id: \"opaque/one\") }",
+            json!([{"id":"opaque/two"},{"id":"created"}]),
+        ),
+    ] {
+        let response = execute(mutation).await;
+        assert_eq!(response.errors.len(), 1);
+        let extensions = response.errors[0].extensions.as_ref().unwrap();
+        assert_eq!(
+            extensions.get("outcome"),
+            Some(&async_graphql::value!("unknown"))
+        );
+        assert_eq!(
+            extensions.get("code"),
+            Some(&async_graphql::value!("service-unavailable"))
+        );
+        let response = execute("{ tags { id } }").await;
+        assert!(response.errors.is_empty(), "{response:?}");
+        assert_eq!(response.data.into_json().unwrap()["tags"], expected);
+    }
+    assert_eq!(fixture.lock().unwrap().reindexes, 2);
+    let reads = fixture.lock().unwrap().inventory_reads;
+    let response =
+        execute("mutation { createTag(category: \"invalid\", name: \"X\") { id } }").await;
+    assert_eq!(response.errors.len(), 1);
+    assert_eq!(
+        response.errors[0]
+            .extensions
+            .as_ref()
+            .unwrap()
+            .get("outcome"),
+        None
+    );
+    assert!(execute("{ tags { id } }").await.errors.is_empty());
+    assert_eq!(fixture.lock().unwrap().inventory_reads, reads);
+    assert_eq!(fixture.lock().unwrap().reindexes, 2);
+    server.abort();
+    match previous {
+        Some(value) => std::env::set_var("REST_ENDPOINT", value),
+        None => std::env::remove_var("REST_ENDPOINT"),
+    }
+}
+
+#[tokio::test]
+async fn assignment_snapshot_survives_concurrent_tag_deletion() {
+    use tokio::sync::Semaphore;
+    let _lock = crate::REST_ENDPOINT_TEST_MUTEX.lock().await;
+    let fixture = Arc::new(Mutex::new(Fixture {
+        mutable_inventory: true,
+        ..Fixture::default()
+    }));
+    let started = Arc::new(Semaphore::new(0));
+    let release = Arc::new(Semaphore::new(0));
+    let app = Router::new()
+        .route("/tags", get(inventory))
+        .route("/tags/{id}", axum::routing::delete(delete_tag))
+        .route("/tags/categories", get(categories))
+        .route(
+            "/tags/recipes/{id}",
+            get({
+                let (started, release, fixture) =
+                    (started.clone(), release.clone(), fixture.clone());
+                move || {
+                    let (started, release, fixture) =
+                        (started.clone(), release.clone(), fixture.clone());
+                    async move {
+                        let snapshot = tags(&fixture.lock().unwrap());
+                        started.add_permits(1);
+                        release.acquire().await.unwrap().forget();
+                        Json(snapshot)
+                    }
+                }
+            }),
+        )
+        .route("/search/tags/reindex", axum::routing::post(reindex))
+        .with_state(fixture.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let previous = std::env::var_os("REST_ENDPOINT");
+    std::env::set_var(
+        "REST_ENDPOINT",
+        format!("http://{}", listener.local_addr().unwrap()),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let api = super::TagsApi::new();
+    api.list_tags(None).await.unwrap();
+    let reader = {
+        let api = api.clone();
+        tokio::spawn(async move { api.recipe_tags("r").await.unwrap() })
+    };
+    started.acquire().await.unwrap().forget();
+    assert!(api
+        .delete_tag("opaque/one", &crate::search::SearchApi::new())
+        .await
+        .unwrap());
+    release.add_permits(1);
+    let tags = reader.await.unwrap();
+    assert_eq!(
+        tags.iter().map(|tag| tag.id.as_str()).collect::<Vec<_>>(),
+        ["opaque/one", "opaque/two"]
+    );
+    assert_eq!(tags[0].name, "First");
+    assert_eq!(tags[0].category.id.as_str(), "new-category");
+    release.add_permits(1);
+    assert_eq!(api.recipe_tags("r").await.unwrap().len(), 1);
     server.abort();
     match previous {
         Some(value) => std::env::set_var("REST_ENDPOINT", value),

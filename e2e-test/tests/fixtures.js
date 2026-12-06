@@ -1,5 +1,6 @@
 import { test as base, expect } from "@playwright/test";
 import { readFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
 import { createAuthIdentity } from "./auth-contexts.js";
 
 export { expect };
@@ -39,6 +40,18 @@ async function resetApplicationData(request) {
   for (const service of ["ratings", "images", "inspirations", "tags"]) {
     await resetRestService(request, service);
   }
+  // The private reset bypasses GraphQL's process-local inventory invalidation.
+  const { createTag } = await graphql(
+    request,
+    'mutation($name: String!) { createTag(category: "course", name: $name) { id } }',
+    { name: `E2E cache reset ${randomUUID()}` },
+  );
+  const { deleteTag } = await graphql(
+    request,
+    "mutation($id: ID!) { deleteTag(id: $id) }",
+    { id: createTag.id },
+  );
+  expect(deleteTag, "Temporary reset tag was deleted").toBe(true);
   await expect
     .poll(
       async () => {

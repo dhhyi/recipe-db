@@ -19,6 +19,12 @@ def rebuild():
     assert status == 202, (status, raw)
 
 
+def invalidate_graphql_inventory(context):
+    tag_id = context.client.create_tag()
+    assert gql("mutation($id: ID!) { deleteTag(id: $id) }", {"id": tag_id})["deleteTag"]
+    context.client.tag_ids.remove(tag_id)
+
+
 @when("isolated tags are created directly without a search notification")
 def create_tags(context):
     suffix = context.client.scope
@@ -38,6 +44,11 @@ def create_tags(context):
 def rebuild_tags(context):
     rebuild()
     expected = context.tag_search_ids[0]
+    wait_for(lambda: expected in (tag_query("apfel" + context.tag_suffix) or []))
+    invalidate_graphql_inventory(context)
+    assert set(context.tag_search_ids).issubset(
+        {tag["id"] for tag in gql("{ tags { id } }")["tags"]}
+    )
     wait_for(lambda: expected in (tag_query("apfel" + context.tag_suffix) or []))
 
 
@@ -100,6 +111,7 @@ def delete_tag(context):
     assert status == 204, (status, raw)
     context.client.tag_ids.remove(tag_id)
     rebuild()
+    invalidate_graphql_inventory(context)
 
 
 @then("the deleted tag is absent from tag search")

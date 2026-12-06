@@ -254,12 +254,12 @@ impl TagsApi {
             .collect();
         tags.into_iter()
             .map(|tag| {
-                by_id
-                    .get(tag.id.as_str())
-                    .map(|tag| (*tag).clone())
-                    .ok_or_else(|| {
-                        Error::new("Tags backend returned an assignment with a missing tag")
-                    })
+                match by_id.get(tag.id.as_str()) {
+                    Some(tag) => Ok((*tag).clone()),
+                    // The assignment may have been read just before this tag was deleted.
+                    None => Self::resolve_tags(vec![tag], &inventory.categories)
+                        .map(|mut tags| tags.remove(0)),
+                }
             })
             .collect()
     }
@@ -270,11 +270,16 @@ impl TagsApi {
         name: &str,
         search: &crate::search::SearchApi,
     ) -> Result<Tag, Error> {
-        let tag: RestTag = self
-            .client
-            .post("", &CreateTag { category, name })
-            .await
-            .map_err(RestError::into_error)?;
+        let tag: RestTag = match self.client.post("", &CreateTag { category, name }).await {
+            Ok(tag) => tag,
+            Err(error) => {
+                if error.outcome_unknown() {
+                    self.invalidate().await;
+                    search.notify_tag_reindex().await;
+                }
+                return Err(error.into_error());
+            }
+        };
         let previous = self.invalidate().await;
         search.notify_tag_reindex().await;
         let categories = match previous {
@@ -297,10 +302,13 @@ impl TagsApi {
         search: &crate::search::SearchApi,
     ) -> Result<bool, Error> {
         let path = RestClient::encode_path_segment(id);
-        self.client
-            .delete(&path)
-            .await
-            .map_err(RestError::into_error)?;
+        if let Err(error) = self.client.delete(&path).await {
+            if error.outcome_unknown() {
+                self.invalidate().await;
+                search.notify_tag_reindex().await;
+            }
+            return Err(error.into_error());
+        }
         self.invalidate().await;
         search.notify_tag_reindex().await;
         Ok(true)
