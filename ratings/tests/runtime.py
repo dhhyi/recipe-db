@@ -119,7 +119,18 @@ class RatingsRuntimeTest(unittest.TestCase):
         problem = json.loads(body)
         self.assertEqual(problem["detail"], "Rating must be one of 1, 2, 3, 4, or 5")
         self.assertEqual(problem["code"], "invalid-field")
-        self.assertEqual(problem["field"], "rating")
+        self.assertNotIn("field", problem)
+        self.assertEqual(problem["errors"], [{"detail": problem["detail"], "formParameter": "rating"}])
+
+    def test_missing_form_parameters(self):
+        self.start()
+        for body, name in [("", "rating"), ("rating=5", "userId")]:
+            status, data, content_type = self.request("PUT", "/ratings/recipe", body)
+            self.assertEqual((status, content_type), (400, "application/problem+json"))
+            problem = json.loads(data)
+            self.assertEqual(problem["code"], "missing-field")
+            self.assertNotIn("field", problem)
+            self.assertEqual(problem["errors"], [{"detail": problem["detail"], "formParameter": name}])
 
     def test_delete_own_vote_recomputes_aggregate_and_is_idempotent(self):
         self.seed("recipe", {"one": 5, "two": 1})
@@ -129,7 +140,9 @@ class RatingsRuntimeTest(unittest.TestCase):
         self.assertEqual(status, 400)
         self.assertEqual(content_type, "application/problem+json")
         self.assertEqual(json.loads(body)["code"], "missing-field")
-        self.assertEqual(json.loads(body)["field"], "userId")
+        problem = json.loads(body)
+        self.assertNotIn("field", problem)
+        self.assertEqual(problem["errors"], [{"detail": problem["detail"], "queryParameter": "userId"}])
         self.assertEqual({path.name: path.read_bytes() for path in self.data.iterdir()}, original)
 
         status, body, _ = self.request("DELETE", "/ratings/recipe?userId=one")

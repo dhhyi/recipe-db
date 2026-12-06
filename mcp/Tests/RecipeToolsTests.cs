@@ -12,9 +12,15 @@ namespace Mcp.Tests;
 
 public sealed class RecipeToolsTests
 {
-    [Fact]
-    public async Task GetRecipe_returns_partial_recipe_when_images_are_unavailable()
+    [Theory]
+    [InlineData(502, "storage-error")]
+    [InlineData(503, "service-unavailable")]
+    [InlineData(504, "backend-timeout")]
+    public async Task GetRecipe_returns_partial_recipe_when_images_are_unavailable(int status, string code)
     {
+        using var validation = JsonDocument.Parse(
+            """[{"argumentName":"imageIds","pointer":"/0","detail":"Bad image."},{"argumentName":null,"formParameter":"file","detail":"Bad file."}]"""
+        );
         var recipe = new GetRecipe_Recipe_Recipe(
             "recipe-id",
             "Preserved recipe",
@@ -35,9 +41,10 @@ public sealed class RecipeToolsTests
                         ["recipe", "images"],
                         new Dictionary<string, object?>
                         {
-                            ["code"] = "service-unavailable",
-                            ["status"] = 503,
+                            ["code"] = code,
+                            ["status"] = status,
                             ["service"] = "images",
+                            ["errors"] = validation.RootElement.Clone(),
                         }
                     )
                 )
@@ -50,13 +57,39 @@ public sealed class RecipeToolsTests
         Assert.Equal("Preserved recipe", result.RootElement.GetProperty("recipe").GetProperty("name").GetString());
         Assert.Equal(JsonValueKind.Null, result.RootElement.GetProperty("recipe").GetProperty("images").ValueKind);
         var error = Assert.Single(result.RootElement.GetProperty("errors").EnumerateArray());
-        Assert.Equal("service-unavailable", error.GetProperty("code").GetString());
-        Assert.Equal(503, error.GetProperty("status").GetInt32());
+        Assert.Equal(code, error.GetProperty("code").GetString());
+        Assert.Equal(status, error.GetProperty("status").GetInt32());
         Assert.Equal("images", error.GetProperty("service").GetString());
+        Assert.Equal(validation.RootElement.GetRawText(), error.GetProperty("errors").GetRawText());
         Assert.Equal(
             new[] { "recipe", "images" },
             error.GetProperty("path").EnumerateArray().Select(value => value.GetString())
         );
+    }
+
+    [Theory]
+    [InlineData(500, "images", "images")]
+    [InlineData(503, "ratings", "images")]
+    [InlineData(503, "images", "name")]
+    public async Task GetRecipe_does_not_hide_unrelated_errors(int status, string service, string field)
+    {
+        var recipe = new GetRecipe_Recipe_Recipe("recipe-id", "Recipe", null, null, null, null, null, null);
+        var query = new Mock<IGetRecipeQuery>();
+        query.Setup(operation => operation.ExecuteAsync("recipe-id", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(OperationResult<IGetRecipeResult>(
+                new GetRecipeResult(recipe),
+                GraphQLError(["recipe", field], new Dictionary<string, object?>
+                {
+                    ["code"] = "storage-error",
+                    ["status"] = status,
+                    ["service"] = service,
+                })
+            ));
+        var client = new Mock<IMcpClient>();
+        client.SetupGet(value => value.GetRecipe).Returns(query.Object);
+
+        var error = await Assert.ThrowsAsync<McpException>(() => CreateTools(client.Object).GetRecipe("recipe-id"));
+        Assert.Contains("storage-error", error.Message);
     }
 
     [Fact]
@@ -141,7 +174,7 @@ public sealed class RecipeToolsTests
     public async Task ChangeRecipe_preserves_all_validation_errors_and_partial_effects()
     {
         using var validation = JsonDocument.Parse(
-            """[{"detail":"Expected a string.","pointer":"/ingredients/0/amount"},{"detail":"Unknown property.","pointer":"/a~1b~0c"}]"""
+            """[{"argumentName":"value","detail":"Expected a string.","pointer":"/ingredients/0/amount"},{"argumentName":null,"detail":"Unknown property.","pointer":"/a~1b~0c"},{"argumentName":null,"formParameter":"rating","detail":"Bad rating."},{"argumentName":"crop","pointer":"/width","detail":"Bad width."}]"""
         );
         var onlineServices = new Mock<IOnlineServicesQuery>();
         onlineServices
@@ -196,7 +229,7 @@ public sealed class RecipeToolsTests
     public async Task Inspiration_errors_and_unicode_reach_graphql_and_are_reported(bool create)
     {
         using var validation = JsonDocument.Parse(
-            """[{"pointer":"/inspirations/0","detail":"Missing host."},{"pointer":"/inspirations/2","detail":"Expected a web URL."}]"""
+            """[{"argumentName":"value","pointer":"/inspirations/0","detail":"Missing host."},{"argumentName":"value","pointer":"/inspirations/2","detail":"Expected a web URL."}]"""
         );
         var extensions = new Dictionary<string, object?>
         {

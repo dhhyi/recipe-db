@@ -60,10 +60,10 @@ Request error := method(code, message,
     return self send(code, message, nil)
 )
 
-Request errorBadRequest := method(detail, code, field,
+Request errorBadRequest := method(detail, code, locator, field,
     ## RFC 9457 Problem Details body, mirroring the recipes service's error shape.
     problem := Map clone atPut("type", "about:blank") atPut("title", "Bad Request") atPut("status", 400) atPut("detail", detail) atPut("code", code)
-    if (field != nil, problem atPut("field", field))
+    if (locator != nil, problem atPut("errors", list(Map clone atPut("detail", detail) atPut(locator, field))))
     return self send("400", "Bad Request", problem asJson, "application/problem+json")
 )
 

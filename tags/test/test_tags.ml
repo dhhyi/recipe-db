@@ -558,6 +558,38 @@ let test_http_errors_and_rollback () =
       check (List.map (fun (t : Tags.tag) -> t.id) (Tags.assigned_tags db "recipe") = [ tag.id ])
         "failed HTTP bulk change retains assignments")
 
+let test_input_locations () =
+  with_database (fun db ->
+      let expect method_ target body expected_code expected_location =
+        let response = request ~method_ ~body db target in
+        let json = Lwt_main.run (Dream.body response) |> Yojson.Basic.from_string in
+        let open Yojson.Basic.Util in
+        check (json |> member "code" |> to_string = expected_code) "error code";
+        check (json |> member "field" = `Null) "no legacy field";
+        let errors = json |> member "errors" in
+        (match expected_location with
+        | None -> check (errors = `Null) "locationless error"
+        | Some (key, value) ->
+            let entry = errors |> to_list |> List.hd in
+            check (entry |> member key |> to_string = value) "error location";
+            check (member "detail" entry = member "detail" json) "error detail")
+      in
+      expect `POST "/tags" {|{"category":"course"}|} "invalid-request"
+        (Some ("pointer", "/name"));
+      expect `POST "/tags" {|{"a~/b":1}|} "invalid-request"
+        (Some ("pointer", "/a~0~1b"));
+      expect `POST "/tags" "[]" "invalid-request" (Some ("pointer", ""));
+      expect `GET "/tags?category=missing" "" "invalid-category"
+        (Some ("queryParameter", "category"));
+      expect `PUT "/tags/recipes/r/assignments/missing" "" "tag-not-found" None;
+      expect `PATCH "/tags/recipes/r" {|{"addTagIds":["missing"]}|}
+        "unknown-tag" (Some ("pointer", "/addTagIds/0"));
+      expect `PATCH "/tags/recipes/r" {|{"removeTagIds":["valid",""]}|}
+        "invalid-tag-ids" (Some ("pointer", "/removeTagIds/1"));
+      expect `PATCH "/tags/recipes/r" {|{"addTagIds":["z-missing","a-missing"]}|}
+        "unknown-tag" (Some ("pointer", "/addTagIds/1"));
+      expect `POST "/tags" "{" "invalid-json" None)
+
 let () =
   Alcotest.run "Tags"
     [
@@ -580,5 +612,6 @@ let () =
           Alcotest.test_case "corrupt tag reads" `Quick test_corrupt_tag_reads;
           Alcotest.test_case "runtime modes and reset" `Quick test_runtime_modes_and_http_reset;
           Alcotest.test_case "errors and rollback" `Quick test_http_errors_and_rollback;
+          Alcotest.test_case "input locations" `Quick test_input_locations;
         ] );
     ]

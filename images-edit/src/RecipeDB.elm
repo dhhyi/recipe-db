@@ -1,4 +1,4 @@
-module RecipeDB exposing (Capabilities, CapabilitiesModel, DeleteModel, GalleryImage, RecipeData, RecipeModel, ReorderModel, ReorderResult(..), UploadModel, UploadedImage, decodeDeleteImage, decodeReorderImages, decodeUpload, makeCapabilitiesRequest, makeDeleteImageRequest, makeRecipeRequest, makeReorderImagesRequest, makeUploadRequest)
+module RecipeDB exposing (Capabilities, CapabilitiesModel, DeleteModel, GalleryImage, RecipeData, RecipeModel, ReorderModel, ReorderResult(..), UploadModel, UploadedImage, decodeDeleteImage, decodeReorderImages, decodeUpload, makeCapabilitiesRequest, makeDeleteImageRequest, makeRecipeRequest, makeReorderImagesRequest, makeUploadRequest, transportError)
 
 import Api.Object exposing (Recipe)
 import Api.Object.ImageMetadata as ImageMetadata
@@ -316,8 +316,8 @@ decodeReorderResponse imageIds value =
     case Decode.decodeValue (field "errors" Decode.value) value of
         Ok errors ->
             case Decode.decodeValue (Decode.list Decode.value) errors of
-                Ok (first :: _) ->
-                    Ok (reorderGraphQLError first)
+                Ok (first :: rest) ->
+                    Ok (combineReorderErrors (List.map reorderGraphQLError (first :: rest)))
 
                 Ok [] ->
                     decodeReorderSuccess imageIds value
@@ -362,26 +362,128 @@ reorderMetadata =
         )
 
 
+errorExtras : Decode.Value -> List String
+errorExtras value =
+    let
+        message =
+            Decode.decodeValue (field "message" string) value |> Result.toMaybe |> Maybe.map List.singleton |> Maybe.withDefault []
+
+        entries =
+            Decode.decodeValue (Decode.at [ "extensions", "errors" ] (Decode.list Decode.value)) value
+                |> Result.withDefault []
+                |> List.filterMap entryDescription
+    in
+    message ++ entries
+
+
+entryDescription : Decode.Value -> Maybe String
+entryDescription entry =
+    let
+        get name =
+            Decode.decodeValue (field name string) entry |> Result.toMaybe
+
+        location =
+            case get "argumentName" of
+                Just argument ->
+                    argument ++ Maybe.withDefault "" (get "pointer")
+
+                Nothing ->
+                    case get "pointer" of
+                        Just pointer ->
+                            pointer
+
+                        Nothing ->
+                            case get "formParameter" of
+                                Just form ->
+                                    "formParameter: " ++ form
+
+                                Nothing ->
+                                    get "queryParameter" |> Maybe.map ((++) "queryParameter: ") |> Maybe.withDefault ""
+    in
+    get "detail"
+        |> Maybe.map
+            (\detail ->
+                if String.isEmpty location then
+                    detail
+
+                else
+                    location ++ ": " ++ detail
+            )
+
+
+withErrorExtras : String -> Decode.Value -> String
+withErrorExtras summary value =
+    String.join " | " (summary :: errorExtras value)
+
+
+combineReorderErrors : List ReorderResult -> ReorderResult
+combineReorderErrors errors =
+    let
+        message result =
+            case result of
+                ReorderRejected text ->
+                    text
+
+                ReorderUnconfirmed text ->
+                    text
+
+                ReorderConfirmed ->
+                    ""
+
+        unconfirmed result =
+            case result of
+                ReorderUnconfirmed _ ->
+                    True
+
+                _ ->
+                    False
+
+        combined =
+            String.join " | " (List.map message errors)
+    in
+    if List.any unconfirmed errors then
+        ReorderUnconfirmed combined
+
+    else
+        ReorderRejected combined
+
+
+unknownOutcome : Decode.Value -> Bool
+unknownOutcome value =
+    Decode.decodeValue (Decode.at [ "extensions", "outcome" ] string) value == Ok "unknown"
+
+
 reorderGraphQLError : Decode.Value -> ReorderResult
 reorderGraphQLError value =
-    case Decode.decodeValue (Decode.at [ "extensions", "code" ] string) value of
-        Ok "maintenance-mode" ->
-            ReorderRejected "Wartungsarbeiten: Änderungen sind vorübergehend nicht möglich. Lesen bleibt verfügbar."
+    let
+        rejected message =
+            ReorderRejected (withErrorExtras message value)
 
-        Ok "image-order-conflict" ->
-            ReorderRejected "Die Bildreihenfolge wurde zwischenzeitlich geändert. Der aktuelle Stand wird neu geladen."
+        unconfirmed message =
+            ReorderUnconfirmed (withErrorExtras message value)
+    in
+    if unknownOutcome value then
+        unconfirmed "Die Änderung der Bildreihenfolge konnte nicht bestätigt werden. Der aktuelle Stand wird neu geladen."
 
-        Ok "invalid-image-order" ->
-            ReorderRejected "Die Bildreihenfolge wurde abgelehnt, weil sich die Bildauswahl geändert hat. Der aktuelle Stand wird neu geladen."
+    else
+        case Decode.decodeValue (Decode.at [ "extensions", "code" ] string) value of
+            Ok "maintenance-mode" ->
+                rejected "Wartungsarbeiten: Änderungen sind vorübergehend nicht möglich. Lesen bleibt verfügbar."
 
-        Ok "authentication-required" ->
-            ReorderRejected "Anmeldung erforderlich oder abgelaufen. Die Reihenfolge wurde nicht geändert."
+            Ok "image-order-conflict" ->
+                rejected "Die Bildreihenfolge wurde zwischenzeitlich geändert. Der aktuelle Stand wird neu geladen."
 
-        Ok "forbidden" ->
-            ReorderRejected "Keine Berechtigung zum Verwalten dieses Bildes. Die Reihenfolge wurde nicht geändert."
+            Ok "invalid-image-order" ->
+                rejected "Die Bildreihenfolge wurde abgelehnt, weil sich die Bildauswahl geändert hat. Der aktuelle Stand wird neu geladen."
 
-        _ ->
-            ReorderUnconfirmed "Die Änderung der Bildreihenfolge konnte nicht bestätigt werden. Der aktuelle Stand wird neu geladen."
+            Ok "authentication-required" ->
+                rejected "Anmeldung erforderlich oder abgelaufen. Die Reihenfolge wurde nicht geändert."
+
+            Ok "forbidden" ->
+                rejected "Keine Berechtigung zum Verwalten dieses Bildes. Die Reihenfolge wurde nicht geändert."
+
+            _ ->
+                unconfirmed "Die Änderung der Bildreihenfolge konnte nicht bestätigt werden. Der aktuelle Stand wird neu geladen."
 
 
 decodeDeleteImage : String -> Result String Bool
@@ -399,8 +501,8 @@ decodeDeleteResponse value =
                 Ok [] ->
                     decodeDeletedValue value
 
-                Ok (first :: _) ->
-                    Err (deleteGraphQLError first)
+                Ok (first :: rest) ->
+                    Err (String.join " | " (List.map (\error -> withErrorExtras (deleteGraphQLError error) error) (first :: rest)))
 
                 Err _ ->
                     Err "Der Server hat eine ungültige GraphQL-Fehlerantwort gesendet."
@@ -462,8 +564,8 @@ decodeUpload body =
                         Ok [] ->
                             decodeMetadata value
 
-                        Ok (first :: _) ->
-                            Err (graphQLError first)
+                        Ok (first :: rest) ->
+                            Err (uploadGraphQLErrors first rest)
 
                         Err _ ->
                             Err "Der Server hat eine ungültige Fehlerantwort gesendet. Bitte erneut speichern."
@@ -488,6 +590,37 @@ decodeMetadata value =
         )
         value
         |> Result.mapError (\_ -> "Der Server hat das gespeicherte Bild nicht bestätigt. Bitte erneut speichern.")
+
+
+uploadGraphQLErrors : Decode.Value -> List Decode.Value -> String
+uploadGraphQLErrors first rest =
+    let
+        describe error =
+            withErrorExtras (uploadErrorLabel (graphQLError error)) error
+
+        firstCode =
+            graphQLError first
+
+        additional =
+            errorExtras first ++ List.map describe rest
+    in
+    String.join " | " (firstCode :: additional)
+
+
+uploadErrorLabel : String -> String
+uploadErrorLabel code =
+    case code of
+        "maintenance-mode" ->
+            "Wartungsarbeiten: Änderungen sind vorübergehend nicht möglich. Lesen bleibt verfügbar."
+
+        "authentication-required" ->
+            "Anmeldung erforderlich oder abgelaufen."
+
+        "forbidden" ->
+            "Keine Berechtigung zum Verwalten dieses Bildes."
+
+        _ ->
+            code
 
 
 graphQLError : Decode.Value -> String
@@ -540,6 +673,9 @@ graphQLError value =
 
         Ok "invalid-image" ->
             "Das Bild konnte nicht verarbeitet werden. Bitte eine unbeschädigte JPEG- oder PNG-Datei auswählen."
+
+        Ok "invalid-recipe-id" ->
+            "Die Rezeptkennung ist ungültig. Das Bild wurde nicht gespeichert."
 
         Ok "storage-error" ->
             "Das Bild konnte auf dem Server nicht gespeichert werden. Bitte später erneut versuchen."

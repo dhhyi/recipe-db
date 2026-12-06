@@ -163,10 +163,22 @@ export const graphqlMocks = [
             code: "invalid-url",
             status: 422,
             errors: [
-              { pointer: "/inspirations/0", detail: invalidUrlDetail },
-              { pointer: "/inspirations/1", detail: invalidUrlDetail },
+              {
+                argumentName: "value",
+                pointer: "/inspirations/0",
+                detail: invalidUrlDetail,
+              },
+              {
+                argumentName: "value",
+                pointer: "/inspirations/1",
+                detail: invalidUrlDetail,
+              },
               // Synthetic unmappable pointer exercises form-level fallback.
-              { pointer: "/inspirations/9", detail: "Unknown row." },
+              {
+                argumentName: "value",
+                pointer: "/inspirations/9",
+                detail: "Unknown row.",
+              },
             ],
           },
         },
@@ -194,7 +206,13 @@ export const graphqlMocks = [
             recipeId: "created-1",
             completedSteps: ["recipe-created"],
             outcome: "partial",
-            errors: [{ pointer: "/inspirations/0", detail: invalidUrlDetail }],
+            errors: [
+              {
+                argumentName: "value",
+                pointer: "/inspirations/0",
+                detail: invalidUrlDetail,
+              },
+            ],
           },
         },
       ],
@@ -223,7 +241,13 @@ export const graphqlMocks = [
             recipeId: "created-padded",
             completedSteps: ["recipe-created"],
             outcome: "partial",
-            errors: [{ pointer: "/inspirations/0", detail: invalidUrlDetail }],
+            errors: [
+              {
+                argumentName: "value",
+                pointer: "/inspirations/0",
+                detail: invalidUrlDetail,
+              },
+            ],
           },
         },
       ],
@@ -350,7 +374,13 @@ export const graphqlMocks = [
           message: "Recipe validation failed.",
           extensions: {
             code: "schema-validation-failed",
-            errors: [{ pointer: "/name", detail: "Name required." }],
+            errors: [
+              {
+                argumentName: "value",
+                pointer: "/name",
+                detail: "Name required.",
+              },
+            ],
           },
         },
       ],
@@ -399,7 +429,11 @@ export const graphqlMocks = [
             completedSteps: ["inspirations-updated"],
             outcome: "partial",
             errors: [
-              { pointer: "/ingredients/0/name", detail: "Must not be empty." },
+              {
+                argumentName: "value",
+                pointer: "/ingredients/0/name",
+                detail: "Must not be empty.",
+              },
             ],
           },
         },
@@ -486,7 +520,11 @@ export const graphqlMocks = [
             completedSteps: ["inspirations-updated"],
             outcome: "partial",
             errors: [
-              { pointer: "/ingredients/0/name", detail: "Must not be empty." },
+              {
+                argumentName: "value",
+                pointer: "/ingredients/0/name",
+                detail: "Must not be empty.",
+              },
             ],
           },
         },
@@ -543,8 +581,16 @@ export const graphqlMocks = [
             completedSteps: ["inspirations-updated"],
             outcome: "partial",
             errors: [
-              { pointer: "/name", detail: "Name required." },
-              { pointer: "/ingredients/0/name", detail: "Must not be empty." },
+              {
+                argumentName: "value",
+                pointer: "/name",
+                detail: "Name required.",
+              },
+              {
+                argumentName: "value",
+                pointer: "/ingredients/0/name",
+                detail: "Must not be empty.",
+              },
             ],
           },
         },

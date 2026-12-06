@@ -9,9 +9,15 @@ type
   ImageNotFound* = object of CatchableError
   ImageLimitReached* = object of CatchableError
   ImageOrderInvalid* = object of CatchableError
+    pointer*: string
   ImageStateInvalid* = object of CatchableError
 
 const maxImagesPerRecipe* = 10
+
+proc invalidOrder(detail: string, pointer = "") =
+  var error = newException(ImageOrderInvalid, detail)
+  error.pointer = pointer
+  raise error
 
 proc validRecipeId*(id: string): bool =
   if id.len == 0 or id.len > 128 or ".." in id:
@@ -172,13 +178,11 @@ proc metadata*(store: ImageStorage, id: string): JsonNode =
 proc reorder*(store: ImageStorage, id: string,
     requestedIds: JsonNode): JsonNode =
   if requestedIds.kind != JArray:
-    raise newException(ImageOrderInvalid,
-        "Image order must be an array of image IDs")
+    invalidOrder("Image order must be an array of image IDs")
 
   let images = store.collection(id)
   if requestedIds.len != images.len:
-    raise newException(ImageOrderInvalid,
-        "Image order must contain each current image exactly once")
+    invalidOrder("Image order must contain each current image exactly once")
 
   var currentIds: seq[string]
   for image in images:
@@ -190,12 +194,11 @@ proc reorder*(store: ImageStorage, id: string,
   for index in 0 ..< requestedIds.len:
     let requested = requestedIds[index]
     if requested.kind != JString:
-      raise newException(ImageOrderInvalid,
-          "Image order must contain only image IDs")
+      invalidOrder("Image order must contain only image IDs", "/" & $index)
     let imageId = requested.getStr
     if imageId in seen:
-      raise newException(ImageOrderInvalid,
-          "Image order must contain each current image exactly once")
+      invalidOrder("Image order must contain each current image exactly once",
+          "/" & $index)
     seen.add(imageId)
 
     var found = false
@@ -205,8 +208,8 @@ proc reorder*(store: ImageStorage, id: string,
         found = true
         break
     if not found:
-      raise newException(ImageOrderInvalid,
-          "Image order must contain each current image exactly once")
+      invalidOrder("Image order must contain each current image exactly once",
+          "/" & $index)
     if currentIds[index] != imageId:
       changed = true
 

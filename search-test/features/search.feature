@@ -213,9 +213,22 @@ Feature: Search recipes on the deployed stack
 
     Examples:
       | options                              |
-      | {"q": []}                            |
       | {"q": "*", "filter_by": "missing:=1"} |
       | {"q": "*", "sort_by": "missing:desc"} |
+
+  Scenario Outline: Invalid search JSON values identify their location
+    When I send a search request with invalid options:
+      """
+      <options>
+      """
+    Then the response is HTTP 400 with content type "application/problem+json"
+    And the response identifies JSON pointer "<pointer>"
+
+    Examples:
+      | options         | pointer  |
+      | []              | ROOT     |
+      | {"q": []}       | /q       |
+      | {"a/b~c": null} | /a~1b~0c |
 
   Scenario: German name keys, unrated recipes and every fixed sort
     When I update "soup" through GraphQL:

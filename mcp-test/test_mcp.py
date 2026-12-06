@@ -277,7 +277,7 @@ async def test_change_recipe_tags_rejects_explicit_null(field):
         )
         assert result.is_error is True
         assert "invalid-tag-id-list" in result.content[0].text
-        assert f"(field: {field})" in result.content[0].text
+        assert f'"argumentName":"{field}"' in result.content[0].text
         assert "(status: 400)" in result.content[0].text
         recipe = json.loads(
             (await session.call_tool("get_recipe", {"recipeId": recipe_id})).content[0].text
@@ -649,17 +649,19 @@ async def test_recipe_images_reorder_and_reject_invalid_or_stale_membership():
         assert other_image["id"] == second["id"]
 
         invalid_orders = (
-            ([first["id"]], "invalid-image-order"),
-            ([first["id"], first["id"]], "invalid-image-order"),
-            (["unknown-image-id", first["id"]], "invalid-image-order"),
+            ([first["id"]], "invalid-image-order", None),
+            ([first["id"], first["id"]], "invalid-image-order", "/1"),
+            (["unknown-image-id", first["id"]], "invalid-image-order", "/0"),
         )
-        for image_ids, code in invalid_orders:
+        for image_ids, code, pointer in invalid_orders:
             result = await session.call_tool(
                 "reorder_recipe_images", {"recipeId": recipe_id, "imageIds": image_ids}
             )
             assert result.is_error is True
             assert code in result.content[0].text
-            assert "(field: order)" in result.content[0].text
+            assert '"argumentName":"imageIds"' in result.content[0].text
+            if pointer is not None:
+                assert f'"pointer":"{pointer}"' in result.content[0].text
             assert (await call_image_tool(session, "get_recipe", recipe_id))["images"] == reordered
 
         removed = await call_image_tool(
@@ -713,8 +715,6 @@ async def test_recipe_image_failures_do_not_return_success():
             assert message in result.content[0].text
             if message.startswith("invalid-image"):
                 assert "(status: 400)" in result.content[0].text
-            if tool == "delete_recipe_image":
-                assert "(field: imageId)" in result.content[0].text
         assert (await call_image_tool(session, "get_recipe", recipe_id))["images"] == []
 
 

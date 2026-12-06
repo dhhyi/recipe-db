@@ -1,3 +1,5 @@
+use crate::error_mapping::map_error_locations;
+pub use crate::error_mapping::LocationMapping;
 use async_graphql::{Error, ErrorExtensions};
 use reqwest::{Client, Method, StatusCode};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -13,13 +15,25 @@ pub struct RestClient {
 }
 
 /// RFC 9457 Problem Details body, the error shape every backend is expected to send on non-2xx
-/// responses. `code`/`field` are our own extension members on top of the RFC's core fields.
+/// responses. `code` and `errors` are extensions to the RFC's core fields.
 #[derive(Deserialize)]
 pub struct ProblemDetails {
     pub detail: String,
     pub code: String,
-    pub field: Option<String>,
     pub errors: Option<serde_json::Value>,
+}
+
+pub fn argument_error(detail: &str, code: &str, argument: &str, status: u16) -> Error {
+    Error::new(detail).extend_with(|_, extensions| {
+        extensions.set("code", code);
+        extensions.set("status", status);
+        extensions.set(
+            "errors",
+            async_graphql::value!([{
+                "detail": detail, "argumentName": argument
+            }]),
+        );
+    })
 }
 
 /// Carries the upstream status code so callers can pattern-match on it (e.g. treat 404 as `None`).
@@ -90,13 +104,18 @@ impl RestError {
     }
 
     /// Converts to a GraphQL error, forwarding a backend's Problem Details as structured
-    /// `extensions` (`code`, `status`, `field`, and `errors`) instead of just a flat message.
+    /// `extensions` instead of just a flat message.
     pub fn into_error(self) -> Error {
+        self.into_error_with_locations(&[])
+    }
+
+    pub fn into_error_with_locations(self, mappings: &[LocationMapping]) -> Error {
         eprintln!(
             "downstream request to {} returned {}: {}",
             self.service, self.status, self.body
         );
-        if self.unavailable {
+        let is_backend_problem = self.unavailable && is_complete_problem(&self.body, self.status);
+        if self.unavailable && !is_backend_problem {
             return Error::new(format!("{} service is unavailable", self.service)).extend_with(
                 |_, extensions| {
                     extensions.set("code", "service-unavailable");
@@ -115,11 +134,11 @@ impl RestError {
             } else {
                 problem.detail
             };
-            return Error::new(detail).extend_with(|_, e| {
+            let error = Error::new(detail).extend_with(|_, e| {
                 e.set("code", problem.code);
                 e.set("status", status);
-                if let Some(field) = problem.field {
-                    e.set("field", field);
+                if self.unavailable {
+                    e.set("service", self.service);
                 }
                 if let Some(errors @ serde_json::Value::Array(_)) = problem.errors {
                     if let Ok(errors) = async_graphql::Value::from_json(errors) {
@@ -130,6 +149,7 @@ impl RestError {
                     e.set("outcome", "unknown");
                 }
             });
+            return map_error_locations(error, mappings);
         }
         Error::new(if self.status.is_success() {
             "Downstream service returned an invalid response"
@@ -145,6 +165,20 @@ impl RestError {
             }
         })
     }
+}
+
+fn is_complete_problem(body: &str, status: StatusCode) -> bool {
+    let Ok(serde_json::Value::Object(problem)) = serde_json::from_str(body) else {
+        return false;
+    };
+    problem.get("type").and_then(|v| v.as_str()) == Some("about:blank")
+        && problem.get("status").and_then(|v| v.as_u64()) == Some(u64::from(status.as_u16()))
+        && ["title", "detail", "code"].iter().all(|key| {
+            problem
+                .get(*key)
+                .and_then(|v| v.as_str())
+                .is_some_and(|value| !value.is_empty())
+        })
 }
 
 fn is_in_flight_connection_failure(error: &reqwest::Error) -> bool {
@@ -491,7 +525,7 @@ impl RestClient {
 
 #[cfg(test)]
 mod tests {
-    use super::{RestClient, RestError};
+    use super::{LocationMapping, RestClient, RestError};
     use async_graphql::Value;
     use axum::{
         routing::{get, post},
@@ -566,10 +600,77 @@ mod tests {
     }
 
     #[test]
-    fn non_outage_problem_details_preserve_code_status_and_field() {
+    fn complete_backend_problems_preserve_gateway_status_codes_and_locations() {
+        for status in [
+            StatusCode::BAD_GATEWAY,
+            StatusCode::SERVICE_UNAVAILABLE,
+            StatusCode::GATEWAY_TIMEOUT,
+        ] {
+            for is_write in [false, true] {
+                let body = json!({
+                    "type": "about:blank", "title": "Unavailable", "status": status.as_u16(),
+                    "detail": "Backend diagnostic", "code": "backend-maintenance",
+                    "errors": [
+                        {"detail": "Invalid width", "queryParameter": "cropWidth"},
+                        {"detail": "Unmapped", "queryParameter": "internal"}
+                    ]
+                });
+                let error = RestError::response(status, body.to_string(), "images", is_write)
+                    .into_error_with_locations(&[LocationMapping::Parameter {
+                        kind: "queryParameter",
+                        name: "cropWidth",
+                        argument: "crop",
+                        pointer: "/width",
+                    }]);
+                assert_eq!(error.message, "Downstream service request failed");
+                assert_eq!(
+                    extension(&error, "code"),
+                    Some(&Value::from("backend-maintenance"))
+                );
+                assert_eq!(
+                    extension(&error, "status"),
+                    Some(&Value::from(status.as_u16()))
+                );
+                assert_eq!(
+                    extension(&error, "outcome"),
+                    is_write.then_some(&Value::from("unknown"))
+                );
+                assert_eq!(extension(&error, "service"), Some(&Value::from("images")));
+                assert_eq!(
+                    extension(&error, "errors"),
+                    Some(&async_graphql::value!([
+                        {"detail": "Invalid width", "argumentName": "crop", "pointer": "/width"},
+                        {"detail": "Unmapped", "argumentName": null, "queryParameter": "internal"}
+                    ]))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn malformed_gateway_problems_keep_unavailable_semantics() {
+        for body in [
+            r#"{"type":"about:blank","title":"Bad Gateway","status":503,"detail":"failure","code":"backend"}"#,
+            r#"{"type":"about:blank","title":"Bad Gateway","status":502,"detail":"failure"}"#,
+            r#"{"type":"other","title":"Bad Gateway","status":502,"detail":"failure","code":"backend"}"#,
+        ] {
+            let error = RestError::response(StatusCode::BAD_GATEWAY, body.into(), "images", true)
+                .into_error();
+            assert_eq!(
+                extension(&error, "code"),
+                Some(&Value::from("service-unavailable"))
+            );
+            assert_eq!(extension(&error, "status"), Some(&Value::from(503)));
+            assert_eq!(extension(&error, "service"), Some(&Value::from("images")));
+            assert_eq!(extension(&error, "outcome"), Some(&Value::from("unknown")));
+        }
+    }
+
+    #[test]
+    fn non_outage_problem_details_preserve_code_and_status() {
         let error = RestError::response(
             StatusCode::BAD_REQUEST,
-            r#"{"detail":"Invalid crop rectangle","code":"invalid-crop","field":"crop"}"#.into(),
+            r#"{"detail":"Invalid crop rectangle","code":"invalid-crop"}"#.into(),
             "images",
             true,
         )
@@ -580,7 +681,6 @@ mod tests {
             Some(&Value::from("invalid-crop"))
         );
         assert_eq!(extension(&error, "status"), Some(&Value::from(400)));
-        assert_eq!(extension(&error, "field"), Some(&Value::from("crop")));
         assert_eq!(extension(&error, "outcome"), None);
         assert_eq!(extension(&error, "errors"), None);
     }
@@ -604,9 +704,9 @@ mod tests {
         assert_eq!(
             extension(&error, "errors"),
             Some(&async_graphql::value!([
-                {"detail": "Required.", "pointer": "/name"},
-                {"detail": "Expected a string or null.", "pointer": "/ingredients/0/amount", "extra": {"value": true}},
-                {"detail": "Unknown property.", "pointer": "/a~1b~0c"}
+                {"detail": "Required.", "pointer": "/name", "argumentName": null},
+                {"detail": "Expected a string or null.", "pointer": "/ingredients/0/amount", "argumentName": null, "extra": {"value": true}},
+                {"detail": "Unknown property.", "pointer": "/a~1b~0c", "argumentName": null}
             ]))
         );
     }
@@ -615,7 +715,7 @@ mod tests {
     fn malformed_errors_extension_does_not_discard_problem_details() {
         let error = RestError::response(
             StatusCode::BAD_REQUEST,
-            r#"{"detail":"Invalid crop","code":"invalid-crop","field":"crop","errors":"not an array"}"#.into(),
+            r#"{"detail":"Invalid crop","code":"invalid-crop","errors":"not an array"}"#.into(),
             "images",
             true,
         )
@@ -625,7 +725,6 @@ mod tests {
             extension(&error, "code"),
             Some(&Value::from("invalid-crop"))
         );
-        assert_eq!(extension(&error, "field"), Some(&Value::from("crop")));
         assert_eq!(extension(&error, "errors"), None);
     }
 
@@ -633,7 +732,7 @@ mod tests {
     fn server_error_write_problem_details_disclose_unknown_outcome() {
         let error = RestError::response(
             StatusCode::INTERNAL_SERVER_ERROR,
-            r#"{"detail":"internal diagnostic","code":"write-failed","field":"name"}"#.into(),
+            r#"{"detail":"internal diagnostic","code":"write-failed"}"#.into(),
             "recipes",
             true,
         )
@@ -644,7 +743,6 @@ mod tests {
             Some(&Value::from("write-failed"))
         );
         assert_eq!(extension(&error, "status"), Some(&Value::from(500)));
-        assert_eq!(extension(&error, "field"), Some(&Value::from("name")));
         assert_eq!(extension(&error, "outcome"), Some(&Value::from("unknown")));
         assert!(!error.message.contains("internal diagnostic"));
     }

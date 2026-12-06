@@ -20,7 +20,9 @@ class TagHttpContractSpec extends TagsApiSpec {
 		response.jsonPath().get('detail') instanceof String
 		!response.jsonPath().getString('detail').isBlank()
 		response.jsonPath().getString('code') == code
-		response.jsonPath().getString('field') == field
+		response.jsonPath().get('field') == null
+		response.jsonPath().getString('errors[0].pointer') == (field == null ? null : "/${field}")
+		field == null || response.jsonPath().getString('errors[0].detail') == response.jsonPath().getString('detail')
 
 		where:
 		method  | path              | body                                              | mediaType          | status | code                     | field
@@ -30,7 +32,7 @@ class TagHttpContractSpec extends TagsApiSpec {
 		'POST'  | '/tags'           | [category: 'course']                              | 'application/json' | 422    | 'invalid-request'        | 'name'
 		'POST'  | '/tags'           | [category: 'course', name: 'Pie', extra: true]      | 'application/json' | 422    | 'invalid-request'        | 'extra'
 		'PATCH' | '/tags/recipes/r' | [addTagIds: null]                                 | 'application/json' | 422    | 'invalid-tag-ids'        | 'addTagIds'
-		'PATCH' | '/tags/recipes/r' | [addTagIds: ['']]                                 | 'application/json' | 422    | 'invalid-tag-ids'        | 'addTagIds'
+		'PATCH' | '/tags/recipes/r' | [addTagIds: ['']]                                 | 'application/json' | 422    | 'invalid-tag-ids'        | 'addTagIds/0'
 		'PATCH' | '/tags/recipes/r' | '{}'                                              | 'text/plain'       | 415    | 'unsupported-media-type' | null
 		'PATCH' | '/tags/recipes/r' | [unexpected: true]                                | 'application/json' | 422    | 'invalid-request'        | 'unexpected'
 	}

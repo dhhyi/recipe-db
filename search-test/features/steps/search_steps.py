@@ -356,6 +356,23 @@ def invalid_search(context):
     context.result = json.loads(raw)
 
 
+@when("I send a tag search request with invalid options:")
+def invalid_tag_search(context):
+    context.status, raw, context.headers = request(
+        REST + "/search/tags", "POST", json.loads(context.text))
+    context.result = json.loads(raw)
+
+
+@then('the response identifies JSON pointer "{pointer}"')
+def response_pointer(context, pointer):
+    pointer = "" if pointer == "ROOT" else pointer
+    assert context.result["code"] == "invalid-search-options", context.result
+    assert context.result["errors"] == [
+        {"detail": context.result["detail"], "pointer": pointer}
+    ], context.result
+    assert "field" not in context.result, context.result
+
+
 @then('the response is HTTP {status:d} with content type "{content_type}"')
 def response_status(context, status, content_type):
     assert context.status == status, (context.status, context.result)

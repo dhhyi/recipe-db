@@ -8,7 +8,7 @@ use tokio::sync::Mutex;
 use tokio::time::Instant;
 
 use crate::events::{EventKind, EventPublisher};
-use crate::rest_client::{RestClient, RestError};
+use crate::rest_client::{argument_error, LocationMapping, RestClient, RestError};
 
 #[derive(Clone, Debug, Deserialize, SimpleObject)]
 pub struct TagCategory {
@@ -267,7 +267,18 @@ impl TagsApi {
                     self.invalidate().await;
                     search.notify_tag_reindex().await;
                 }
-                return Err(error.into_error());
+                return Err(error.into_error_with_locations(&[
+                    LocationMapping::Pointer {
+                        prefix: "/category",
+                        argument: "category",
+                        target: "",
+                    },
+                    LocationMapping::Pointer {
+                        prefix: "/name",
+                        argument: "name",
+                        target: "",
+                    },
+                ]));
             }
         };
         let previous = self.invalidate().await;
@@ -297,7 +308,7 @@ impl TagsApi {
                 self.invalidate().await;
                 search.notify_tag_reindex().await;
             }
-            return Err(error.into_error());
+            return Err(error.into_error_with_locations(&[]));
         }
         self.invalidate().await;
         search.notify_tag_reindex().await;
@@ -331,7 +342,7 @@ impl TagsApi {
         self.client
             .put_empty(&path)
             .await
-            .map_err(RestError::into_error)?;
+            .map_err(|error| error.into_error_with_locations(&[]))?;
         publisher.notify(recipe_id, EventKind::TagsChanged).await;
         Ok(true)
     }
@@ -346,7 +357,7 @@ impl TagsApi {
         self.client
             .delete(&path)
             .await
-            .map_err(RestError::into_error)?;
+            .map_err(|error| error.into_error_with_locations(&[]))?;
         publisher.notify(recipe_id, EventKind::TagsChanged).await;
         Ok(true)
     }
@@ -369,7 +380,20 @@ impl TagsApi {
                 },
             )
             .await
-            .map_err(RestError::into_error)?;
+            .map_err(|err| {
+                err.into_error_with_locations(&[
+                    LocationMapping::Pointer {
+                        prefix: "/addTagIds",
+                        argument: "addTagIds",
+                        target: "",
+                    },
+                    LocationMapping::Pointer {
+                        prefix: "/removeTagIds",
+                        argument: "removeTagIds",
+                        target: "",
+                    },
+                ])
+            })?;
         publisher.notify(recipe_id, EventKind::TagsChanged).await;
         if tags.is_empty() {
             return Ok(Vec::new());
@@ -394,11 +418,7 @@ fn assignment_path(recipe_id: &str, tag_id: &str) -> String {
 }
 
 fn problem_error(detail: &str, code: &str, field: &str, status: StatusCode) -> Error {
-    Error::new(detail).extend_with(|_, extensions| {
-        extensions.set("code", code);
-        extensions.set("field", field);
-        extensions.set("status", status.as_u16());
-    })
+    argument_error(detail, code, field, status.as_u16())
 }
 
 fn nullable_list(
@@ -713,8 +733,11 @@ mod tests {
             Some(&async_graphql::Value::from("invalid-tag-id-list"))
         );
         assert_eq!(
-            error.extensions.as_ref().unwrap().get("field"),
-            Some(&async_graphql::Value::from("addTagIds"))
+            error.extensions.as_ref().unwrap().get("errors"),
+            Some(&async_graphql::value!([{
+                "detail": "Tag ID lists cannot be null; omit the list or provide an array.",
+                "argumentName": "addTagIds"
+            }]))
         );
         assert_eq!(
             error.extensions.as_ref().unwrap().get("status"),

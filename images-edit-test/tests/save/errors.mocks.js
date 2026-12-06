@@ -13,11 +13,10 @@ const saved = { id: "saved", thumbUrl: "/images/saved-thumb.png" };
 export const outage = {
   errors: [
     {
-      // GraphQL could not connect to the images service, e.g. during a restart.
-      message: "images service is unavailable",
+      message: "Invalid crop",
       extensions: {
-        code: "service-unavailable",
-        status: 503,
+        code: "invalid-crop",
+        status: 400,
         service: "images",
       },
     },
@@ -46,6 +45,62 @@ export const graphqlMocks = [
     responses: [
       { data: { recipe: { name: "Testrezept", images: [existing] } } },
       { data: { recipe: { name: "Testrezept", images: [saved, existing] } } },
+    ],
+  },
+  {
+    query: `query {
+      recipe(id: "unknown-recipe") { name images { id thumbUrl } }
+    }`,
+    variables: {},
+    response: { data: { recipe: { name: "Testrezept", images: [existing] } } },
+  },
+  {
+    query: `mutation ($recipeId: ID!, $file: Upload!, $crop: ImageCropInput!) {
+      addImage(recipeId: $recipeId, file: $file, crop: $crop) {
+        url thumbUrl size width height
+      }
+    }`,
+    variables: {
+      recipeId: "unknown-recipe",
+      file: {
+        name: source.name,
+        type: source.mimeType,
+        size: source.buffer.length,
+      },
+      crop: defaultCrop,
+    },
+    responses: [
+      {
+        errors: [
+          {
+            message: "Backend timeout",
+            extensions: {
+              code: "invalid-crop",
+              status: 504,
+              service: "images",
+              outcome: "unknown",
+              errors: [
+                {
+                  argumentName: "crop",
+                  pointer: "/width",
+                  detail: "Width was rejected.",
+                },
+              ],
+            },
+          },
+        ],
+      },
+      {
+        data: {
+          addImage: {
+            url: "/images/saved.png",
+            thumbUrl: "/images/saved-thumb.png",
+            size: 1234,
+            width: 648,
+            height: 486,
+          },
+        },
+      },
     ],
   },
   {

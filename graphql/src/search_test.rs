@@ -484,7 +484,12 @@ async fn similarity_source_and_tags_failures_are_distinct_from_empty_success() {
         if id == "missing" {
             let extensions = response.errors[0].extensions.as_ref().unwrap();
             assert_eq!(extensions.get("code"), Some(&"recipe-not-found".into()));
-            assert_eq!(extensions.get("field"), Some(&"recipeId".into()));
+            assert_eq!(
+                extensions.get("errors"),
+                Some(&async_graphql::value!([
+                    {"detail": "Recipe does not exist.", "argumentName": "recipeId"}
+                ]))
+            );
             assert_eq!(extensions.get("status"), Some(&404.into()));
         }
         if id == "tags-offline" {

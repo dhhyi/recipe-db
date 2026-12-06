@@ -9,7 +9,7 @@ use std::collections::HashSet;
 
 use crate::recipe::Recipe;
 use crate::recipes::RecipesApi;
-use crate::rest_client::{RestClient, RestError};
+use crate::rest_client::{LocationMapping, RestClient, RestError};
 use crate::tags::TagsApi;
 
 pub struct SearchApi {
@@ -141,7 +141,13 @@ impl SearchApi {
         self.client
             .post_read_only("", options)
             .await
-            .map_err(RestError::into_error)
+            .map_err(|err| {
+                err.into_error_with_locations(&[LocationMapping::Pointer {
+                    prefix: "",
+                    argument: "options",
+                    target: "",
+                }])
+            })
     }
 
     pub async fn tag_ids(
@@ -157,7 +163,13 @@ impl SearchApi {
             .client
             .post_read_only("tags", &options)
             .await
-            .map_err(RestError::into_error)?;
+            .map_err(|err| {
+                err.into_error_with_locations(&[LocationMapping::Pointer {
+                    prefix: "/query",
+                    argument: "query",
+                    target: "",
+                }])
+            })?;
         if mode.is_some() && response.mode != mode {
             return Err(
                 Error::new("Tag search did not confirm the requested mode").extend_with(
@@ -304,12 +316,11 @@ impl SearchQuery {
                     .await?
                     .is_none()
                 {
-                    return Err(Error::new("Recipe does not exist.").extend_with(
-                        |_, extensions| {
-                            extensions.set("code", "recipe-not-found");
-                            extensions.set("status", 404);
-                            extensions.set("field", "recipeId");
-                        },
+                    return Err(crate::rest_client::argument_error(
+                        "Recipe does not exist.",
+                        "recipe-not-found",
+                        "recipeId",
+                        404,
                     ));
                 }
                 let tags = ctx
