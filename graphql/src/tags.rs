@@ -64,6 +64,7 @@ struct InventoryState {
     value: Option<Arc<Inventory>>,
     failure: Option<(Instant, Error)>,
     failures: u32,
+    uncertain: bool,
 }
 
 struct Inventory {
@@ -83,9 +84,10 @@ impl TagsApi {
         }
     }
 
-    async fn invalidate(&self) -> Option<Arc<Inventory>> {
+    async fn invalidate(&self, uncertain: bool) -> Option<Arc<Inventory>> {
         let mut state = self.inventory.state.lock().await;
         state.generation = state.generation.wrapping_add(1);
+        state.uncertain |= uncertain;
         state.failure = None;
         state.failures = 0;
         state.value.take()
@@ -125,7 +127,10 @@ impl TagsApi {
             match result {
                 Ok(value) => {
                     let value = Arc::new(value);
-                    state.value = Some(value.clone());
+                    // A timed-out write may commit after any subsequent reload.
+                    if !state.uncertain {
+                        state.value = Some(value.clone());
+                    }
                     state.failure = None;
                     state.failures = 0;
                     return Ok(value);
@@ -274,13 +279,13 @@ impl TagsApi {
             Ok(tag) => tag,
             Err(error) => {
                 if error.outcome_unknown() {
-                    self.invalidate().await;
+                    self.invalidate(true).await;
                     search.notify_tag_reindex().await;
                 }
                 return Err(error.into_error());
             }
         };
-        let previous = self.invalidate().await;
+        let previous = self.invalidate(false).await;
         search.notify_tag_reindex().await;
         let categories = match previous {
             Some(inventory) => inventory.categories.clone(),
@@ -304,12 +309,12 @@ impl TagsApi {
         let path = RestClient::encode_path_segment(id);
         if let Err(error) = self.client.delete(&path).await {
             if error.outcome_unknown() {
-                self.invalidate().await;
+                self.invalidate(true).await;
                 search.notify_tag_reindex().await;
             }
             return Err(error.into_error());
         }
-        self.invalidate().await;
+        self.invalidate(false).await;
         search.notify_tag_reindex().await;
         Ok(true)
     }

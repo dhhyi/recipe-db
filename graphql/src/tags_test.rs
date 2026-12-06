@@ -861,7 +861,7 @@ async fn inventory_backoff_recovery_and_nullable_errors() {
     assert_eq!(api.inventory.state.lock().await.failures, 0);
     fixture.lock().unwrap().inventory_offline = true;
     assert_eq!(api.list_tags(None).await.unwrap().len(), 2);
-    api.invalidate().await;
+    api.invalidate(false).await;
     assert!(api.list_tags(None).await.is_err());
 
     let schema = crate::schema::build_schema(crate::mode::RuntimeMode::Testing, None);
@@ -881,7 +881,7 @@ async fn inventory_backoff_recovery_and_nullable_errors() {
     assert!(data["searchTags"].is_null());
     fixture.lock().unwrap().inventory_offline = false;
     fixture.lock().unwrap().tag_mode = "empty".into();
-    api.invalidate().await;
+    api.invalidate(false).await;
     assert!(api.list_tags(None).await.unwrap().is_empty());
     task.abort();
     match previous {
@@ -1064,6 +1064,21 @@ async fn uncertain_writes_invalidate_warm_inventory_and_keep_unknown_errors() {
         schema.execute(Request::new(query).data(crate::test_context("owner")))
     };
     assert!(execute("{ tags { id } }").await.errors.is_empty());
+    let reads = fixture.lock().unwrap().inventory_reads;
+    let response =
+        execute("mutation { createTag(category: \"invalid\", name: \"X\") { id } }").await;
+    assert_eq!(response.errors.len(), 1);
+    assert_eq!(
+        response.errors[0]
+            .extensions
+            .as_ref()
+            .unwrap()
+            .get("outcome"),
+        None
+    );
+    assert!(execute("{ tags { id } }").await.errors.is_empty());
+    assert_eq!(fixture.lock().unwrap().inventory_reads, reads);
+    assert_eq!(fixture.lock().unwrap().reindexes, 0);
     for (mutation, expected) in [
         (
             "mutation { createTag(category: \"new-category\", name: \"Added\") { id } }",
@@ -1091,20 +1106,27 @@ async fn uncertain_writes_invalidate_warm_inventory_and_keep_unknown_errors() {
     }
     assert_eq!(fixture.lock().unwrap().reindexes, 2);
     let reads = fixture.lock().unwrap().inventory_reads;
-    let response =
-        execute("mutation { createTag(category: \"invalid\", name: \"X\") { id } }").await;
-    assert_eq!(response.errors.len(), 1);
+    fixture.lock().unwrap().added = None;
+    let response = execute("{ tags { id } }").await;
+    assert!(response.errors.is_empty(), "{response:?}");
     assert_eq!(
-        response.errors[0]
-            .extensions
-            .as_ref()
-            .unwrap()
-            .get("outcome"),
-        None
+        response.data.into_json().unwrap()["tags"],
+        json!([{"id":"opaque/two"}])
     );
-    assert!(execute("{ tags { id } }").await.errors.is_empty());
-    assert_eq!(fixture.lock().unwrap().inventory_reads, reads);
-    assert_eq!(fixture.lock().unwrap().reindexes, 2);
+    assert_eq!(fixture.lock().unwrap().inventory_reads, reads + 1);
+    fixture.lock().unwrap().uncertain_write = false;
+    assert!(execute("mutation { deleteTag(id: \"opaque/one\") }")
+        .await
+        .errors
+        .is_empty());
+    fixture.lock().unwrap().added =
+        Some(json!({"id":"late","category":"new-category","name":"Late"}));
+    let response = execute("{ tags { id } }").await;
+    assert!(response.errors.is_empty(), "{response:?}");
+    assert_eq!(
+        response.data.into_json().unwrap()["tags"],
+        json!([{"id":"opaque/two"},{"id":"late"}])
+    );
     server.abort();
     match previous {
         Some(value) => std::env::set_var("REST_ENDPOINT", value),
