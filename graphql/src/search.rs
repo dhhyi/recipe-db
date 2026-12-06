@@ -19,7 +19,7 @@ pub struct SearchApi {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SearchResponse {
-    recipe_ids: Vec<String>,
+    hits: Vec<RecipeSearchHit>,
     found: i32,
     page: i32,
     per_page: i32,
@@ -43,7 +43,7 @@ pub enum TagSearchMode {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SimilarSearchResponse {
-    recipe_ids: Vec<String>,
+    hits: Vec<RecipeSearchHit>,
     found: u64,
     page: u64,
     per_page: u64,
@@ -203,7 +203,7 @@ impl SearchApi {
                 .post_read_only("", &options)
                 .await
                 .map_err(RestError::into_error)?;
-            let count = result.recipe_ids.len() as u64;
+            let count = result.hits.len() as u64;
             if result.search_cutoff {
                 return Err(
                     Error::new("Similarity search was cut off before completion").extend_with(
@@ -231,7 +231,8 @@ impl SearchApi {
             found = Some(result.found);
             received += count;
             let previous_len = ids.len();
-            for id in result.recipe_ids {
+            for hit in result.hits {
+                let id = hit.id.to_string();
                 if id.is_empty() || id == source {
                     return Err(Error::new(
                         "Similarity search returned an invalid recipe ID",
@@ -254,11 +255,59 @@ impl SearchApi {
     }
 }
 
+/// An eventually consistent search-index projection, not an authoritative recipe.
+#[derive(Deserialize, SimpleObject)]
+#[serde(rename_all = "camelCase")]
+#[graphql(complex)]
+pub struct RecipeSearchHit {
+    id: ID,
+    name: String,
+    thumbnail_url: Option<String>,
+    #[graphql(skip)]
+    rating_average: f64,
+    #[graphql(skip)]
+    rating_count: i32,
+    #[graphql(skip)]
+    tag_ids: Vec<String>,
+}
+
+#[ComplexObject]
+impl RecipeSearchHit {
+    async fn rating(&self, ctx: &Context<'_>) -> Option<Result<crate::ratings::Rating, Error>> {
+        Some((|| {
+            ctx.data::<crate::auth::RequestContext>()?
+                .require(crate::auth::Capability::ReadAggregateRatings)
+                .map_err(crate::auth::AuthorizationError::into_graphql_error)?;
+            Ok(crate::ratings::Rating {
+                recipe_id: self.id.clone(),
+                average: Some(self.rating_average),
+                count: Some(self.rating_count),
+            })
+        })())
+    }
+
+    /// Missing inventory IDs are omitted; null indicates an inventory error.
+    async fn tags(&self, ctx: &Context<'_>) -> Option<Result<Vec<crate::tags::Tag>, Error>> {
+        Some(
+            async {
+                ctx.data::<crate::auth::RequestContext>()?
+                    .require(crate::auth::Capability::ReadPublic)
+                    .map_err(crate::auth::AuthorizationError::into_graphql_error)?;
+                Ok(ctx
+                    .data::<TagsApi>()?
+                    .ranked_tags(self.tag_ids.clone(), &HashSet::new(), false)
+                    .await?
+                    .unwrap_or_default())
+            }
+            .await,
+        )
+    }
+}
+
 #[derive(SimpleObject)]
 #[graphql(complex)]
 pub struct RecipeSearchResult {
-    #[graphql(skip)]
-    recipe_ids: Vec<String>,
+    hits: Vec<RecipeSearchHit>,
     found: i32,
     page: i32,
     per_page: i32,
@@ -274,10 +323,10 @@ impl RecipeSearchResult {
                 let mut error = error.into_server_error(ctx.item.pos);
                 error = ctx.set_error_path(error);
                 ctx.add_error(error);
-                return vec![None; self.recipe_ids.len()];
+                return vec![None; self.hits.len()];
             }
         };
-        let results = join_all(self.recipe_ids.iter().map(|id| api.get_recipe(id))).await;
+        let results = join_all(self.hits.iter().map(|hit| api.get_recipe(hit.id.as_str()))).await;
         results
             .into_iter()
             .enumerate()
@@ -356,7 +405,7 @@ impl SearchQuery {
             async {
                 let result = ctx.data::<SearchApi>()?.search(&options.0).await?;
                 Ok(RecipeSearchResult {
-                    recipe_ids: result.recipe_ids,
+                    hits: result.hits,
                     found: result.found,
                     page: result.page,
                     per_page: result.per_page,

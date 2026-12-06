@@ -37,7 +37,7 @@ fn search(index: *Index, a: Allocator, options: Value) !Response {
         const forwarded = if (default_fields) try expandDefaultFieldOption(a, key, value) else value;
         try query.writer().print("{s}={s}&", .{ try escape(a, key), try escape(a, forwarded) });
     }
-    try query.appendSlice("highlight_fields=none&highlight_full_fields=none&include_fields=id");
+    try query.appendSlice("highlight_fields=none&highlight_full_fields=none&include_fields=id,name,rating_average,rating_count,tag_ids,thumbnail_url");
     const response = try index.typesense(a, "GET", query.items, null);
     if (response.status != 200) return response;
     return .{ .status = 200, .body = try searchResponse(a, try parse(a, response.body)) };
@@ -80,19 +80,19 @@ test "legacy per-field options keep their existing field positions with default 
 }
 
 fn searchResponse(a: Allocator, root: Value) ![]const u8 {
-    var ids = std.ArrayList(Value).init(a);
+    var hits_out = std.ArrayList(Value).init(a);
     if (root != .object) return error.InvalidDependencyResponse;
     const cutoff = try get(root, "search_cutoff");
     if (cutoff != .bool) return error.InvalidDependencyResponse;
     if (root.object.get("hits")) |hits| {
-        for (try array(hits)) |hit| try ids.append(str(try text(try get(try get(hit, "document"), "id"))));
+        for (try array(hits)) |hit| try hits_out.append(try searchHit(a, hit));
     } else {
         for (try array(try get(root, "grouped_hits"))) |group| {
-            for (try array(try get(group, "hits"))) |hit| try ids.append(str(try text(try get(try get(hit, "document"), "id"))));
+            for (try array(try get(group, "hits"))) |hit| try hits_out.append(try searchHit(a, hit));
         }
     }
     return try encode(a, .{
-        .recipeIds = ids.items,
+        .hits = hits_out.items,
         .facetCounts = try get(root, "facet_counts"),
         .found = try get(root, "found"),
         .outOf = try get(root, "out_of"),
@@ -100,6 +100,28 @@ fn searchResponse(a: Allocator, root: Value) ![]const u8 {
         .perPage = try get(try get(root, "request_params"), "per_page"),
         .searchCutoff = cutoff.bool,
     });
+}
+
+fn searchHit(a: Allocator, hit: Value) !Value {
+    const doc = try get(hit, "document");
+    const id = try text(try get(doc, "id"));
+    const name = try text(try get(doc, "name"));
+    const average = try get(doc, "rating_average");
+    if (average != .integer and average != .float) return error.InvalidDependencyResponse;
+    const count = try get(doc, "rating_count");
+    if (count != .integer or count.integer < 0) return error.InvalidDependencyResponse;
+    const ids = try get(doc, "tag_ids");
+    for (try array(ids)) |tag_id| _ = try text(tag_id);
+    const thumbnail = doc.object.get("thumbnail_url") orelse Value.null;
+    if (thumbnail != .null) _ = try text(thumbnail);
+    var result = json.object(a);
+    try result.object.put("id", str(id));
+    try result.object.put("name", str(name));
+    try result.object.put("ratingAverage", average);
+    try result.object.put("ratingCount", count);
+    try result.object.put("tagIds", ids);
+    try result.object.put("thumbnailUrl", thumbnail);
+    return result;
 }
 
 fn invalidTypesenseOptions(response: Response) bool {
@@ -148,14 +170,20 @@ test "search cutoff is explicitly forwarded and missing or malformed metadata fa
     defer arena.deinit();
     const a = arena.allocator();
     var root = try parse(a,
-        \\{"hits":[{"document":{"id":"r1"}}],"facet_counts":[],"found":1,"out_of":1,
+        \\{"hits":[{"document":{"id":"r1","name":"One","rating_average":4.5,"rating_count":2,"tag_ids":["t1"],"thumbnail_url":"/thumb"}}],"facet_counts":[],"found":1,"out_of":1,
         \\"page":1,"request_params":{"per_page":10},"search_cutoff":false}
     );
     for ([_]bool{ false, true }) |cutoff| {
         try root.object.put("search_cutoff", .{ .bool = cutoff });
         const result = try parse(a, try searchResponse(a, root));
         try std.testing.expectEqual(cutoff, (try get(result, "searchCutoff")).bool);
-        try std.testing.expectEqualStrings("r1", try text((try array(try get(result, "recipeIds")))[0]));
+        const hit = (try array(try get(result, "hits")))[0];
+        try std.testing.expectEqualStrings("r1", try text(try get(hit, "id")));
+        try std.testing.expectEqualStrings("One", try text(try get(hit, "name")));
+        try std.testing.expectEqual(@as(f64, 4.5), (try get(hit, "ratingAverage")).float);
+        try std.testing.expectEqual(@as(i64, 2), (try get(hit, "ratingCount")).integer);
+        try std.testing.expectEqualStrings("t1", try text((try array(try get(hit, "tagIds")))[0]));
+        try std.testing.expectEqualStrings("/thumb", try text(try get(hit, "thumbnailUrl")));
     }
     for ([_]Value{ .null, .{ .integer = 0 }, str("false") }) |invalid| {
         try root.object.put("search_cutoff", invalid);
@@ -163,6 +191,34 @@ test "search cutoff is explicitly forwarded and missing or malformed metadata fa
     }
     _ = root.object.swapRemove("search_cutoff");
     try std.testing.expectError(error.InvalidDependencyResponse, searchResponse(a, root));
+}
+
+test "grouped hits preserve order, pagination, facets and absent thumbnails" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const root = try parse(a,
+        \\{"grouped_hits":[{"hits":[{"document":{"id":"b","name":"Beta","rating_average":0,"rating_count":0,"tag_ids":[]}}]},
+        \\{"hits":[{"document":{"id":"a","name":"Alpha","rating_average":3.5,"rating_count":2,"tag_ids":["x","y"],"thumbnail_url":"/a"}}]}],
+        \\"facet_counts":[{"field_name":"ingredients","counts":[]}],"found":2,"out_of":12,
+        \\"page":3,"request_params":{"per_page":2},"search_cutoff":false}
+    );
+    const result = try parse(a, try searchResponse(a, root));
+    const hits = try array(try get(result, "hits"));
+    try std.testing.expectEqual(@as(usize, 2), hits.len);
+    try std.testing.expectEqualStrings("b", try text(try get(hits[0], "id")));
+    try std.testing.expectEqual(.null, try get(hits[0], "thumbnailUrl"));
+    try std.testing.expectEqualStrings("a", try text(try get(hits[1], "id")));
+    try std.testing.expectEqualStrings("/a", try text(try get(hits[1], "thumbnailUrl")));
+    try std.testing.expectEqual(@as(i64, 2), (try get(result, "found")).integer);
+    try std.testing.expectEqual(@as(i64, 12), (try get(result, "outOf")).integer);
+    try std.testing.expectEqual(@as(i64, 3), (try get(result, "page")).integer);
+    try std.testing.expectEqual(@as(i64, 2), (try get(result, "perPage")).integer);
+    try std.testing.expectEqualStrings("ingredients", try text(try get((try array(try get(result, "facetCounts")))[0], "field_name")));
+    var malformed = try parse(a, "{\"document\":{\"id\":\"x\",\"name\":\"X\",\"rating_average\":0,\"rating_count\":0}}");
+    try std.testing.expectError(error.InvalidDependencyResponse, searchHit(a, malformed));
+    malformed = try parse(a, "{\"document\":{\"id\":\"x\",\"name\":\"X\",\"rating_average\":0,\"rating_count\":0,\"tag_ids\":[3]}}");
+    try std.testing.expectError(error.InvalidDependencyResponse, searchHit(a, malformed));
 }
 
 test "Typesense unknown search fields are invalid options, not dependency outages" {
@@ -371,8 +427,9 @@ test "stalled tag dependency does not block a recipe request" {
             var recipe_server = std.http.Server.init(recipe, &recipe_buffer);
             var recipe_request = try recipe_server.receiveHead();
             try std.testing.expect(std.mem.startsWith(u8, recipe_request.head.target, "/collections/recipes/"));
+            try std.testing.expect(std.mem.indexOf(u8, recipe_request.head.target, "include_fields=id,name,rating_average,rating_count,tag_ids,thumbnail_url") != null);
             try recipe_request.respond(
-                \\{"hits":[{"document":{"id":"r1"}}],"facet_counts":[],"found":1,"out_of":1,"page":1,"request_params":{"per_page":10},"search_cutoff":false}
+                \\{"hits":[{"document":{"id":"r1","name":"One","rating_average":0,"rating_count":0,"tag_ids":[]}}],"facet_counts":[],"found":1,"out_of":1,"page":1,"request_params":{"per_page":10},"search_cutoff":false}
             , .{ .keep_alive = false });
             self.release.wait();
             try tag_request.respond(
@@ -426,7 +483,7 @@ test "stalled tag dependency does not block a recipe request" {
     tag_handler.join();
     fixture_thread.join();
     if (fixture.failure) |err| return err;
-    try std.testing.expect(std.mem.indexOf(u8, response, "\"recipeIds\":[\"r1\"]") != null);
+    try std.testing.expect(std.mem.indexOf(u8, response, "\"hits\":[{\"id\":\"r1\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, excess, "503 Service Unavailable") != null);
     try std.testing.expect(std.mem.indexOf(u8, excess, "tag-search-busy") != null);
     try std.testing.expectEqual(@as(usize, 0), ctx.active.load(.monotonic));
