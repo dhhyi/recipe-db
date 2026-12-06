@@ -30,6 +30,26 @@ load production-k3d-transition-setup
     .initContainers[-1].env[0].value == "custom"' "$MOCK_LOG.deployments"
 }
 
+@test "backup replacements can be ready while another original workload is still running" {
+  export MOCK_TRANSITION_FAULT=overlap
+  run_transition
+  [ "$status" -eq 0 ]
+  jq -e --slurpfile original "$MOCK_LOG.original-pods" '
+    [.items[] | select(.metadata.labels["app.kubernetes.io/name"] == "recipes")] as $replacements |
+    ($replacements | length) == 2 and
+    all($replacements[];
+      . as $pod |
+      all($original[0].items[]; .metadata.uid != $pod.metadata.uid) and
+      .status.conditions[0].status == "True" and
+      any(.spec.containers[0].env[]; .name == "MODE" and .value == "backup")) and
+    any(.items[];
+      . as $pod |
+      .metadata.labels["app.kubernetes.io/name"] == "search" and
+      any($original[0].items[]; .metadata.uid == $pod.metadata.uid) and
+      .status.phase == "Running")
+  ' "$MOCK_LOG.overlap-pods"
+}
+
 @test "transition rejects an empty list resourceVersion before submission" {
   export MOCK_TRANSITION_RV=
   assert_transition_refused

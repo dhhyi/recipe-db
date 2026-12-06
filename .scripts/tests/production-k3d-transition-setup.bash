@@ -121,6 +121,9 @@ kube() {
       if [[ $MOCK_TRANSITION_FAULT == partial && $* == *deployment/search* ]]; then
         echo fault:partial >> "$MOCK_LOG"; return 1
       fi
+      if [[ $MOCK_TRANSITION_FAULT == overlap && $* == *deployment/search* ]]; then
+        transition_pods "" > "$MOCK_LOG.overlap-pods"
+      fi
       if [[ $MOCK_TRANSITION_FAULT == corrupt-response ]]; then
         echo fault:corrupt-response >> "$MOCK_LOG"
         transition_patch "$@" | jq '.spec.template.spec.containers[0].image="unexpected"'
