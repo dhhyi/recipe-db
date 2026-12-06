@@ -23,7 +23,9 @@ async function assertListScreenshot(
     ),
     canvas,
   );
-  for (const list of canvas.querySelectorAll("main ol, main ul")) {
+  const lists = canvas.querySelectorAll("main ol, main ul");
+  expect(lists.length).toBeGreaterThan(0);
+  for (const list of lists) {
     expect(getComputedStyle(list).listStyleType).toBe(markerType);
     for (const item of list.children) {
       expect(getComputedStyle(item).listStyleType).toBe(markerType);
