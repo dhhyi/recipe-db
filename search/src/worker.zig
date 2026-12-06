@@ -14,6 +14,10 @@ fn deadline(now: i64, succeeded: bool) i64 {
     return now + if (succeeded) @as(i64, 24 * 60 * 60) else @as(i64, 30);
 }
 
+fn imageRetry(current: i64, now: i64) i64 {
+    return @min(current, deadline(now, false));
+}
+
 fn inspectBus(bus: *Bus, state: *State, checkpoint: u64) !bool {
     var info: ?*c.jsConsumerInfo = null;
     try natsCheck(c.js_GetConsumerInfo(&info, bus.js, "RECIPE_EVENTS", durable, null, null));
@@ -102,11 +106,12 @@ pub fn worker(cfg: Config, state: *State) void {
             state.mutex.unlock();
             const result = rebuild(&index, arena.allocator(), watermark);
             arena.deinit();
+            const image_degraded = index.takeImageDegraded();
             state.mutex.lock();
             if (result) {
                 state.complete(job, null);
                 state.checkpoint = index.checkpoint;
-                next_rebuild = deadline(std.time.timestamp(), true);
+                next_rebuild = deadline(std.time.timestamp(), !image_degraded);
                 std.log.info("rebuild {d} completed", .{job});
             } else |err| {
                 state.complete(job, @errorName(err));
@@ -150,6 +155,7 @@ pub fn worker(cfg: Config, state: *State) void {
             continue;
         };
         const outcome = process(&index, a, envelope, msg);
+        if (index.takeImageDegraded()) next_rebuild = imageRetry(next_rebuild, std.time.timestamp());
         const done = if (outcome) natsCheck(c.natsMsg_AckSync(msg, null, null)) else |err| failed: {
             std.log.err("event unfinished: {s}", .{@errorName(err)});
             break :failed @as(anyerror!void, err);
@@ -183,6 +189,8 @@ fn process(index: *Index, a: Allocator, e: Event, msg: ?*c.natsMsg) !void {
 test "daily schedule, failed rebuild retry and overlapping jobs" {
     try std.testing.expectEqual(@as(i64, 86410), deadline(10, true));
     try std.testing.expectEqual(@as(i64, 40), deadline(10, false));
+    try std.testing.expectEqual(@as(i64, 40), imageRetry(86410, 10));
+    try std.testing.expectEqual(@as(i64, 25), imageRetry(25, 10));
     var state = State{};
     try std.testing.expectEqual(@as(u64, 1), state.request());
     state.active = 1;

@@ -30,6 +30,7 @@
     },
     { "name": "rating_count", "type": "int32" },
     { "name": "has_image", "type": "bool", "optional": true, "facet": true },
-    { "name": "thumbnail_url", "type": "string", "optional": true, "facet": false }
+    { "name": "thumbnail_url", "type": "string", "optional": true, "facet": false },
+    { "name": "image_projection_complete", "type": "bool", "optional": true, "facet": false }
   ]
 }

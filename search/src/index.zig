@@ -43,7 +43,8 @@ fn tagSchemaPresent(schema: Value) !bool {
 fn recipeSchemaPresent(schema: Value) !bool {
     const tags = try tagSchemaPresent(schema);
     const thumbnail = try fieldPresent(schema, "thumbnail_url", "string", false);
-    return tags and thumbnail;
+    const image_complete = try fieldPresent(schema, "image_projection_complete", "bool", false);
+    return tags and thumbnail and image_complete;
 }
 
 const OptionalSource = enum { rating, image, inspirations, tags };
@@ -93,6 +94,13 @@ pub const Index = struct {
     cfg: Config,
     message: ?*c.natsMsg = null,
     checkpoint: u64 = 0,
+    image_degraded: bool = false,
+
+    pub fn takeImageDegraded(self: *Index) bool {
+        const degraded = self.image_degraded;
+        self.image_degraded = false;
+        return degraded;
+    }
 
     pub fn saveCheckpoint(self: *Index, sequence: u64) !void {
         // O_PATH directory descriptors cannot be fsynced on Linux.
@@ -128,11 +136,13 @@ pub const Index = struct {
             const ids = try tagFieldPresent(current, "tag_ids", true);
             const names = try tagFieldPresent(current, "tag_names", false);
             const thumbnail = try fieldPresent(current, "thumbnail_url", "string", false);
-            if (ids and names and thumbnail) return;
+            const image_complete = try fieldPresent(current, "image_projection_complete", "bool", false);
+            if (ids and names and thumbnail and image_complete) return;
             var fields = std.ArrayList(Value).init(a);
             if (!ids) try fields.append(try parse(a, "{\"name\":\"tag_ids\",\"type\":\"string[]\",\"optional\":true,\"facet\":true}"));
             if (!names) try fields.append(try parse(a, "{\"name\":\"tag_names\",\"type\":\"string[]\",\"optional\":true,\"facet\":false,\"locale\":\"de\"}"));
             if (!thumbnail) try fields.append(try parse(a, "{\"name\":\"thumbnail_url\",\"type\":\"string\",\"optional\":true,\"facet\":false}"));
+            if (!image_complete) try fields.append(try parse(a, "{\"name\":\"image_projection_complete\",\"type\":\"bool\",\"optional\":true,\"facet\":false}"));
             const migrated = try self.typesense(a, "PATCH", collection, try encode(a, .{ .fields = fields.items }));
             if (migrated.status != 200) return error.TypesenseSchema;
             // Confirm the deployed schema, not merely acceptance of the update.
@@ -168,6 +178,7 @@ pub const Index = struct {
         // POST upsert replaces the whole document, unlike PATCH which retains omitted fields.
         const written = try self.typesense(a, "POST", collection ++ "/documents?action=upsert", try encode(a, doc));
         if (written.status != 200 and written.status != 201) return error.TypesenseWriteFailed;
+        if (response.failed.contains(.image)) self.image_degraded = true;
         return true;
     }
     pub fn rebuild(self: *Index, a: Allocator) !void {
@@ -223,7 +234,7 @@ fn recipeDocument(a: Allocator, recipe: Value, failed: std.EnumSet(OptionalSourc
     try doc.object.put("ingredients", .{ .array = ingredients });
     try doc.object.put("ingredient_units", .{ .array = units });
     try optional(a, &doc, old, recipe, failed, .rating, &.{ "rating_average", "rating_count" });
-    try optional(a, &doc, old, recipe, failed, .image, &.{ "has_image", "thumbnail_url" });
+    try optional(a, &doc, old, recipe, failed, .image, &.{ "has_image", "thumbnail_url", "image_projection_complete" });
     try optional(a, &doc, old, recipe, failed, .inspirations, &.{"inspiration_urls"});
     try optional(a, &doc, old, recipe, failed, .tags, &.{ "tag_ids", "tag_names" });
     return doc;
@@ -258,6 +269,7 @@ fn optional(a: Allocator, doc: *Value, old: ?Value, recipe: Value, failed: std.E
         .image => {
             if (value != .null and value != .object) return error.InvalidDependencyResponse;
             try doc.object.put("has_image", .{ .bool = value != .null });
+            try doc.object.put("image_projection_complete", .{ .bool = true });
             if (value != .null) try doc.object.put("thumbnail_url", str(try text(try get(value, "thumbUrl"))));
         },
         .inspirations => {
@@ -282,7 +294,11 @@ fn preserveSource(doc: *Value, old: ?Value, source: OptionalSource, names: []con
         if (has_image.bool) {
             const thumbnail = get(previous, "thumbnail_url") catch return error.OptionalSourceUnavailableWithoutPreviousDocument;
             _ = try text(thumbnail);
-        } else if (previous.object.contains("thumbnail_url")) return error.InvalidDependencyResponse;
+        } else {
+            if (previous.object.contains("thumbnail_url")) return error.InvalidDependencyResponse;
+            const complete = get(previous, "image_projection_complete") catch return error.OptionalSourceUnavailableWithoutPreviousDocument;
+            if (complete != .bool or !complete.bool) return error.OptionalSourceUnavailableWithoutPreviousDocument;
+        }
     }
     if (source == .tags) {
         const previous = old orelse return error.OptionalSourceUnavailableWithoutPreviousDocument;
@@ -418,6 +434,8 @@ test "image projection follows the default and preserves only known images durin
     try std.testing.expect(!preserved_absence.object.contains("thumbnail_url"));
     var legacy = try parse(a, previousFixture);
     _ = legacy.object.swapRemove("thumbnail_url");
+    try std.testing.expectError(error.OptionalSourceUnavailableWithoutPreviousDocument, recipeDocument(a, recipe, failed, legacy, "r1"));
+    try legacy.object.put("has_image", .{ .bool = false });
     try std.testing.expectError(error.OptionalSourceUnavailableWithoutPreviousDocument, recipeDocument(a, recipe, failed, legacy, "r1"));
     _ = legacy.object.swapRemove("has_image");
     try std.testing.expectError(error.OptionalSourceUnavailableWithoutPreviousDocument, recipeDocument(a, recipe, failed, legacy, "r1"));
@@ -708,12 +726,15 @@ test "recoverable image outage preserves the thumbnail without blocking other re
     } };
     const thread = try std.Thread.spawn(.{}, Fixture.run, .{&fixture});
     const result = index.reload(a, "r1");
+    const degraded = index.takeImageDegraded();
     const unrelated = index.reload(a, "r2");
     const deleted = index.reload(a, "r3");
     const recovered = index.reload(a, "r1");
     thread.join();
     if (fixture.failure) |err| return err;
     try std.testing.expect(try result);
+    try std.testing.expect(degraded);
+    try std.testing.expect(!index.takeImageDegraded());
     try std.testing.expect(try unrelated);
     try std.testing.expect(!try deleted);
     try std.testing.expect(try recovered);
@@ -801,6 +822,8 @@ test "populated legacy thumbnail migration fails closed on image outage and reco
             const paths = [_][]const u8{
                 collection, collection, collection, "/graphql",                    "/graphql",                               collection ++ "/documents/r1",
                 collection, "/graphql", "/graphql", collection ++ "/documents/r1", collection ++ "/documents?action=upsert", collection ++ "/documents/export",
+                collection, "/graphql", "/graphql", collection ++ "/documents/r1", collection ++ "/documents?action=upsert", collection ++ "/documents/export",
+                collection, "/graphql", "/graphql", collection ++ "/documents/r1", collection ++ "/documents?action=upsert", collection ++ "/documents/export",
             };
             for (paths, 0..) |path, step| {
                 var fds = [_]std.posix.pollfd{.{ .fd = self.server.stream.handle, .events = std.posix.POLL.IN, .revents = 0 }};
@@ -832,27 +855,36 @@ test "populated legacy thumbnail migration fails closed on image outage and reco
                         try std.testing.expect(try fieldPresent(patch, "thumbnail_url", "string", false));
                         try request.respond("{}", .{ .keep_alive = false });
                     },
-                    2, 6 => try request.respond(@embedFile("schema.json"), .{ .keep_alive = false }),
-                    3, 7 => try request.respond("{\"data\":{\"recipes\":[{\"id\":\"r1\"}]}}", .{ .keep_alive = false }),
-                    4 => try request.respond(try std.fmt.allocPrint(a,
+                    2, 6, 12, 18 => try request.respond(@embedFile("schema.json"), .{ .keep_alive = false }),
+                    3, 7, 13, 19 => try request.respond("{\"data\":{\"recipes\":[{\"id\":\"r1\"}]}}", .{ .keep_alive = false }),
+                    4, 14 => try request.respond(try std.fmt.allocPrint(a,
                         \\{{"data":{{"recipe":{s}}},
                         \\"errors":[{{"message":"offline","path":["recipe","image"],"extensions":{{"code":"service-unavailable","status":503,"service":"images"}}}}]}}
                     , .{recipeFixture}), .{ .keep_alive = false }),
                     5, 9 => {
                         var old = try parse(a, previousFixture);
                         _ = old.object.swapRemove("thumbnail_url");
+                        try old.object.put("has_image", .{ .bool = false });
                         try request.respond(try encode(a, old), .{ .keep_alive = false });
                     },
-                    8 => {
+                    8, 20 => {
                         var recipe = try parse(a, recipeFixture);
                         try recipe.object.put("image", try parse(a, "{\"thumbUrl\":\"/recovered\"}"));
                         try request.respond(try encode(a, .{ .data = .{ .recipe = recipe } }), .{ .keep_alive = false });
                     },
-                    10 => {
+                    15 => try request.respond("{\"has_image\":false,\"image_projection_complete\":true}", .{ .keep_alive = false }),
+                    21 => try request.respond("{\"has_image\":false,\"image_projection_complete\":true}", .{ .keep_alive = false }),
+                    16 => {
+                        const doc = try parse(a, body);
+                        try std.testing.expect(!(try get(doc, "has_image")).bool);
+                        try std.testing.expect(!doc.object.contains("thumbnail_url"));
+                        try request.respond("{}", .{ .keep_alive = false });
+                    },
+                    10, 22 => {
                         try std.testing.expectEqualStrings("/recovered", try text(try get(try parse(a, body), "thumbnail_url")));
                         try request.respond("{}", .{ .keep_alive = false });
                     },
-                    11 => try request.respond("{\"id\":\"r1\"}\n", .{ .keep_alive = false }),
+                    11, 17, 23 => try request.respond("{\"id\":\"r1\"}\n", .{ .keep_alive = false }),
                     else => unreachable,
                 }
             }
@@ -883,11 +915,19 @@ test "populated legacy thumbnail migration fails closed on image outage and reco
     try std.testing.expect(!state.ready);
     const retry = index.rebuild(a);
     state.complete(2, if (retry) null else |err| @errorName(err));
+    const outage = index.rebuild(a);
+    const degraded = index.takeImageDegraded();
+    const recovered = index.rebuild(a);
+    const still_degraded = index.takeImageDegraded();
     thread.join();
     if (fixture.failure) |err| return err;
     try std.testing.expectError(error.OptionalSourceUnavailableWithoutPreviousDocument, first);
     try retry;
     try std.testing.expect(state.ready);
+    try outage;
+    try std.testing.expect(degraded);
+    try recovered;
+    try std.testing.expect(!still_degraded);
 }
 
 test "legacy migration retries across restart and manual rebuild clears a private source reset" {
@@ -932,6 +972,7 @@ test "legacy migration retries across restart and manual rebuild clears a privat
                         try std.testing.expect(!try tagFieldPresent(patch, "tag_ids", true));
                         try std.testing.expect(try tagFieldPresent(patch, "tag_names", false));
                         try std.testing.expect(try fieldPresent(patch, "thumbnail_url", "string", false));
+                        try std.testing.expect(try fieldPresent(patch, "image_projection_complete", "bool", false));
                         try request.respond("{}", .{ .keep_alive = false });
                     },
                     2, 6, 12, 18 => try request.respond(@embedFile("schema.json"), .{ .keep_alive = false }),
