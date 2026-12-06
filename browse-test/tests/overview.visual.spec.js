@@ -16,7 +16,12 @@ for (const role of ["anonymous", "member", "owner"]) {
     const services = browseServices();
     services.response.data.ratingsOnline = true;
     const listing = searchResults("E2E Milchreis", 1, 12, [], sortBy);
-    listing.response.data.searchRecipes.recipes = recipes.toReversed();
+    listing.response.data.searchRecipes.hits = recipes
+      .toReversed()
+      .map(({ image, ...recipe }) => ({
+        ...recipe,
+        thumbnailUrl: image?.thumbUrl ?? null,
+      }));
     await graphqlMocks.add([services, listing, controls(role), identity(role)]);
     await page.goto(
       `/?q=${encodeURIComponent(recipes[0].name)}&sort_by=${encodeURIComponent(sortBy)}`,

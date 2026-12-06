@@ -97,7 +97,7 @@ func TestBrowseCumulativeHistory(t *testing.T) {
 				recipes = append(recipes, map[string]any{"id": id, "name": id})
 			}
 			data = map[string]any{"searchRecipes": map[string]any{
-				"recipes": recipes, "found": 49, "page": options.Page, "perPage": 24,
+				"hits": recipes, "found": 49, "page": options.Page, "perPage": 24,
 			}}
 		}
 		if err := json.NewEncoder(w).Encode(map[string]any{"data": data}); err != nil {
@@ -183,7 +183,7 @@ func TestBrowsePageMetadataAndFragments(t *testing.T) {
 				t.Error(err)
 			}
 			data = map[string]any{"searchRecipes": map[string]any{
-				"recipes": []any{}, "found": 0, "page": options.Page, "perPage": browsePageSize,
+				"hits": []any{}, "found": 0, "page": options.Page, "perPage": browsePageSize,
 			}}
 		}
 		if err := json.NewEncoder(w).Encode(map[string]any{"data": data}); err != nil {

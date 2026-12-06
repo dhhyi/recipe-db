@@ -54,7 +54,7 @@ func TestMockSessionPropagationAndModeGate(t *testing.T) {
 				case "BrowseServices":
 					data = map[string]any{"searchOnline": true, "ratingsOnline": true}
 				case "BrowseSearch":
-					data = map[string]any{"searchRecipes": map[string]any{"recipes": []any{}, "found": 0, "page": 1, "perPage": 24}}
+					data = map[string]any{"searchRecipes": map[string]any{"hits": []any{}, "found": 0, "page": 1, "perPage": 24}}
 				case "RecipeById":
 					data = map[string]any{"recipe": mockRecipe("Fixture"), "tagCategories": []any{}}
 				case "RecipeInspirations":

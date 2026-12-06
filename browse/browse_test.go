@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"html"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -344,7 +345,7 @@ func TestBrowseTagFilterReachesSearchAndSurvivesPageRestoration(t *testing.T) {
 				recipes = append(recipes, map[string]any{"id": id, "name": id, "tags": []any{}})
 			}
 			data = map[string]any{"searchRecipes": map[string]any{
-				"recipes": recipes, "found": 25, "page": options.Page, "perPage": browsePageSize,
+				"hits": recipes, "found": 25, "page": options.Page, "perPage": browsePageSize,
 			}}
 			if includeTag {
 				data["tag"] = map[string]any{"id": tagID, "category": map[string]any{"id": "course", "name": "Gang", "color": "#d8b4fe"}, "name": "E2E Tag"}
@@ -431,11 +432,11 @@ func TestBrowseSearchTagLookup(t *testing.T) {
 					if request.Variables.TagID != tc.tagID || request.Variables.IncludeTag != tc.include {
 						t.Errorf("unexpected tag lookup variables: %+v", request.Variables)
 					}
-					data := map[string]any{"searchRecipes": map[string]any{"recipes": []any{}, "found": 0, "page": 1, "perPage": browsePageSize}}
+					data := map[string]any{"searchRecipes": map[string]any{"hits": []any{}, "found": 0, "page": 1, "perPage": browsePageSize}}
 					if tc.failure {
 						data["searchRecipes"] = map[string]any{
-							"recipes": []any{map[string]any{"id": "partial-result", "name": "Partial result", "tags": []any{}}},
-							"found":   1, "page": 1, "perPage": browsePageSize,
+							"hits":  []any{map[string]any{"id": "partial-result", "name": "Partial result", "tags": []any{}}},
+							"found": 1, "page": 1, "perPage": browsePageSize,
 						}
 					}
 					if tc.include && !tc.missing && !tc.failure {
@@ -714,7 +715,7 @@ func TestBrowseHTTP(t *testing.T) {
 						pageSize = 1
 					}
 					data = map[string]any{"searchRecipes": map[string]any{
-						"recipes": recipes, "found": tc.hits, "page": options.Page, "perPage": pageSize,
+						"hits": recipes, "found": tc.hits, "page": options.Page, "perPage": pageSize,
 					}}
 				case "Overview":
 					fail = tc.overviewError
@@ -901,6 +902,10 @@ func TestBrowseKeepsCardsOnPartialTagErrors(t *testing.T) {
 			name, wantKind = "search", "search"
 		}
 		t.Run(name, func(t *testing.T) {
+			var logs bytes.Buffer
+			previous := log.Writer()
+			log.SetOutput(&logs)
+			defer log.SetOutput(previous)
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				var request struct{ OperationName string }
 				if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
@@ -920,12 +925,12 @@ func TestBrowseKeepsCardsOnPartialTagErrors(t *testing.T) {
 					if request.OperationName == "BrowseSearch" {
 						response = map[string]any{"data": map[string]any{
 							"searchRecipes": map[string]any{
-								"recipes": recipes, "found": 2, "page": 1, "perPage": 24,
+								"hits": recipes, "found": 2, "page": 1, "perPage": 24,
 							},
 						}}
 						response["errors"] = []any{map[string]any{
 							"message": "tags unavailable",
-							"path":    []any{"searchRecipes", "recipes", 1, "tags"},
+							"path":    []any{"searchRecipes", "hits", 1, "tags"},
 							"extensions": map[string]any{
 								"code": "service-unavailable", "status": 503, "service": "tags",
 							},
@@ -956,11 +961,65 @@ func TestBrowseKeepsCardsOnPartialTagErrors(t *testing.T) {
 			body := html.UnescapeString(response.Body.String())
 			if response.Code != http.StatusOK || strings.Count(body, `data-recipe-id=`) != 2 ||
 				strings.Contains(body, "Tags nicht verfügbar") ||
+				strings.Contains(body, "data-recipe-tag") ||
 				!strings.Contains(body, `data-recipe-id="empty"`) ||
 				!strings.Contains(body, `aria-label="Rezept Failed"`) ||
 				!strings.Contains(body, `data-kind="`+wantKind+`"`) {
 				t.Fatalf("partial tag failure discarded recipe cards: %d %s", response.Code, body)
 			}
+			if searchOnline && !strings.Contains(logs.String(), "tags unavailable") {
+				t.Fatalf("missing GraphQL error log: %s", logs.String())
+			}
 		})
+	}
+}
+
+func TestBrowseIndexedCardFieldsAndQuery(t *testing.T) {
+	var operations []string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			OperationName string
+			Query         string
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Error(err)
+		}
+		operations = append(operations, request.OperationName)
+		var data map[string]any
+		switch request.OperationName {
+		case "BrowseServices":
+			data = map[string]any{"searchOnline": true, "ratingsOnline": true}
+		case "BrowseSearch":
+			if !strings.Contains(request.Query, "hits {") || strings.Contains(request.Query, "recipes {") ||
+				!strings.Contains(request.Query, "thumbnailUrl") {
+				t.Errorf("search query does not select indexed cards: %s", request.Query)
+			}
+			data = map[string]any{"searchRecipes": map[string]any{
+				"hits": []any{
+					map[string]any{"id": "indexed", "name": "Indexed name", "thumbnailUrl": "/thumb.png",
+						"rating": map[string]any{"recipeId": "indexed", "average": 4.5, "count": 3},
+						"tags":   []any{map[string]any{"id": "present", "name": "Present", "category": map[string]any{"id": "course", "name": "Course", "color": "#abcdef"}}}},
+					map[string]any{"id": "stale", "name": "Stale assignments", "thumbnailUrl": nil, "tags": []any{}},
+				},
+				"found": 2, "page": 1, "perPage": browsePageSize,
+			}}
+		default:
+			t.Errorf("unexpected hydration operation %s", request.OperationName)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": data})
+	}))
+	defer upstream.Close()
+	response := httptest.NewRecorder()
+	newHandler(graphql.NewClient(upstream.URL, upstream.Client()), nil).ServeHTTP(response, httptest.NewRequest("GET", "/", nil))
+	body := html.UnescapeString(response.Body.String())
+	for _, want := range []string{`data-recipe-id="indexed"`, `href="/recipe/indexed"`, `Indexed name`,
+		`src="/thumb.png"`, `rating="4.5"`, `count="3"`, `Course: Present`, `data-recipe-id="stale"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("missing %q in %s", want, body)
+		}
+	}
+	if response.Code != http.StatusOK || strings.Count(body, "data-recipe-tag") != 1 ||
+		!reflect.DeepEqual(operations, []string{"BrowseServices", "BrowseSearch"}) {
+		t.Fatalf("unexpected indexed results: status=%d operations=%v body=%s", response.Code, operations, body)
 	}
 }

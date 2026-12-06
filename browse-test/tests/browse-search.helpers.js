@@ -20,11 +20,11 @@ function searchResults(query, page, found, ids, sortBy = "") {
     response: {
       data: {
         searchRecipes: {
-          recipes: ids.map((id) => ({
+          hits: ids.map((id) => ({
             id,
             name: `Recipe ${id}`,
             tags: [],
-            image: null,
+            thumbnailUrl: null,
             rating: null,
           })),
           found,

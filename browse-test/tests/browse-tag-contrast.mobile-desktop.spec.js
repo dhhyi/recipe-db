@@ -28,25 +28,23 @@ for (const { name, preference, explicit, dark } of [
       graphqlMocks,
     }) => {
       const listing = searchResults("*", 1, colors.length, []);
-      listing.response.data.searchRecipes.recipes = colors.map(
-        (color, index) => ({
-          id: `recipe-${index}`,
-          name: `Recipe ${index}`,
-          tags: [
-            {
-              id: `tag-${index}`,
-              name: `Tag ${index}`,
-              category: {
-                id: `category-${index}`,
-                name: `Category ${index}`,
-                color,
-              },
+      listing.response.data.searchRecipes.hits = colors.map((color, index) => ({
+        id: `recipe-${index}`,
+        name: `Recipe ${index}`,
+        tags: [
+          {
+            id: `tag-${index}`,
+            name: `Tag ${index}`,
+            category: {
+              id: `category-${index}`,
+              name: `Category ${index}`,
+              color,
             },
-          ],
-          image: null,
-          rating: null,
-        }),
-      );
+          },
+        ],
+        thumbnailUrl: null,
+        rating: null,
+      }));
       await graphqlMocks.add([
         browseServices(),
         listing,

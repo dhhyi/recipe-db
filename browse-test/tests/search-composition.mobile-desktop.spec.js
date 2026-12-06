@@ -15,7 +15,7 @@ test("search retains explicit sorting, focus and composition state", async ({
   const sortBy = "rating_average:desc,rating_count:desc,recipe_id_sort:asc";
   const recipe = { id: "composition-recipe", name: "E2E Milchreis" };
   const match = searchResults(recipe.name, 1, 1, [recipe.id], sortBy);
-  match.response.data.searchRecipes.recipes[0].name = recipe.name;
+  match.response.data.searchRecipes.hits[0].name = recipe.name;
   await graphqlMocks.add([
     ...initialBrowse(),
     browseServices(),
