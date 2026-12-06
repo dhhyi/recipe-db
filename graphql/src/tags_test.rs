@@ -1133,11 +1133,11 @@ async fn uncertain_writes_invalidate_warm_inventory_and_keep_unknown_errors() {
             .get("outcome"),
         Some(&async_graphql::value!("unknown"))
     );
-    let response = execute("{ tags { id } }").await;
+    let response = execute("{ tags { id name } }").await;
     assert!(response.errors.is_empty(), "{response:?}");
     assert_eq!(
         response.data.into_json().unwrap()["tags"],
-        json!([{"id":"opaque/two"},{"id":"created"}])
+        json!([{"id":"opaque/two","name":"Second"},{"id":"created","name":"Malformed"}])
     );
     server.abort();
     match previous {
