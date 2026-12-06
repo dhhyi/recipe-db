@@ -57,6 +57,13 @@ resume_search() {
   search_process_matches || return 1
   docker exec "$node" kill -CONT "$search_pid"
 }
+stop_forward() {
+  [[ -n $forward_pid ]] || return 0
+  # The driver and kubectl share a separate session, so both receive TERM.
+  kill -TERM -- "-$forward_pid" 2> /dev/null || kill -TERM "$forward_pid" 2> /dev/null || true
+  wait "$forward_pid" 2> /dev/null || true
+  forward_pid=''
+}
 cleanup() {
   local status=$?
   trap - EXIT INT TERM
@@ -76,10 +83,7 @@ cleanup() {
     kill "$watchdog_pid" 2> /dev/null || true
     wait "$watchdog_pid" 2> /dev/null || true
   fi
-  if [[ -n $forward_pid ]]; then
-    kill "$forward_pid" 2> /dev/null || true
-    wait "$forward_pid" 2> /dev/null || true
-  fi
+  stop_forward
   if [[ -n $backup_pid ]]; then
     wait "$backup_pid" || status=1
   fi
@@ -201,7 +205,8 @@ recipe_pod=$(jq -er --arg uid "$recipe_uid" '
     and .metadata.uid != $uid and .metadata.deletionTimestamp == null
     and any(.status.conditions[]?; .type == "Ready" and .status == "True"))]
   | select(length == 1) | .[0].metadata.name' "$result/overlap-pods.json")
-kube port-forward "pod/$recipe_pod" :5000 > "$result/port-forward.log" 2>&1 &
+setsid bash "$driver" kubectl "$values" port-forward "pod/$recipe_pod" :5000 \
+  > "$result/port-forward.log" 2>&1 &
 forward_pid=$!
 deadline=$((SECONDS + 15))
 port=''
@@ -243,9 +248,7 @@ search_stopped=false
 kill "$watchdog_pid" 2> /dev/null || true
 wait "$watchdog_pid" 2> /dev/null || true
 watchdog_pid=''
-kill "$forward_pid"
-wait "$forward_pid" 2> /dev/null || true
-forward_pid=''
+stop_forward
 wait "$backup_pid"
 backup_pid=''
 [[ -s $result/snapshot/manifest.json ]]

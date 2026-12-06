@@ -63,7 +63,7 @@ exec /usr/bin/sleep "$@"
 SH
   chmod +x bin/sleep
   export PATH="$PWD/bin:$PATH" SLEEP_PID_FILE="$PWD/timer-pid"
-  sed -n '/^cleanup() {/,/^}/p; /^pause_search() {/,/^}/p' \
+  sed -n '/^stop_forward() {/,/^}/p; /^cleanup() {/,/^}/p; /^pause_search() {/,/^}/p' \
     .scripts/production-k3d-overlap-rehearsal.sh > pause-functions.sh
   cat > exercise-pause.sh << 'SH'
 set -Eeuo pipefail
@@ -90,5 +90,43 @@ SH
   [ -f stopped ]
   [ -f resumed ]
   run kill -0 "$(cat timer-pid)"
+  [ "$status" -ne 0 ]
+}
+
+@test "forward cleanup terminates the wrapper and its forwarding descendant" {
+  sed -n '/^stop_forward() {/,/^}/p; /^cleanup() {/,/^}/p' \
+    .scripts/production-k3d-overlap-rehearsal.sh > forward-functions.sh
+  cat > wrapper.sh << 'SH'
+#!/usr/bin/env bash
+sleep 300 &
+child=$!
+echo "$child" > child-pid
+trap 'wait "$child" || true; exit 0' TERM
+wait "$child"
+SH
+  cat > exercise-forward.sh << 'SH'
+set -Eeuo pipefail
+search_stopped=false
+watchdog_pid=''
+backup_pid=''
+source ./forward-functions.sh
+setsid bash wrapper.sh &
+forward_pid=$!
+while [[ ! -s child-pid ]]; do sleep 0.01; done
+child=$(cat child-pid)
+if [[ $1 == cleanup ]]; then
+  trap cleanup EXIT
+else
+  stop_forward
+fi
+SH
+  run bash exercise-forward.sh stop
+  [ "$status" -eq 0 ]
+  run kill -0 "$(cat child-pid)"
+  [ "$status" -ne 0 ]
+  rm child-pid
+  run bash exercise-forward.sh cleanup
+  [ "$status" -eq 0 ]
+  run kill -0 "$(cat child-pid)"
   [ "$status" -ne 0 ]
 }
