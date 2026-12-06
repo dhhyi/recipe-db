@@ -42,10 +42,10 @@ def create_tags(context):
 
 @when("the tag search collection is rebuilt")
 def rebuild_tags(context):
+    invalidate_graphql_inventory(context)
     rebuild()
     expected = context.tag_search_ids[0]
     wait_for(lambda: expected in (tag_query("apfel" + context.tag_suffix) or []))
-    invalidate_graphql_inventory(context)
     assert set(context.tag_search_ids).issubset(
         {tag["id"] for tag in gql("{ tags { id } }")["tags"]}
     )
@@ -110,8 +110,8 @@ def delete_tag(context):
     status, raw, _ = request(REST + "/tags/" + tag_id, "DELETE")
     assert status == 204, (status, raw)
     context.client.tag_ids.remove(tag_id)
-    rebuild()
     invalidate_graphql_inventory(context)
+    rebuild()
 
 
 @then("the deleted tag is absent from tag search")

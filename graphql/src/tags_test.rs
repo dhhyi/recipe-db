@@ -32,6 +32,7 @@ struct Fixture {
     deleted: bool,
     added: Option<Value>,
     uncertain_write: bool,
+    malformed_create: bool,
 }
 
 fn tags(fixture: &Fixture) -> Value {
@@ -198,6 +199,9 @@ async fn create(
     if fixture.mutable_inventory {
         fixture.added =
             Some(json!({"id":"created","category":body["category"],"name":body["name"]}));
+        if fixture.malformed_create {
+            return (StatusCode::CREATED, Json(Value::Null));
+        }
         if fixture.uncertain_write {
             return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({})));
         }
@@ -861,7 +865,7 @@ async fn inventory_backoff_recovery_and_nullable_errors() {
     assert_eq!(api.inventory.state.lock().await.failures, 0);
     fixture.lock().unwrap().inventory_offline = true;
     assert_eq!(api.list_tags(None).await.unwrap().len(), 2);
-    api.invalidate(false).await;
+    api.invalidate().await;
     assert!(api.list_tags(None).await.is_err());
 
     let schema = crate::schema::build_schema(crate::mode::RuntimeMode::Testing, None);
@@ -881,7 +885,7 @@ async fn inventory_backoff_recovery_and_nullable_errors() {
     assert!(data["searchTags"].is_null());
     fixture.lock().unwrap().inventory_offline = false;
     fixture.lock().unwrap().tag_mode = "empty".into();
-    api.invalidate(false).await;
+    api.invalidate().await;
     assert!(api.list_tags(None).await.unwrap().is_empty());
     task.abort();
     match previous {
@@ -1106,26 +1110,34 @@ async fn uncertain_writes_invalidate_warm_inventory_and_keep_unknown_errors() {
     }
     assert_eq!(fixture.lock().unwrap().reindexes, 2);
     let reads = fixture.lock().unwrap().inventory_reads;
-    fixture.lock().unwrap().added = None;
+    fixture.lock().unwrap().inventory_offline = true;
     let response = execute("{ tags { id } }").await;
     assert!(response.errors.is_empty(), "{response:?}");
     assert_eq!(
         response.data.into_json().unwrap()["tags"],
-        json!([{"id":"opaque/two"}])
+        json!([{"id":"opaque/two"},{"id":"created"}])
     );
-    assert_eq!(fixture.lock().unwrap().inventory_reads, reads + 1);
+    assert_eq!(fixture.lock().unwrap().inventory_reads, reads);
+    fixture.lock().unwrap().inventory_offline = false;
     fixture.lock().unwrap().uncertain_write = false;
-    assert!(execute("mutation { deleteTag(id: \"opaque/one\") }")
-        .await
-        .errors
-        .is_empty());
-    fixture.lock().unwrap().added =
-        Some(json!({"id":"late","category":"new-category","name":"Late"}));
+    fixture.lock().unwrap().malformed_create = true;
+    let response =
+        execute("mutation { createTag(category: \"new-category\", name: \"Malformed\") { id } }")
+            .await;
+    assert_eq!(response.errors.len(), 1);
+    assert_eq!(
+        response.errors[0]
+            .extensions
+            .as_ref()
+            .unwrap()
+            .get("outcome"),
+        Some(&async_graphql::value!("unknown"))
+    );
     let response = execute("{ tags { id } }").await;
     assert!(response.errors.is_empty(), "{response:?}");
     assert_eq!(
         response.data.into_json().unwrap()["tags"],
-        json!([{"id":"opaque/two"},{"id":"late"}])
+        json!([{"id":"opaque/two"},{"id":"created"}])
     );
     server.abort();
     match previous {
@@ -1185,6 +1197,8 @@ async fn assignment_snapshot_survives_concurrent_tag_deletion() {
         .delete_tag("opaque/one", &crate::search::SearchApi::new())
         .await
         .unwrap());
+    fixture.lock().unwrap().added =
+        Some(json!({"id":"opaque/one","category":"empty","name":"Replacement"}));
     release.add_permits(1);
     let tags = reader.await.unwrap();
     assert_eq!(
@@ -1194,7 +1208,10 @@ async fn assignment_snapshot_survives_concurrent_tag_deletion() {
     assert_eq!(tags[0].name, "First");
     assert_eq!(tags[0].category.id.as_str(), "new-category");
     release.add_permits(1);
-    assert_eq!(api.recipe_tags("r").await.unwrap().len(), 1);
+    let updated = api.recipe_tags("r").await.unwrap();
+    assert_eq!(updated.len(), 2);
+    assert_eq!(updated[1].name, "Replacement");
+    assert_eq!(updated[1].category.id.as_str(), "empty");
     server.abort();
     match previous {
         Some(value) => std::env::set_var("REST_ENDPOINT", value),
