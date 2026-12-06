@@ -168,8 +168,6 @@ pub const Index = struct {
         // POST upsert replaces the whole document, unlike PATCH which retains omitted fields.
         const written = try self.typesense(a, "POST", collection ++ "/documents?action=upsert", try encode(a, doc));
         if (written.status != 200 and written.status != 201) return error.TypesenseWriteFailed;
-        // Keep the event or rebuild retrying after preserving a stale image projection.
-        if (response.failed.contains(.image)) return error.ImageSourceUnavailable;
         return true;
     }
     pub fn rebuild(self: *Index, a: Allocator) !void {
@@ -590,7 +588,7 @@ test "only error-free null recipes confirm deletion and malformed errors fail cl
     ), true));
 }
 
-test "reload uses one GraphQL request and writes a mixed-success document" {
+test "recoverable image outage preserves the thumbnail without blocking other reloads and deletion" {
     const Fixture = struct {
         server: *std.net.Server,
         failure: ?anyerror = null,
@@ -604,7 +602,7 @@ test "reload uses one GraphQL request and writes a mixed-success document" {
             var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
             defer arena.deinit();
             const a = arena.allocator();
-            for (0..3) |step| {
+            for (0..11) |step| {
                 var fds = [_]std.posix.pollfd{.{ .fd = self.server.stream.handle, .events = std.posix.POLL.IN, .revents = 0 }};
                 if (try std.posix.poll(&fds, 5000) == 0) return error.FixtureTimeout;
                 const connection = try self.server.accept();
@@ -648,8 +646,41 @@ test "reload uses one GraphQL request and writes a mixed-success document" {
                         try std.testing.expectEqual(@as(i64, 1791464400123456), (try get(doc, "created_at")).integer);
                         try std.testing.expectEqual(try @import("timestamp.zig").microseconds("2026-10-09T14:00:00.654321Z"), (try get(doc, "updated_at")).integer);
                         try std.testing.expect((try get(doc, "has_image")).bool);
+                        try std.testing.expectEqualStrings("/old-thumb", try text(try get(doc, "thumbnail_url")));
                         try std.testing.expectEqual(@as(i64, 5), (try get(doc, "rating_average")).integer);
                         try std.testing.expectEqual(@as(usize, 0), (try array(try get(doc, "inspiration_urls"))).len);
+                        try request.respond("{}", .{ .keep_alive = false });
+                    },
+                    3, 8 => {
+                        try std.testing.expectEqualStrings("/graphql", request.head.target);
+                        const payload = try parse(a, body);
+                        const id = if (step == 3) "r2" else "r1";
+                        try std.testing.expectEqualStrings(id, try text(try get(try get(payload, "variables"), "id")));
+                        var recipe = try parse(a, recipeFixture);
+                        try recipe.object.put("id", str(id));
+                        try recipe.object.put("image", try parse(a, "{\"thumbUrl\":\"/recovered\"}"));
+                        try request.respond(try encode(a, .{ .data = .{ .recipe = recipe } }), .{ .keep_alive = false });
+                    },
+                    4, 9 => {
+                        try std.testing.expectEqualStrings(if (step == 4) collection ++ "/documents/r2" else collection ++ "/documents/r1", request.head.target);
+                        try request.respond(previousFixture, .{ .keep_alive = false });
+                    },
+                    5, 10 => {
+                        try std.testing.expectEqualStrings(collection ++ "/documents?action=upsert", request.head.target);
+                        const doc = try parse(a, body);
+                        try std.testing.expectEqualStrings(if (step == 5) "r2" else "r1", try text(try get(doc, "id")));
+                        try std.testing.expectEqualStrings("/recovered", try text(try get(doc, "thumbnail_url")));
+                        try request.respond("{}", .{ .keep_alive = false });
+                    },
+                    6 => {
+                        try std.testing.expectEqualStrings("/graphql", request.head.target);
+                        const payload = try parse(a, body);
+                        try std.testing.expectEqualStrings("r3", try text(try get(try get(payload, "variables"), "id")));
+                        try request.respond("{\"data\":{\"recipe\":null}}", .{ .keep_alive = false });
+                    },
+                    7 => {
+                        try std.testing.expectEqualStrings(collection ++ "/documents/r3", request.head.target);
+                        try std.testing.expectEqual(.DELETE, request.head.method);
                         try request.respond("{}", .{ .keep_alive = false });
                     },
                     else => unreachable,
@@ -677,9 +708,15 @@ test "reload uses one GraphQL request and writes a mixed-success document" {
     } };
     const thread = try std.Thread.spawn(.{}, Fixture.run, .{&fixture});
     const result = index.reload(a, "r1");
+    const unrelated = index.reload(a, "r2");
+    const deleted = index.reload(a, "r3");
+    const recovered = index.reload(a, "r1");
     thread.join();
     if (fixture.failure) |err| return err;
-    try std.testing.expectError(error.ImageSourceUnavailable, result);
+    try std.testing.expect(try result);
+    try std.testing.expect(try unrelated);
+    try std.testing.expect(!try deleted);
+    try std.testing.expect(try recovered);
 }
 
 test "startup rebuild creates the recipe collection from the current schema" {
