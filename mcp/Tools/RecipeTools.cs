@@ -113,6 +113,41 @@ public class RecipeTools(
         return JsonSerializer.Serialize(recipes.Select(r => new { r.Id, r.Name }), JsonOptions);
     }
 
+    [McpServerTool(Name = "search_recipes")]
+    [Description(
+        "Searches eventually consistent indexed recipes, 20 results per page. " +
+        "Provide a page number to paginate; an empty query searches all recipes. " +
+        "Use 'get_recipe' for full authoritative details."
+    )]
+    public async Task<string> SearchRecipes(
+        [Description("Search text; empty searches all recipes")] string query,
+        [Description("Positive page number, starting at 1")] int page = 1
+    )
+    {
+        if (query is null) throw new McpException("Query is required.");
+        if (page < 1) throw new McpException("Page must be a positive integer.");
+
+        var trimmed = query.Trim();
+        var options = JsonSerializer.SerializeToElement(new
+        {
+            q = trimmed.Length == 0 ? "*" : trimmed,
+            page,
+            per_page = 20,
+        });
+        var response = await client.SearchRecipes.ExecuteAsync(options);
+        if (response.Errors.Count > 0) throw GraphQLError(response.Errors);
+
+        var result = response.Data?.SearchRecipes
+            ?? throw new McpException("Failed to search recipes: no result returned");
+        return JsonSerializer.Serialize(new
+        {
+            recipes = result.Hits.Select(hit => new { hit.Id, hit.Name }),
+            result.Found,
+            result.Page,
+            result.PerPage,
+        }, JsonOptions);
+    }
+
     [McpServerTool(Name = "get_recipe")]
     [Description(
         "Returns the full details of a single recipe (name, method, ingredients, rating, ordered images, " +

@@ -13,6 +13,96 @@ namespace Mcp.Tests;
 public sealed class RecipeToolsTests
 {
     [Theory]
+    [InlineData("  soup  ", 1, "soup")]
+    [InlineData(" \t ", 2, "*")]
+    [InlineData("", 3, "*")]
+    public async Task SearchRecipes_returns_ordered_hits_and_backend_pagination(string input, int page, string expectedQuery)
+    {
+        JsonElement options = default;
+        var search = new Mock<ISearchRecipesQuery>();
+        search.Setup(operation => operation.ExecuteAsync(It.IsAny<JsonElement>(), It.IsAny<CancellationToken>()))
+            .Callback<JsonElement, CancellationToken>((value, _) => options = value)
+            .ReturnsAsync(OperationResult<ISearchRecipesResult>(
+                new SearchRecipesResult(new SearchRecipes_SearchRecipes_RecipeSearchResult(
+                    [
+                        new SearchRecipes_SearchRecipes_Hits_RecipeSearchHit("b", "Beta"),
+                        new SearchRecipes_SearchRecipes_Hits_RecipeSearchHit("a", "Alpha"),
+                    ], 41, page, 19))));
+        var client = new Mock<IMcpClient>(MockBehavior.Strict);
+        client.SetupGet(value => value.SearchRecipes).Returns(search.Object);
+
+        using var result = JsonDocument.Parse(await CreateTools(client.Object).SearchRecipes(input, page));
+
+        Assert.Equal(expectedQuery, options.GetProperty("q").GetString());
+        Assert.Equal(page, options.GetProperty("page").GetInt32());
+        Assert.Equal(20, options.GetProperty("per_page").GetInt32());
+        Assert.Equal(3, options.EnumerateObject().Count());
+        Assert.Equal(41, result.RootElement.GetProperty("found").GetInt32());
+        Assert.Equal(page, result.RootElement.GetProperty("page").GetInt32());
+        Assert.Equal(19, result.RootElement.GetProperty("perPage").GetInt32());
+        var recipes = result.RootElement.GetProperty("recipes").EnumerateArray().ToArray();
+        Assert.Equal(new[] { "b", "a" }, recipes.Select(recipe => recipe.GetProperty("id").GetString()));
+        Assert.Equal(new[] { "Beta", "Alpha" }, recipes.Select(recipe => recipe.GetProperty("name").GetString()));
+        Assert.All(recipes, recipe => Assert.Equal(2, recipe.EnumerateObject().Count()));
+        search.Verify(operation => operation.ExecuteAsync(It.IsAny<JsonElement>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task SearchRecipes_defaults_to_first_page_and_returns_empty_hits()
+    {
+        var search = new Mock<ISearchRecipesQuery>();
+        search.Setup(operation => operation.ExecuteAsync(It.IsAny<JsonElement>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(OperationResult<ISearchRecipesResult>(
+                new SearchRecipesResult(new SearchRecipes_SearchRecipes_RecipeSearchResult([], 0, 1, 20))));
+        var client = new Mock<IMcpClient>();
+        client.SetupGet(value => value.SearchRecipes).Returns(search.Object);
+
+        using var result = JsonDocument.Parse(await CreateTools(client.Object).SearchRecipes("missing"));
+        Assert.Empty(result.RootElement.GetProperty("recipes").EnumerateArray());
+        search.Verify(operation => operation.ExecuteAsync(
+            It.Is<JsonElement>(options => options.GetProperty("page").GetInt32() == 1),
+            It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public async Task SearchRecipes_rejects_invalid_page_before_querying(int page)
+    {
+        var client = new Mock<IMcpClient>(MockBehavior.Strict);
+        var error = await Assert.ThrowsAsync<McpException>(() => CreateTools(client.Object).SearchRecipes("soup", page));
+        Assert.Contains("positive", error.Message);
+        await Assert.ThrowsAsync<McpException>(() => CreateTools(client.Object).SearchRecipes(null!, 1));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SearchRecipes_reports_graphql_errors_and_missing_results(bool hasError)
+    {
+        var search = new Mock<ISearchRecipesQuery>();
+        var errors = hasError
+            ? new[] { GraphQLError([], new Dictionary<string, object?> { ["code"] = "service-unavailable" }, "Search unavailable") }
+            : Array.Empty<IClientError>();
+        search.Setup(operation => operation.ExecuteAsync(It.IsAny<JsonElement>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(OperationResult<ISearchRecipesResult>(new SearchRecipesResult(null), errors));
+        var client = new Mock<IMcpClient>();
+        client.SetupGet(value => value.SearchRecipes).Returns(search.Object);
+
+        var error = await Assert.ThrowsAsync<McpException>(() => CreateTools(client.Object).SearchRecipes("soup"));
+        Assert.Contains(hasError ? "service-unavailable" : "no result returned", error.Message);
+    }
+
+    [Fact]
+    public void SearchRecipes_operation_selects_only_indexed_hits()
+    {
+        var document = SearchRecipesQueryDocument.Instance.ToString();
+        Assert.Contains("hits { __typename id name }", document);
+        Assert.DoesNotContain(" recipes ", document);
+        Assert.DoesNotContain(" tags ", document);
+    }
+
+    [Theory]
     [InlineData(502, "storage-error")]
     [InlineData(503, "service-unavailable")]
     [InlineData(504, "backend-timeout")]
