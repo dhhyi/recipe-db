@@ -136,3 +136,25 @@ load production-k3d-restore-setup
   [ -e "$MOCK_LOG.lease" ]
   [ ! -e "$MOCK_LOG.reopening" ]
 }
+
+@test "restore refuses reopening when an active public router has unexpected middleware" {
+  restore_fixture
+  run_restore
+  [ "$status" -eq 0 ]
+  export MOCK_RESTORE_ROUTE_MIDDLEWARE_DRIFT=true
+  run bash .scripts/production-k3d.sh restore-status "$VALUES" "$RESTORE_STATE"
+  [ "$status" -eq 0 ]
+  jq -e '(.observed.publicRoutes.activeRoutesMatchConfiguration | not)
+    and (.observed.publicRoutes.normalRoutesObserved | not)
+    and .writesMayHaveOpened' <<< "$output"
+  local holder
+  holder=$(jq -r .holder "$RESTORE_STATE/restore-state.json")
+  run bash .scripts/production-k3d.sh restore-reopen "$VALUES" "$RESTORE_STATE" \
+    "OPEN-RESTORE-$RESTORE_ID-$holder"
+  [ "$status" -ne 0 ]
+  [[ $output == *"active public routers do not match"* ]]
+  jq -e '.status == "awaiting-signoff" and .writesMayHaveOpened == false' \
+    "$RESTORE_STATE/restore-state.json"
+  [ -e "$MOCK_LOG.lease" ]
+  [ ! -e "$MOCK_LOG.reopening" ]
+}

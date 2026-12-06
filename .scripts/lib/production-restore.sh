@@ -2238,11 +2238,15 @@ restore_public_routers_match() {
     (.value.entrypoints // ["web"]) as $entrypoints |
     select(any($entrypoints[]; . == "web" or . == "websecure")) |
     {name:(.key + "@file"),status:"enabled",rule:.value.rule,
-      service:.value.service,entryPoints:($entrypoints | sort)}] | sort_by(.name)' \
+      service:.value.service,entryPoints:($entrypoints | sort),
+      priority:(.value.priority // (.value.rule | utf8bytelength)),
+      middlewares:(["identity-strip@file"] +
+        [(.value.middlewares // [])[] | if contains("@") then . else . + "@file" end])}] | sort_by(.name)' \
     "$expected" > "$work/restore-expected-public-routers.json" || return 1
   jq -S 'if type != "array" then error("router response is not an array") else
     [.[] | select(any(.entryPoints[]?; . == "web" or . == "websecure")) |
-      {name,status,rule,service,entryPoints:(.entryPoints // [] | sort)}] |
+      {name,status,rule,service,entryPoints:(.entryPoints // [] | sort),
+        priority,middlewares:(.middlewares // [])}] |
       sort_by(.name) end' \
     "$observed" > "$work/restore-actual-public-routers.json" || return 1
   cmp -s "$work/restore-expected-public-routers.json" \

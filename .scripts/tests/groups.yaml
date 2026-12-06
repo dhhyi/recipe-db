@@ -276,6 +276,7 @@ restore:
   tests:
     - .scripts/tests/production-k3d-restore.bats
     - .scripts/tests/production-k3d-restore-capture.bats
+    - .scripts/tests/production-k3d-restore-ingress.bats
     - .scripts/tests/production-k3d-restore-safety.bats
     - .scripts/tests/production-k3d-restore-status.bats
     - .scripts/tests/production-k3d-restore-reopen.bats
@@ -319,6 +320,7 @@ restore:
       - design/nginx.conf
       - package.json
     .scripts/tests/production-k3d-restore-capture.bats: *production-k3d-restore-inputs
+    .scripts/tests/production-k3d-restore-ingress.bats: *production-k3d-restore-inputs
     .scripts/tests/production-k3d-restore-safety.bats: *production-k3d-restore-inputs
     .scripts/tests/production-k3d-restore-status.bats: *production-k3d-restore-inputs
     .scripts/tests/production-k3d-restore-reopen.bats: *production-k3d-restore-inputs

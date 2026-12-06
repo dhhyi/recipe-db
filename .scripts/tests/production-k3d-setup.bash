@@ -2047,7 +2047,10 @@ if [[ $url == */api/http/routers ]]; then
       (.value.entrypoints // ["web"]) as $entrypoints |
       select(any($entrypoints[]; . == "web" or . == "websecure")) |
       {name:(.key + "@file"),status:"enabled",rule:.value.rule,
-        service:.value.service,entryPoints:($entrypoints | sort)}]' \
+        service:.value.service,entryPoints:($entrypoints | sort),
+        priority:(.value.priority // (.value.rule | utf8bytelength)),
+        middlewares:(["identity-strip@file"] +
+          [(.value.middlewares // [])[] | if contains("@") then . else . + "@file" end])}]' \
       "$MOCK_LOG.restore-routes"
   else
     echo '[{"name":"graphql@file","status":"enabled"}]'
