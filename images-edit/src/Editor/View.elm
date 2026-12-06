@@ -548,7 +548,7 @@ sourceView model session =
                 [ class "crop-stage"
                 , attribute "data-width" (String.fromInt session.size.width)
                 , attribute "data-height" (String.fromInt session.size.height)
-                , attribute "data-editable" (boolString (session.previewReady && model.phase /= Saving && model.phase /= Loading && model.phase /= SaveUnconfirmed))
+                , attribute "data-editable" (boolString (session.previewReady && model.phase /= Saving && model.phase /= Loading))
                 , attribute "aria-label" "Bild mit verschiebbarem 4:3-Zuschnitt"
                 ]
                 [ img [ src session.url, alt "Originalbild für den Zuschnitt", attribute "draggable" "false", attribute "data-testid" "crop-source", on "load" (D.succeed (PreviewReady session.token)), on "error" (D.succeed (PreviewFailed session.token)) ] []

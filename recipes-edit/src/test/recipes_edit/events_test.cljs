@@ -170,10 +170,9 @@
                                                                            :service "inspirations"}}]}}])]
     (is (= ::re-graph/query (first (:dispatch unknown))))
     (is (= :outcome-unknown (:status loaded)))
-    (is (= form (:form loaded)))
+    (is (= "Saved" (get-in loaded [:form :name])))
     (is (= (:inspirations form) (get-in loaded [:form :inspirations])))
     (is (= (:inspirations baseline) (get-in loaded [:baseline :inspirations])))
-    (is (= "Edited" (get-in loaded [:form :name])))
     (is (= {} (event-effects loaded [::events/save])))
     (let [discarded (event-db loaded [::events/discard])]
       (is (= (:inspirations form) (get-in discarded [:form :inspirations])))
@@ -796,6 +795,28 @@
     (is (= "Same" (get-in discarded [:form :name])))
     (is (not (model/dirty? (:form discarded) (:baseline discarded))))))
 
+(deftest partial-update-unknown-outcome-keeps-confirmed-step-feedback-and-retry
+  (let [form (assoc (model/blank-form) :name "Draft"
+                    :inspirations ["https://saved.example" ""])
+        baseline (assoc (model/blank-form) :name "Soup")
+        db {:status :saving :route {:page :edit :id "321"} :authorization :allowed
+            :form form :baseline baseline}
+        saved (event-effects db [::events/saved
+                                 {:response {:errors [{:message "Core update unavailable"
+                                                       :extensions {:recipeId "321"
+                                                                    :completedSteps ["inspirations-updated"]
+                                                                    :outcome "unknown"}}]}}])
+        next-db (:db saved)
+        retry (event-effects next-db [::events/save])]
+    (is (= :idle (:status next-db)))
+    (is (= form (:form next-db)))
+    (is (re-find #"Die Inspirationen wurden gespeichert\."
+                 (get-in next-db [:feedback :message])))
+    (is (:pending-save? next-db))
+    (is (= :allowed (:authorization next-db)))
+    (is (= events/update-mutation (get-in retry [:dispatch 1 :query])))
+    (is (= "321" (get-in retry [:dispatch 1 :variables :id])))))
+
 (deftest inspiration-edits-clear-stale-errors-without-shifting-rows
   (let [db {:status :idle
             :form (assoc (model/blank-form) :inspirations ["bad" "other" ""])
@@ -805,20 +826,21 @@
     (is (= ["" "other" ""] (get-in next-db [:form :inspirations])))
     (is (= {} (:inspiration-errors next-db)))))
 
-(deftest unknown-partial-outcome-keeps-existing-safety-path
-  (let [db {:status :saving :route {:page :new} :pending-save? true
+(deftest unknown-partial-outcome-keeps-confirmed-step-and-retry-path
+  (let [db {:status :saving :authorization :allowed :route {:page :new} :pending-save? true
             :form (model/blank-form) :baseline (model/blank-form)}
         effects (event-effects db [::events/saved
                                    {:response {:errors [{:message "Timeout"
                                                          :extensions {:recipeId "321"
                                                                       :completedSteps ["recipe-created"]
                                                                       :outcome "unknown"}}]}}])]
-    (is (= :loading (get-in effects [:db :status])))
+    (is (= :idle (get-in effects [:db :status])))
     (is (= :edit (get-in effects [:db :route :page])))
-    (is (= ::re-graph/query (first (:dispatch effects))))
+    (is (nil? (:dispatch effects)))
     (is (re-find #"Das Rezept wurde erstellt\." (get-in effects [:db :feedback :message])))
-    (is (re-find #"unknown outcome" (get-in effects [:db :feedback :message])))
-    (is (not (get-in effects [:db :pending-save?])))))
+    (is (get-in effects [:db :pending-save?]))
+    (is (= events/update-mutation
+           (get-in (event-effects (:db effects) [::events/save]) [:dispatch 1 :query])))))
 
 (deftest partial-feedback-preserves-unrecognized-completed-steps
   (let [form (assoc (model/blank-form) :name "Soup" :inspirations ["https://example.com" ""])
@@ -908,7 +930,7 @@
     (is (re-find #"Do not retry" (get-in next-db [:feedback :message])))
     (is (= {} (event-effects next-db [::events/save])))))
 
-(deftest maintenance-with-unknown-outcome-preserves-draft-and-safety
+(deftest maintenance-with-unknown-outcome-uses-the-existing-authorization-path
   (doseq [route [{:page :new} {:page :edit :id "321"}]]
     (let [form (assoc (model/blank-form) :name "Draft")
           db (assoc (events/initial-db route) :status :saving :authorization :allowed
@@ -921,13 +943,11 @@
           next-db (:db effects)]
       (is (= :maintenance (:authorization next-db)))
       (is (= form (:form next-db)))
-      (is (= :error (get-in next-db [:feedback :kind])))
-      (is (= (if (= :new (:page route)) :outcome-unknown :loading) (:status next-db)))
-      (is (= (= :edit (:page route)) (some? (:dispatch effects))))
-      (is (= next-db (event-db next-db [::events/discard])))
+      (is (= :idle (:status next-db)))
+      (is (nil? (:dispatch effects)))
       (is (= {} (event-effects next-db [::events/save]))))))
 
-(deftest maintenance-unknown-update-retains-draft-after-reload
+(deftest unknown-update-reload-uses-the-authoritative-recipe-and-keeps-feedback
   (let [form (assoc (model/blank-form) :name "Draft" :method "Unsaved")
         db (assoc (events/initial-db {:page :edit :id "321"})
                   :status :saving :authorization :allowed :form form :baseline (model/blank-form))
@@ -936,16 +956,27 @@
                                                        :extensions {:code "maintenance-mode"
                                                                     :status 503
                                                                     :outcome "unknown"}}]}}])]
-    (doseq [response [{:data {:recipe {:id "321" :name "Stored" :ingredients []}
-                              :inspirationsOnline true}}
-                      {:errors [{:message "Reload failed"}]}]]
-      (let [reloaded (event-db (:db saved) [::events/recipe-loaded {:response response}])]
-        (is (= :maintenance (:authorization reloaded)))
-        (is (= :outcome-unknown (:status reloaded)))
-        (is (= form (:form reloaded)))
-        (is (re-find #"outcome is unknown" (get-in reloaded [:feedback :message])))
-        (is (= reloaded (event-db reloaded [::events/discard])))
-        (is (= {} (event-effects reloaded [::events/save])))))))
+    (is (= :maintenance (get-in saved [:db :authorization])))
+    (is (= :idle (get-in saved [:db :status])))
+    (is (nil? (:dispatch saved)))
+    (let [ordinary-db (assoc db :authorization :allowed)
+          unknown (event-effects ordinary-db [::events/saved
+                                              {:response {:data {:updateRecipe nil}
+                                                          :errors [{:message "recipe service failed"
+                                                                    :extensions {:code "downstream-request-failed"
+                                                                                 :status 500
+                                                                                 :service "recipes"
+                                                                                 :outcome "unknown"}}]}}])
+          loaded (event-db (:db unknown)
+                           [::events/recipe-loaded
+                            {:response {:data {:recipe {:id "321" :name "Stored"
+                                                        :method nil :ingredients []}
+                                               :inspirationsOnline true}}}])]
+      (is (= :idle (:status loaded)))
+      (is (= "Stored" (get-in loaded [:form :name])))
+      (is (= (:form loaded) (:baseline loaded)))
+      (is (re-find #"outcome is unknown" (get-in loaded [:feedback :message])))
+      (is (= {} (event-effects loaded [::events/save]))))))
 
 (deftest saved-event-unknown-update-reloads-the-current-recipe
   (let [db {:status :saving

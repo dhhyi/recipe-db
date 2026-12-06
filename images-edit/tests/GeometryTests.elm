@@ -198,17 +198,18 @@ tests =
       , RecipeDB.decodeUpload """{"errors":[{"message":"Denied","extensions":{"code":"forbidden","status":403,"errors":[{"argumentName":"file","detail":"Not permitted."}]}},{"message":"Other failure","extensions":{"code":"invalid-image","status":400}}]}"""
             == Err "forbidden | Denied | file: Not permitted. | Das Bild konnte nicht verarbeitet werden. Bitte eine unbeschädigte JPEG- oder PNG-Datei auswählen. | Other failure"
       )
-    , ( "unknown upload outcome overrides a definite validation code"
+    , ( "upload error feedback keeps details without changing retry behavior"
       , RecipeDB.decodeUpload """{"errors":[{"message":"Backend timeout","extensions":{"code":"invalid-crop","status":504,"outcome":"unknown","errors":[{"argumentName":"crop","pointer":"/width","detail":"Width."}]}}]}"""
-            == Err "outcome-unknown | invalid-crop | Backend timeout | crop/width: Width."
+            == Err "Der Zuschnitt wurde ungültig übertragen. Bitte den Zuschnitt anpassen und erneut speichern. | Backend timeout | crop/width: Width."
       )
-    , ( "ambiguous upload transport and response failures block retry"
-      , List.all (String.startsWith "outcome-unknown | ")
-            [ RecipeDB.transportError Http.NetworkError
-            , RecipeDB.transportError Http.Timeout
-            , RecipeDB.transportError (Http.BadStatus 502)
-            ]
-            && List.all (Result.mapError (String.startsWith "outcome-unknown | ") >> (==) (Err True))
+    , ( "upload transport and malformed responses remain retryable"
+      , RecipeDB.transportError Http.NetworkError
+            == "Keine Verbindung zum Server. Bitte die Verbindung prüfen und erneut speichern."
+            && RecipeDB.transportError Http.Timeout
+            == "Zeitüberschreitung beim Speichern. Bitte erneut versuchen."
+            && RecipeDB.transportError (Http.BadStatus 503)
+            == "Speichern fehlgeschlagen. Bitte später erneut versuchen."
+            && List.all (Result.mapError (String.startsWith "outcome-unknown | ") >> (==) (Err False))
                 [ RecipeDB.decodeUpload "not json"
                 , RecipeDB.decodeUpload """{"data":{"addImage":null}}"""
                 , RecipeDB.decodeUpload """{"errors":null}"""
@@ -218,8 +219,8 @@ tests =
             && RecipeDB.decodeUpload """{"errors":[{"message":"Invalid","extensions":{"code":"invalid-crop","status":400}}]}"""
             == Err "Der Zuschnitt wurde ungültig übertragen. Bitte den Zuschnitt anpassen und erneut speichern. | Invalid"
       )
-    , ( "malformed and unrecognized error entries remain unconfirmed with usable details"
-      , List.all (Result.mapError (String.startsWith "outcome-unknown | ") >> (==) (Err True))
+    , ( "malformed and unrecognized error entries retain feedback and remain retryable"
+      , List.all (Result.mapError (String.startsWith "outcome-unknown | ") >> (==) (Err False))
             [ RecipeDB.decodeUpload """{"errors":[null]}"""
             , RecipeDB.decodeUpload """{"errors":[{}]}"""
             , RecipeDB.decodeUpload """{"errors":[{"message":""}]}"""
@@ -229,19 +230,7 @@ tests =
             , RecipeDB.decodeUpload """{"errors":[{"message":"bad","extensions":{"code":"invalid-crop","status":400,"errors":null}}]}"""
             ]
             && RecipeDB.decodeUpload """{"errors":[null,{"message":"Invalid","extensions":{"code":"invalid-crop","status":400,"errors":[{"argumentName":"crop","pointer":"/width","detail":"Bad width."}]}}]}"""
-            == Err "outcome-unknown | GraphQL-Fehler | invalid-crop | Invalid | crop/width: Bad width."
-      )
-    , ( "malformed upload errors enter unconfirmed editor state"
-      , case RecipeDB.decodeUpload """{"errors":[null]}""" of
-            Err error ->
-                let
-                    ( phase, message ) =
-                        Editor.State.uploadFailure error
-                in
-                phase == Editor.SaveUnconfirmed && String.contains "Das Speicherergebnis ist ungewiss" message
-
-            Ok _ ->
-                False
+            == Err "Das Bild konnte nicht gespeichert werden. Bitte Dateiformat und Zuschnitt prüfen und erneut versuchen. | Der Zuschnitt wurde ungültig übertragen. Bitte den Zuschnitt anpassen und erneut speichern. | Invalid | crop/width: Bad width."
       )
     ]
         ++ sourceTests

@@ -183,10 +183,10 @@ transportError : Http.Error -> String
 transportError error =
     case error of
         Http.NetworkError ->
-            "outcome-unknown | Keine Verbindung zum Server."
+            "Keine Verbindung zum Server. Bitte die Verbindung prüfen und erneut speichern."
 
         Http.Timeout ->
-            "outcome-unknown | Zeitüberschreitung beim Speichern."
+            "Zeitüberschreitung beim Speichern. Bitte erneut versuchen."
 
         Http.BadStatus 413 ->
             "Die Datei ist für den Server zu groß. Bitte ein kleineres Bild auswählen."
@@ -198,7 +198,7 @@ transportError error =
             "forbidden"
 
         _ ->
-            "outcome-unknown | Die Serverantwort hat das Speicherergebnis nicht bestätigt."
+            "Speichern fehlgeschlagen. Bitte später erneut versuchen."
 
 
 makeDeleteImageRequest : String -> String -> (DeleteModel -> msg) -> Cmd msg
@@ -448,6 +448,11 @@ combineReorderErrors errors =
         ReorderRejected combined
 
 
+unknownOutcome : Decode.Value -> Bool
+unknownOutcome value =
+    Decode.decodeValue (Decode.at [ "extensions", "outcome" ] string) value == Ok "unknown"
+
+
 reorderGraphQLError : Decode.Value -> ReorderResult
 reorderGraphQLError value =
     let
@@ -550,7 +555,7 @@ decodeUpload : String -> Result String UploadedImage
 decodeUpload body =
     case Decode.decodeString Decode.value body of
         Err _ ->
-            Err "outcome-unknown | Die Serverantwort konnte nicht gelesen werden."
+            Err "Die Serverantwort konnte nicht gelesen werden. Bitte erneut speichern."
 
         Ok value ->
             case Decode.decodeValue (field "errors" Decode.value) value of
@@ -563,7 +568,7 @@ decodeUpload body =
                             Err (uploadGraphQLErrors first rest)
 
                         Err _ ->
-                            Err "outcome-unknown | Der Server hat eine ungültige Fehlerantwort gesendet."
+                            Err "Der Server hat eine ungültige Fehlerantwort gesendet. Bitte erneut speichern."
 
                 Err _ ->
                     decodeMetadata value
@@ -584,7 +589,7 @@ decodeMetadata value =
             )
         )
         value
-        |> Result.mapError (\_ -> "outcome-unknown | Der Server hat das gespeicherte Bild nicht bestätigt.")
+        |> Result.mapError (\_ -> "Der Server hat das gespeicherte Bild nicht bestätigt. Bitte erneut speichern.")
 
 
 uploadGraphQLErrors : Decode.Value -> List Decode.Value -> String
@@ -599,86 +604,7 @@ uploadGraphQLErrors first rest =
         additional =
             errorExtras first ++ List.map describe rest
     in
-    if List.any (\error -> unknownOutcome error || not (definiteUploadError error)) (first :: rest) then
-        "outcome-unknown | "
-            ++ String.join " | " (List.map (\error -> withErrorExtras (errorCode error) error) (first :: rest))
-
-    else
-        String.join " | " (firstCode :: additional)
-
-
-definiteUploadError : Decode.Value -> Bool
-definiteUploadError value =
-    let
-        message =
-            Decode.decodeValue (field "message" string) value
-                |> Result.toMaybe
-                |> Maybe.map (String.trim >> String.isEmpty >> not)
-                |> Maybe.withDefault False
-
-        code =
-            errorCode value
-
-        status =
-            Decode.decodeValue (Decode.at [ "extensions", "status" ] int) value |> Result.withDefault 0
-
-        known =
-            if List.member code [ "authentication-required", "invalid-credentials" ] then
-                status == 401
-
-            else if List.member code [ "invalid-auth-context", "mixed-auth-context" ] then
-                status == 400
-
-            else if List.member code [ "forbidden", "csrf-forbidden" ] then
-                status == 403
-
-            else if code == "image-limit-reached" then
-                status == 409
-
-            else if code == "image-too-large" then
-                status == 400 || status == 413
-
-            else if code == "maintenance-mode" then
-                status == 503
-
-            else
-                status
-                    == 400
-                    && List.member code
-                        [ "crop-out-of-bounds"
-                        , "crop-too-small"
-                        , "invalid-crop-aspect-ratio"
-                        , "invalid-crop"
-                        , "incomplete-crop"
-                        , "unsupported-content-type"
-                        , "invalid-image"
-                        , "invalid-recipe-id"
-                        ]
-
-        detailsValid =
-            case Decode.decodeValue (Decode.at [ "extensions", "errors" ] Decode.value) value of
-                Err _ ->
-                    True
-
-                Ok entries ->
-                    Decode.decodeValue (Decode.list (field "detail" string)) entries
-                        |> Result.map (List.all (String.trim >> String.isEmpty >> not))
-                        |> Result.withDefault False
-    in
-    message
-        && detailsValid
-        && known
-
-
-unknownOutcome : Decode.Value -> Bool
-unknownOutcome value =
-    Decode.decodeValue (Decode.at [ "extensions", "outcome" ] string) value == Ok "unknown"
-
-
-errorCode : Decode.Value -> String
-errorCode value =
-    Decode.decodeValue (Decode.at [ "extensions", "code" ] string) value
-        |> Result.withDefault "GraphQL-Fehler"
+    String.join " | " (firstCode :: additional)
 
 
 uploadErrorLabel : String -> String

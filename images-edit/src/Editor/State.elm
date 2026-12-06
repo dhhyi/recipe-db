@@ -1,4 +1,4 @@
-module Editor.State exposing (update, uploadFailure)
+module Editor.State exposing (update)
 
 import Browser.Dom
 import Crop exposing (Crop, Handle, Point)
@@ -354,11 +354,22 @@ step msg model =
                                 returnToGallery True model session.token
 
                             RemoteData.Failure error ->
-                                let
-                                    ( phase, message ) =
-                                        uploadFailure error
-                                in
-                                ( { model | phase = phase, error = Just message }, Cmd.none )
+                                ( { model
+                                    | phase = SaveFailed
+                                    , error =
+                                        Just
+                                            (if List.any
+                                                (\code -> error == code || String.startsWith (code ++ " | ") error)
+                                                [ "authentication-required", "forbidden", "maintenance-mode" ]
+                                             then
+                                                error
+
+                                             else
+                                                error ++ " Der Zuschnitt bleibt für einen erneuten Speicherversuch erhalten."
+                                            )
+                                  }
+                                , Cmd.none
+                                )
 
                             _ ->
                                 ( model, Cmd.none )
@@ -380,21 +391,6 @@ step msg model =
 
         Focused ->
             ( model, Cmd.none )
-
-
-uploadFailure : String -> ( Phase, String )
-uploadFailure error =
-    if String.startsWith "outcome-unknown | " error then
-        ( SaveUnconfirmed
-        , "Das Speicherergebnis ist ungewiss und kann noch abgeschlossen werden. Der Zuschnitt bleibt erhalten. Prüfe die Bildübersicht, bevor du erneut speicherst. "
-            ++ String.dropLeft (String.length "outcome-unknown | ") error
-        )
-
-    else if List.any (\code -> error == code || String.startsWith (code ++ " | ") error) [ "authentication-required", "forbidden", "maintenance-mode" ] then
-        ( SaveFailed, error )
-
-    else
-        ( SaveFailed, error ++ " Der Zuschnitt bleibt für einen erneuten Speicherversuch erhalten." )
 
 
 shouldAnimateGallery : Model -> RecipeDB.RecipeModel -> Bool
@@ -714,7 +710,7 @@ handleEvent event model =
         Pointer eventName handle displayPoint display ->
             case model.session of
                 Just session ->
-                    if model.phase == Saving || model.phase == Loading || model.phase == SaveUnconfirmed || not session.previewReady then
+                    if model.phase == Saving || model.phase == Loading || not session.previewReady then
                         ( model, Cmd.none )
 
                     else if eventName == "start" then

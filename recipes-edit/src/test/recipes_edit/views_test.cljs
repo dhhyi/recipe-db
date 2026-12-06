@@ -102,7 +102,7 @@
         (reset! db/app-db previous)
         (rf/clear-subscription-cache!)))))
 
-(deftest unknown-save-outcome-disables-retry
+(deftest unknown-save-outcome-keeps-base-retry-and-draft-presentation
   (let [state {:authorization :allowed :route {:page :edit :id "123"}
                :status :outcome-unknown
                :unresolved-saved-fields #{:inspirations}
@@ -115,13 +115,13 @@
                       (tree-seq coll? seq form))]
     (is (some? submit))
     (is (true? (get-in submit [1 :disabled])))
-    (is (true? (get-in discard [1 :disabled])))
+    (is (false? (get-in discard [1 :disabled])))
     (is (#'views/retain-form? (assoc state :authorization :maintenance)))
     (is (#'views/retain-form? (assoc state :authorization :maintenance :status :loading :save-failed? true)))
     (let [previous @db/app-db]
       (try
         (reset! db/app-db (assoc state :route {:page :new}))
-        (is (= @#'views/recipe-form (first (nth (views/app) 2))))
+        (is (= :p.feedback.error (first (nth (views/app) 2))))
         (finally
           (reset! db/app-db previous)
           (rf/clear-subscription-cache!))))))
