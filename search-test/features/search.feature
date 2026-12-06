@@ -39,6 +39,7 @@ Feature: Search recipes on the deployed stack
       {"sort_by": "rating_average:desc"}
       """
     Then eventually the results are exactly "soup, cake, salad"
+    And the ordered hits contain the indexed card fields
     When I search with options:
       """
       {
@@ -50,7 +51,7 @@ Feature: Search recipes on the deployed stack
     Then the results are exactly "cake"
     And the response has exactly these fields:
       | field       |
-      | recipeIds   |
+      | hits        |
       | facetCounts |
       | found       |
       | outOf       |
@@ -111,6 +112,7 @@ Feature: Search recipes on the deployed stack
     And I search for that tag's display name
     Then eventually the results are exactly "soup"
     And GraphQL search for that tag returns "soup"
+    And eventually the hit for "soup" has that tag
     When I search for that tag with legacy per-field options
     Then the results are exactly "soup"
     When I search for that tag's display name only in recipe names
@@ -125,6 +127,7 @@ Feature: Search recipes on the deployed stack
     When I remove that tag from "soup" through GraphQL
     And I search for that tag's display name
     Then eventually the results are empty
+    And eventually the hit for "soup" has no tags
     When I search for scoped recipes with that exact tag
     Then eventually the results are empty
 
@@ -166,6 +169,21 @@ Feature: Search recipes on the deployed stack
     When I rebuild the search index successfully
     And I search for scoped recipes with images
     Then the results are exactly "soup"
+
+  Scenario: Indexed thumbnail follows image addition, reorder and deletion
+    Then eventually the hit for "soup" has no thumbnail
+    When I upload two distinct images to "soup" through GraphQL
+    Then eventually the hit for "soup" has the thumbnail for image 2
+    When I reorder those images on "soup" with the first image as default
+    Then eventually the hit for "soup" has the thumbnail for image 1
+    When I rebuild the search index successfully
+    Then eventually the hit for "soup" has the thumbnail for image 1
+    When I delete image 1 from "soup" through GraphQL
+    Then eventually the hit for "soup" has the thumbnail for image 2
+    When I delete image 2 from "soup" through GraphQL
+    Then eventually the hit for "soup" has no thumbnail
+    When I search for scoped recipes without images
+    Then eventually the results include "soup"
 
   Scenario: A rebuild recovers direct REST writes without events
     When I update "soup" directly through REST:

@@ -18,10 +18,10 @@ const operations = @import("operations.zig");
 
 pub const collection = "/collections/recipes";
 
-fn tagFieldPresent(schema: Value, name: []const u8, facet: bool) !bool {
+fn fieldPresent(schema: Value, name: []const u8, field_type: []const u8, facet: bool) !bool {
     for (try array(try get(schema, "fields"))) |field| {
         if (!std.mem.eql(u8, try text(try get(field, "name")), name)) continue;
-        if (!std.mem.eql(u8, try text(try get(field, "type")), "string[]") or
+        if (!std.mem.eql(u8, try text(try get(field, "type")), field_type) or
             try get(field, "facet") != .bool or (try get(field, "facet")).bool != facet or
             try get(field, "optional") != .bool or !(try get(field, "optional")).bool)
             return error.TypesenseSchema;
@@ -30,10 +30,20 @@ fn tagFieldPresent(schema: Value, name: []const u8, facet: bool) !bool {
     return false;
 }
 
+fn tagFieldPresent(schema: Value, name: []const u8, facet: bool) !bool {
+    return fieldPresent(schema, name, "string[]", facet);
+}
+
 fn tagSchemaPresent(schema: Value) !bool {
     const ids = try tagFieldPresent(schema, "tag_ids", true);
     const names = try tagFieldPresent(schema, "tag_names", false);
     return ids and names;
+}
+
+fn recipeSchemaPresent(schema: Value) !bool {
+    const tags = try tagSchemaPresent(schema);
+    const thumbnail = try fieldPresent(schema, "thumbnail_url", "string", false);
+    return tags and thumbnail;
 }
 
 const OptionalSource = enum { rating, image, inspirations, tags };
@@ -117,20 +127,17 @@ pub const Index = struct {
             const current = try parse(a, existing.body);
             const ids = try tagFieldPresent(current, "tag_ids", true);
             const names = try tagFieldPresent(current, "tag_names", false);
-            if (ids and names) return;
-            const migrated = try self.typesense(a, "PATCH", collection, try std.fmt.allocPrint(
-                a,
-                "{{\"fields\":[{s}{s}{s}]}}",
-                .{
-                    if (ids) "" else "{\"name\":\"tag_ids\",\"type\":\"string[]\",\"optional\":true,\"facet\":true}",
-                    if (!ids and !names) "," else "",
-                    if (names) "" else "{\"name\":\"tag_names\",\"type\":\"string[]\",\"optional\":true,\"facet\":false,\"locale\":\"de\"}",
-                },
-            ));
+            const thumbnail = try fieldPresent(current, "thumbnail_url", "string", false);
+            if (ids and names and thumbnail) return;
+            var fields = std.ArrayList(Value).init(a);
+            if (!ids) try fields.append(try parse(a, "{\"name\":\"tag_ids\",\"type\":\"string[]\",\"optional\":true,\"facet\":true}"));
+            if (!names) try fields.append(try parse(a, "{\"name\":\"tag_names\",\"type\":\"string[]\",\"optional\":true,\"facet\":false,\"locale\":\"de\"}"));
+            if (!thumbnail) try fields.append(try parse(a, "{\"name\":\"thumbnail_url\",\"type\":\"string\",\"optional\":true,\"facet\":false}"));
+            const migrated = try self.typesense(a, "PATCH", collection, try encode(a, .{ .fields = fields.items }));
             if (migrated.status != 200) return error.TypesenseSchema;
             // Confirm the deployed schema, not merely acceptance of the update.
             const updated = try self.typesense(a, "GET", collection, null);
-            if (updated.status != 200 or !try tagSchemaPresent(try parse(a, updated.body))) return error.TypesenseSchema;
+            if (updated.status != 200 or !try recipeSchemaPresent(try parse(a, updated.body))) return error.TypesenseSchema;
             return;
         }
         if (existing.status != 404) return error.TypesenseUnavailable;
@@ -216,7 +223,7 @@ fn recipeDocument(a: Allocator, recipe: Value, failed: std.EnumSet(OptionalSourc
     try doc.object.put("ingredients", .{ .array = ingredients });
     try doc.object.put("ingredient_units", .{ .array = units });
     try optional(a, &doc, old, recipe, failed, .rating, &.{ "rating_average", "rating_count" });
-    try optional(a, &doc, old, recipe, failed, .image, &.{"has_image"});
+    try optional(a, &doc, old, recipe, failed, .image, &.{ "has_image", "thumbnail_url" });
     try optional(a, &doc, old, recipe, failed, .inspirations, &.{"inspiration_urls"});
     try optional(a, &doc, old, recipe, failed, .tags, &.{ "tag_ids", "tag_names" });
     return doc;
@@ -251,6 +258,7 @@ fn optional(a: Allocator, doc: *Value, old: ?Value, recipe: Value, failed: std.E
         .image => {
             if (value != .null and value != .object) return error.InvalidDependencyResponse;
             try doc.object.put("has_image", .{ .bool = value != .null });
+            if (value != .null) try doc.object.put("thumbnail_url", str(try text(try get(value, "thumbUrl"))));
         },
         .inspirations => {
             var urls = std.ArrayList(Value).init(a);
@@ -267,6 +275,15 @@ fn optional(a: Allocator, doc: *Value, old: ?Value, recipe: Value, failed: std.E
 }
 
 fn preserveSource(doc: *Value, old: ?Value, source: OptionalSource, names: []const []const u8) !void {
+    if (source == .image) {
+        const previous = old orelse return error.OptionalSourceUnavailableWithoutPreviousDocument;
+        const has_image = get(previous, "has_image") catch return error.OptionalSourceUnavailableWithoutPreviousDocument;
+        if (has_image != .bool) return error.InvalidDependencyResponse;
+        if (has_image.bool) {
+            const thumbnail = get(previous, "thumbnail_url") catch return error.OptionalSourceUnavailableWithoutPreviousDocument;
+            _ = try text(thumbnail);
+        } else if (previous.object.contains("thumbnail_url")) return error.InvalidDependencyResponse;
+    }
     if (source == .tags) {
         const previous = old orelse return error.OptionalSourceUnavailableWithoutPreviousDocument;
         const ids = get(previous, "tag_ids") catch return error.OptionalSourceUnavailableWithoutPreviousDocument;
@@ -415,7 +432,7 @@ const recipeFixture =
 ;
 const previousFixture =
     \\{"id":"r1","name":"Old","method":"Old method","rating_average":3,"rating_count":1,
-    \\"has_image":true,"inspiration_urls":["https://old.example"],"tag_ids":["old-tag"],"tag_names":["Old tag"]}
+    \\"has_image":true,"thumbnail_url":"/old-thumb","inspiration_urls":["https://old.example"],"tag_ids":["old-tag"],"tag_names":["Old tag"]}
 ;
 
 test "mixed GraphQL success updates healthy sources and preserves only failed sources" {

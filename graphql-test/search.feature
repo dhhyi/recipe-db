@@ -59,6 +59,39 @@ Feature: search recipes
       """
     * match response.data.searchRecipes.recipes[1].name == '#(searchToken + " Kartoffelsalat")'
 
+  Scenario: Indexed hits expose ordered card data and enriched tags
+    * def tagName = searchToken + ' tag'
+    * request { query: 'mutation($category: ID!, $name: String!) { createTag(category: $category, name: $name) { id name category { id } } }', variables: { category: 'other', name: '#(tagName)' } }
+    * method post
+    * status 200
+    * match response.errors == '#notpresent'
+    * def tag = response.data.createTag
+    * request { query: 'mutation($recipe: ID!, $tag: ID!) { addRecipeTag(recipeId: $recipe, tagId: $tag) }', variables: { recipe: '#(soupId)', tag: '#(tag.id)' } }
+    * method post
+    * status 200
+    * match response.data.addRecipeTag == true
+    * def operations = { query: 'mutation($id: ID!, $file: Upload!) { addImage(recipeId: $id, file: $file) { thumbUrl } }', variables: { id: '#(soupId)', file: null } }
+    * multipart field operations = operations
+    * multipart field map = '{"0":["variables.file"]}'
+    * multipart file 0 = { read: 'fixtures/test.jpg', filename: 'test.jpg', contentType: 'image/jpeg' }
+    * method post
+    * status 200
+    * match response.errors == '#notpresent'
+    * def thumbnail = response.data.addImage.thumbUrl
+    * def hitQuery = 'query($options: JSON!) { searchRecipes(options: $options) { found hits { id name ratingAverage ratingCount thumbnailUrl tags { id name category { id } } } } }'
+    * request { query: '#(hitQuery)', variables: { options: { q: '#(searchToken + " Kartoffel")', query_by: 'name', sort_by: 'rating_average:desc' } } }
+    * retry until response.data != null && response.data.searchRecipes != null && response.data.searchRecipes.hits.length == 2 && response.data.searchRecipes.hits[0].thumbnailUrl == thumbnail && response.data.searchRecipes.hits[0].tags != null && response.data.searchRecipes.hits[0].tags.length == 1
+    * method post
+    * status 200
+    * match response.errors == '#notpresent'
+    * match response.data.searchRecipes ==
+      """
+      { found: 2, hits: [
+        { id: '#(soupId)', name: '#(searchToken + " Kartoffelsuppe")', ratingAverage: 5, ratingCount: 1, thumbnailUrl: '#(thumbnail)', tags: ['#(tag)'] },
+        { id: '#(saladId)', name: '#(searchToken + " Kartoffelsalat")', ratingAverage: 3, ratingCount: 1, thumbnailUrl: null, tags: [] }
+      ] }
+      """
+
   Scenario: pagination and facets preserve search metadata
     * request { query: '#(read("graphql/search-recipes-with-facets.graphql"))', variables: { options: { q: '#(searchToken)', query_by: 'name', sort_by: 'name_sort:asc,recipe_id_sort:asc', page: 2, per_page: 1, facet_by: 'ingredients' } } }
     * retry until response.data != null && response.data.searchRecipes.found == 3 && response.data.searchRecipes.recipes.length == 1 && response.data.searchRecipes.recipes[0].id == saladId

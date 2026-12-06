@@ -61,6 +61,10 @@ def wait_for(fn, timeout=45):
     raise AssertionError(f"condition did not converge within {timeout}s: {last!r}")
 
 
+def hit_ids(result):
+    return [hit["id"] for hit in result["hits"]]
+
+
 def publish(recipe_id, kind="recipe.changed", event_id=None):
     payload = json.dumps({
         "version": 1, "eventId": event_id or str(uuid.uuid4()),
@@ -132,7 +136,7 @@ class SearchSession:
                 status, raw, _ = request(REST + f"/{service}/{recipe_id}", "DELETE")
                 assert status in (204, 404), (status, raw)
         if self.ids:
-            wait_for(lambda: not self.search()["recipeIds"])
+            wait_for(lambda: not self.search()["hits"])
         for tag_id in self.tag_ids:
             gql("mutation($id: ID!) { deleteTag(id: $id) }", {"id": tag_id})
 
@@ -176,15 +180,15 @@ class SearchSession:
         result = wait_for(completed, 90)
         assert result["status"] == "succeeded", result
 
-    def upload_image(self, recipe_id):
+    def upload_image(self, recipe_id, crop=None):
         status, image, _ = raw_request(FIXTURE + "/test.jpg", "GET", None, "image/jpeg")
         assert status == 200, (status, image)
         boundary = uuid.uuid4().hex
         parts = []
         for name, content in (
             ("operations", json.dumps({
-                "query": "mutation($id: ID!, $file: Upload!) { addImage(recipeId: $id, file: $file) { url thumbUrl width height size } }",
-                "variables": {"id": recipe_id, "file": None},
+                "query": "mutation($id: ID!, $file: Upload!, $crop: ImageCropInput) { addImage(recipeId: $id, file: $file, crop: $crop) { id url thumbUrl width height size } }",
+                "variables": {"id": recipe_id, "file": None, "crop": crop},
             }).encode()),
             ("map", b'{"0":["variables.file"]}'),
         ):
@@ -199,3 +203,4 @@ class SearchSession:
         result = json.loads(raw)
         assert not result.get("errors"), result
         assert result["data"]["addImage"]["url"], result
+        return result["data"]["addImage"]
