@@ -135,7 +135,9 @@ cleanup_not_started() {
     .metadata.labels["app.kubernetes.io/part-of"] == "recipe-db" and
     .spec.suspend == true and .status.startTime == null and
     (.status.active // 0) == 0 and (.status.succeeded // 0) == 0 and
-    (.status.failed // 0) == 0' "$1" > /dev/null || return 1
+    (.status.failed // 0) == 0 and
+    all(.status.conditions[]?;
+      (.type != "Complete" and .type != "Failed") or .status != "True")' "$1" > /dev/null || return 1
   jq -e '.items == []' "$2" > /dev/null
 }
 

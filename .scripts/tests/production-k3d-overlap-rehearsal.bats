@@ -38,6 +38,16 @@ setup() {
   jq '.spec.suspend=false' job.json > started.json
   run cleanup_not_started started.json pods.json
   [ "$status" -ne 0 ]
+  for field in active succeeded failed; do
+    jq --arg field "$field" '.status[$field]=1' job.json > started.json
+    run cleanup_not_started started.json pods.json
+    [ "$status" -ne 0 ]
+  done
+  for condition in Complete Failed; do
+    jq --arg condition "$condition" '.status.conditions=[{type:$condition,status:"True"}]' job.json > started.json
+    run cleanup_not_started started.json pods.json
+    [ "$status" -ne 0 ]
+  done
   printf '{"items":[{}]}\n' > pods.json
   run cleanup_not_started job.json pods.json
   [ "$status" -ne 0 ]
