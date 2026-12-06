@@ -50,7 +50,7 @@ load production-k3d-transition-setup
   ' "$MOCK_LOG.overlap-pods"
 }
 
-@test "each selected participant receives its saved replicas and consistent backup modes" {
+@test "each selected participant receives its desired replicas and consistent backup modes" {
   jq '.items += [(.items[0] |
     .metadata.name="images" |
     .spec.replicas=1 |

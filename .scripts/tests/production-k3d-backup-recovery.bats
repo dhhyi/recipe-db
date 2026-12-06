@@ -507,9 +507,10 @@ assert_backup_preopen_drift_blocks() {
   local test_work="$FIXTURE_ROOT/start-modes"
   mkdir -p "$test_work"
   printf 'legacy\n' > "$test_work/startup-mode"
-  jq -n '[{name:"future-storage",replicas:2}]' > "$test_work/prior-workloads.json"
-  printf '["future-storage","search"]\n' > "$test_work/maintenance-workloads.json"
-  printf '{"name":"future-storage"}\n' > "$test_work/backup-pvcs.jsonl"
+  jq -n '[{name:"future-storage",replicas:2},{name:"another-storage",replicas:1}]' \
+    > "$test_work/prior-workloads.json"
+  printf '["future-storage","another-storage","search"]\n' > "$test_work/maintenance-workloads.json"
+  printf '{"name":"future-storage"}\n{"name":"another-storage"}\n' > "$test_work/backup-pvcs.jsonl"
   cat > "$test_work/harness.sh" << 'EOF'
 backup_transition_run() {
   printf '%s\n' "$*" >> "$FIXTURE_ROOT/start-modes/commands.log"
@@ -529,10 +530,12 @@ EOF
 
   run bash "$test_work/harness.sh"
   [ "$status" -eq 0 ]
-  jq -e '. == [{name:"future-storage",mode:"backup",replicas:2},
+  jq -e '. == [{name:"another-storage",mode:"backup",replicas:1},
+    {name:"future-storage",mode:"backup",replicas:2},
     {name:"search",replicas:0}]' "$test_work/submitted.json"
   [ "$(wc -l < "$test_work/commands.log")" -eq 1 ]
-  printf '[{"name":"future-storage","replicas":0}]\n' > "$test_work/prior-workloads.json"
+  printf '[{"name":"future-storage","replicas":0},{"name":"another-storage","replicas":1}]\n' \
+    > "$test_work/prior-workloads.json"
   : > "$test_work/commands.log"
   run bash "$test_work/harness.sh"
   [ "$status" -ne 0 ]
