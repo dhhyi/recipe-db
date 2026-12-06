@@ -20,6 +20,29 @@ setup() {
   [ "$status" -ne 0 ]
 }
 
+@test "overlap accepts an unstarted suspended cleanup job but rejects cleanup activity" {
+  sed -n '/^cleanup_not_started() {/,/^}/p' .scripts/production-k3d-overlap-rehearsal.sh \
+    > cleanup-not-started.sh
+  # shellcheck source=/dev/null
+  source ./cleanup-not-started.sh
+  printf '{"items":[]}\n' > pods.json
+  : > job.json
+  run cleanup_not_started job.json pods.json
+  [ "$status" -eq 0 ]
+  printf '%s\n' '{"metadata":{"name":"backup-cleanup","labels":{"app.kubernetes.io/part-of":"recipe-db"}},"spec":{"suspend":true},"status":{}}' > job.json
+  run cleanup_not_started job.json pods.json
+  [ "$status" -eq 0 ]
+  jq '.status.startTime="2026-01-01T00:00:00Z"' job.json > started.json
+  run cleanup_not_started started.json pods.json
+  [ "$status" -ne 0 ]
+  jq '.spec.suspend=false' job.json > started.json
+  run cleanup_not_started started.json pods.json
+  [ "$status" -ne 0 ]
+  printf '{"items":[{}]}\n' > pods.json
+  run cleanup_not_started job.json pods.json
+  [ "$status" -ne 0 ]
+}
+
 @test "rehearsal refuses unsafe targets before creating results" {
   mkdir -p .scripts/tests .local
   cp .scripts/production-k3d-overlap-rehearsal.sh .scripts/tests/

@@ -129,6 +129,15 @@ require_maintenance() {
   [[ $1 == 503 ]] || return 1
   jq -e '.code == "maintenance-mode"' "$2" > /dev/null
 }
+cleanup_not_started() {
+  [[ ! -s $1 ]] || jq -e '
+    .metadata.name == "backup-cleanup" and
+    .metadata.labels["app.kubernetes.io/part-of"] == "recipe-db" and
+    .spec.suspend == true and .status.startTime == null and
+    (.status.active // 0) == 0 and (.status.succeeded // 0) == 0 and
+    (.status.failed // 0) == 0' "$1" > /dev/null || return 1
+  jq -e '.items == []' "$2" > /dev/null
+}
 
 bash "$driver" verify "$values" > "$result/verify.log" 2>&1
 status=$(graphql 'mutation { createRecipe(value: {name: "Overlap rehearsal seed"}) { id } }' \
@@ -239,7 +248,9 @@ jq -e --arg uid "$search_uid" '.metadata.uid == $uid and .metadata.deletionTimes
   "$result/search-after-probes.json" > /dev/null
 docker exec "$node" grep -Eq '^State:[[:space:]]+T' "/proc/$search_pid/status"
 kube get job backup-cleanup --ignore-not-found -o json > "$result/cleanup-during.json"
-[[ ! -s $result/cleanup-during.json && ! -e $result/snapshot/manifest.json ]]
+kube get pods -l job-name=backup-cleanup -o json > "$result/cleanup-pods-during.json"
+cleanup_not_started "$result/cleanup-during.json" "$result/cleanup-pods-during.json"
+[[ ! -e $result/snapshot/manifest.json ]]
 kube --namespace kube-system get lease recipe-db-deploy -o json > "$result/lease-during.json"
 jq -e '.metadata.annotations["recipe-db/phase"] == "backend-transition"' \
   "$result/lease-during.json" > /dev/null
