@@ -33,6 +33,114 @@
 
 @source not inline("container");
 
+@layer components {
+  :where(main)
+    :where(ul, ol):not(
+      nav *,
+      aside *,
+      details.dropdown *,
+      [popover],
+      [role="list"],
+      .markerless,
+      .unlist,
+      .unlist-all,
+      .unlist-all *
+    ) {
+    margin-block: 1em;
+    padding-inline-start: 1.5em;
+  }
+
+  :where(main)
+    :where(ul):not(
+      nav *,
+      aside *,
+      details.dropdown *,
+      [popover],
+      [role="list"],
+      .markerless,
+      .unlist,
+      .unlist-all,
+      .unlist-all *
+    ) {
+    list-style-type: disc;
+  }
+
+  :where(main)
+    :where(ul ul):not(
+      nav *,
+      aside *,
+      details.dropdown *,
+      [popover],
+      [role="list"],
+      .markerless,
+      .unlist,
+      .unlist-all,
+      .unlist-all *
+    ) {
+    list-style-type: circle;
+  }
+
+  :where(main)
+    :where(ul ul ul):not(
+      nav *,
+      aside *,
+      details.dropdown *,
+      [popover],
+      [role="list"],
+      .markerless,
+      .unlist,
+      .unlist-all,
+      .unlist-all *
+    ) {
+    list-style-type: square;
+  }
+
+  :where(main)
+    :where(ol):not(
+      nav *,
+      aside *,
+      details.dropdown *,
+      [popover],
+      [role="list"],
+      .markerless,
+      .unlist,
+      .unlist-all,
+      .unlist-all *
+    ) {
+    list-style-type: decimal;
+  }
+
+  :where(main)
+    :where(ol ol):not(
+      nav *,
+      aside *,
+      details.dropdown *,
+      [popover],
+      [role="list"],
+      .markerless,
+      .unlist,
+      .unlist-all,
+      .unlist-all *
+    ) {
+    list-style-type: lower-alpha;
+  }
+
+  :where(main)
+    :where(ol ol ol):not(
+      nav *,
+      aside *,
+      details.dropdown *,
+      [popover],
+      [role="list"],
+      .markerless,
+      .unlist,
+      .unlist-all,
+      .unlist-all *
+    ) {
+    list-style-type: lower-roman;
+  }
+}
+
 :root {
   --pico-primary: #0a750f !important;
   --pico-primary-background: #0a750f !important;
