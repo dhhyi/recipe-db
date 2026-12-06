@@ -21,8 +21,16 @@ transition_deployments() {
 }
 
 transition_pods() {
-  transition_deployments | jq --arg args "$*" '
-    {kind:"PodList",apiVersion:"v1",metadata:{resourceVersion:(env.MOCK_TRANSITION_RV // "41")},
+  local rv=${MOCK_TRANSITION_RV-}
+  if [[ ! ${MOCK_TRANSITION_RV+x} ]]; then
+    # The mock resource version is the watch-log byte offset plus 41.
+    rv=41
+    if [[ -f $MOCK_LOG.events ]]; then
+      rv=$((41 + $(wc -c < "$MOCK_LOG.events")))
+    fi
+  fi
+  transition_deployments | jq --arg args "$*" --arg rv "$rv" '
+    {kind:"PodList",apiVersion:"v1",metadata:{resourceVersion:$rv},
      items:[.items[] as $d |
        select(($args | contains("recipe-db/backup-id=")) | not) |
        select(($args | contains("app.kubernetes.io/name=") | not) or

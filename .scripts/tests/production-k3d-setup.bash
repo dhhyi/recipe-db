@@ -1137,7 +1137,10 @@ printf 'kubectl %s\n' "$*" >> "$MOCK_LOG"
         handled=true ;;
       *" get --raw /api/v1/namespaces/recipe-db/pods?watch=true&resourceVersion="*)
         touch "$MOCK_LOG.watch-started"
-        exec python3 -u - "$MOCK_LOG.events" << 'PY'
+        watch_rv=${*: -1}
+        watch_rv=${watch_rv##*resourceVersion=}
+        watch_rv=${watch_rv%%&*}
+        exec python3 -u - "$MOCK_LOG.events" "$watch_rv" << 'PY'
 import pathlib
 import sys
 import time
@@ -1146,6 +1149,7 @@ path = pathlib.Path(sys.argv[1])
 while not path.exists():
     time.sleep(0.1)
 with path.open("rb") as events:
+    events.seek(int(sys.argv[2]) - 41)
     while True:
         position = events.tell()
         line = events.readline()
