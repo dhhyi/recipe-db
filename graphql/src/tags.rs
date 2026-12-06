@@ -308,7 +308,7 @@ impl TagsApi {
                 self.invalidate().await;
                 search.notify_tag_reindex().await;
             }
-            return Err(error.into_error());
+            return Err(error.into_error_with_locations(&[]));
         }
         self.invalidate().await;
         search.notify_tag_reindex().await;
@@ -342,7 +342,7 @@ impl TagsApi {
         self.client
             .put_empty(&path)
             .await
-            .map_err(RestError::into_error)?;
+            .map_err(|error| error.into_error_with_locations(&[]))?;
         publisher.notify(recipe_id, EventKind::TagsChanged).await;
         Ok(true)
     }
@@ -357,7 +357,7 @@ impl TagsApi {
         self.client
             .delete(&path)
             .await
-            .map_err(RestError::into_error)?;
+            .map_err(|error| error.into_error_with_locations(&[]))?;
         publisher.notify(recipe_id, EventKind::TagsChanged).await;
         Ok(true)
     }

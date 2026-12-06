@@ -117,3 +117,17 @@ fn root_and_array_pointer_mappings_preserve_nested_and_unmapped_entries() {
         ]))
     );
 }
+
+#[test]
+fn empty_mappings_mark_backend_locations_unmapped() {
+    let mapped = map_error_locations(
+        error(json!([{"detail":"Unknown tag","pointer":"/tagId"}])),
+        &[],
+    );
+    assert_eq!(
+        extension(&mapped, "errors"),
+        Some(&async_graphql::value!([
+            {"detail":"Unknown tag", "argumentName":null, "pointer":"/tagId"}
+        ]))
+    );
+}
