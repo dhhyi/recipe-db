@@ -1328,6 +1328,9 @@ SH
   [ "$(cat "$result_directory/operations")" = $'maintenance-enter\nbackup-capture\nrelease-stage\nrelease-migration-plan\nrelease-start\nverifier read-only retained-candidate-read-only\nrelease-readonly-result\nrelease-reopen\nverifier read-write retained-candidate-read-write\npreserve candidate-reopened\nrelease-website-result' ]
   printf -v expected_capture_home 'export HOME=%q' "$HOME"
   grep -Fxq "$expected_capture_home" "$result_directory/capture-command"
+  printf -v expected_capture_path 'export PATH=%q:' "$(dirname "$(command -v mise)")"
+  expected_capture_path+="\"\$PATH\""
+  grep -Fxq "$expected_capture_path" "$result_directory/capture-command"
 
   rm -rf "$result_directory/state/maintenance"
   : > "$result_directory/operations"
