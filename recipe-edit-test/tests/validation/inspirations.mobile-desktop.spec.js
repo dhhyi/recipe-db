@@ -277,7 +277,9 @@ test("retry preserves unnamed ingredient values after partial update", async ({
   await amount.fill("2 g");
   await page.getByRole("button", { name: "Speichern" }).click();
   await expect(name).toHaveAttribute("aria-invalid", "true");
-  await expect(name).toHaveAccessibleDescription("Name darf nicht leer sein. Name required.");
+  await expect(name).toHaveAccessibleDescription(
+    "Name darf nicht leer sein. Name required.",
+  );
   await expect(ingredient).toHaveAccessibleDescription(
     "Zutat darf nicht leer sein. Must not be empty.",
   );

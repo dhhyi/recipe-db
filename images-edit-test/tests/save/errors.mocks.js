@@ -71,16 +71,24 @@ export const graphqlMocks = [
       crop: defaultCrop,
     },
     response: {
-      errors: [{
-        message: "Backend timeout",
-        extensions: {
-          code: "invalid-crop",
-          status: 504,
-          service: "images",
-          outcome: "unknown",
-          errors: [{ argumentName: "crop", pointer: "/width", detail: "Width was rejected." }],
+      errors: [
+        {
+          message: "Backend timeout",
+          extensions: {
+            code: "invalid-crop",
+            status: 504,
+            service: "images",
+            outcome: "unknown",
+            errors: [
+              {
+                argumentName: "crop",
+                pointer: "/width",
+                detail: "Width was rejected.",
+              },
+            ],
+          },
         },
-      }],
+      ],
     },
   },
   {

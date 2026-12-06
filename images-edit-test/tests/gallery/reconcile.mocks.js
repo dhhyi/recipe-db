@@ -69,7 +69,10 @@ export const graphqlMocks = [
               code: "invalid-image-order",
               status: 400,
               errors: [
-                { argumentName: "imageIds", detail: "Image order must contain all images." },
+                {
+                  argumentName: "imageIds",
+                  detail: "Image order must contain all images.",
+                },
               ],
             },
           },

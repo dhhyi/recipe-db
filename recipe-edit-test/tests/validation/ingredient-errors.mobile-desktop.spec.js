@@ -7,9 +7,21 @@ const ingredient = (amount) => ({
   optional: false,
 });
 const entries = [
-  { argumentName: "value", pointer: "/ingredients/0/name", detail: "too short" },
-  { argumentName: "value", pointer: "/ingredients/1/name", detail: "too short" },
-  { argumentName: "value", pointer: "/ingredients/1/amount", detail: "bad amount" },
+  {
+    argumentName: "value",
+    pointer: "/ingredients/0/name",
+    detail: "too short",
+  },
+  {
+    argumentName: "value",
+    pointer: "/ingredients/1/name",
+    detail: "too short",
+  },
+  {
+    argumentName: "value",
+    pointer: "/ingredients/1/amount",
+    detail: "bad amount",
+  },
   { argumentName: "value", pointer: "/ingredients/1/unit", detail: "bad unit" },
 ];
 test.use({
