@@ -124,10 +124,12 @@ release_recovery_reopen_cleanup() {
   local result=$1 failed=false
   [[ ${command:-} == release-recovery-reopen &&
     $result != 0 && $release_recovery_reopen_started == true ]] || return 0
-  restore_routes_apply "$work/recovery-existing-barrier.yml" || {
+  { restore_routes_apply "$work/recovery-existing-barrier.yml" \
+    && restore_reload_public_routes "$work/recovery-existing-barrier.yml"; } || {
     printf 'production: could not restore the public recovery barrier after reopening failure\n' >&2
     failed=true
   }
+  restore_stop_forwards
   kube --namespace kube-system patch service recipe-db-internal --type=strategic \
     -p '{"spec":{"ports":[{"port":80,"targetPort":3000}]}}' > /dev/null || {
     printf 'production: could not restore the internal GraphQL barrier target after reopening failure\n' >&2

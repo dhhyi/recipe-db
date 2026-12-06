@@ -190,6 +190,7 @@ backup_validate_workload_images() { :; }
 backup_projection_route() { printf 'route %s\n' "$1" >> "$MOCK_LOG"; }
 backup_refresh_projections() { echo refresh >> "$MOCK_LOG"; }
 restore_routes_apply() { echo barrier >> "$MOCK_LOG"; }
+restore_reload_public_routes() { :; }
 backup_reblock_graphql() { echo reblock >> "$MOCK_LOG"; }
 recovery_stop_workers() { echo stop-workers >> "$MOCK_LOG"; }
 restore_guard_stop() { :; }
@@ -474,6 +475,7 @@ lifecycle_inventory() {
 backup_projection_route() { printf 'route %s\n' "$*" >> "$MOCK_LOG"; }
 backup_refresh_projections() { printf 'refresh\n' >> "$MOCK_LOG"; }
 restore_routes_apply() { echo barrier >> "$MOCK_LOG"; }
+restore_reload_public_routes() { :; }
 backup_reblock_graphql() { echo reblock >> "$MOCK_LOG"; }
 recovery_stop_workers() { echo stop-workers >> "$MOCK_LOG"; }
 restore_guard_stop() { :; }
@@ -1032,6 +1034,7 @@ backup_stop() {
   [[ ${FAIL_STOP:-false} == false ]]
 }
 restore_routes_apply() { echo barrier >> "$MOCK_LOG"; }
+restore_reload_public_routes() { :; }
 restore_reblock_graphql_maintenance() { echo reblock >> "$MOCK_LOG"; }
 recovery_stop_workers() { echo stop-workers >> "$MOCK_LOG"; }
 restore_guard_stop() { :; }
@@ -1954,6 +1957,10 @@ backup_id=backup-test
 lock_holder=restore-test
 timeout=1
 restore_routes_apply() { :; }
+restore_reload_public_routes() {
+  printf '%s\n' "$1" >> "$FIXTURE_ROOT/reloaded-routes"
+  [[ ${FAIL_RELOAD:-false} == false ]]
+}
 restore_reblock_graphql_maintenance() { :; }
 restore_verify_graphql_mode() { :; }
 restore_guard_stop() { :; }
@@ -1967,9 +1974,37 @@ EOF
     > "$FIXTURE_ROOT/work/restore-state.json"
   run bash cleanup-unavailable.sh
   [ "$status" -eq 0 ]
+  [ "$(cat "$FIXTURE_ROOT/reloaded-routes")" = "$FIXTURE_ROOT/work/restore-barrier-routes.json" ]
   jq -e '.readChecks.status == "unavailable"
     and .readChecks.attempts[-1].status == "unavailable"' \
     "$FIXTURE_ROOT/work/restore-state.json"
+  FAIL_RELOAD=true run bash cleanup-unavailable.sh
+  [ "$status" -eq 0 ]
+  [[ $output == *"could not reassert public restore barrier; isolate ingress immediately"* ]]
+}
+
+@test "read-only route exposure reloads active ingress after updating its Secret" {
+  cat > route-exposure-harness.sh << 'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+source "$FIXTURE_ROOT/.scripts/production-restore.sh"
+work="$FIXTURE_ROOT/work"
+guard_ingress_service() { echo guard >> "$MOCK_LOG"; }
+kube() { echo patch >> "$MOCK_LOG"; }
+restore_routes_apply() { echo apply >> "$MOCK_LOG"; }
+restore_reload_public_routes() {
+  [[ $1 == "$work/restore-final-routes.json" ]]
+  echo reload >> "$MOCK_LOG"
+  [[ ${FAIL_RELOAD:-false} == false ]]
+}
+restore_expose_readonly_routes
+EOF
+  run bash route-exposure-harness.sh
+  [ "$status" -eq 0 ]
+  [ "$(cat "$MOCK_LOG")" = $'guard\npatch\napply\nreload' ]
+  : > "$MOCK_LOG"
+  FAIL_RELOAD=true run bash route-exposure-harness.sh
+  [ "$status" -ne 0 ]
 }
 
 @test "restore read verification uses application interfaces for recipes, images, search and browse" {

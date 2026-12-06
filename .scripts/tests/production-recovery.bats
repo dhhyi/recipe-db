@@ -1488,6 +1488,34 @@ EOF
   run ! grep -q unrelated "$MOCK_LOG"
 }
 
+@test "shutdown retry skips already-stopped deployments with the same UID" {
+  jq -n '{items:[
+    {kind:"Deployment",metadata:{name:"first",uid:"uid-1",resourceVersion:"2",labels:{"app.kubernetes.io/part-of":"recipe-db"}},spec:{replicas:0}},
+    {kind:"Deployment",metadata:{name:"second",uid:"uid-2",resourceVersion:"10",labels:{"app.kubernetes.io/part-of":"recipe-db"}},spec:{replicas:1}}]}' > workers.json
+  jq '{items:(.items | map(if .metadata.name == "first" then .metadata.resourceVersion="1" else . end))}' \
+    workers.json > work/reset-live-deployments.json
+  cat >> harness.sh << 'EOF'
+command=recovery-reset
+kube() {
+  if [[ $* == *horizontalpodautoscalers,pods* ]]; then cat "$FIXTURE_ROOT/workers.json"
+  elif [[ $* == get\ deployments,* ]]; then jq '.items |= map(.spec.replicas=0)' "$FIXTURE_ROOT/workers.json"
+  elif [[ $* == 'get pods -o json' ]]; then echo '{"items":[]}'
+  else echo "$*" >> "$MOCK_LOG"; fi
+}
+recovery_stop_workers
+EOF
+  run bash harness.sh
+  [ "$status" -eq 0 ]
+  run ! grep -q 'scale deployment/first' "$MOCK_LOG"
+  grep -q '^scale deployment/second --replicas=0 --resource-version=10$' "$MOCK_LOG"
+  jq '.items[0].metadata.uid="replacement"' workers.json > workers.next
+  mv workers.next workers.json
+  : > "$MOCK_LOG"
+  run bash harness.sh
+  [ "$status" -ne 0 ]
+  run ! grep -q '^scale deployment/' "$MOCK_LOG"
+}
+
 @test "handoff refuses replacement Lease UID or different holder" {
   cat > state/restore-state.json << 'EOF'
 {"holder":"reset-exact","artifact":"exact-release","reset":{"leaseUid":"lease-1"}}
@@ -2174,11 +2202,13 @@ EOF
       and .http.routers["restore-public-barrier"] != null' work/installed-routes.json
   grep -q '^wait-active .*/restore-barrier-routes.json 12345$' "$MOCK_LOG"
   grep -q '^forward-stop$' "$MOCK_LOG"
-  awk '/rollout restart deployment\/traefik/ {restart=NR}
+  awk '/^forward-stop$/ {if (!firstStop) firstStop=NR; stop=NR}
+    /rollout restart deployment\/traefik/ {restart=NR}
     /rollout status deployment\/traefik/ {ready=NR}
-    /^wait-active / {active=NR} /^forward-stop$/ {stop=NR}
+    /^forward-start$/ {start=NR} /^wait-active / {active=NR}
     /patch service recipe-db-internal/ {patch=NR}
-    END {exit !(restart && restart < ready && ready < active && active < stop && stop < patch)}' "$MOCK_LOG"
+    END {exit !(firstStop && firstStop < restart && restart < ready && ready < start &&
+      start < active && active < stop && stop < patch)}' "$MOCK_LOG"
   run ! grep -Eq 'create secret|apply .*runtime|set env' "$MOCK_LOG"
   for failure in FAIL_RESTART FAIL_FORWARD FAIL_CONVERGENCE; do
     : > "$MOCK_LOG"

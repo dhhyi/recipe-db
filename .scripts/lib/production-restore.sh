@@ -352,10 +352,12 @@ restore_cleanup() {
       }
     fi
     if [[ ${restore_barrier:-false} == true ]]; then
-      restore_routes_apply "$work/restore-barrier-routes.json" || {
+      { restore_routes_apply "$work/restore-barrier-routes.json" \
+        && restore_reload_public_routes "$work/restore-barrier-routes.json"; } || {
         printf 'production: could not reassert recovery public barrier; isolate ingress immediately\n' >&2
         retry_safe=false
       }
+      restore_stop_forwards
     fi
     release_recovery_state_write recovery-required migration-recovery-failed \
       "$(jq -cn --arg phase "${restore_current_phase:-interrupted}" --argjson safeToRetry "$retry_safe" \
@@ -376,8 +378,10 @@ restore_cleanup() {
     return 0
   fi
   if [[ ${restore_barrier:-false} == true ]]; then
-    restore_routes_apply "$work/restore-barrier-routes.json" \
+    { restore_routes_apply "$work/restore-barrier-routes.json" \
+      && restore_reload_public_routes "$work/restore-barrier-routes.json"; } \
       || printf 'production: could not reassert public restore barrier; isolate ingress immediately\n' >&2
+    restore_stop_forwards
     if [[ ${restore_application_installed:-false} == true ]]; then
       if [[ ${command:-} == restore-reopen || ${command:-} == restore-recheck ||
         ${restore_current_phase:-} == verifying-reads ]]; then
@@ -2183,6 +2187,23 @@ restore_wait_public_routes() {
   done
 }
 
+restore_reload_public_routes() {
+  local expected=$1
+  restore_stop_forwards
+  kube --namespace kube-system rollout restart deployment/traefik > /dev/null || return 1
+  kube --namespace kube-system rollout status deployment/traefik --timeout="${timeout}s" > /dev/null || return 1
+  if ! restore_forward deployment/traefik 3000 "$work/restore-reload-forward.log" \
+    > "$work/restore-reload-port"; then
+    restore_stop_forwards
+    return 1
+  fi
+  restore_graphql_port=$(cat "$work/restore-reload-port")
+  if ! restore_wait_public_routes "$expected"; then
+    restore_stop_forwards
+    return 1
+  fi
+}
+
 restore_verify_configured_routes() {
   local expected=$1 secret=$2 actual=$3
   kube --namespace kube-system get secret recipe-db-routes -o json > "$secret" \
@@ -2233,7 +2254,7 @@ restore_expose_readonly_routes() {
   kube --namespace kube-system patch service recipe-db-internal --type=strategic \
     -p '{"spec":{"ports":[{"port":80,"targetPort":8000}]}}' > /dev/null || return 1
   restore_routes_apply "$work/restore-final-routes.json" || return 1
-  restore_wait_public_routes
+  restore_reload_public_routes "$work/restore-final-routes.json"
 }
 
 restore_load_saved_operation() {
@@ -2520,6 +2541,9 @@ restore_recheck() {
   restore_verify_installed_public_barrier
   restore_routes_apply "$work/restore-barrier-routes.json" \
     || production_fail "private application routes could not be restored behind the public barrier"
+  restore_reload_public_routes "$work/restore-barrier-routes.json" \
+    || production_fail "public recovery barrier did not become active; isolate ingress immediately"
+  restore_stop_forwards
   restore_verify_graphql_mode maintenance \
     || production_fail "GraphQL is not ready in maintenance mode; preserve the barrier and investigate"
   backup_verify_recovered_workloads "$(jq -c '[.[].name]' "$work/prior-workloads.json")" maintenance \
@@ -3001,6 +3025,9 @@ restore_run() {
   apply_acme_contact
   kube --namespace kube-system apply -f "$work/infrastructure.yml" > /dev/null
   wait_traefik
+  restore_reload_public_routes "$work/restore-barrier-routes.json" \
+    || production_fail "restore public barrier did not become active; isolate ingress immediately"
+  restore_stop_forwards
   restore_remove_ingress_nodeports
   guard_ingress_service
   if [[ $mode != migration-recovery ]]; then

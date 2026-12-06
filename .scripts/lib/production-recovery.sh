@@ -236,17 +236,7 @@ recovery_install_barrier() {
   restore_barrier=true
   restore_routes_apply "$work/restore-barrier-routes.json" || return 1
   restore_verify_installed_public_barrier || return 1
-  restore_stop_forwards
-  kube --namespace kube-system rollout restart deployment/traefik > /dev/null || return 1
-  kube --namespace kube-system rollout status deployment/traefik --timeout="${timeout}s" > /dev/null || return 1
-  if ! restore_forward deployment/traefik 3000 "$work/recovery-barrier-forward.log" \
-    > "$work/recovery-barrier-port"; then
-    restore_stop_forwards
-    return 1
-  fi
-  restore_graphql_port=$(cat "$work/recovery-barrier-port")
-  if ! restore_wait_public_routes "$work/restore-barrier-routes.json"; then
-    restore_stop_forwards
+  if ! restore_reload_public_routes "$work/restore-barrier-routes.json"; then
     printf 'production: recovery public barrier did not become active; isolate ingress immediately\n' >&2
     return 1
   fi
@@ -283,9 +273,13 @@ recovery_stop_workers() {
               [$verified[0].items[] | select(.metadata.name == $name)] as $expected |
               if ($found | length) == 1 and ($expected | length) == 1
                 and $found[0].metadata.uid == $expected[0].metadata.uid
+                and ($found[0].spec.replicas // 1) == 0 then "already-stopped"
+              elif ($found | length) == 1 and ($expected | length) == 1
+                and $found[0].metadata.uid == $expected[0].metadata.uid
                 and $found[0].metadata.resourceVersion == $expected[0].metadata.resourceVersion
               then $found[0].metadata.resourceVersion else error("deployment changed") end' \
               "$work/reset-workers.json") || return 1
+            [[ $rv != already-stopped ]] || continue
             kube scale "$resource/$name" --replicas=0 "--resource-version=$rv" > /dev/null || return 1
           else
             kube scale "$resource/$name" --replicas=0 > /dev/null || return 1
