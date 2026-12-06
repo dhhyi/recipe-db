@@ -23,7 +23,11 @@
           [model/blank-ingredient
            {:amount "2" :unit "EL" :name "Öl" :optional false}])))
   (is (= ["https://example.com" ""]
-         (model/normalize-inspirations ["" "https://example.com" ""]))))
+         (model/normalize-inspirations ["" "https://example.com" ""])))
+  (is (= ["" "https://example.com" ""]
+         (model/edit-inspiration ["https://other.example" "https://example.com" ""] 0 "")))
+  (is (= ["https://example.com" ""]
+         (model/edit-inspiration ["https://example.com" "https://other.example" ""] 1 ""))))
 
 (deftest builds-graphql-input
   (testing "includes inspirations when online or default"
@@ -95,6 +99,23 @@
     (is (= "Recipe validation failed."
            (model/other-validation-message
             [(assoc-in error [:extensions :errors] [])])))))
+
+(deftest inspiration-validation-maps-filtered-rows
+  (let [rows ["" "https://" " " "http://bad" ""]
+        errors [{:message "Invalid"
+                 :extensions {:code "invalid-url"
+                              :errors [{:pointer "/inspirations/0" :detail "First"}
+                                       {:pointer "/inspirations/1" :detail "Second"}
+                                       {:pointer "/inspirations/9" :detail "Unknown row"}
+                                       {:pointer "/inspirations/01" :detail "Bad pointer"}
+                                       {:pointer "/name" :detail "Name"}
+                                       {:pointer "/method" :detail "Method"}]}}]]
+    (is (= ["https://" "http://bad"]
+           (:inspirations (model/form->input (assoc (model/blank-form) :inspirations rows)))))
+    (is (= {1 ["First"] 3 ["Second"]}
+           (model/inspiration-validation-errors errors rows)))
+    (is (= "/inspirations/9: Unknown row; /inspirations/01: Bad pointer; /method: Method"
+           (model/remaining-validation-message errors rows)))))
 
 (deftest dirty-compares-forms
   (testing "identical forms are not dirty"

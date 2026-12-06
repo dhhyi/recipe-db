@@ -112,7 +112,7 @@ async fn apply_inspirations(
 ) -> Result<bool, Error> {
     let inspirations_api = ctx.data::<crate::inspirations::InspirationsApi>()?;
     let publisher = ctx.data::<EventPublisher>()?;
-    match inspirations {
+    let result = match inspirations {
         async_graphql::MaybeUndefined::Undefined => Ok(false),
         async_graphql::MaybeUndefined::Null => {
             inspirations_api.set_inspirations(id, &[], publisher).await
@@ -120,7 +120,31 @@ async fn apply_inspirations(
         async_graphql::MaybeUndefined::Value(urls) => {
             inspirations_api.set_inspirations(id, urls, publisher).await
         }
+    };
+    result.map_err(map_inspiration_pointers)
+}
+
+fn map_inspiration_pointers(error: Error) -> Error {
+    let errors = error
+        .extensions
+        .as_ref()
+        .and_then(|extensions| extensions.get("errors").cloned());
+    let Some(async_graphql::Value::List(mut errors)) = errors else {
+        return error;
+    };
+    for entry in &mut errors {
+        if let async_graphql::Value::Object(entry) = entry {
+            if let Some(async_graphql::Value::String(pointer)) = entry.get_mut("pointer") {
+                let index = pointer.strip_prefix('/').and_then(|p| p.split('/').next());
+                if index.is_some_and(|index| {
+                    !index.is_empty() && index.bytes().all(|byte| byte.is_ascii_digit())
+                }) {
+                    *pointer = format!("/inspirations{pointer}");
+                }
+            }
+        }
     }
+    error.extend_with(|_, extensions| extensions.set("errors", async_graphql::Value::List(errors)))
 }
 
 fn with_partial_effects(error: Error, recipe_id: &str, completed_steps: &[&str]) -> Error {

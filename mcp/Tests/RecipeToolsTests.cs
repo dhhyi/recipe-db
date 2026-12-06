@@ -190,6 +190,66 @@ public sealed class RecipeToolsTests
         Assert.Contains("outcome: \"partial\"", error.Message);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Inspiration_errors_and_unicode_reach_graphql_and_are_reported(bool create)
+    {
+        using var validation = JsonDocument.Parse(
+            """[{"pointer":"/inspirations/0","detail":"Missing host."},{"pointer":"/inspirations/2","detail":"Expected a web URL."}]"""
+        );
+        var extensions = new Dictionary<string, object?>
+        {
+            ["code"] = "invalid-url",
+            ["status"] = 422,
+            ["errors"] = validation.RootElement.Clone(),
+        };
+        if (create)
+        {
+            extensions["recipeId"] = "recipe-id";
+            extensions["completedSteps"] = new[] { "recipe-created" };
+            extensions["outcome"] = "partial";
+        }
+        var onlineServices = new Mock<IOnlineServicesQuery>();
+        onlineServices.Setup(operation => operation.ExecuteAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(OperationResult<IOnlineServicesResult>(new OnlineServicesResult(["inspirations"])));
+        var createRecipe = new Mock<ICreateRecipeMutation>();
+        createRecipe.Setup(operation => operation.ExecuteAsync(It.IsAny<RecipeInput>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(OperationResult<ICreateRecipeResult>(null, GraphQLError(["createRecipe"], extensions, "Inspiration validation failed.")));
+        var updateRecipe = new Mock<IUpdateRecipeMutation>();
+        updateRecipe.Setup(operation => operation.ExecuteAsync("recipe-id", It.IsAny<RecipeInput>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(OperationResult<IUpdateRecipeResult>(null, GraphQLError(["updateRecipe"], extensions, "Inspiration validation failed.")));
+        var client = new Mock<IMcpClient>();
+        client.SetupGet(value => value.OnlineServices).Returns(onlineServices.Object);
+        client.SetupGet(value => value.CreateRecipe).Returns(createRecipe.Object);
+        client.SetupGet(value => value.UpdateRecipe).Returns(updateRecipe.Object);
+        var tools = CreateTools(client.Object);
+        const string recipe = """{"name":"Soup","inspirations":["https://","https://例え.テスト/食事","not-a-url"]}""";
+
+        var error = await Assert.ThrowsAsync<McpException>(() =>
+            create ? tools.AddRecipe(recipe) : tools.ChangeRecipe("recipe-id", recipe));
+
+        Assert.Contains("invalid-url: Inspiration validation failed. (status: 422)", error.Message);
+        Assert.Contains($"errors: {validation.RootElement.GetRawText()}", error.Message);
+        if (create)
+        {
+            Assert.Contains("recipeId: \"recipe-id\"", error.Message);
+            Assert.Contains("completedSteps: [\"recipe-created\"]", error.Message);
+            Assert.Contains("outcome: \"partial\"", error.Message);
+            createRecipe.Verify(operation => operation.ExecuteAsync(
+                It.Is<RecipeInput>(value => value.Inspirations != null &&
+                    value.Inspirations.SequenceEqual(new[] { "https://", "https://例え.テスト/食事", "not-a-url" })),
+                It.IsAny<CancellationToken>()), Times.Once);
+        }
+        else
+        {
+            updateRecipe.Verify(operation => operation.ExecuteAsync("recipe-id",
+                It.Is<RecipeInput>(value => value.Inspirations != null &&
+                    value.Inspirations.SequenceEqual(new[] { "https://", "https://例え.テスト/食事", "not-a-url" })),
+                It.IsAny<CancellationToken>()), Times.Once);
+        }
+    }
+
     [Fact]
     public async Task ReorderRecipeImages_propagates_graphql_write_errors()
     {

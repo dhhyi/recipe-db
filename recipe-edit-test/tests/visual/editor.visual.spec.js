@@ -44,6 +44,14 @@ for (const role of ["anonymous", "member", "owner"]) {
           });
           if (online) await expect(inspirations).toBeVisible();
           else await expect(inspirations).toHaveCount(0);
+          if (!online && pageKind === "new") {
+            await expect(
+              page.getByText("Ungespeicherte Änderungen."),
+            ).toHaveCount(0);
+            await expect(
+              page.getByRole("button", { name: "Speichern", exact: true }),
+            ).toBeDisabled();
+          }
           await expect(
             page.locator("main .editor-actions, main .editor-buttons"),
           ).toHaveCount(0);
@@ -79,7 +87,11 @@ for (const role of ["anonymous", "member", "owner"]) {
         });
         await expect(page).toHaveScreenshot(
           role === "owner" ? snapshot : `${role}-${snapshot}`,
-          { fullPage: true },
+          // Fractional button edges rasterize slightly differently on ARM64.
+          {
+            fullPage: true,
+            maxDiffPixels: role === "owner" && pageKind === "edit" ? 200 : 0,
+          },
         );
       });
     });

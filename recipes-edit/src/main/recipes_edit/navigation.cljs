@@ -17,8 +17,9 @@
                   (.addEventListener js/window "beforeunload" before-unload)
                   (.removeEventListener js/window "beforeunload" before-unload))))
             (sync-state! [state]
-              (let [saving? (contains? #{:saving :recovering} (:status state))]
-                (set-guard! (or saving? (model/dirty? (:form state) (:baseline state))))
+              (let [saving? (= :saving (:status state))]
+                (set-guard! (or saving? (:pending-save? state) (:inspirations-conflict? state) (seq (:unresolved-saved-fields state))
+                                (model/dirty? (:form state) (:baseline state))))
                 (when-let [header (.querySelector js/document "header-component")]
                   (set! (.-inert header) saving?))))
             (after-swap! [_]
@@ -28,7 +29,7 @@
                                       (array-seq (.composedPath event)))]
                 (let [destination (js/URL. (.-href anchor) (.-href js/location))
                       current (js/URL. (.-href js/location))
-                      saving? (contains? #{:saving :recovering} (:status @db/app-db))]
+                      saving? (= :saving (:status @db/app-db))]
                   (when (= (.-origin destination) (.-origin current))
                     (cond
                       saving?
