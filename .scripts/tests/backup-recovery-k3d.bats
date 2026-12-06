@@ -1156,7 +1156,7 @@ SH
 
 @test "recovery isolation requires retained holder, stopped workers and every public barrier route" {
   use_mise_tools
-  mkdir -p "$result_directory/state"
+  mkdir -p "$result_directory/state" "$result_directory/logs"
   export target_values="$FIXTURE_ROOT/target.json" driver=driver.sh
   printf '{"origin":"http://127.0.0.1:22000"}\n' > "$target_values"
   printf '{"status":"recovery-required","holder":"original"}\n' \
@@ -1176,15 +1176,25 @@ SH
       *" get pods "*) cat "$result_directory/pods.json" ;;
     esac
   }
+  release_lifecycle() {
+    printf '{"observed":{"publicRoutes":{"barrierValidated":%s,"activeRoutesMatchConfiguration":%s}}}\n' \
+      "${BARRIER_VALID:-true}" "${ACTIVE_ROUTES_MATCH:-true}"
+  }
   curl() {
     if [[ ${BARRIER_FAIL:-false} == true && ${!#} == */graphql ]]; then
       printf 200
     else
-      printf 503
+      printf '%s' "${BARRIER_STATUS:-404}"
     fi
   }
   run verify_recovery_isolation "$result_directory/state"
   [ "$status" -eq 0 ]
+  BARRIER_STATUS=503 run verify_recovery_isolation "$result_directory/state"
+  [ "$status" -eq 0 ]
+  BARRIER_VALID=false run verify_recovery_isolation "$result_directory/state"
+  [ "$status" -ne 0 ]
+  ACTIVE_ROUTES_MATCH=false run verify_recovery_isolation "$result_directory/state"
+  [ "$status" -ne 0 ]
   LEASE_HOLDER=another-holder run verify_recovery_isolation "$result_directory/state"
   [ "$status" -ne 0 ]
   BARRIER_FAIL=true run verify_recovery_isolation "$result_directory/state"

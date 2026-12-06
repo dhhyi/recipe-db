@@ -641,11 +641,11 @@ verify_recovery_isolation() {
     > "$result_directory/recovery-lease.json"
   jq -e --arg holder "$holder" '.spec.holderIdentity == $holder' \
     "$result_directory/recovery-lease.json" > /dev/null || return 1
-  verify_recovery_barrier
+  verify_recovery_barrier "$state"
 }
 
 verify_recovery_barrier() {
-  local origin status
+  local state=$1 origin status
   bash "$driver" kubectl "$target_values" get pods -o json \
     > "$result_directory/recovery-pods.json"
   jq -e 'all(.items[];
@@ -653,12 +653,18 @@ verify_recovery_barrier() {
     (.metadata.labels["app.kubernetes.io/part-of"] != "recipe-db"
       and all(.spec.volumes[]?; .persistentVolumeClaim == null)))' \
     "$result_directory/recovery-pods.json" > /dev/null || return 1
+  release_lifecycle restore-status "$target_values" "$state" \
+    > "$result_directory/recovery-barrier-status.json" \
+    2> "$result_directory/logs/recovery-barrier-status.log" || return 1
+  jq -e '.observed.publicRoutes.barrierValidated == true
+    and .observed.publicRoutes.activeRoutesMatchConfiguration == true' \
+    "$result_directory/recovery-barrier-status.json" > /dev/null || return 1
   origin=$(yq -r '.origin' "$target_values")
   local path
   for path in / /graphql /public/rehearsal-missing.png; do
     status=$(curl --silent --show-error --connect-timeout 5 --max-time 30 \
       --output /dev/null --write-out '%{http_code}' "$origin$path")
-    [[ $status == 503 ]] || {
+    [[ $status == 404 || $status == 503 ]] || {
       die "recovery barrier did not block $path"
       # shellcheck disable=SC2317
       return 1
@@ -937,7 +943,7 @@ jq -e --arg uid "$release_lease_uid" --arg holder "$release_holder" '
   and .recoveryCloseout.leaseUid == $uid and .recoveryCloseout.holder == $holder' \
   "$release_state/backup-state.json" > /dev/null
 verify_retained_recovery_lease closeout recovery-ready
-verify_recovery_barrier
+verify_recovery_barrier "$reset_state"
 verify_preserved_storage release-closed
 verify_recovery_refusals after-closeout
 verify_retained_recovery_lease after-closeout-refusals recovery-ready
