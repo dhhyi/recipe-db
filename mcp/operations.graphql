@@ -63,6 +63,18 @@ query ListRecipes {
   }
 }
 
+query SearchRecipes($options: JSON!) {
+  searchRecipes(options: $options) {
+    hits {
+      id
+      name
+    }
+    found
+    page
+    perPage
+  }
+}
+
 query GetRecipe($id: ID!) {
   recipe(id: $id) {
     id
