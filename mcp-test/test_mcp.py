@@ -14,6 +14,7 @@ from mcp.client.streamable_http import streamable_http_client
 
 MCP_URL = os.environ.get("MCP_URL", "http://traefik/mcp")
 FIXTURE_API = os.environ.get("FIXTURE_API", "http://fixtures/mcp-test-fixture")
+REST_API = os.environ.get("REST_API", "http://traefik:3000")
 MCP_API_TOKEN = os.environ.get("MCP_API_TOKEN")
 AUTH_TOKENS = json.loads(os.environ.get("E2E_AUTH_TOKENS", "{}"))
 MCP_REQUEST_TIMEOUT = 30
@@ -647,6 +648,48 @@ async def test_advanced_search_discovery_validation_and_indexed_results():
         next_page = json.loads(response.content[0].text)
         assert (next_page["found"], next_page["page"], next_page["perPage"]) == (2, 2, 1)
         assert next_page["hits"] == [{"id": second, "name": token + " beta"}]
+
+
+async def test_advanced_search_omits_stale_indexed_tag_id():
+    token = "staletag" + uuid.uuid4().hex
+    async with mcp_session() as owner:
+        tags = []
+        for suffix in ("live", "stale"):
+            response = await owner.call_tool("create_tag", {"category": "other", "name": token + suffix})
+            assert response.is_error is False, response.content
+            tags.append(json.loads(response.content[0].text))
+        live, stale = tags
+        recipe_id = await create_recipe(owner, token)
+        assigned = await owner.call_tool(
+            "change_recipe_tags", {"recipeId": recipe_id, "addTagIds": [live["id"], stale["id"]]}
+        )
+        assert assigned.is_error is False, assigned.content
+        options = {"q": token, "filter_by": f"tag_ids:={stale['id']}"}
+        deadline = time.monotonic() + 30
+        while True:
+            response = await owner.call_tool(
+                "search_recipes_advanced", {"options": options, "fields": ["tags"]}
+            )
+            result = None if response.is_error else json.loads(response.content[0].text)
+            if result and result["found"] == 1 and len(result["hits"][0]["tags"]) == 2:
+                break
+            assert time.monotonic() < deadline, f"Search index did not converge: {response}"
+            await anyio.sleep(0.2)
+        assert {tag["id"] for tag in result["hits"][0]["tags"]} == {live["id"], stale["id"]}
+
+        # Test fixture only: remove the assignment without publishing the GraphQL reindex event.
+        async with httpx.AsyncClient(headers=TRAEFIK_HEADERS) as rest:
+            removed = await rest.delete(f"{REST_API}/tags/recipes/{recipe_id}/assignments/{stale['id']}")
+            assert removed.status_code == 204, removed.text
+        deleted = await owner.call_tool("delete_tag", {"tagId": stale["id"]})
+        assert deleted.is_error is False, deleted.content
+        response = await owner.call_tool(
+            "search_recipes_advanced", {"options": options, "fields": ["tags"]}
+        )
+        assert response.is_error is False, response.content
+        result = json.loads(response.content[0].text)
+        assert result["found"] == 1
+        assert result["hits"] == [{"id": recipe_id, "name": token, "tags": [live]}]
 
 
 async def test_get_recipe_returns_full_details():

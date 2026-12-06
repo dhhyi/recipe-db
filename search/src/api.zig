@@ -351,6 +351,7 @@ fn projectSchema(a: Allocator, body: []const u8) ![]const u8 {
         var safe_field = json.object(a);
         inline for (.{ "name", "type", "locale", "vec_dist", "reference", "stem_dictionary" }) |key| try copySchemaProperty(&safe_field, field, key, .string);
         inline for (.{ "facet", "optional", "index", "sort", "infix", "store", "range_index", "stem" }) |key| try copySchemaProperty(&safe_field, field, key, .boolean);
+        inline for (.{ "token_separators", "symbols_to_index" }) |key| try copySchemaProperty(&safe_field, field, key, .strings);
         try copySchemaProperty(&safe_field, field, "num_dim", .integer);
         try safe_fields.append(safe_field);
     }
@@ -423,11 +424,12 @@ test "schema endpoint projects live capabilities and sanitizes dependency failur
         }
         fn serve(self: *@This()) !void {
             const bodies = [_][]const u8{
-                "{\"name\":\"recipes\",\"fields\":[{\"name\":\"first\",\"type\":\"string\",\"index\":true,\"sort\":true,\"embed\":{\"model_config\":{\"api_key\":\"embedded-secret\"}},\"metadata\":{\"password\":\"field-secret\"}}],\"num_documents\":1,\"token_separators\":[\"-\"],\"metadata\":{\"nested\":{\"api_key\":\"metadata-secret\"}}}",
+                "{\"name\":\"recipes\",\"fields\":[{\"name\":\"first\",\"type\":\"string\",\"index\":true,\"sort\":true,\"token_separators\":[\"/\"],\"symbols_to_index\":[\"+\"],\"embed\":{\"model_config\":{\"api_key\":\"embedded-secret\"}},\"metadata\":{\"password\":\"field-secret\"}}],\"num_documents\":1,\"token_separators\":[\"-\"],\"metadata\":{\"nested\":{\"api_key\":\"metadata-secret\"}}}",
                 "{\"name\":\"recipes\",\"fields\":[{\"name\":\"changed\",\"type\":\"int32\",\"facet\":true}],\"num_documents\":2}",
                 "{\"message\":\"private dependency detail secret-key\"}",
                 "{\"name\":\"recipes\",\"fields\":\"invalid\"}",
                 "{\"name\":\"recipes\",\"fields\":[],\"token_separators\":[{\"secret\":\"nested-secret\"}]}",
+                "{\"name\":\"recipes\",\"fields\":[{\"name\":\"bad\",\"type\":\"string\",\"symbols_to_index\":[{\"secret\":\"nested-secret\"}]}]}",
             };
             for (bodies, 0..) |body, i| {
                 const connection = try self.server.accept();
@@ -482,12 +484,12 @@ test "schema endpoint projects live capabilities and sanitizes dependency failur
     try std.testing.expect(std.mem.indexOf(u8, first, "embedded-secret") == null);
     try std.testing.expect(std.mem.indexOf(u8, first, "field-secret") == null);
     try std.testing.expect(std.mem.indexOf(u8, first, "metadata-secret") == null);
-    try std.testing.expect(std.mem.endsWith(u8, first, "{\"name\":\"recipes\",\"num_documents\":1,\"token_separators\":[\"-\"],\"fields\":[{\"name\":\"first\",\"type\":\"string\",\"index\":true,\"sort\":true}]}"));
+    try std.testing.expect(std.mem.endsWith(u8, first, "{\"name\":\"recipes\",\"num_documents\":1,\"token_separators\":[\"-\"],\"fields\":[{\"name\":\"first\",\"type\":\"string\",\"index\":true,\"sort\":true,\"token_separators\":[\"/\"],\"symbols_to_index\":[\"+\"]}]}"));
     ctx.testing_mode = true;
     const changed = try Client.request(a, &frontend, &ctx, get_schema);
     try std.testing.expect(std.mem.indexOf(u8, changed, "200 OK") != null);
     try std.testing.expect(std.mem.endsWith(u8, changed, "{\"name\":\"recipes\",\"num_documents\":2,\"fields\":[{\"name\":\"changed\",\"type\":\"int32\",\"facet\":true}]}"));
-    for (0..3) |_| {
+    for (0..4) |_| {
         const failed = try Client.request(a, &frontend, &ctx, get_schema);
         try std.testing.expect(std.mem.indexOf(u8, failed, "503 Service Unavailable") != null);
         try std.testing.expect(std.mem.indexOf(u8, failed, "application/problem+json") != null);
