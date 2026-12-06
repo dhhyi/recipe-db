@@ -91,6 +91,10 @@ impl TagsApi {
         state.value.take()
     }
 
+    pub async fn reset_for_testing(&self) {
+        self.invalidate().await;
+    }
+
     async fn inventory(&self) -> Result<Arc<Inventory>, Error> {
         loop {
             {

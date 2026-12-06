@@ -33,6 +33,14 @@ pub struct MutationRoot(
 pub type ApiSchema = Schema<QueryRoot, MutationRoot, EmptySubscription>;
 
 pub fn build_schema(mode: RuntimeMode, publisher: Option<EventPublisher>) -> ApiSchema {
+    build_schema_with_tags(mode, publisher, TagsApi::new())
+}
+
+pub fn build_schema_with_tags(
+    mode: RuntimeMode,
+    publisher: Option<EventPublisher>,
+    tags: TagsApi,
+) -> ApiSchema {
     let mut builder = Schema::build(
         QueryRoot::default(),
         MutationRoot::default(),
@@ -46,7 +54,7 @@ pub fn build_schema(mode: RuntimeMode, publisher: Option<EventPublisher>) -> Api
     .data(LinkExtractApi::new())
     .data(ImageInlineApi::new())
     .data(TraefikApi::new())
-    .data(TagsApi::new());
+    .data(tags);
 
     if let Some(publisher) = publisher {
         builder = builder.data(publisher);

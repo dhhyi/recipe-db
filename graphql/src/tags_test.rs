@@ -895,6 +895,63 @@ async fn inventory_backoff_recovery_and_nullable_errors() {
 }
 
 #[tokio::test]
+async fn private_testing_reset_invalidates_shared_inventory_only_in_testing_mode() {
+    let _lock = crate::REST_ENDPOINT_TEST_MUTEX.lock().await;
+    let fixture = Arc::new(Mutex::new(Fixture::default()));
+    let backend = Router::new()
+        .route("/tags", get(inventory))
+        .route("/tags/categories", get(categories))
+        .with_state(fixture.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let previous = std::env::var_os("REST_ENDPOINT");
+    std::env::set_var(
+        "REST_ENDPOINT",
+        format!("http://{}", listener.local_addr().unwrap()),
+    );
+    let backend = tokio::spawn(async move { axum::serve(listener, backend).await.unwrap() });
+
+    let api = super::TagsApi::new();
+    let schema = crate::schema::build_schema_with_tags(
+        crate::mode::RuntimeMode::Testing,
+        None,
+        api.clone(),
+    );
+    let query = || {
+        schema.execute(Request::new("{ tags { id } }").data(crate::test_context("owner")))
+    };
+    assert_eq!(query().await.data.into_json().unwrap()["tags"].as_array().unwrap().len(), 2);
+    fixture.lock().unwrap().tag_mode = "empty".into();
+
+    let client = reqwest::Client::new();
+    for mode in [
+        crate::mode::RuntimeMode::Production,
+        crate::mode::RuntimeMode::Backup,
+        crate::mode::RuntimeMode::Maintenance,
+        crate::mode::RuntimeMode::Testing,
+    ] {
+        let app = crate::testing_reset_router(mode, api.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/graphql", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let response = client.delete(&url).send().await.unwrap();
+        if mode == crate::mode::RuntimeMode::Testing {
+            assert_eq!(response.status(), StatusCode::NO_CONTENT);
+            assert_eq!(query().await.data.into_json().unwrap()["tags"], json!([]));
+        } else {
+            assert_eq!(response.status(), StatusCode::NOT_FOUND);
+            assert_eq!(query().await.data.into_json().unwrap()["tags"].as_array().unwrap().len(), 2);
+        }
+        server.abort();
+    }
+    assert_eq!(fixture.lock().unwrap().inventory_reads, 2);
+    backend.abort();
+    match previous {
+        Some(value) => std::env::set_var("REST_ENDPOINT", value),
+        None => std::env::remove_var("REST_ENDPOINT"),
+    }
+}
+
+#[tokio::test]
 async fn successful_mutations_refresh_inventory_for_subsequent_graphql_reads() {
     let _lock = crate::REST_ENDPOINT_TEST_MUTEX.lock().await;
     let fixture = Arc::new(Mutex::new(Fixture {
