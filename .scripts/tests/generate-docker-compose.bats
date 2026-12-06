@@ -155,6 +155,8 @@ setup_graphql() {
   cat > graphql/.project.yaml << 'EOF'
 devcontainer:
   ports: [4000]
+  environment:
+    MODE: testing
 traefik:
   labels:
     http:
@@ -425,7 +427,9 @@ assert_compose() {
   # jq variables in the expression must remain literal for jq.
   # shellcheck disable=SC2016
   assert_compose '
-    .services.graphql.networks == ["auth-ingress"]
+    .services.graphql.networks == ["auth-ingress", "intranet"]
+    and .services.graphql.environment.MODE == "testing"
+    and (.services.graphql | has("ports") | not)
     and .services.graphql.secrets == ["auth-accounts.json"]
     and .services.graphql.environment.NATS_URL == "nats://nats:4222"
     and .services.browse.environment.GOOGLE_OAUTH_CLIENT_ID == "test.apps.googleusercontent.com"

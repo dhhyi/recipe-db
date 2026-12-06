@@ -325,10 +325,7 @@ impl SearchQuery {
                 }
                 let tags = ctx
                     .data::<TagsApi>()?
-                    .recipe_tags(
-                        recipe_id.as_str(),
-                        ctx.data::<crate::tags::CategorySnapshot>()?,
-                    )
+                    .recipe_tags(recipe_id.as_str())
                     .await?;
                 if tags.is_empty() {
                     return Ok(Vec::new());

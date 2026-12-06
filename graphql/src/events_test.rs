@@ -368,6 +368,28 @@ async fn denied_mutations_have_no_backend_side_effects() {
             r#"mutation { rate(id: "42", rating: 5) { count } }"#,
             401,
         ),
+        (
+            "member",
+            r#"mutation { createTag(category: "course", name: "Denied") { id } }"#,
+            403,
+        ),
+        (
+            "anonymous",
+            r#"mutation { createTag(category: "course", name: "Denied") { id } }"#,
+            401,
+        ),
+        ("member", r#"mutation { deleteTag(id: "42") }"#, 403),
+        ("anonymous", r#"mutation { deleteTag(id: "42") }"#, 401),
+        (
+            "member",
+            r#"mutation { addRecipeTag(recipeId: "42", tagId: "42") }"#,
+            403,
+        ),
+        (
+            "anonymous",
+            r#"mutation { removeRecipeTag(recipeId: "42", tagId: "42") }"#,
+            401,
+        ),
     ] {
         let response = schema
             .execute(Request::new(query).data(crate::test_context(role)))
@@ -538,12 +560,12 @@ async fn unavailable_writes_have_unknown_outcomes_and_publish_no_events() {
         (
             "tags",
             r#"mutation { createTag(category: "cuisine", name: "Tag") { id } }"#,
-            vec![("POST", "/tags")],
+            vec![("POST", "/tags"), ("POST", "/search/tags/reindex")],
         ),
         (
             "tags",
             r#"mutation { deleteTag(id: "42") }"#,
-            vec![("DELETE", "/tags/42")],
+            vec![("DELETE", "/tags/42"), ("POST", "/search/tags/reindex")],
         ),
         (
             "tags",
