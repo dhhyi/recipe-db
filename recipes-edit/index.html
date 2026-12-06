@@ -9,6 +9,22 @@
     />
     <link rel="stylesheet" href="/design/styles.css" />
     <style>
+      .inspiration-error {
+        display: grid;
+        grid-template-rows: 0fr;
+        transition: grid-template-rows 200ms ease-out;
+      }
+      .inspiration-error[data-visible="true"] {
+        grid-template-rows: 1fr;
+      }
+      .inspiration-error > div {
+        overflow: hidden;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .inspiration-error {
+          transition: none;
+        }
+      }
       .ingredient-control {
         flex: 1 1 0;
         min-width: 0;

@@ -17,6 +17,17 @@
 (defn normalize-inspirations [inspirations]
   (conj (vec (remove str/blank? inspirations)) ""))
 
+(defn edit-inspiration [inspirations index value]
+  (let [rows (assoc inspirations index value)
+        rows (loop [rows rows]
+               (if (and (> (count rows) 1)
+                        (< index (dec (count rows)))
+                        (str/blank? (peek rows))
+                        (str/blank? (nth rows (- (count rows) 2))))
+                 (recur (pop rows))
+                 rows))]
+    (if (str/blank? (peek rows)) rows (conj rows ""))))
+
 (defn blank-form []
   {:name ""
    :method ""
@@ -74,7 +85,7 @@
                                       (cond-> {:name name :optional optional}
                                         (seq amount) (assoc :amount amount)
                                         (seq unit) (assoc :unit unit)))))}
-     inspirations-online (assoc :inspirations (vec (remove empty? inspirations))))))
+     inspirations-online (assoc :inspirations (vec (remove str/blank? inspirations))))))
 
 (defn- normalize-form-for-comparison [form]
   {:name (:name form)
@@ -96,7 +107,7 @@
         (normalize-form-for-comparison baseline)))
 
 (defn- validation-entries [{:keys [extensions]}]
-  (when (= "schema-validation-failed" (:code extensions))
+  (when (contains? #{"schema-validation-failed" "invalid-url"} (:code extensions))
     (seq (:errors extensions))))
 
 (defn- entry-message [entry fallback]
@@ -115,6 +126,28 @@
 (defn name-validation-error? [error]
   (boolean (some #(= "/name" (:pointer %)) (validation-entries error))))
 
+(defn- pointer-index [s]
+  #?(:clj (Double/parseDouble s) :cljs (js/Number s)))
+
+(defn inspiration-validation-errors [errors inspirations]
+  (let [rows (->> inspirations
+                  (keep-indexed (fn [index value]
+                                  (when-not (str/blank? value) index)))
+                  vec)]
+    (reduce (fn [result entry]
+              (if-let [[_ index] (and (map? entry)
+                                      (string? (:pointer entry))
+                                      (string? (:detail entry))
+                                      (re-matches #"/inspirations/(0|[1-9][0-9]*)" (:pointer entry)))]
+                (let [submitted-index (pointer-index index)
+                      row (when (< submitted-index (count rows)) (get rows (int submitted-index)))]
+                  (if (some? row)
+                    (update result row (fnil conj []) (:detail entry))
+                    result))
+                result))
+            {}
+            (mapcat #(or (validation-entries %) []) errors))))
+
 (defn error-message [errors]
   (str/join "; " (keep identity (mapcat #(error-messages % false) errors))))
 
@@ -123,7 +156,26 @@
     (when (seq messages)
       (str/join "; " messages))))
 
-(defn ingredient-validation-feedback [errors ingredients submitted-indexes]
+(defn remaining-validation-message [errors inspirations]
+  (let [rows (count (remove str/blank? inspirations))
+        messages (mapcat
+                  (fn [error]
+                    (if-let [entries (validation-entries error)]
+                      (keep (fn [entry]
+                              (let [match (and (map? entry)
+                                               (string? (:pointer entry))
+                                               (string? (:detail entry))
+                                               (re-matches #"/inspirations/(0|[1-9][0-9]*)" (:pointer entry)))]
+                                (when-not (or (= "/name" (:pointer entry))
+                                              (and match (< (pointer-index (second match)) rows)))
+                                  (entry-message entry (:message error)))))
+                            entries)
+                      [(:message error)]))
+                  errors)
+        messages (keep identity messages)]
+    (when (seq messages) (str/join "; " messages))))
+
+(defn ingredient-validation-feedback [errors ingredients submitted-indexes & [inspirations]]
   (let [result
         (reduce
          (fn [result error]
@@ -138,9 +190,15 @@
                                            :clj (parse-long index)))
                       row (when (and submitted-index (< submitted-index (count submitted-indexes)))
                             (nth submitted-indexes submitted-index))
-                      control (if (= field "name") :name :amount-unit)]
+                      control (if (= field "name") :name :amount-unit)
+                      inspiration (when (and (string? (:pointer entry))
+                                             (string? (:detail entry)))
+                                    (re-matches #"/inspirations/(0|[1-9][0-9]*)" (:pointer entry)))]
                   (cond
                     (= "/name" (:pointer entry)) result
+                    (and inspiration
+                         (< (pointer-index (second inspiration))
+                            (count (remove str/blank? inspirations)))) result
                     (and (some? row) (string? (:detail entry)))
                     (update-in result [:ingredient-errors row control] (fnil conj [])
                                (if (and (= field "name")

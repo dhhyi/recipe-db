@@ -202,7 +202,7 @@ server = HTTP::Server.new do |context|
     end
 
     begin
-      url = validate_url(URI.decode_www_form(url_query))
+      url = validate_url(url_query)
       puts "URL\t#{url}" if ENV["VERBOSE"]? == "true"
       meta = cache.try &.find_one(url.to_s)
       if meta

@@ -37,6 +37,23 @@ Html Metadata Is Extracted
     Dictionary Should Contain Item    ${body}    description    Fixture page for link extraction
     Dictionary Should Contain Item    ${body}    canonical    %{FIXTURE_API}/canonical
 
+Encoded Url Is Preserved
+    ${url}=    Set Variable    %{FIXTURE_API}%2Fpage?q=a+b&encoded=%252F&space=%20
+    &{params}=    Create Dictionary    url=${url}
+    ${response}=    GET On Session    link_extract    /link-extract    params=${params}    expected_status=200
+    ${body}=    Set Variable    ${response.json()}
+    Dictionary Should Contain Item    ${body}    url    ${url}
+    Dictionary Should Contain Item    ${body}    title    Link Extract Fixture
+
+Uppercase Scheme And Unicode Query Are Accepted
+    ${url}=    Set Variable    %{FIXTURE_API}/page?q=日本
+    ${uppercase_url}=    Evaluate    $url.replace('http://', 'HTTP://', 1)
+    &{params}=    Create Dictionary    url=${uppercase_url}
+    ${response}=    GET On Session    link_extract    /link-extract    params=${params}    expected_status=200
+    ${body}=    Set Variable    ${response.json()}
+    Dictionary Should Contain Item    ${body}    url    ${url}
+    Dictionary Should Contain Item    ${body}    title    Link Extract Fixture
+
 Redirect And Relative Favicon Are Resolved
     &{params}=    Create Dictionary    url=%{FIXTURE_API}/redirect
     ${response}=    GET On Session    link_extract    /link-extract    params=${params}    expected_status=200

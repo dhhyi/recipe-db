@@ -164,77 +164,94 @@ test("creation displays and discards to the saved normalized recipe", async ({
 });
 
 test.describe("a partial save with recipe validation errors", () => {
-  const recipe = graphqlMocks.find(
-    (mock) => mock.operationName === "RecipeById",
-  );
   test.use({
     graphqlMocks: [
-      graphqlMocks.map((mock) => {
-        if (mock.operationName === "RecipeById") {
-          const { response, ...request } = mock;
-          return {
-            ...request,
-            responses: [
-              response,
-              {
-                data: {
-                  ...recipe.response.data,
-                  recipe: {
-                    ...recipe.response.data.recipe,
-                    inspirations: [{ url: "https://example.com" }],
-                  },
+      [
+        ...graphqlMocks.map((mock) => {
+          if (mock.operationName === "UpdateRecipe") {
+            return {
+              ...mock,
+              variables: {
+                id: "recipe-1",
+                input: {
+                  name: "Soup",
+                  method: "Mix",
+                  ingredients: [
+                    { amount: "200", unit: "g", name: "", optional: false },
+                  ],
+                  inspirations: ["https://example.com"],
                 },
               },
-            ],
-          };
-        }
-        if (mock.operationName === "UpdateRecipe") {
-          return {
-            ...mock,
-            variables: {
-              id: "recipe-1",
-              input: {
+              responses: [
+                {
+                  data: { updateRecipe: null },
+                  errors: [
+                    {
+                      message: "Recipe validation failed.",
+                      extensions: {
+                        code: "schema-validation-failed",
+                        recipeId: "recipe-1",
+                        completedSteps: ["inspirations-updated"],
+                        errors: [
+                          {
+                            pointer: "/ingredients/0/name",
+                            detail: "Must not be empty.",
+                          },
+                        ],
+                      },
+                    },
+                  ],
+                },
+              ],
+            };
+          }
+          return mock;
+        }),
+        {
+          operationName: "UpdateRecipe",
+          variables: {
+            id: "recipe-1",
+            input: {
+              name: "Soup",
+              method: "Mix",
+              ingredients: [
+                { amount: "200", unit: "g", name: "Salt", optional: false },
+              ],
+              inspirations: ["https://example.com"],
+            },
+          },
+          response: {
+            data: {
+              updateRecipe: {
+                id: "recipe-1",
                 name: "Soup",
                 method: "Mix",
                 ingredients: [
-                  { amount: "200", unit: "g", name: "", optional: false },
+                  { amount: "200", unit: "g", name: "Salt", optional: false },
                 ],
-                inspirations: ["https://example.com"],
+                inspirations: [{ url: "https://example.com" }],
               },
             },
-            responses: [
-              {
-                data: { updateRecipe: null },
-                errors: [
-                  {
-                    message: "Recipe validation failed.",
-                    extensions: {
-                      code: "schema-validation-failed",
-                      recipeId: "recipe-1",
-                      completedSteps: ["inspirations-updated"],
-                      errors: [
-                        {
-                          pointer: "/ingredients/0/name",
-                          detail: "Must not be empty.",
-                        },
-                      ],
-                    },
-                  },
-                ],
-              },
-            ],
-          };
-        }
-        return mock;
-      }),
+          },
+        },
+      ],
       { scope: "test" },
     ],
   });
 
-  test("keeps the form, focus and scroll during the held reload", async ({
+  test("keeps the form editable and retries without a reload", async ({
     page,
-    graphqlGates,
   }) => {
+    let recipeReads = 0;
+    page.on("request", (request) => {
+      if (
+        new URL(request.url()).pathname === "/graphql" &&
+        request.method() === "POST" &&
+        request.postDataJSON().query.includes("query RecipeById")
+      ) {
+        recipeReads += 1;
+      }
+    });
     if (page.viewportSize().width < 500) {
       await page.setViewportSize({ width: 390, height: 500 });
     }
@@ -246,7 +263,6 @@ test.describe("a partial save with recipe validation errors", () => {
       .getByRole("textbox", { name: "Link" })
       .first()
       .fill("https://example.com");
-    const gate = graphqlGates.hold("RecipeById");
     await ingredient.focus();
     if (page.viewportSize().width < 500) {
       await page.evaluate(() => window.scrollTo(0, 100));
@@ -259,14 +275,13 @@ test.describe("a partial save with recipe validation errors", () => {
       window.savedIngredient = element;
     });
     await ingredient.press("Enter");
-    await gate.started;
-    await expect(ingredient).toBeFocused();
-    await expect(ingredient).toHaveAttribute("readonly", "");
     await expect(ingredient).toHaveAccessibleDescription(
       "Zutat darf nicht leer sein.",
     );
+    await expect(ingredient).toBeFocused();
+    await expect(ingredient).toBeEditable();
     await expect(page.getByRole("alert").last()).toContainText(
-      "inspirations-updated",
+      "Die Inspirationen wurden gespeichert. Die Änderungen am Rezept wurden nicht gespeichert.",
     );
     expect(
       await ingredient.evaluate(
@@ -276,9 +291,6 @@ test.describe("a partial save with recipe validation errors", () => {
     expect(
       Math.abs((await page.evaluate(() => window.scrollY)) - scrollBefore),
     ).toBeLessThanOrEqual(1);
-    gate.release();
-    await expect(ingredient).toBeFocused();
-    await expect(ingredient).not.toHaveAttribute("readonly", "");
     await expect(ingredient).toHaveValue("");
     await expect(ingredient).toHaveAccessibleDescription(
       "Zutat darf nicht leer sein.",
@@ -294,6 +306,11 @@ test.describe("a partial save with recipe validation errors", () => {
     expect(
       Math.abs((await page.evaluate(() => window.scrollY)) - scrollBefore),
     ).toBeLessThanOrEqual(1);
+    expect(recipeReads).toBe(1);
+    await ingredient.fill("Salt");
+    await page.getByRole("button", { name: "Erneut speichern" }).click();
+    await expect(page.getByRole("status")).toHaveText("Gespeichert");
+    expect(recipeReads).toBe(1);
   });
 });
 
@@ -352,6 +369,9 @@ test.describe("a successful write with a failed response read", () => {
     await expect(page.getByRole("alert")).toContainText("The recipe was saved");
     await expect(
       page.getByRole("button", { name: "Erneut speichern" }),
-    ).toBeEnabled();
+    ).toBeDisabled();
+    await inspiration.fill("https://example.net");
+    await page.getByRole("button", { name: "Änderungen verwerfen" }).click();
+    await expect(inspiration).toHaveValue("https://example.com");
   });
 });

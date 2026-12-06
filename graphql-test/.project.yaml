@@ -27,7 +27,7 @@ devcontainer:
   environment:
     MISE_CEILING_PATHS: "${containerWorkspaceFolder}/.."
     GRAPHQL_API: http://traefik/graphql
-    FIXTURE_API: http://traefik:3000/graphql-test-fixture
+    FIXTURE_API: http://traefik.intranet:3000/graphql-test-fixture
 vscode:
   settings:
     window.title: "${dirty}${rootName}${separator}${profileName}${separator}"

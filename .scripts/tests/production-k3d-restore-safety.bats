@@ -7,7 +7,7 @@ load production-k3d-restore-setup
 
 @test "restore retains its barrier when local ingress is not a safe LoadBalancer" {
   restore_fixture
-  set_value '.timeoutSeconds=1'
+  set_value '.timeoutSeconds=8'
   export MOCK_SERVICE_TYPE=ClusterIP
   run_restore
   [ "$status" -ne 0 ]
@@ -48,7 +48,7 @@ load production-k3d-restore-setup
 
 @test "restore never patches a LoadBalancer with unsafe exposure" {
   restore_fixture
-  set_value '.timeoutSeconds=1'
+  set_value '.timeoutSeconds=8'
   export MOCK_NODEPORT=true MOCK_EXTERNAL_IP=true
   run_restore
   [ "$status" -ne 0 ]
