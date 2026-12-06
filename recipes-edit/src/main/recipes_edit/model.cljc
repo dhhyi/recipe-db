@@ -107,24 +107,35 @@
         (normalize-form-for-comparison baseline)))
 
 (defn- validation-entries [{:keys [extensions]}]
-  (when (contains? #{"schema-validation-failed" "invalid-url"} (:code extensions))
-    (seq (:errors extensions))))
+  (seq (:errors extensions)))
+
+(defn- value-pointer? [entry pointer]
+  (and (= "value" (:argumentName entry)) (= pointer (:pointer entry))))
 
 (defn- entry-message [entry fallback]
-  (if (and (map? entry) (string? (:pointer entry)) (string? (:detail entry)))
-    (str (:pointer entry) ": " (:detail entry))
+  (if (and (map? entry) (string? (:detail entry)))
+    (let [location (or (not-empty (:pointer entry)) (:argumentName entry)
+                       (:formParameter entry) (:queryParameter entry))]
+      (if (and (string? location) (seq location))
+        (str location ": " (:detail entry))
+        (:detail entry)))
     fallback))
 
 (defn- error-messages [error exclude-name?]
   (if-let [entries (validation-entries error)]
     (keep (fn [entry]
-            (when-not (and exclude-name? (= "/name" (:pointer entry)))
+            (when-not (and exclude-name? (value-pointer? entry "/name"))
               (entry-message entry (:message error))))
           entries)
     [(:message error)]))
 
 (defn name-validation-error? [error]
-  (boolean (some #(= "/name" (:pointer %)) (validation-entries error))))
+  (boolean (some #(value-pointer? % "/name") (validation-entries error))))
+
+(defn name-validation-details [errors]
+  (keep (fn [entry]
+          (when (value-pointer? entry "/name") (:detail entry)))
+        (mapcat #(or (validation-entries %) []) errors)))
 
 (defn- pointer-index [s]
   #?(:clj (Double/parseDouble s) :cljs (js/Number s)))
@@ -136,6 +147,7 @@
                   vec)]
     (reduce (fn [result entry]
               (if-let [[_ index] (and (map? entry)
+                                      (= "value" (:argumentName entry))
                                       (string? (:pointer entry))
                                       (string? (:detail entry))
                                       (re-matches #"/inspirations/(0|[1-9][0-9]*)" (:pointer entry)))]
@@ -163,10 +175,11 @@
                     (if-let [entries (validation-entries error)]
                       (keep (fn [entry]
                               (let [match (and (map? entry)
+                                               (= "value" (:argumentName entry))
                                                (string? (:pointer entry))
                                                (string? (:detail entry))
                                                (re-matches #"/inspirations/(0|[1-9][0-9]*)" (:pointer entry)))]
-                                (when-not (or (= "/name" (:pointer entry))
+                                (when-not (or (value-pointer? entry "/name")
                                               (and match (< (pointer-index (second match)) rows)))
                                   (entry-message entry (:message error)))))
                             entries)
@@ -182,7 +195,8 @@
            (if-let [entries (validation-entries error)]
              (reduce
               (fn [result entry]
-                (let [[_ index field] (when (string? (:pointer entry))
+                (let [[_ index field] (when (and (= "value" (:argumentName entry))
+                                                 (string? (:pointer entry)))
                                         (re-matches #"/ingredients/(0|[1-9][0-9]*)/(name|amount|unit)"
                                                     (:pointer entry)))
                       submitted-index (when index
@@ -191,11 +205,12 @@
                       row (when (and submitted-index (< submitted-index (count submitted-indexes)))
                             (nth submitted-indexes submitted-index))
                       control (if (= field "name") :name :amount-unit)
-                      inspiration (when (and (string? (:pointer entry))
+                      inspiration (when (and (= "value" (:argumentName entry))
+                                             (string? (:pointer entry))
                                              (string? (:detail entry)))
                                     (re-matches #"/inspirations/(0|[1-9][0-9]*)" (:pointer entry)))]
                   (cond
-                    (= "/name" (:pointer entry)) result
+                    (value-pointer? entry "/name") result
                     (and inspiration
                          (< (pointer-index (second inspiration))
                             (count (remove str/blank? inspirations)))) result
@@ -203,7 +218,7 @@
                     (update-in result [:ingredient-errors row control] (fnil conj [])
                                (if (and (= field "name")
                                         (str/blank? (:name (nth ingredients row))))
-                                 "Zutat darf nicht leer sein."
+                                 (str "Zutat darf nicht leer sein. " (:detail entry))
                                  (:detail entry)))
                     :else (update result :messages conj (entry-message entry (:message error))))))
               result entries)

@@ -194,6 +194,7 @@ test.describe("a partial save with recipe validation errors", () => {
                         completedSteps: ["inspirations-updated"],
                         errors: [
                           {
+                            argumentName: "value",
                             pointer: "/ingredients/0/name",
                             detail: "Must not be empty.",
                           },
@@ -276,7 +277,7 @@ test.describe("a partial save with recipe validation errors", () => {
     });
     await ingredient.press("Enter");
     await expect(ingredient).toHaveAccessibleDescription(
-      "Zutat darf nicht leer sein.",
+      "Zutat darf nicht leer sein. Must not be empty.",
     );
     await expect(ingredient).toBeFocused();
     await expect(ingredient).toBeEditable();
@@ -293,7 +294,7 @@ test.describe("a partial save with recipe validation errors", () => {
     ).toBeLessThanOrEqual(1);
     await expect(ingredient).toHaveValue("");
     await expect(ingredient).toHaveAccessibleDescription(
-      "Zutat darf nicht leer sein.",
+      "Zutat darf nicht leer sein. Must not be empty.",
     );
     await expect(
       page.getByRole("textbox", { name: "Link" }).first(),

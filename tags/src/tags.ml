@@ -4,12 +4,14 @@ type category = { id : string; name : string; color : string; position : int }
 
 type tag = { id : string; category : string; name : string }
 
+type location = Pointer of string | Query_parameter of string
+
 type problem = {
   status : int;
   title : string;
   detail : string;
   code : string;
-  field : string option;
+  location : location option;
 }
 
 exception Problem of problem
@@ -30,19 +32,25 @@ let database_file = function
       path
   | Some directory -> Filename.concat directory "tags.sqlite"
 
-let problem ?field status title detail code =
-  { status; title; detail; code; field }
+let pointer field =
+  let escape = function '~' -> "~0" | '/' -> "~1" | c -> String.make 1 c in
+  "/" ^ (String.to_seq field |> Seq.map escape |> List.of_seq |> String.concat "")
+
+let problem ?location status title detail code =
+  { status; title; detail; code; location }
 
 let invalid_request ?field detail =
-  raise (Problem (problem ?field 422 "Invalid request" detail "invalid-request"))
+  let location = Option.map (fun field -> Pointer (pointer field)) field in
+  raise (Problem (problem ?location 422 "Invalid request" detail "invalid-request"))
 
 let invalid_ids ?field detail =
-  raise (Problem (problem ?field 422 "Invalid tag IDs" detail "invalid-tag-ids"))
+  let location = Option.map (fun field -> Pointer (pointer field)) field in
+  raise (Problem (problem ?location 422 "Invalid tag IDs" detail "invalid-tag-ids"))
 
 let invalid_name detail =
   raise
     (Problem
-       (problem ~field:"name" 422 "Invalid tag name" detail "invalid-tag-name"))
+       (problem ~location:(Pointer "/name") 422 "Invalid tag name" detail "invalid-tag-name"))
 
 let rec decode_utf8 text index accumulated =
   if index >= String.length text then Some (List.rev accumulated)
@@ -252,13 +260,13 @@ let sort_tags db tags =
   |> List.sort (fun (left, _) (right, _) -> compare left right)
   |> List.map snd
 
-let validate_category db value =
+let validate_category ?(location = Pointer "/category") db value =
   with_statement db "SELECT 1 FROM categories WHERE id = ?" (fun statement ->
       bind_text db statement 1 value;
       if not (valid_category_id value) || not (step db statement) then
         raise
           (Problem
-             (problem ~field:"category" 422 "Invalid category"
+             (problem ~location 422 "Invalid category"
                 "The category does not exist." "invalid-category")));
   value
 
@@ -357,7 +365,7 @@ let with_transaction db action =
 let raise_collision name =
   raise
     (Problem
-       (problem ~field:"name" 409 "Tag collision"
+       (problem ~location:(Pointer "/name") 409 "Tag collision"
           "A tag with this category and normalized name already exists."
           "tag-collision"))
 
@@ -439,7 +447,7 @@ let purge_recipe_assignments db recipe_id =
 let unknown_tag tag_id =
   raise
     (Problem
-       (problem ~field:"tagId" 404 "Tag not found"
+       (problem 404 "Tag not found"
           "The requested tag does not exist." "tag-not-found"))
 
 let assign_one db recipe_id tag_id =
@@ -466,16 +474,22 @@ let normalize_ids field = function
   | None -> []
   | Some (`List values) ->
       let ids =
-        List.map
-          (function
+        List.mapi
+          (fun index -> function
             | `String value when value <> "" -> value
-            | _ -> invalid_ids ~field "Each ID must be a non-empty string.")
+            | _ ->
+                raise
+                  (Problem
+                     (problem
+                        ~location:(Pointer (pointer field ^ "/" ^ string_of_int index))
+                        422 "Invalid tag IDs" "Each ID must be a non-empty string."
+                        "invalid-tag-ids")))
           values
       in
       List.sort_uniq String.compare ids
   | Some _ -> invalid_ids ~field "The value must be an array of tag IDs."
 
-let bulk_change db recipe_id add_ids remove_ids =
+let bulk_change ?(location_for_id = fun field _ -> pointer field) db recipe_id add_ids remove_ids =
   let add_ids = List.sort_uniq String.compare add_ids in
   let remove_ids = List.sort_uniq String.compare remove_ids in
   if List.exists (fun id -> List.mem id remove_ids) add_ids then
@@ -491,7 +505,7 @@ let bulk_change db recipe_id add_ids remove_ids =
             if not (tag_exists db id) then
               raise
                 (Problem
-                   (problem ~field 422 "Unknown tag"
+                   (problem ~location:(Pointer (location_for_id field id)) 422 "Unknown tag"
                       "The tag ID does not exist in the inventory."
                       "unknown-tag")))
           ids
@@ -536,7 +550,7 @@ let delete_tag db tag_id =
       if count > 0L then
         raise
           (Problem
-             (problem ~field:"tagId" 409 "Tag is in use"
+             (problem 409 "Tag is in use"
                 "The tag is assigned to one or more recipes." "tag-in-use"));
       with_statement db "DELETE FROM tags WHERE id = ?" (fun statement ->
           bind_text db statement 1 tag_id;
@@ -550,7 +564,7 @@ let reset_database db =
 let category_parameter db request =
   match Dream.query request "category" with
   | None -> None
-  | Some value -> Some (validate_category db value)
+  | Some value -> Some (validate_category ~location:(Query_parameter "category") db value)
 
 let json_response ?(status = 200) json =
   Dream.response ~status:(Dream.int_to_status status)
@@ -568,9 +582,16 @@ let problem_response ?(headers = []) problem =
     ]
   in
   let fields =
-    match problem.field with
+    match problem.location with
     | None -> fields
-    | Some field -> fields @ [ ("field", `String field) ]
+    | Some location ->
+        let key, value =
+          match location with
+          | Pointer value -> ("pointer", value)
+          | Query_parameter value -> ("queryParameter", value)
+        in
+        fields
+        @ [ ("errors", `List [ `Assoc [ ("detail", `String problem.detail); (key, `String value) ] ]) ]
   in
   Dream.response ~status:(Dream.int_to_status problem.status)
     ~headers:(("Content-Type", "application/problem+json") :: headers)
@@ -621,7 +642,11 @@ let object_fields json =
             validate (name :: seen) rest
       in
       validate [] fields
-  | _ -> invalid_request "The request body must be a JSON object."
+  | _ ->
+      raise
+        (Problem
+           (problem ~location:(Pointer "") 422 "Invalid request"
+              "The request body must be a JSON object." "invalid-request"))
 
 let string_field field fields =
   match List.assoc_opt field fields with
@@ -800,9 +825,9 @@ let handle mode db request =
           Dream.body request >>= fun recipe_id ->
           respond (fun () ->
               if recipe_id = "" then
-                invalid_request ~field:"recipeId" "The recipe ID must not be empty.";
+                invalid_request "The recipe ID must not be empty.";
               if Option.is_none (decode_utf8 recipe_id 0 []) then
-                invalid_request ~field:"recipeId" "The recipe ID must be valid UTF-8.";
+                invalid_request "The recipe ID must be valid UTF-8.";
               purge_recipe_assignments db recipe_id;
               empty ())
   | [ "tags" ] | [ "tags"; "" ] -> (
@@ -847,8 +872,20 @@ let handle mode db request =
               let remove_ids =
                 normalize_ids "removeTagIds" (List.assoc_opt "removeTagIds" fields)
               in
+              let location_for_id field id =
+                match List.assoc_opt field fields with
+                | Some (`List values) ->
+                    let rec find index = function
+                      | [] -> pointer field
+                      | `String value :: _ when value = id ->
+                          pointer field ^ "/" ^ string_of_int index
+                      | _ :: rest -> find (index + 1) rest
+                    in
+                    find 0 values
+                | _ -> pointer field
+              in
               json_response
-                 (tags_json (bulk_change db recipe_id add_ids remove_ids))
+                 (tags_json (bulk_change ~location_for_id db recipe_id add_ids remove_ids))
                |> Lwt.return)
        | _ -> Lwt.return (method_not_allowed [ "GET"; "PATCH" ]))
   | [ "tags"; "recipes"; recipe_id; "assignments"; tag_id ] -> (

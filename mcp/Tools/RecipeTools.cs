@@ -183,6 +183,7 @@ public class RecipeTools(
                         code = error.Extensions?.GetValueOrDefault("code"),
                         status = error.Extensions?.GetValueOrDefault("status"),
                         service = error.Extensions?.GetValueOrDefault("service"),
+                        errors = error.Extensions?.GetValueOrDefault("errors"),
                     }),
                 },
                 JsonOptions
@@ -194,8 +195,7 @@ public class RecipeTools(
     {
         var extensions = error.Extensions;
         if (
-            extensions?.GetValueOrDefault("code")?.ToString() != "service-unavailable"
-            || extensions.GetValueOrDefault("status")?.ToString() != "503"
+            extensions?.GetValueOrDefault("status")?.ToString() is not ("502" or "503" or "504")
             || error.Path is not { Count: >= 2 } path
             || !string.Equals(path[0]?.ToString(), "recipe", StringComparison.Ordinal)
         )
@@ -282,9 +282,6 @@ public class RecipeTools(
             var code = error.Extensions?.TryGetValue("code", out var codeValue) == true
                 ? $"{codeValue}: "
                 : "";
-            var field = error.Extensions?.TryGetValue("field", out var fieldValue) == true
-                ? $" (field: {fieldValue})"
-                : "";
             var status = error.Extensions?.TryGetValue("status", out var statusValue) == true
                 ? $" (status: {statusValue})"
                 : "";
@@ -300,7 +297,7 @@ public class RecipeTools(
             var effects = partialEffects.Length == 0
                 ? ""
                 : $" ({string.Join(", ", partialEffects)})";
-            return $"{code}{error.Message}{field}{status}{validationErrors}{effects}";
+            return $"{code}{error.Message}{status}{validationErrors}{effects}";
         })));
     }
 

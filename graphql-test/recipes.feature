@@ -177,6 +177,7 @@ Feature: recipes
     * match response.errors[0].extensions.status == 422
     * match response.errors[0].extensions.field == '#notpresent'
     * match response.errors[0].extensions.errors[*].pointer contains '/name'
+    * match each response.errors[0].extensions.errors[*].argumentName == 'value'
 
     Examples:
       | name |
@@ -194,6 +195,7 @@ Feature: recipes
     * match response.errors[0].extensions.field == '#notpresent'
     * match response.errors[0].extensions.errors == '#[2]'
     * match response.errors[0].extensions.errors[*].pointer contains only ['/ingredients/0/name', '/ingredients/1/name']
+    * match each response.errors[0].extensions.errors[*].argumentName == 'value'
     * match each response.errors[0].extensions.errors[*].detail == '#string'
 
   Scenario Outline: should not be able to change the name of recipe to <name>
@@ -212,6 +214,7 @@ Feature: recipes
     * match response.errors[0].extensions.status == 422
     * match response.errors[0].extensions.field == '#notpresent'
     * match response.errors[0].extensions.errors[*].pointer contains '/name'
+    * match each response.errors[0].extensions.errors[*].argumentName == 'value'
 
     Examples:
       | name |

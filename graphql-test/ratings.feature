@@ -25,7 +25,9 @@ Feature: ratings
     * method post
     * status 200
     * match response.errors[0].message contains 'Rating must be one of 1, 2, 3, 4, or 5'
-    * match response.errors[0].extensions contains { code: 'invalid-field', field: 'rating', status: 400 }
+    * match response.errors[0].extensions contains { code: 'invalid-field', status: 400 }
+    * match response.errors[0].extensions.field == '#notpresent'
+    * match response.errors[0].extensions.errors == [{ argumentName: 'rating', detail: '#string' }]
 
   Scenario: denied own-vote fields preserve public GraphQL data and aliased error paths
     * request { query: '#(read("graphql/create-recipe.graphql"))', variables: { value: { name: 'Access partial GraphQL' } } }

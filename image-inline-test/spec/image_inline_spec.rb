@@ -34,11 +34,13 @@ RSpec.describe "image-inline" do
     "/image-inline/?url=#{CGI.escape(url)}"
   end
 
-  def expect_problem(status, title, code)
+  def expect_problem(status, title, code, located: false)
     expect_status(status)
     expect_header("content_type", "application/problem+json")
     problem = JSON.parse(response.body)
-    expect(problem.keys).to contain_exactly("type", "title", "status", "detail", "code")
+    keys = %w[type title status detail code]
+    keys << "errors" if located
+    expect(problem.keys).to contain_exactly(*keys)
     expect(problem).to include("type" => "about:blank", "title" => title, "status" => status, "code" => code)
     expect(problem.fetch("detail")).to be_a(String)
     expect(problem.fetch("detail")).not_to be_empty
@@ -47,8 +49,9 @@ RSpec.describe "image-inline" do
 
   it "rejects a request missing the url parameter" do
     get "/image-inline/"
-    problem = expect_problem(400, "Bad Request", "missing-query-param")
+    problem = expect_problem(400, "Bad Request", "missing-query-param", located: true)
     expect(problem.fetch("detail")).to eq("Missing url parameter")
+    expect(problem.fetch("errors")).to eq([{"detail" => problem.fetch("detail"), "queryParameter" => "url"}])
   end
 
   it "inlines a PNG fixture as a base64 data URI" do

@@ -91,11 +91,11 @@
 (deftest normalizes-graphql-response-keys
   (is (= {:data {:createRecipe nil}
           :errors [{:message "Missing field value for name"
-                    :extensions {:code "required-field" :field "name"}}]}
+                    :extensions {:code "required-field" :errors [{:argumentName "value" :pointer "/name" :detail "Required"}]}}]}
          (events/normalize-response
           {"data" {"createRecipe" nil}
            "errors" [{"message" "Missing field value for name"
-                      "extensions" {"code" "required-field" "field" "name"}}]}))))
+                      "extensions" {"code" "required-field" "errors" [{"argumentName" "value" "pointer" "/name" "detail" "Required"}]}}]}))))
 
 (deftest recipe-loaded-success-updates-form-and-baseline
   (let [db {:status :loading
@@ -134,6 +134,24 @@
     (is (empty? (:unresolved-saved-fields next-db)))
     (is (= (:form next-db) (:baseline next-db)))))
 
+(deftest recipe-loaded-recognizes-structured-upstream-outages
+  (doseq [status [502 503 504]]
+    (let [db {:status :loading :route {:page :edit :id "123"}}
+          error {:message "Backend failed"
+                 :path ["recipe" "inspirations"]
+                 :extensions {:code "storage-error" :status status :service "inspirations"}}
+          response {:data {:recipe {:id "123" :name "Soup" :ingredients [] :inspirations nil}
+                           :inspirationsOnline true}
+                    :errors [error]}
+          loaded (event-db db [::events/recipe-loaded {:response response}])]
+      (is (= :idle (:status loaded)))
+      (is (false? (:inspirations-online loaded)))
+      (doseq [invalid [(assoc-in error [:extensions :service] "images")
+                       (assoc error :path ["recipe" "name"])
+                       (assoc-in error [:extensions :status] 500)]]
+        (is (= :error (:status (event-db db [::events/recipe-loaded
+                                             {:response (assoc response :errors [invalid])}]))))))))
+
 (deftest unknown-save-outcome-with-inspirations-outage-preserves-draft-and-blocks-retry
   (let [form (assoc (model/blank-form) :name "Edited" :inspirations ["https://draft.example" ""])
         baseline (assoc (model/blank-form) :name "Soup" :inspirations ["https://old.example" ""])
@@ -152,10 +170,9 @@
                                                                            :service "inspirations"}}]}}])]
     (is (= ::re-graph/query (first (:dispatch unknown))))
     (is (= :outcome-unknown (:status loaded)))
-    (is (= #{:inspirations} (:unresolved-saved-fields loaded)))
+    (is (= "Saved" (get-in loaded [:form :name])))
     (is (= (:inspirations form) (get-in loaded [:form :inspirations])))
     (is (= (:inspirations baseline) (get-in loaded [:baseline :inspirations])))
-    (is (= "Saved" (get-in loaded [:form :name])))
     (is (= {} (event-effects loaded [::events/save])))
     (let [discarded (event-db loaded [::events/discard])]
       (is (= (:inspirations form) (get-in discarded [:form :inspirations])))
@@ -551,10 +568,11 @@
     (let [invalid (event-db db [::events/saved
                                 {:response {:errors [{:message "Invalid"
                                                       :extensions {:code "schema-validation-failed"
-                                                                   :errors [{:pointer "/name" :detail "Required"}]}}]}}])
+                                                                   :errors [{:argumentName "value" :pointer "/name" :detail "Required"}]}}]}}])
           discarded (event-db invalid [::events/discard])]
       (is (:name-error? invalid))
       (is (nil? (:feedback invalid)))
+      (is (= ["Required"] (:name-errors invalid)))
       (is (= #{:ingredients} (:unresolved-saved-fields discarded)))
       (is (= (:ingredients form) (get-in discarded [:form :ingredients])))
       (is (= events/update-mutation
@@ -669,7 +687,7 @@
                                                                       :completedSteps ["recipe-created"]
                                                                       :outcome "partial"
                                                                       :code "invalid-url"
-                                                                      :errors [{:pointer "/inspirations/0" :detail "Invalid URL"}]}}]}}])
+                                                                      :errors [{:argumentName "value" :pointer "/inspirations/0" :detail "Invalid URL"}]}}]}}])
         next-db (:db effects)]
     (is (= :idle (:status next-db)))
     (is (= {:page :edit :id "321"} (:route next-db)))
@@ -696,8 +714,8 @@
                                                                       :completedSteps ["inspirations-updated"]
                                                                       :outcome "partial"
                                                                       :code "schema-validation-failed"
-                                                                      :errors [{:pointer "/name" :detail "Name required."}
-                                                                               {:pointer "/method" :detail "Invalid method."}]}}]}}])
+                                                                      :errors [{:argumentName "value" :pointer "/name" :detail "Name required."}
+                                                                               {:argumentName "value" :pointer "/method" :detail "Invalid method."}]}}]}}])
         next-db (:db effects)]
     (is (= :idle (:status next-db)))
     (is (= {:page :edit :id "321"} (:route next-db)))
@@ -777,6 +795,28 @@
     (is (= "Same" (get-in discarded [:form :name])))
     (is (not (model/dirty? (:form discarded) (:baseline discarded))))))
 
+(deftest partial-update-unknown-outcome-keeps-confirmed-step-feedback-and-retry
+  (let [form (assoc (model/blank-form) :name "Draft"
+                    :inspirations ["https://saved.example" ""])
+        baseline (assoc (model/blank-form) :name "Soup")
+        db {:status :saving :route {:page :edit :id "321"} :authorization :allowed
+            :form form :baseline baseline}
+        saved (event-effects db [::events/saved
+                                 {:response {:errors [{:message "Core update unavailable"
+                                                       :extensions {:recipeId "321"
+                                                                    :completedSteps ["inspirations-updated"]
+                                                                    :outcome "unknown"}}]}}])
+        next-db (:db saved)
+        retry (event-effects next-db [::events/save])]
+    (is (= :idle (:status next-db)))
+    (is (= form (:form next-db)))
+    (is (re-find #"Die Inspirationen wurden gespeichert\."
+                 (get-in next-db [:feedback :message])))
+    (is (:pending-save? next-db))
+    (is (= :allowed (:authorization next-db)))
+    (is (= events/update-mutation (get-in retry [:dispatch 1 :query])))
+    (is (= "321" (get-in retry [:dispatch 1 :variables :id])))))
+
 (deftest inspiration-edits-clear-stale-errors-without-shifting-rows
   (let [db {:status :idle
             :form (assoc (model/blank-form) :inspirations ["bad" "other" ""])
@@ -786,20 +826,21 @@
     (is (= ["" "other" ""] (get-in next-db [:form :inspirations])))
     (is (= {} (:inspiration-errors next-db)))))
 
-(deftest unknown-partial-outcome-keeps-existing-safety-path
-  (let [db {:status :saving :route {:page :new} :pending-save? true
+(deftest unknown-partial-outcome-keeps-confirmed-step-and-retry-path
+  (let [db {:status :saving :authorization :allowed :route {:page :new} :pending-save? true
             :form (model/blank-form) :baseline (model/blank-form)}
         effects (event-effects db [::events/saved
                                    {:response {:errors [{:message "Timeout"
                                                          :extensions {:recipeId "321"
                                                                       :completedSteps ["recipe-created"]
                                                                       :outcome "unknown"}}]}}])]
-    (is (= :loading (get-in effects [:db :status])))
+    (is (= :idle (get-in effects [:db :status])))
     (is (= :edit (get-in effects [:db :route :page])))
-    (is (= ::re-graph/query (first (:dispatch effects))))
+    (is (nil? (:dispatch effects)))
     (is (re-find #"Das Rezept wurde erstellt\." (get-in effects [:db :feedback :message])))
-    (is (re-find #"unknown outcome" (get-in effects [:db :feedback :message])))
-    (is (not (get-in effects [:db :pending-save?])))))
+    (is (get-in effects [:db :pending-save?]))
+    (is (= events/update-mutation
+           (get-in (event-effects (:db effects) [::events/save]) [:dispatch 1 :query])))))
 
 (deftest partial-feedback-preserves-unrecognized-completed-steps
   (let [form (assoc (model/blank-form) :name "Soup" :inspirations ["https://example.com" ""])
@@ -853,9 +894,9 @@
                                                              :extensions {:recipeId "321"
                                                                           :completedSteps ["inspirations-updated"]
                                                                           :code "schema-validation-failed"
-                                                                          :errors [{:pointer "/name" :detail "required"}
-                                                                                   {:pointer "/ingredients/0/name" :detail "required"}
-                                                                                   {:pointer "/method" :detail "bad method"}]}}]}}])
+                                                                          :errors [{:argumentName "value" :pointer "/name" :detail "required"}
+                                                                                   {:argumentName "value" :pointer "/ingredients/0/name" :detail "required"}
+                                                                                   {:argumentName "value" :pointer "/method" :detail "bad method"}]}}]}}])
         partial (:db effects)
         corrected (event-db partial [::events/set-ingredient-name 0 "Salt"])
         retry (event-effects corrected [::events/save])]
@@ -863,7 +904,7 @@
     (is (nil? (:dispatch effects)))
     (is (= form (:form partial)))
     (is (true? (:name-error? partial)))
-    (is (= {0 {:name ["Zutat darf nicht leer sein."]}} (:ingredient-errors partial)))
+    (is (= {0 {:name ["Zutat darf nicht leer sein. required"]}} (:ingredient-errors partial)))
     (is (= (assoc baseline :inspirations ["https://new.example" ""]) (:baseline partial)))
     (is (re-find #"Die Inspirationen wurden gespeichert" (get-in partial [:feedback :message])))
     (is (re-find #"/method: bad method" (get-in partial [:feedback :message])))
@@ -888,6 +929,54 @@
     (is (= :outcome-unknown (:status next-db)))
     (is (re-find #"Do not retry" (get-in next-db [:feedback :message])))
     (is (= {} (event-effects next-db [::events/save])))))
+
+(deftest maintenance-with-unknown-outcome-uses-the-existing-authorization-path
+  (doseq [route [{:page :new} {:page :edit :id "321"}]]
+    (let [form (assoc (model/blank-form) :name "Draft")
+          db (assoc (events/initial-db route) :status :saving :authorization :allowed
+                    :form form :baseline (model/blank-form))
+          effects (event-effects db [::events/saved
+                                     {:response {:errors [{:message "Maintenance"
+                                                           :extensions {:code "maintenance-mode"
+                                                                        :status 503
+                                                                        :outcome "unknown"}}]}}])
+          next-db (:db effects)]
+      (is (= :maintenance (:authorization next-db)))
+      (is (= form (:form next-db)))
+      (is (= :idle (:status next-db)))
+      (is (nil? (:dispatch effects)))
+      (is (= {} (event-effects next-db [::events/save]))))))
+
+(deftest unknown-update-reload-uses-the-authoritative-recipe-and-keeps-feedback
+  (let [form (assoc (model/blank-form) :name "Draft" :method "Unsaved")
+        db (assoc (events/initial-db {:page :edit :id "321"})
+                  :status :saving :authorization :allowed :form form :baseline (model/blank-form))
+        saved (event-effects db [::events/saved
+                                 {:response {:errors [{:message "Maintenance"
+                                                       :extensions {:code "maintenance-mode"
+                                                                    :status 503
+                                                                    :outcome "unknown"}}]}}])]
+    (is (= :maintenance (get-in saved [:db :authorization])))
+    (is (= :idle (get-in saved [:db :status])))
+    (is (nil? (:dispatch saved)))
+    (let [ordinary-db (assoc db :authorization :allowed)
+          unknown (event-effects ordinary-db [::events/saved
+                                              {:response {:data {:updateRecipe nil}
+                                                          :errors [{:message "recipe service failed"
+                                                                    :extensions {:code "downstream-request-failed"
+                                                                                 :status 500
+                                                                                 :service "recipes"
+                                                                                 :outcome "unknown"}}]}}])
+          loaded (event-db (:db unknown)
+                           [::events/recipe-loaded
+                            {:response {:data {:recipe {:id "321" :name "Stored"
+                                                        :method nil :ingredients []}
+                                               :inspirationsOnline true}}}])]
+      (is (= :idle (:status loaded)))
+      (is (= "Stored" (get-in loaded [:form :name])))
+      (is (= (:form loaded) (:baseline loaded)))
+      (is (re-find #"outcome is unknown" (get-in loaded [:feedback :message])))
+      (is (= {} (event-effects loaded [::events/save]))))))
 
 (deftest saved-event-unknown-update-reloads-the-current-recipe
   (let [db {:status :saving
@@ -926,15 +1015,15 @@
                                               {:response {:data {:createRecipe nil}
                                                           :errors [{:message "Name fehlt"
                                                                     :extensions {:code "schema-validation-failed"
-                                                                                 :errors [{:pointer "/name" :detail "Name fehlt"}]}}]}}])
+                                                                                 :errors [{:argumentName "value" :pointer "/name" :detail "Name fehlt"}]}}]}}])
         name-error-db (:db name-error-effects)
         multi-error-db (event-db db [::events/saved
                                      {:response {:data {:createRecipe nil}
                                                  :errors [{:message "Recipe validation failed."
                                                            :extensions {:code "schema-validation-failed"
-                                                                        :errors [{:pointer "/name" :detail "Name fehlt"}
-                                                                                 {:pointer "/ingredients/0/amount" :detail "Expected a string."}
-                                                                                 {:pointer "/method" :detail "Invalid method."}]}}
+                                                                        :errors [{:argumentName "value" :pointer "/name" :detail "Name fehlt"}
+                                                                                 {:argumentName "value" :pointer "/ingredients/0/amount" :detail "Expected a string."}
+                                                                                 {:argumentName "value" :pointer "/method" :detail "Invalid method."}]}}
                                                           {:message "Another failure"}]}}])
         gql-error-effects (event-effects db [::events/saved
                                              {:response {:data {:createRecipe nil}
@@ -944,6 +1033,7 @@
     (is (= baseline (:baseline name-error-db)))
     (is (true? (:name-error? name-error-db)))
     (is (nil? (:feedback name-error-db)))
+    (is (= ["Name fehlt"] (:name-errors name-error-db)))
     (is (= form (:form multi-error-db)))
     (is (= baseline (:baseline multi-error-db)))
     (is (true? (:name-error? multi-error-db)))
@@ -964,25 +1054,25 @@
         saving (:db (event-effects db [::events/save]))
         errors [{:message "Validation failed"
                  :extensions {:code "schema-validation-failed"
-                              :errors [{:pointer "/name" :detail "Name"}
-                                       {:pointer "/ingredients/0/name" :detail "too short"}
-                                       {:pointer "/ingredients/1/amount" :detail "bad amount"}
-                                       {:pointer "/ingredients/1/unit" :detail "bad unit"}
-                                       {:pointer "/ingredients/1/name" :detail "bad name"}
-                                       {:pointer "/ingredients/7/name" :detail "unmapped"}
-                                       {:pointer "/method" :detail "bad method"}]}}]
+                              :errors [{:argumentName "value" :pointer "/name" :detail "Name"}
+                                       {:argumentName "value" :pointer "/ingredients/0/name" :detail "too short"}
+                                       {:argumentName "value" :pointer "/ingredients/1/amount" :detail "bad amount"}
+                                       {:argumentName "value" :pointer "/ingredients/1/unit" :detail "bad unit"}
+                                       {:argumentName "value" :pointer "/ingredients/1/name" :detail "bad name"}
+                                       {:argumentName "value" :pointer "/ingredients/7/name" :detail "unmapped"}
+                                       {:argumentName "value" :pointer "/method" :detail "bad method"}]}}]
         failed (event-db saving [::events/saved {:response {:errors errors}}])]
     (is (= [0 2] (:submitted-ingredient-indexes saving)))
     (is (= form (:form failed)))
     (is (:name-error? failed))
-    (is (= {0 {:name ["Zutat darf nicht leer sein."]}
+    (is (= {0 {:name ["Zutat darf nicht leer sein. too short"]}
             2 {:name ["bad name"] :amount-unit ["bad amount" "bad unit"]}}
            (:ingredient-errors failed)))
     (is (= "/ingredients/7/name: unmapped; /method: bad method"
            (get-in failed [:feedback :message])))
     (is (= {2 {:name ["bad name"] :amount-unit ["bad amount" "bad unit"]}}
            (:ingredient-errors (event-db failed [::events/set-ingredient-name 0 "Carrot"]))))
-    (is (= {0 {:name ["Zutat darf nicht leer sein."]}
+    (is (= {0 {:name ["Zutat darf nicht leer sein. too short"]}
             2 {:name ["bad name"] :amount-unit ["bad amount" "bad unit"]}}
            (:ingredient-errors (event-db failed [::events/set-ingredient-amount-unit 0 "3 g"]))))
     (is (= {0 {:name ["bad name"] :amount-unit ["bad amount" "bad unit"]}}
@@ -1000,12 +1090,12 @@
         failed (event-db saving [::events/saved
                                  {:response {:errors [{:message "Invalid"
                                                        :extensions {:code "schema-validation-failed"
-                                                                    :errors [{:pointer "/ingredients/0/name" :detail "required"}
-                                                                             {:pointer "/method" :detail "bad method"}]}}
+                                                                    :errors [{:argumentName "value" :pointer "/ingredients/0/name" :detail "required"}
+                                                                             {:argumentName "value" :pointer "/method" :detail "bad method"}]}}
                                                       {:message "Invalid URL"
                                                        :extensions {:code "invalid-url"
-                                                                    :errors [{:pointer "/inspirations/0" :detail "bad URL"}]}}]}}])]
-    (is (= {0 {:name ["Zutat darf nicht leer sein."]}} (:ingredient-errors failed)))
+                                                                    :errors [{:argumentName "value" :pointer "/inspirations/0" :detail "bad URL"}]}}]}}])]
+    (is (= {0 {:name ["Zutat darf nicht leer sein. required"]}} (:ingredient-errors failed)))
     (is (= {0 ["bad URL"]} (:inspiration-errors failed)))
     (is (= "/method: bad method" (get-in failed [:feedback :message])))
     (is (= form (:form failed)))))

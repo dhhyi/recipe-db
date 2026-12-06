@@ -130,6 +130,41 @@ fn invalidTypesenseOptions(response: Response) bool {
         std.mem.indexOf(u8, response.body, "Could not find a field named") != null;
 }
 
+fn invalidOptionPointer(a: Allocator, options: Value) !?[]const u8 {
+    if (options != .object) return "";
+    var entries = options.object.iterator();
+    while (entries.next()) |entry| {
+        const key = entry.key_ptr.*;
+        if (std.mem.eql(u8, key, "highlight_fields") or std.mem.eql(u8, key, "highlight_full_fields") or
+            std.mem.eql(u8, key, "include_fields") or std.mem.eql(u8, key, "exclude_fields")) continue;
+        switch (entry.value_ptr.*) {
+            .string, .integer, .float, .bool => {},
+            else => {
+                var pointer = std.ArrayList(u8).init(a);
+                try pointer.append('/');
+                for (key) |ch| {
+                    switch (ch) {
+                        '~' => try pointer.appendSlice("~0"),
+                        '/' => try pointer.appendSlice("~1"),
+                        else => try pointer.append(ch),
+                    }
+                }
+                return try pointer.toOwnedSlice();
+            },
+        }
+    }
+    return null;
+}
+
+test "invalid option locations escape JSON pointer tokens and identify the root" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try std.testing.expectEqualStrings("", (try invalidOptionPointer(a, try parse(a, "[]"))).?);
+    try std.testing.expectEqualStrings("/a~1b~0c", (try invalidOptionPointer(a, try parse(a, "{\"include_fields\":[],\"a/b~c\":{}}"))).?);
+    try std.testing.expect((try invalidOptionPointer(a, try parse(a, "{\"q\":\"*\"}"))) == null);
+}
+
 test "search cutoff is explicitly forwarded and missing or malformed metadata fails closed" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -205,6 +240,10 @@ fn problem(request: *std.http.Server.Request, a: Allocator, status: std.http.Sta
     const body = try encode(a, .{ .type = "about:blank", .title = status.phrase(), .status = @intFromEnum(status), .detail = detail, .code = code });
     try request.respond(body, .{ .status = status, .keep_alive = false, .extra_headers = &.{.{ .name = "Content-Type", .value = "application/problem+json" }} });
 }
+fn problemAt(request: *std.http.Server.Request, a: Allocator, status: std.http.Status, code: []const u8, detail: []const u8, pointer: []const u8) !void {
+    const body = try encode(a, .{ .type = "about:blank", .title = status.phrase(), .status = @intFromEnum(status), .detail = detail, .code = code, .errors = [_]@TypeOf(.{ .detail = detail, .pointer = pointer }){.{ .detail = detail, .pointer = pointer }} });
+    try request.respond(body, .{ .status = status, .keep_alive = false, .extra_headers = &.{.{ .name = "Content-Type", .value = "application/problem+json" }} });
+}
 fn serve(request: *std.http.Server.Request, a: Allocator, cfg: Config, state: *State, tag_state: *State, tag_active: *std.atomic.Value(usize), backup_mode: bool, testing_mode: bool) !void {
     const path = request.head.target;
     if (backup_mode) {
@@ -237,18 +276,18 @@ fn serve(request: *std.http.Server.Request, a: Allocator, cfg: Config, state: *S
         const reader = request.reader() catch return problem(request, a, .bad_request, "invalid-search-options", "Could not read request body.");
         const body = reader.readAllAlloc(a, 16384) catch return problem(request, a, .bad_request, "invalid-search-options", "Expected a JSON object, at most 16384 bytes.");
         const options = parse(a, body) catch return problem(request, a, .bad_request, "invalid-search-options", "Invalid JSON.");
-        if (options != .object) return problem(request, a, .bad_request, "invalid-search-options", "Expected a JSON object.");
-        const query = text(get(options, "query") catch return problem(request, a, .bad_request, "invalid-search-options", "Expected a string query.")) catch return problem(request, a, .bad_request, "invalid-search-options", "Expected a string query.");
+        if (options != .object) return problemAt(request, a, .bad_request, "invalid-search-options", "Expected a JSON object.", "");
+        const query = text(get(options, "query") catch return problemAt(request, a, .bad_request, "invalid-search-options", "Expected a string query.", "/query")) catch return problemAt(request, a, .bad_request, "invalid-search-options", "Expected a string query.", "/query");
         const excluded = if (options.object.get("excludedTagIds")) |value|
-            array(value) catch return problem(request, a, .bad_request, "invalid-search-options", "Expected excludedTagIds to be an array of strings.")
+            array(value) catch return problemAt(request, a, .bad_request, "invalid-search-options", "Expected excludedTagIds to be an array of strings.", "/excludedTagIds")
         else
             &.{};
-        for (excluded) |id| {
-            _ = text(id) catch return problem(request, a, .bad_request, "invalid-search-options", "Expected excludedTagIds to be an array of strings.");
+        for (excluded, 0..) |id, i| {
+            _ = text(id) catch return problemAt(request, a, .bad_request, "invalid-search-options", "Expected excludedTagIds to be an array of strings.", try std.fmt.allocPrint(a, "/excludedTagIds/{d}", .{i}));
         }
         const mode: tags.SearchMode = if (options.object.get("mode")) |value| blk: {
-            const name = text(value) catch return problem(request, a, .bad_request, "invalid-search-options", "Expected a tag search mode.");
-            break :blk std.meta.stringToEnum(tags.SearchMode, name) orelse return problem(request, a, .bad_request, "invalid-search-options", "Unknown tag search mode.");
+            const name = text(value) catch return problemAt(request, a, .bad_request, "invalid-search-options", "Expected a tag search mode.", "/mode");
+            break :blk std.meta.stringToEnum(tags.SearchMode, name) orelse return problemAt(request, a, .bad_request, "invalid-search-options", "Unknown tag search mode.", "/mode");
         } else .automatic;
         var index = Index{ .cfg = cfg };
         const result = tags.search(&index, a, query, excluded, mode) catch |err| {
@@ -296,6 +335,9 @@ fn serve(request: *std.http.Server.Request, a: Allocator, cfg: Config, state: *S
     var index = Index{ .cfg = cfg };
     const response = search(&index, a, options) catch |err| {
         std.log.err("search failed: {s}", .{@errorName(err)});
+        if (err == error.InvalidSearchOptions) {
+            if (try invalidOptionPointer(a, options)) |pointer| return problemAt(request, a, .bad_request, "invalid-search-options", "Expected a flat JSON object of string, number or boolean Typesense options.", pointer);
+        }
         return problem(request, a, if (err == error.InvalidSearchOptions) .bad_request else .service_unavailable, if (err == error.InvalidSearchOptions) "invalid-search-options" else "search-dependency-unavailable", if (err == error.InvalidSearchOptions) "Expected a flat JSON object of string, number or boolean Typesense options." else "Search could not reach or validate its Typesense dependency.");
     };
     if (response.status != 200) {

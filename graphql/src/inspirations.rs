@@ -1,5 +1,5 @@
 use crate::events::{EventKind, EventPublisher};
-use crate::rest_client::{RestClient, RestError};
+use crate::rest_client::{LocationMapping, RestClient, RestError};
 use async_graphql::Error;
 
 pub struct InspirationsApi {
@@ -42,7 +42,12 @@ impl InspirationsApi {
             self.client
                 .put::<_, serde_json::Value>(id, &inspirations)
                 .await
-                .map_err(RestError::into_error)?;
+                .map_err(|err| {
+                    err.into_error_with_locations(&[LocationMapping::ArrayPointer {
+                        argument: "value",
+                        target: "/inspirations",
+                    }])
+                })?;
         }
         publisher.notify(id, EventKind::InspirationsChanged).await;
         Ok(true)

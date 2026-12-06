@@ -20,7 +20,8 @@ Feature: Basic test for setting errornous ratings
     * match response.status == 400
     * match response.detail == "Missing rating"
     * match response.code == "missing-field"
-    * match response.field == "rating"
+    * match response.errors == [{ detail: '#string', formParameter: 'rating' }]
+    * match response.field == '#notpresent'
 
   Scenario: adding rating without user ID should fail
     * url backend
@@ -30,7 +31,8 @@ Feature: Basic test for setting errornous ratings
     * status 400
     * match response.detail == "Missing userId"
     * match response.code == "missing-field"
-    * match response.field == "userId"
+    * match response.errors == [{ detail: '#string', formParameter: 'userId' }]
+    * match response.field == '#notpresent'
 
   Scenario Outline: adding "<rating>" as rating should fail
     * url backend
@@ -41,7 +43,8 @@ Feature: Basic test for setting errornous ratings
     * status 400
     * match response.detail == "Rating must be one of 1, 2, 3, 4, or 5"
     * match response.code == "invalid-field"
-    * match response.field == "rating"
+    * match response.errors == [{ detail: '#string', formParameter: 'rating' }]
+    * match response.field == '#notpresent'
 
     Examples:
       | rating |

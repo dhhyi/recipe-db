@@ -78,13 +78,33 @@ describe("inspiration URL validation", function()
         assert.is_nil(problem.field)
         assert.are.equal(original, read_data())
         assert.are.same({"legacy invalid URL"}, get_urls(get))
-        local _, malformed_headers = put({"recipe"}, nil, nil,
+        local malformed, malformed_headers = put({"recipe"}, nil, nil,
                                          '[null,"https://valid.example.com","invalid"]')
         assert.are.equal("400", malformed_headers[":status"])
+        local malformed_problem = json.decode(malformed)
+        assert.are.equal("invalid-input", malformed_problem.code)
+        assert.are.same({{pointer = "/0", detail = malformed_problem.detail}},
+                        malformed_problem.errors)
+        assert.is_nil(malformed_problem.field)
         assert.are.equal(original, read_data())
         assert.are.same({"legacy invalid URL"}, get_urls(get))
         local _, reopened = start()
         assert.are.same({"legacy invalid URL"}, get_urls(reopened))
+    end)
+
+    it("locates invalid JSON roots but not malformed JSON", function()
+        local put = start()
+        for _, input in ipairs({'{}', '[]', '"text"'}) do
+            local body, headers = put({"recipe"}, nil, nil, input)
+            local problem = json.decode(body)
+            assert.are.equal("400", headers[":status"])
+            assert.are.same({{pointer = "", detail = problem.detail}}, problem.errors)
+            assert.is_nil(problem.field)
+        end
+        local body = put({"recipe"}, nil, nil, "{")
+        local problem = json.decode(body)
+        assert.is_nil(problem.errors)
+        assert.is_nil(problem.field)
     end)
 
     it("rejects malformed UTF-8 bytes", function()
