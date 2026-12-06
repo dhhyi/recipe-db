@@ -320,6 +320,10 @@ restore_cleanup() {
     kill "$pid" 2> /dev/null || true
     wait "$pid" 2> /dev/null || true
   done
+  restore_forward_pid=
+  restore_browse_pid=
+  restore_graphql_port=
+  restore_browse_port=
   [[ (${command:-} == restore || ${command:-} == cutover-restore || ${command:-} == recovery-restore ||
     ${command:-} == restore-recheck || ${command:-} == restore-reopen ||
     ${command:-} == release-migration-recover) &&

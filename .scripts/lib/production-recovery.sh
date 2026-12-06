@@ -236,6 +236,9 @@ recovery_install_barrier() {
   restore_barrier=true
   restore_routes_apply "$work/restore-barrier-routes.json" || return 1
   restore_verify_installed_public_barrier || return 1
+  restore_stop_forwards
+  kube --namespace kube-system rollout restart deployment/traefik > /dev/null || return 1
+  kube --namespace kube-system rollout status deployment/traefik --timeout="${timeout}s" > /dev/null || return 1
   if ! restore_forward deployment/traefik 3000 "$work/recovery-barrier-forward.log" \
     > "$work/recovery-barrier-port"; then
     restore_stop_forwards

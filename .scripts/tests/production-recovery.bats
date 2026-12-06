@@ -2141,8 +2141,12 @@ release_root=$root
 ytt() {
   printf '{"http":{"routers":{"graphql":{"entrypoints":["web"],"rule":"PathPrefix(`/graphql`)","service":"graphql"}},"services":{},"middlewares":{}}}\n'
 }
+
 kube() {
   printf '%s\n' "$*" >> "$MOCK_LOG"
+  if [[ $* == *'rollout restart deployment/traefik'* && ${FAIL_RESTART:-false} == true ]]; then
+    return 1
+  fi
   if [[ $* == 'get secret recipe-db-runtime -o json' ]]; then
     jq -n --arg token "$(printf '%043d' 0 | tr 0 a | base64 -w0)" \
       '{metadata:{namespace:"recipe-db",labels:{"app.kubernetes.io/part-of":"recipe-db"}},
@@ -2170,15 +2174,37 @@ EOF
       and .http.routers["restore-public-barrier"] != null' work/installed-routes.json
   grep -q '^wait-active .*/restore-barrier-routes.json 12345$' "$MOCK_LOG"
   grep -q '^forward-stop$' "$MOCK_LOG"
-  awk '/^wait-active / {active=NR} /^forward-stop$/ {stop=NR}
+  awk '/rollout restart deployment\/traefik/ {restart=NR}
+    /rollout status deployment\/traefik/ {ready=NR}
+    /^wait-active / {active=NR} /^forward-stop$/ {stop=NR}
     /patch service recipe-db-internal/ {patch=NR}
-    END {exit !(active && active < stop && stop < patch)}' "$MOCK_LOG"
+    END {exit !(restart && restart < ready && ready < active && active < stop && stop < patch)}' "$MOCK_LOG"
   run ! grep -Eq 'create secret|apply .*runtime|set env' "$MOCK_LOG"
-  for failure in FAIL_FORWARD FAIL_CONVERGENCE; do
+  for failure in FAIL_RESTART FAIL_FORWARD FAIL_CONVERGENCE; do
     : > "$MOCK_LOG"
     run env "$failure=true" bash harness.sh
     [ "$status" -ne 0 ]
     grep -q '^forward-stop$' "$MOCK_LOG"
     run ! grep -q 'patch service recipe-db-internal' "$MOCK_LOG"
   done
+}
+
+@test "restore cleanup clears forward handles before recovery cleanup" {
+  cat >> harness.sh << 'EOF'
+sleep 60 &
+restore_forward_pid=$!
+sleep 60 &
+restore_browse_pid=$!
+graphql_pid=$restore_forward_pid
+browse_pid=$restore_browse_pid
+restore_graphql_port=12345
+restore_browse_port=12346
+restore_cleanup 0
+[[ -z $restore_forward_pid && -z $restore_browse_pid &&
+  -z $restore_graphql_port && -z $restore_browse_port ]]
+! kill -0 "$graphql_pid" 2>/dev/null
+! kill -0 "$browse_pid" 2>/dev/null
+EOF
+  run bash harness.sh
+  [ "$status" -eq 0 ]
 }
