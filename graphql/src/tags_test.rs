@@ -911,18 +911,50 @@ async fn private_testing_reset_invalidates_shared_inventory_only_in_testing_mode
     let backend = tokio::spawn(async move { axum::serve(listener, backend).await.unwrap() });
 
     let api = super::TagsApi::new();
-    let schema = crate::schema::build_schema_with_tags(
-        crate::mode::RuntimeMode::Testing,
-        None,
-        api.clone(),
+    let schema =
+        crate::schema::build_schema_with_tags(crate::mode::RuntimeMode::Testing, None, api.clone());
+    let query =
+        || schema.execute(Request::new("{ tags { id } }").data(crate::test_context("owner")));
+    assert_eq!(
+        query().await.data.into_json().unwrap()["tags"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
     );
-    let query = || {
-        schema.execute(Request::new("{ tags { id } }").data(crate::test_context("owner")))
-    };
-    assert_eq!(query().await.data.into_json().unwrap()["tags"].as_array().unwrap().len(), 2);
     fixture.lock().unwrap().tag_mode = "empty".into();
 
     let client = reqwest::Client::new();
+    let public = crate::graphql_router(
+        axum::routing::post(crate::graphql),
+        crate::mode::RuntimeMode::Testing,
+        crate::GraphQLState {
+            schema: schema.clone(),
+            auth_policy: crate::auth::AuthPolicy::from_json(
+                r#"{"anonymous":{"role":"anonymous"},"tokens":[],"googleAccounts":{}}"#,
+                "https://accounts.example.test",
+            )
+            .unwrap(),
+            mode: crate::mode::RuntimeMode::Testing,
+        },
+        None,
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/graphql", listener.local_addr().unwrap());
+    let public = tokio::spawn(async move { axum::serve(listener, public).await.unwrap() });
+    assert_eq!(
+        client.delete(url).send().await.unwrap().status(),
+        StatusCode::METHOD_NOT_ALLOWED
+    );
+    assert_eq!(
+        query().await.data.into_json().unwrap()["tags"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    public.abort();
+
     for mode in [
         crate::mode::RuntimeMode::Production,
         crate::mode::RuntimeMode::Backup,
@@ -937,13 +969,31 @@ async fn private_testing_reset_invalidates_shared_inventory_only_in_testing_mode
         if mode == crate::mode::RuntimeMode::Testing {
             assert_eq!(response.status(), StatusCode::NO_CONTENT);
             assert_eq!(query().await.data.into_json().unwrap()["tags"], json!([]));
+            fixture.lock().unwrap().inventory_offline = true;
+            assert_eq!(
+                client.delete(&url).send().await.unwrap().status(),
+                StatusCode::NO_CONTENT
+            );
+            assert!(!query().await.errors.is_empty());
+            fixture.lock().unwrap().inventory_offline = false;
+            assert_eq!(
+                client.delete(&url).send().await.unwrap().status(),
+                StatusCode::NO_CONTENT
+            );
+            assert_eq!(query().await.data.into_json().unwrap()["tags"], json!([]));
         } else {
             assert_eq!(response.status(), StatusCode::NOT_FOUND);
-            assert_eq!(query().await.data.into_json().unwrap()["tags"].as_array().unwrap().len(), 2);
+            assert_eq!(
+                query().await.data.into_json().unwrap()["tags"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                2
+            );
         }
         server.abort();
     }
-    assert_eq!(fixture.lock().unwrap().inventory_reads, 2);
+    assert_eq!(fixture.lock().unwrap().inventory_reads, 4);
     backend.abort();
     match previous {
         Some(value) => std::env::set_var("REST_ENDPOINT", value),

@@ -696,7 +696,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 
     println!("async-graphql started");
     let listener = tokio::net::TcpListener::bind("0.0.0.0:4000").await.unwrap();
-    if matches!(runtime_mode, mode::RuntimeMode::Backup | mode::RuntimeMode::Testing) {
+    if matches!(
+        runtime_mode,
+        mode::RuntimeMode::Backup | mode::RuntimeMode::Testing
+    ) {
         let private_listener = tokio::net::TcpListener::bind("0.0.0.0:4001").await?;
         let private_app = if runtime_mode == mode::RuntimeMode::Backup {
             projection_app.expect("backup requires trusted ingress")
