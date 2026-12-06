@@ -174,7 +174,10 @@ kube() {
             jq -c '.object.status.ephemeralContainerStatuses=[{name:"debug",
               state:{terminated:{exitCode:137,finishedAt:"2026-12-05T22:00:00Z"}}}]' "$MOCK_LOG.events"
           else cat "$MOCK_LOG.events"; fi
-          if [[ $MOCK_TRANSITION_FAULT == clean-eof ]]; then return 0; fi
+          if [[ $MOCK_TRANSITION_FAULT == clean-eof ]]; then
+            touch "$MOCK_LOG.clean-eof"
+            return 0
+          fi
           if [[ $MOCK_TRANSITION_FAULT == cancelled-partial || $MOCK_TRANSITION_FAULT == cancelled-unknown ||
             $MOCK_TRANSITION_FAULT == cancelled-error ]]; then
             if [[ $MOCK_TRANSITION_FAULT == cancelled-partial ]]; then
@@ -240,6 +243,14 @@ assert_transition_refused() {
       [[ $output == *"original Pod shutdown was unclean"* ]]
       ;;
     missing-evidence) [[ $output == *"termination evidence is missing"* ]] ;;
+    clean-eof)
+      [[ $output == *"watch exited before cancellation (status 0)"* ]]
+      [ -e "$MOCK_LOG.clean-eof" ]
+      jq -se --slurpfile originals "$TRANSITION_WORK/transition-1/original-identities.json" '
+        . as $events | all($originals[0][]; .uid as $uid |
+          any($events[]; .type == "DELETED" and .object.metadata.uid == $uid))' \
+        "$TRANSITION_WORK/transition-1/termination-events.json"
+      ;;
   esac
   if [[ -f $MOCK_LOG.watch-pid ]]; then
     run kill -0 "$(cat "$MOCK_LOG.watch-pid")"

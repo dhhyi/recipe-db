@@ -1071,6 +1071,7 @@ backup_transition_cleanup() {
       backup_transition_watch_cancelled=true
     fi
     if ! $signalled || ((result != 143 && result != 137)); then
+      printf 'production: Pod termination watch exited before cancellation (status %s)\n' "$result" >&2
       return 1
     fi
   fi

@@ -146,6 +146,21 @@ load production-k3d-transition-setup
   export MOCK_TRANSITION_FAULT=clean-eof
   assert_transition_refused
 }
+@test "already-stopped workloads converge without starting a shutdown watch" {
+  jq '.items[].spec.replicas=0' "$MOCK_LOG.deployments" > deployments.next
+  mv deployments.next "$MOCK_LOG.deployments"
+  run_transition
+  [ "$status" -eq 0 ]
+  [ ! -e "$MOCK_LOG.watch-pid" ]
+  jq -e 'length == 0' "$TRANSITION_WORK/transition-1/original-identities.json"
+}
+@test "already-stopped workloads still require final convergence" {
+  jq '.items[].spec.replicas=0' "$MOCK_LOG.deployments" > deployments.next
+  mv deployments.next "$MOCK_LOG.deployments"
+  export MOCK_TRANSITION_FAULT=stale
+  assert_transition_refused
+  [ ! -e "$MOCK_LOG.watch-pid" ]
+}
 
 @test "transition rejects malformed complete watch events" {
   export MOCK_TRANSITION_FAULT=malformed

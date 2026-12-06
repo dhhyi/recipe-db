@@ -23,11 +23,14 @@ cluster=$(yq -r '.cluster' "$values")
 context=$(yq -r '.context' "$values")
 namespace=$(yq -r '.namespace' "$values")
 origin=$(yq -r '.origin' "$values")
+http_port=$(yq -r '.httpPort' "$values")
 rehearsal_id=$(yq -r '.rehearsalId' "$values")
 [[ $(yq -r '.target' "$values") == local &&
 $rehearsal_id =~ ^[a-f0-9]{16}$ &&
 $cluster == "recipe-db-rehearsal-${rehearsal_id:0:8}-s" &&
-$context == "k3d-$cluster" && $namespace == recipe-db ]] || {
+$context == "k3d-$cluster" && $namespace == recipe-db &&
+$http_port =~ ^[1-9][0-9]{0,4}$ && $http_port -le 65535 &&
+$origin == "http://127.0.0.1:$http_port" ]] || {
   echo 'Expected the isolated source cluster of a local backup rehearsal' >&2
   exit 1
 }

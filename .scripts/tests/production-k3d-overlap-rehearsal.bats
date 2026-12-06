@@ -25,8 +25,25 @@ setup() {
   cp .scripts/production-k3d-overlap-rehearsal.sh .scripts/tests/
   local script=.scripts/tests/production-k3d-overlap-rehearsal.sh
   local release=ghcr.io/dhhyi/recipe-db-releases@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
-  printf '%s\n' 'target: production' 'cluster: not-a-rehearsal' > values.yaml
-  run bash "$script" values.yaml "$release" config "$PWD/.local/result"
+  cat > values.yaml << 'YAML'
+target: local
+cluster: recipe-db-rehearsal-01234567-s
+context: k3d-recipe-db-rehearsal-01234567-s
+namespace: recipe-db
+rehearsalId: 0123456789abcdef
+httpPort: 24083
+origin: http://127.0.0.1:24083
+YAML
+  sed 's/target: local/target: production/' values.yaml > unsafe.yaml
+  run bash "$script" unsafe.yaml "$release" config "$PWD/.local/result"
+  [ "$status" -ne 0 ]
+  [ ! -e .local/result ]
+  sed 's@http://127.0.0.1:24083@https://example.com@' values.yaml > unsafe.yaml
+  run bash "$script" unsafe.yaml "$release" config "$PWD/.local/result"
+  [ "$status" -ne 0 ]
+  [ ! -e .local/result ]
+  sed 's@http://127.0.0.1:24083@http://127.0.0.1:24084@' values.yaml > unsafe.yaml
+  run bash "$script" unsafe.yaml "$release" config "$PWD/.local/result"
   [ "$status" -ne 0 ]
   [ ! -e .local/result ]
   run bash "$script" values.yaml invalid config "$PWD/.local/result"
