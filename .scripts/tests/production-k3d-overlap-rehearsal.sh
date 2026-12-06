@@ -53,10 +53,16 @@ cleanup() {
   local status=$?
   trap - EXIT INT TERM
   if $search_stopped; then
-    resume_search || {
+    if resume_search; then
+      search_stopped=false
+    else
       echo 'Could not resume the isolated search process' >&2
       status=1
-    }
+      if [[ -n $watchdog_pid ]]; then
+        wait "$watchdog_pid" || true
+        watchdog_pid=''
+      fi
+    fi
   fi
   if [[ -n $watchdog_pid ]]; then
     kill "$watchdog_pid" 2> /dev/null || true
@@ -75,6 +81,19 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+pause_search() {
+  search_process_matches || return 1
+  search_stopped=true
+  # Arm recovery before SIGSTOP, including when signal delivery reports an error.
+  (
+    sleep 100
+    resume_search
+  ) > "$result/watchdog.log" 2>&1 &
+  watchdog_pid=$!
+  docker exec "$node" kill -STOP "$search_pid" || return 1
+  docker exec "$node" grep -Eq '^State:[[:space:]]+T' "/proc/$search_pid/status"
+}
+
 kube() {
   bash "$driver" kubectl "$values" "$@"
 }
@@ -85,6 +104,10 @@ graphql() {
     --config "$curl_config" --header 'Content-Type: application/json' \
     --data-binary "@$result/request.json" --output "$response" \
     --write-out '%{http_code}' "$origin/graphql"
+}
+require_maintenance() {
+  [[ $1 == 503 ]] || return 1
+  jq -e '.code == "maintenance-mode"' "$2" > /dev/null
 }
 
 bash "$driver" verify "$values" > "$result/verify.log" 2>&1
@@ -131,16 +154,7 @@ done
   echo 'GraphQL barrier was not submitted' >&2
   exit 1
 }
-search_process_matches
-docker exec "$node" kill -STOP "$search_pid"
-search_stopped=true
-# The watchdog resumes only the same verified container if the rehearsal is interrupted.
-(
-  sleep 100
-  resume_search
-) > "$result/watchdog.log" 2>&1 &
-watchdog_pid=$!
-docker exec "$node" grep -Eq '^State:[[:space:]]+T' "/proc/$search_pid/status"
+pause_search
 
 deadline=$((SECONDS + 80))
 while ((SECONDS < deadline)); do
@@ -187,11 +201,11 @@ recipe_url="http://127.0.0.1:$port/recipes"
 curl --silent --show-error --fail --max-time 10 "$recipe_url" > "$result/during-before.json"
 status=$(graphql 'mutation { createRecipe(value: {name: "Overlap GraphQL write"}) { id } }' \
   "$result/graphql-denied.json")
-[[ $status == 503 ]] && jq -e '.code == "maintenance-mode"' "$result/graphql-denied.json" > /dev/null
+require_maintenance "$status" "$result/graphql-denied.json"
 status=$(curl --silent --show-error --max-time 10 --header 'Content-Type: application/json' \
   --data '{"name":"Overlap direct write"}' --output "$result/rest-denied.json" \
   --write-out '%{http_code}' "$recipe_url")
-[[ $status == 503 ]] && jq -e '.code == "maintenance-mode"' "$result/rest-denied.json" > /dev/null
+require_maintenance "$status" "$result/rest-denied.json"
 curl --silent --show-error --fail --max-time 10 "$recipe_url" > "$result/during-after.json"
 jq -S 'sort_by(.id)' "$result/before.json" > "$result/before-sorted.json"
 jq -S 'sort_by(.id)' "$result/during-before.json" > "$result/during-before-sorted.json"
@@ -203,6 +217,11 @@ jq -e --arg uid "$search_uid" '.metadata.uid == $uid and .metadata.deletionTimes
   and any(.status.containerStatuses[]?; .name == "search" and .state.running != null)' \
   "$result/search-after-probes.json" > /dev/null
 docker exec "$node" grep -Eq '^State:[[:space:]]+T' "/proc/$search_pid/status"
+kube get job backup-cleanup --ignore-not-found -o json > "$result/cleanup-during.json"
+[[ ! -s $result/cleanup-during.json && ! -e $result/snapshot/manifest.json ]]
+kube --namespace kube-system get lease recipe-db-deploy -o json > "$result/lease-during.json"
+jq -e '.metadata.annotations["recipe-db/phase"] == "backend-transition"' \
+  "$result/lease-during.json" > /dev/null
 resume_search
 search_stopped=false
 kill "$watchdog_pid" 2> /dev/null || true

@@ -233,6 +233,7 @@ backup:
     - .scripts/tests/production-k3d-transition-watch.bats
     - .scripts/tests/production-k3d-transition-convergence.bats
     - .scripts/tests/production-k3d-transition-recovery.bats
+    - .scripts/tests/production-k3d-overlap-rehearsal.bats
     - .scripts/tests/retrieve-verified-backup.bats
     - .scripts/tests/backup-package.bats
     - .scripts/tests/backup-recovery-k3d.bats
@@ -259,6 +260,8 @@ backup:
       - .scripts/lib/rehearsal-k3d.sh
       - .scripts/tests/fixtures/rclone-local
       - deploy/local.yaml
+    .scripts/tests/production-k3d-overlap-rehearsal.bats:
+      - .scripts/tests/production-k3d-overlap-rehearsal.sh
     .scripts/tests/backup-snapshot.bats:
       - .scripts/validate-backup-snapshot.py
     .scripts/tests/production-k3d-backup.bats: *production-k3d-backup-inputs
