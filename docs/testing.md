@@ -33,8 +33,6 @@ Put service contract cases at the REST boundary rather than repeating them in se
 
 GraphQL should not repeat the full REST contract matrix. Keep tests for its distinct responsibilities, including representative real-provider checks for error codes, nullability and partial responses where those are part of the integration. Keep frontend-specific behavior at the frontend boundary and representative cross-service journeys in end-to-end tests.
 
-GraphQL caches tag and category inventory per process. GraphQL tag creation and deletion invalidate it, but direct backend changes and private test resets do not; restart GraphQL when tests need those changes reflected in a previously warmed inventory. After an uncertain tag write, the cache is invalidated and search reindexing is requested best-effort; either may precede a late commit. Recipe assignments are read from the backend on each request.
-
 Likewise, MCP tests protect its adapter and protocol contracts rather than repeating GraphQL or REST business-rule matrices.
 
 ## Frontend testing
