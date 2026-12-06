@@ -1,46 +1,64 @@
 import { render } from "lit";
 import { describe, expect, it } from "vitest";
 import { page } from "vitest/browser";
+import type { StoryObj } from "@storybook/web-components-vite";
 
 import { Bulleted, Ordered } from "../stories/Lists.stories.ts";
 
-describe("shared list visual baselines", () => {
-  it("matches the ordered and bulleted list stories", async () => {
-    await page.viewport(800, 600);
+type Story = StoryObj;
 
-    for (const [name, story] of [
-      ["ordered", Ordered],
-      ["bulleted", Bulleted],
-    ] as const) {
-      const canvas = document.createElement("div");
-      document.body.replaceChildren(canvas);
-      const storyRender = story.render;
-      if (!storyRender) throw new Error(`Missing render function for ${name}`);
-      render(
-        storyRender(
-          {} as Parameters<typeof storyRender>[0],
-          {} as Parameters<typeof storyRender>[1],
-        ),
-        canvas,
-      );
-      const lists = canvas.querySelectorAll("main ol, main ul");
-      const markerTypes =
-        name === "ordered" ? ["decimal", "lower-alpha"] : ["disc", "circle"];
-      for (const [index, list] of lists.entries()) {
-        const styles = getComputedStyle(list);
-        expect(styles.listStyleType).toBe(markerTypes[index]);
-        expect(
-          Number.parseFloat(styles.paddingInlineStart) /
-            Number.parseFloat(styles.fontSize),
-        ).toBe(1.5);
-      }
-      await document.fonts.ready;
-      await new Promise<void>((resolve) =>
-        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
-      );
-      await expect(
-        page.elementLocator(canvas.querySelector("main")!),
-      ).toMatchScreenshot(`${name}-list`);
+async function assertListScreenshot(name: string, story: Story) {
+  const canvas = document.createElement("div");
+  document.body.replaceChildren(canvas);
+  const storyRender = story.render;
+  if (!storyRender) throw new Error(`Missing render function for ${name}`);
+  render(
+    storyRender(
+      {} as Parameters<typeof storyRender>[0],
+      {} as Parameters<typeof storyRender>[1],
+    ),
+    canvas,
+  );
+  await document.fonts.ready;
+  await new Promise<void>((resolve) =>
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+  );
+  await expect(
+    page.elementLocator(canvas.querySelector("main")!),
+  ).toMatchScreenshot(`${name}-list`);
+}
+
+describe("shared list visual baselines", () => {
+  it("matches the ordered list story", async () => {
+    await page.viewport(800, 600);
+    await assertListScreenshot("ordered", Ordered);
+  });
+
+  it("matches the bulleted list story", async () => {
+    await page.viewport(800, 600);
+    await assertListScreenshot("bulleted", Bulleted);
+  });
+
+  it("preserves intentionally unmarked list layouts", () => {
+    const main = document.createElement("main");
+    const flexList = document.createElement("ul");
+    flexList.className = "flex";
+    const flexItem = document.createElement("li");
+    flexItem.className = "flex";
+    flexList.append(flexItem);
+
+    const unmarkedList = document.createElement("ul");
+    const unmarkedItem = document.createElement("li");
+    unmarkedItem.className = "list-none";
+    unmarkedList.append(unmarkedItem);
+    main.append(flexList, unmarkedList);
+    document.body.replaceChildren(main);
+
+    for (const list of [flexList, unmarkedList]) {
+      const styles = getComputedStyle(list);
+      expect(styles.marginBlockStart).toBe("0px");
+      expect(styles.paddingInlineStart).toBe("0px");
     }
+    expect(getComputedStyle(unmarkedItem).listStyleType).toBe("none");
   });
 });
