@@ -149,7 +149,7 @@ release_recovery_reopen_cleanup() {
 cleanup() {
   local result=$?
   trap - EXIT
-  if ! backup_transition_cleanup; then
+  if declare -F backup_transition_cleanup > /dev/null && ! backup_transition_cleanup; then
     ((result != 0)) || result=1
   fi
   restore_cleanup "$result"
@@ -5840,27 +5840,42 @@ release_finalize() {
 }
 
 backup_establish_barrier() {
-  local replicas original_identities
+  local replicas original_identities original_deployments
   cluster_operation_lock_update barrier || return 1
   barrier_touched=true
   backup_stop '["graphql"]' || return 1
   original_identities="$backup_transition_dir/original-identities.json"
+  original_deployments="$backup_transition_dir/initial-deployments.json"
   kube set env deployment/graphql MODE=backup --containers=graphql > /dev/null || return 1
   replicas=$(jq -er '.[] | select(.name == "graphql") | .replicas' "$work/prior-workloads.json") || return 1
   kube scale deployment/graphql "--replicas=$replicas" > /dev/null || return 1
   kube rollout status deployment/graphql --timeout="${timeout}s" || return 1
-  backup_verify_graphql_barrier "$replicas" "$original_identities" || return 1
+  backup_verify_graphql_barrier "$replicas" "$original_identities" "$original_deployments" || return 1
   barrier_established=true
   [[ $command == maintenance-restore ]] || backup_state_write barrier graphql-barrier || return 1
 }
 
 backup_verify_graphql_barrier() {
-  local replicas=$1 identities=$2 deadline=$((SECONDS + timeout)) result
+  local replicas=$1 identities=$2 initial=$3 deadline=$((SECONDS + timeout)) result
   local backup_transition_dir="$work/graphql-barrier-verification"
   mkdir -p "$backup_transition_dir" || return 1
   kube get deployments -o json > "$backup_transition_dir/barrier-deployments.json" || return 1
-  backup_verify_recovered_workloads '["graphql"]' backup \
-    "$backup_transition_dir/barrier-deployments.json" || return 1
+  jq -e --slurpfile initial "$initial" '
+    def normalize: .spec.containers |= map(.env = ((.env // []) | sort_by(.name)));
+    [$initial[0].items[] | select(.metadata.name == "graphql")] as $old |
+    [.items[] | select(.metadata.name == "graphql")] as $current |
+    ($old | length) == 1 and ($current | length) == 1
+    and $current[0].metadata.uid == $old[0].metadata.uid
+    and ([$old[0].spec.template.spec.containers[] | select(.name == "graphql")] | length) == 1
+    and ($current[0].spec.template | normalize) ==
+      ($old[0].spec.template |
+        .spec.containers |= map(if .name == "graphql" then
+          .env = ([.env[]? | select(.name != "MODE")] + [{name:"MODE",value:"backup"}])
+          else . end) | normalize)
+  ' "$backup_transition_dir/barrier-deployments.json" > /dev/null || {
+    printf 'production: GraphQL backup barrier differs from the original workload\n' >&2
+    return 1
+  }
   jq -cn --argjson replicas "$replicas" \
     '[{name:"graphql",replicas:$replicas,mode:"backup"}]' > "$backup_transition_dir/desired.json" || return 1
   jq -c '.items[] | select(.metadata.name == "graphql")' \

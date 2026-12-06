@@ -1,3 +1,4 @@
+# shellcheck disable=SC2154
 load test_helper
 
 setup() {
@@ -142,6 +143,13 @@ kube() {
         until [[ -f $MOCK_LOG.transition-patches &&
           $(wc -l < "$MOCK_LOG.transition-patches") -eq 2 ]]; do sleep 0.02; done
         touch "$MOCK_LOG.connected-after-shutdown"
+      fi
+      if [[ $MOCK_TRANSITION_FAULT == cancelled-partial || $MOCK_TRANSITION_FAULT == cancelled-unknown ||
+        $MOCK_TRANSITION_FAULT == cancelled-error ]]; then
+        until [[ -f $MOCK_LOG.events && -f $MOCK_LOG.original-pods &&
+          $(wc -l < "$MOCK_LOG.events") -eq $(jq '.items | length' "$MOCK_LOG.original-pods") ]]; do
+          sleep 0.02
+        done
       fi
       while :; do
         if [[ -f $MOCK_LOG.events && $MOCK_TRANSITION_FAULT != missing-evidence ]]; then
