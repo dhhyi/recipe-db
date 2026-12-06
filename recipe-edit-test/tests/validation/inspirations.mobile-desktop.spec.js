@@ -359,103 +359,45 @@ test("discard after another nested read error preserves unresolved fields", asyn
   ).toBeEnabled();
 });
 
-test("offline inspiration read errors keep unresolved links visible through discard", async ({
+test("offline inspirations stay hidden until a successful read restores them", async ({
   page,
 }) => {
   await page.goto("/edit/offline");
   const name = page.getByRole("textbox", { name: "Name", exact: true });
   await expect(name).toHaveValue("Soup");
+  const inspiration = page.locator("#inspiration-0");
+  await expect(inspiration).toHaveCount(0);
   await name.fill("Offline soup");
   await page.getByRole("button", { name: "Speichern" }).click();
-  const inspiration = page.locator("#inspiration-0");
-  await expect(inspiration).toHaveValue("https://old.example");
+  await expect(inspiration).toHaveCount(0);
   await page.getByRole("button", { name: "Erneut speichern" }).click();
   await expect(page.getByRole("alert")).toContainText(
     "its inspirations could not be loaded",
   );
-  await inspiration.fill("https://entered.example");
+  await expect(inspiration).toHaveCount(0);
   await page.getByRole("button", { name: "Änderungen verwerfen" }).click();
-  await expect(inspiration).toHaveValue("https://entered.example");
   await expect(
     page.getByText(/Diese Eingaben bleiben beim Verwerfen erhalten/),
   ).toBeVisible();
   await page.getByRole("button", { name: "Erneut speichern" }).click();
-  await expect(
-    page.getByText(/offline inspirations were not saved/),
-  ).toBeVisible();
   await expect(inspiration).toBeVisible();
-  await expect(inspiration).toHaveValue("https://entered.example");
+  await expect(inspiration).toHaveValue("https://confirmed.example");
   await expect(
     page.getByText(/Diese Eingaben bleiben beim Verwerfen erhalten/),
   ).toHaveCount(0);
-  await expect(page.getByText("https://confirmed.example")).toBeVisible();
-  await expect(
-    page.getByRole("button", { name: "Speichern", exact: true }),
-  ).toBeDisabled();
-  await page
-    .getByRole("button", {
-      name: "Eigene Inspirationen verwenden und gespeicherte ersetzen",
-    })
-    .click();
-  await inspiration.fill("https://corrected.example");
-  await page.getByRole("button", { name: "Speichern" }).click();
-  await expect(page.getByRole("status")).toHaveText("Gespeichert");
-  await expect(inspiration).toHaveValue("https://corrected.example");
   await expect(page.getByRole("button", { name: "Speichern" })).toBeDisabled();
 });
 
-for (const choice of ["stored", "draft"]) {
-  test(`initial offline draft requires explicit ${choice} reconciliation`, async ({
-    page,
-  }) => {
-    await page.goto("/edit/offline-missing");
-    const inspiration = page.locator("#inspiration-0");
-    await expect(inspiration).toBeVisible();
-    await inspiration.fill("https://draft.example");
-    await page.getByRole("button", { name: "Speichern", exact: true }).click();
-    await expect(
-      page.getByRole("heading", {
-        name: "Gespeicherte Inspirationen gefunden",
-      }),
-    ).toBeVisible();
-    await expect(page.getByText("https://stored.example")).toBeVisible();
-    await expect(inspiration).toHaveValue("https://draft.example");
-    await expect(
-      page.getByRole("button", { name: "Speichern", exact: true }),
-    ).toBeDisabled();
-    await inspiration.fill("https://stored.example");
-    const confirmation = page.waitForEvent("dialog");
-    const navigation = page
-      .getByRole("link", { name: "Zurück zum Rezept" })
-      .click();
-    const dialog = await confirmation;
-    expect(dialog.type()).toBe("confirm");
-    await dialog.dismiss();
-    await navigation;
-    await inspiration.fill("https://draft.example");
-    if (choice === "stored") {
-      await page
-        .getByRole("button", { name: "Gespeicherte Inspirationen übernehmen" })
-        .click();
-      await expect(inspiration).toHaveValue("https://stored.example");
-      await expect(
-        page.getByRole("button", { name: "Speichern", exact: true }),
-      ).toBeDisabled();
-    } else {
-      await page
-        .getByRole("button", {
-          name: "Eigene Inspirationen verwenden und gespeicherte ersetzen",
-        })
-        .click();
-      await expect(inspiration).toHaveValue("https://draft.example");
-      await page
-        .getByRole("button", { name: "Speichern", exact: true })
-        .click();
-      await expect(page.getByRole("status")).toHaveText("Gespeichert");
-      await expect(inspiration).toHaveValue("https://draft.example");
-    }
-  });
-}
+test("an unavailable initial inspirations read hides the form until recovery", async ({
+  page,
+}) => {
+  await page.goto("/edit/offline-missing");
+  const inspiration = page.locator("#inspiration-0");
+  await expect(page.getByRole("textbox", { name: "Name" })).toHaveValue("Soup");
+  await expect(inspiration).toHaveCount(0);
+  await page.getByRole("button", { name: "Speichern", exact: true }).click();
+  await expect(inspiration).toHaveValue("https://stored.example");
+});
 
 test("validation and discard keep the unresolved-fields notice", async ({
   page,

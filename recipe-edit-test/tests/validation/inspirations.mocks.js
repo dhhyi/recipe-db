@@ -91,29 +91,6 @@ export const graphqlMocks = [
   {
     operationName: "UpdateRecipe",
     variables: {
-      id: "offline-missing",
-      input: {
-        name: "Soup",
-        method: "Mix",
-        ingredients: [],
-        inspirations: ["https://draft.example"],
-      },
-    },
-    response: {
-      data: {
-        updateRecipe: {
-          id: "offline-missing",
-          name: "Soup",
-          method: "Mix",
-          ingredients: [],
-          inspirations: [{ url: "https://draft.example" }],
-        },
-      },
-    },
-  },
-  {
-    operationName: "UpdateRecipe",
-    variables: {
       id: "offline",
       input: { name: "Offline soup", method: "Mix", ingredients: [] },
     },
@@ -165,29 +142,6 @@ export const graphqlMocks = [
         },
       },
     ],
-  },
-  {
-    operationName: "UpdateRecipe",
-    variables: {
-      id: "offline",
-      input: {
-        name: "Offline soup",
-        method: "Mix",
-        ingredients: [],
-        inspirations: ["https://corrected.example"],
-      },
-    },
-    response: {
-      data: {
-        updateRecipe: {
-          id: "offline",
-          name: "Offline soup",
-          method: "Mix",
-          ingredients: [],
-          inspirations: [{ url: "https://corrected.example" }],
-        },
-      },
-    },
   },
   {
     operationName: "UpdateRecipe",

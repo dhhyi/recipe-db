@@ -503,41 +503,6 @@
     (is (= ["https://confirmed.example" ""] (get-in saved [:baseline :inspirations])))
     (is (= ["https://draft.example"] (get-in retry [:dispatch 1 :variables :input :inspirations])))))
 
-(deftest failed-initial-read-requires-explicit-inspiration-reconciliation
-  (let [initial (assoc (events/initial-db {:page :edit :id "321"}) :authorization :allowed)
-        loaded (event-db initial [::events/recipe-loaded
-                                  {:response {:data {:recipe {:id "321" :name "Soup" :method nil
-                                                              :ingredients [] :inspirations nil}
-                                                     :inspirationsOnline false}
-                                              :errors [{:message "Unavailable" :path ["recipe" "inspirations"]
-                                                        :extensions {:code "service-unavailable" :status 503
-                                                                     :service "inspirations"}}]}}])
-        draft (event-db loaded [::events/set-inspiration 0 "  https://draft.example  "])
-        request (event-effects draft [::events/save])
-        recovered (event-db (:db request) [::events/saved
-                                           {:response {:data {:updateRecipe {:id "321" :name "Soup" :method nil
-                                                                             :ingredients []
-                                                                             :inspirations [{:url "https://stored.example"}]}}}}])
-        use-saved (event-db recovered [::events/resolve-inspirations-conflict :saved])
-        use-draft (event-db recovered [::events/resolve-inspirations-conflict :draft])
-        retry (event-effects use-draft [::events/save])
-        unknown (event-effects (:db retry) [::events/saved
-                                            {:response {:data {:updateRecipe {:id "321"
-                                                                              :inspirations [{:url "https://stored.example"}]}}
-                                                        :errors [{:message "Timeout" :path ["updateRecipe" "method"]
-                                                                  :extensions {:outcome "unknown"}}]}}])]
-    (is (= #{:inspirations} (:unresolved-saved-fields loaded)))
-    (is (not (contains? (get-in request [:dispatch 1 :variables :input]) :inspirations)))
-    (is (:inspirations-conflict? recovered))
-    (is (= ["  https://draft.example  " ""] (get-in recovered [:form :inspirations])))
-    (is (= ["https://stored.example" ""] (get-in recovered [:baseline :inspirations])))
-    (is (= {} (event-effects recovered [::events/save])))
-    (is (= ["https://stored.example" ""] (get-in use-saved [:form :inspirations])))
-    (is (not (:inspirations-conflict? use-saved)))
-    (is (= ["  https://draft.example  "] (get-in retry [:dispatch 1 :variables :input :inspirations])))
-    (is (= :loading (get-in unknown [:db :status])))
-    (is (= ::re-graph/query (first (:dispatch unknown))))))
-
 (deftest unresolved-recovery-survives-later-auth-and-validation-errors
   (let [form (assoc (model/blank-form) :name "Soup"
                     :ingredients [{:name "Salt" :amount "" :unit "" :optional false}

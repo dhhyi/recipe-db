@@ -202,7 +202,7 @@
         :on-change (fn [event]
                      (resize-textarea! (.-target event))
                      (rf/dispatch [::events/set-method (.. event -target -value)]))}]
-      (when (or inspirations-online (contains? unresolved-saved-fields :inspirations))
+      (when inspirations-online
         [:<>
          [:h2 "Inspirationen"]
          (doall
