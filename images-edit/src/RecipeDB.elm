@@ -599,12 +599,75 @@ uploadGraphQLErrors first rest =
         additional =
             errorExtras first ++ List.map describe rest
     in
-    if List.any unknownOutcome (first :: rest) then
+    if List.any (\error -> unknownOutcome error || not (definiteUploadError error)) (first :: rest) then
         "outcome-unknown | "
             ++ String.join " | " (List.map (\error -> withErrorExtras (errorCode error) error) (first :: rest))
 
     else
         String.join " | " (firstCode :: additional)
+
+
+definiteUploadError : Decode.Value -> Bool
+definiteUploadError value =
+    let
+        message =
+            Decode.decodeValue (field "message" string) value
+                |> Result.toMaybe
+                |> Maybe.map (String.trim >> String.isEmpty >> not)
+                |> Maybe.withDefault False
+
+        code =
+            errorCode value
+
+        status =
+            Decode.decodeValue (Decode.at [ "extensions", "status" ] int) value |> Result.withDefault 0
+
+        known =
+            if List.member code [ "authentication-required", "invalid-credentials" ] then
+                status == 401
+
+            else if List.member code [ "invalid-auth-context", "mixed-auth-context" ] then
+                status == 400
+
+            else if List.member code [ "forbidden", "csrf-forbidden" ] then
+                status == 403
+
+            else if code == "image-limit-reached" then
+                status == 409
+
+            else if code == "image-too-large" then
+                status == 400 || status == 413
+
+            else if code == "maintenance-mode" then
+                status == 503
+
+            else
+                status
+                    == 400
+                    && List.member code
+                        [ "crop-out-of-bounds"
+                        , "crop-too-small"
+                        , "invalid-crop-aspect-ratio"
+                        , "invalid-crop"
+                        , "incomplete-crop"
+                        , "unsupported-content-type"
+                        , "invalid-image"
+                        , "invalid-recipe-id"
+                        ]
+
+        detailsValid =
+            case Decode.decodeValue (Decode.at [ "extensions", "errors" ] Decode.value) value of
+                Err _ ->
+                    True
+
+                Ok entries ->
+                    Decode.decodeValue (Decode.list (field "detail" string)) entries
+                        |> Result.map (List.all (String.trim >> String.isEmpty >> not))
+                        |> Result.withDefault False
+    in
+    message
+        && detailsValid
+        && known
 
 
 unknownOutcome : Decode.Value -> Bool
@@ -684,6 +747,9 @@ graphQLError value =
 
         Ok "invalid-image" ->
             "Das Bild konnte nicht verarbeitet werden. Bitte eine unbeschädigte JPEG- oder PNG-Datei auswählen."
+
+        Ok "invalid-recipe-id" ->
+            "Die Rezeptkennung ist ungültig. Das Bild wurde nicht gespeichert."
 
         Ok "storage-error" ->
             "Das Bild konnte auf dem Server nicht gespeichert werden. Bitte später erneut versuchen."

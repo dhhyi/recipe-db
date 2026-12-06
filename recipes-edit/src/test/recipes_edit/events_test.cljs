@@ -170,10 +170,10 @@
                                                                            :service "inspirations"}}]}}])]
     (is (= ::re-graph/query (first (:dispatch unknown))))
     (is (= :outcome-unknown (:status loaded)))
-    (is (= #{:inspirations} (:unresolved-saved-fields loaded)))
+    (is (= form (:form loaded)))
     (is (= (:inspirations form) (get-in loaded [:form :inspirations])))
     (is (= (:inspirations baseline) (get-in loaded [:baseline :inspirations])))
-    (is (= "Saved" (get-in loaded [:form :name])))
+    (is (= "Edited" (get-in loaded [:form :name])))
     (is (= {} (event-effects loaded [::events/save])))
     (let [discarded (event-db loaded [::events/discard])]
       (is (= (:inspirations form) (get-in discarded [:form :inspirations])))
@@ -926,6 +926,26 @@
       (is (= (= :edit (:page route)) (some? (:dispatch effects))))
       (is (= next-db (event-db next-db [::events/discard])))
       (is (= {} (event-effects next-db [::events/save]))))))
+
+(deftest maintenance-unknown-update-retains-draft-after-reload
+  (let [form (assoc (model/blank-form) :name "Draft" :method "Unsaved")
+        db (assoc (events/initial-db {:page :edit :id "321"})
+                  :status :saving :authorization :allowed :form form :baseline (model/blank-form))
+        saved (event-effects db [::events/saved
+                                 {:response {:errors [{:message "Maintenance"
+                                                       :extensions {:code "maintenance-mode"
+                                                                    :status 503
+                                                                    :outcome "unknown"}}]}}])]
+    (doseq [response [{:data {:recipe {:id "321" :name "Stored" :ingredients []}
+                              :inspirationsOnline true}}
+                      {:errors [{:message "Reload failed"}]}]]
+      (let [reloaded (event-db (:db saved) [::events/recipe-loaded {:response response}])]
+        (is (= :maintenance (:authorization reloaded)))
+        (is (= :outcome-unknown (:status reloaded)))
+        (is (= form (:form reloaded)))
+        (is (re-find #"outcome is unknown" (get-in reloaded [:feedback :message])))
+        (is (= reloaded (event-db reloaded [::events/discard])))
+        (is (= {} (event-effects reloaded [::events/save])))))))
 
 (deftest saved-event-unknown-update-reloads-the-current-recipe
   (let [db {:status :saving

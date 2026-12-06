@@ -13,11 +13,10 @@ const saved = { id: "saved", thumbUrl: "/images/saved-thumb.png" };
 export const outage = {
   errors: [
     {
-      // GraphQL could not connect to the images service, e.g. during a restart.
-      message: "images service is unavailable",
+      message: "Invalid crop",
       extensions: {
-        code: "service-unavailable",
-        status: 503,
+        code: "invalid-crop",
+        status: 400,
         service: "images",
       },
     },

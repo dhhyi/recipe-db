@@ -33,7 +33,7 @@ const selectedCrop = (selection) =>
     };
   });
 
-test("a save that could not reach the server keeps the adjusted crop and retries with it", async ({
+test("a rejected save keeps the adjusted crop and retries with it", async ({
   page,
 }) => {
   let uploads = 0;
@@ -150,7 +150,7 @@ test("an unknown upload outcome keeps the crop and blocks retry", async ({
   expect(uploads).toBe(1);
 });
 
-for (const failure of ["network", "malformed"]) {
+for (const failure of ["network", "malformed", "malformed-error"]) {
   test(`an unconfirmed ${failure} upload cannot be retried blindly`, async ({
     page,
   }) => {
@@ -161,7 +161,10 @@ for (const failure of ["network", "malformed"]) {
       if (failure === "network") return route.abort();
       return route.fulfill({
         contentType: "application/json",
-        body: '{"data":{"addImage":null}}',
+        body:
+          failure === "malformed-error"
+            ? '{"errors":[null]}'
+            : '{"data":{"addImage":null}}',
       });
     });
     await page.goto("/images-edit/unknown-recipe");

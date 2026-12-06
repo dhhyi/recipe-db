@@ -28,6 +28,7 @@
    :ingredient-structure-version 0
    :inspirations-online nil
    :save-failed? false
+   :unknown-write? false
    :feedback nil})
 
 (defn initialize-db [db route]
@@ -260,6 +261,18 @@
  (fn [db [_ {:keys [response]}]]
    (let [{:keys [data errors]} (normalize-response response)]
      (cond
+       (:unknown-write? db)
+       (let [available? (and (:recipe data) (empty? errors))
+             warning "The save outcome is unknown and may still complete. Your draft is retained; check the saved recipe before retrying."
+             detail (cond
+                      (seq errors) (model/error-message errors)
+                      (nil? (:recipe data)) "The saved recipe could not be loaded."
+                      :else nil)]
+         (cond-> (assoc db :status :outcome-unknown
+                        :feedback {:kind :error :message (str warning (when detail (str " " detail)))})
+           available? (assoc :baseline (model/recipe->form (:recipe data))
+                             :inspirations-online (:inspirationsOnline data))))
+
        (and (seq errors) (not (optional-inspirations-errors? errors)))
        (assoc db :status :error :feedback {:kind :error :message (model/error-message errors)})
        (nil? (:recipe data)) (assoc db :status :not-found)
@@ -525,6 +538,7 @@
                (merge
                 {:db (assoc db
                             :status :loading
+                            :unknown-write? (boolean (unknown-write-outcome? errors))
                             :pending-save? false
                             :route (if creating?
                                      (assoc (:route db) :page :edit :id recipe-id)
@@ -548,6 +562,7 @@
                  (if (= :edit page)
                    {:db (assoc db
                                :status :loading
+                               :unknown-write? true
                                :pending-save? false
                                :save-failed? true
                                :authorization (or (authorization-state errors) (:authorization db))
@@ -561,6 +576,7 @@
                                 :callback [::recipe-loaded]}]}
                    {:db (assoc db
                                :status :outcome-unknown
+                               :unknown-write? true
                                :pending-save? false
                                :save-failed? true
                                :authorization (or (authorization-state errors) (:authorization db))
