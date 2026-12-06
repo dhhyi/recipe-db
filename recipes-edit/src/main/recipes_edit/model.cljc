@@ -116,7 +116,7 @@
   (if (and (map? entry) (string? (:detail entry)))
     (let [location (or (not-empty (:pointer entry)) (:argumentName entry)
                        (:formParameter entry) (:queryParameter entry))]
-      (if (and (string? location) (not (empty? location)))
+      (if (and (string? location) (seq location))
         (str location ": " (:detail entry))
         (:detail entry)))
     fallback))
@@ -196,7 +196,7 @@
              (reduce
               (fn [result entry]
                 (let [[_ index field] (when (and (= "value" (:argumentName entry))
-                                                  (string? (:pointer entry)))
+                                                 (string? (:pointer entry)))
                                         (re-matches #"/ingredients/(0|[1-9][0-9]*)/(name|amount|unit)"
                                                     (:pointer entry)))
                       submitted-index (when index

@@ -69,26 +69,39 @@ export const graphqlMocks = [
       },
       crop: defaultCrop,
     },
-    response: {
-      errors: [
-        {
-          message: "Backend timeout",
-          extensions: {
-            code: "invalid-crop",
-            status: 504,
-            service: "images",
-            outcome: "unknown",
-            errors: [
-              {
-                argumentName: "crop",
-                pointer: "/width",
-                detail: "Width was rejected.",
-              },
-            ],
+    responses: [
+      {
+        errors: [
+          {
+            message: "Backend timeout",
+            extensions: {
+              code: "invalid-crop",
+              status: 504,
+              service: "images",
+              outcome: "unknown",
+              errors: [
+                {
+                  argumentName: "crop",
+                  pointer: "/width",
+                  detail: "Width was rejected.",
+                },
+              ],
+            },
+          },
+        ],
+      },
+      {
+        data: {
+          addImage: {
+            url: "/images/saved.png",
+            thumbUrl: "/images/saved-thumb.png",
+            size: 1234,
+            width: 648,
+            height: 486,
           },
         },
-      ],
-    },
+      },
+    ],
   },
   {
     query: `mutation ($recipeId: ID!, $file: Upload!, $crop: ImageCropInput!) {

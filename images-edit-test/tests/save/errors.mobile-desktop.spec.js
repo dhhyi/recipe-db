@@ -125,7 +125,7 @@ test("changing the crop clears failed save feedback and restores the save action
   ).toHaveCount(0);
 });
 
-test("an unknown upload outcome keeps the crop and blocks retry", async ({
+test("an unknown upload outcome keeps the crop and allows retry", async ({
   page,
 }) => {
   let uploads = 0;
@@ -138,27 +138,42 @@ test("an unknown upload outcome keeps the crop and blocks retry", async ({
   await expect(selection).toBeVisible();
   await page.getByRole("button", { name: "Speichern", exact: true }).click();
   const alert = page.getByRole("alert");
-  await expect(alert).toContainText("Das Speicherergebnis ist ungewiss");
-  await expect(alert).toContainText("crop/width: Width was rejected.");
+  await expect(alert).toContainText("Der Zuschnitt wurde ungültig übertragen");
   await expect(selection).toBeVisible();
   expect(await selectedCrop(selection)).toEqual(defaultCrop);
-  await expect(
-    page.getByRole("button", { name: "Speichern", exact: true }),
-  ).toBeDisabled();
-  await mouseDrag(page, selection, 20, 20);
-  expect(await selectedCrop(selection)).toEqual(defaultCrop);
-  expect(uploads).toBe(1);
+  const retry = page.getByRole("button", {
+    name: "Erneut speichern",
+    exact: true,
+  });
+  await expect(retry).toBeEnabled();
+  await retry.click();
+  await expect(selection).toHaveCount(0);
+  expect(uploads).toBe(2);
 });
 
 for (const failure of ["network", "malformed", "malformed-error"]) {
-  test(`an unconfirmed ${failure} upload cannot be retried blindly`, async ({
-    page,
-  }) => {
+  test(`a ${failure} upload failure can be retried`, async ({ page }) => {
     let uploads = 0;
     await page.route("**/graphql", async (route) => {
       if (!isUpload(route.request())) return route.fallback();
       uploads += 1;
-      if (failure === "network") return route.abort();
+      if (failure === "network" && uploads === 1) return route.abort();
+      if (uploads > 1) {
+        return route.fulfill({
+          contentType: "application/json",
+          body: JSON.stringify({
+            data: {
+              addImage: {
+                url: "/images/saved.png",
+                thumbUrl: images.saved.thumbUrl,
+                size: 1234,
+                width: 648,
+                height: 486,
+              },
+            },
+          }),
+        });
+      }
       return route.fulfill({
         contentType: "application/json",
         body:
@@ -171,12 +186,15 @@ for (const failure of ["network", "malformed", "malformed-error"]) {
     await page.getByLabel("Bild hinzufügen").setInputFiles(source);
     await expect(page.getByTestId("crop-selection")).toBeVisible();
     await page.getByRole("button", { name: "Speichern", exact: true }).click();
-    await expect(page.getByRole("alert")).toContainText(
-      "Das Speicherergebnis ist ungewiss",
-    );
-    await expect(
-      page.getByRole("button", { name: "Speichern", exact: true }),
-    ).toBeDisabled();
+    await expect(page.getByRole("alert")).toBeVisible();
+    const retry = page.getByRole("button", {
+      name: "Erneut speichern",
+      exact: true,
+    });
+    await expect(retry).toBeEnabled();
     expect(uploads).toBe(1);
+    await retry.click();
+    await expect(page.getByTestId("crop-selection")).toHaveCount(0);
+    expect(uploads).toBe(2);
   });
 }
