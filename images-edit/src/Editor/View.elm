@@ -118,15 +118,19 @@ editorView model =
 errorMessage : String -> Html Msg
 errorMessage error =
     let
+        parts : List String
         parts =
             String.split " | " error
 
+        code : String
         code =
             List.head parts |> Maybe.withDefault ""
 
+        details : String
         details =
             List.drop 1 parts |> String.join " | "
 
+        withDetails : String -> String
         withDetails message =
             if String.isEmpty details then
                 message

@@ -365,9 +365,11 @@ reorderMetadata =
 errorExtras : Decode.Value -> List String
 errorExtras value =
     let
+        message : List String
         message =
             Decode.decodeValue (field "message" string) value |> Result.toMaybe |> Maybe.map List.singleton |> Maybe.withDefault []
 
+        entries : List String
         entries =
             Decode.decodeValue (Decode.at [ "extensions", "errors" ] (Decode.list Decode.value)) value
                 |> Result.withDefault []
@@ -379,30 +381,33 @@ errorExtras value =
 entryDescription : Decode.Value -> Maybe String
 entryDescription entry =
     let
+        get : String -> Maybe String
         get name =
             Decode.decodeValue (field name string) entry |> Result.toMaybe
-
-        location =
-            case get "argumentName" of
-                Just argument ->
-                    argument ++ Maybe.withDefault "" (get "pointer")
-
-                Nothing ->
-                    case get "pointer" of
-                        Just pointer ->
-                            pointer
-
-                        Nothing ->
-                            case get "formParameter" of
-                                Just form ->
-                                    "formParameter: " ++ form
-
-                                Nothing ->
-                                    get "queryParameter" |> Maybe.map ((++) "queryParameter: ") |> Maybe.withDefault ""
     in
     get "detail"
         |> Maybe.map
             (\detail ->
+                let
+                    location : String
+                    location =
+                        case get "argumentName" of
+                            Just argument ->
+                                argument ++ Maybe.withDefault "" (get "pointer")
+
+                            Nothing ->
+                                case get "pointer" of
+                                    Just pointer ->
+                                        pointer
+
+                                    Nothing ->
+                                        case get "formParameter" of
+                                            Just form ->
+                                                "formParameter: " ++ form
+
+                                            Nothing ->
+                                                get "queryParameter" |> Maybe.map (\parameter -> "queryParameter: " ++ parameter) |> Maybe.withDefault ""
+                in
                 if String.isEmpty location then
                     detail
 
@@ -419,6 +424,7 @@ withErrorExtras summary value =
 combineReorderErrors : List ReorderResult -> ReorderResult
 combineReorderErrors errors =
     let
+        message : ReorderResult -> String
         message result =
             case result of
                 ReorderRejected text ->
@@ -430,6 +436,7 @@ combineReorderErrors errors =
                 ReorderConfirmed ->
                     ""
 
+        unconfirmed : ReorderResult -> Bool
         unconfirmed result =
             case result of
                 ReorderUnconfirmed _ ->
@@ -438,6 +445,7 @@ combineReorderErrors errors =
                 _ ->
                     False
 
+        combined : String
         combined =
             String.join " | " (List.map message errors)
     in
@@ -456,9 +464,11 @@ unknownOutcome value =
 reorderGraphQLError : Decode.Value -> ReorderResult
 reorderGraphQLError value =
     let
+        rejected : String -> ReorderResult
         rejected message =
             ReorderRejected (withErrorExtras message value)
 
+        unconfirmed : String -> ReorderResult
         unconfirmed message =
             ReorderUnconfirmed (withErrorExtras message value)
     in
@@ -595,12 +605,15 @@ decodeMetadata value =
 uploadGraphQLErrors : Decode.Value -> List Decode.Value -> String
 uploadGraphQLErrors first rest =
     let
+        describe : Decode.Value -> String
         describe error =
             withErrorExtras (uploadErrorLabel (graphQLError error)) error
 
+        firstCode : String
         firstCode =
             graphQLError first
 
+        additional : List String
         additional =
             errorExtras first ++ List.map describe rest
     in
