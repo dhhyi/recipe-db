@@ -633,6 +633,42 @@ EOF
   [ "$status" -ne 0 ]
 }
 
+@test "interrupted idle reset reuses the synchronized selected inventory without prior workloads" {
+  cat >> harness.sh << 'EOF'
+restore_state=$FIXTURE_ROOT/state
+artifact=selected-release
+revision=selected-revision
+jq -n --arg artifact "$artifact" '[{metadata:{name:"recipes",namespace:"recipe-db",
+  labels:{"app.kubernetes.io/part-of":"recipe-db","app.kubernetes.io/name":"recipes"}},
+  spec:{template:{metadata:{annotations:{"recipe-db/release":$artifact}},
+    spec:{containers:[{name:"recipes",image:"selected-image"}]}}}}]' \
+  > "$work/reset-startup-rendered.json"
+jq -n --arg artifact "$artifact" --arg revision "$revision" '
+  {backupId:"backup",artifact:$artifact,revision:$revision,holder:"holder",leaseUid:"lease",
+    status:"recovery-required",phase:"clearing-application-data",
+    reset:{liveInventory:{source:"selected",artifact:$artifact,revision:$revision,
+      entries:[{name:"recipes",uid:"original"}],removed:[],pending:null}}}' \
+  > "$restore_state/restore-state.json"
+jq -n --arg ns "$namespace" --rawfile state "$restore_state/restore-state.json" \
+  '{metadata:{namespace:$ns,labels:{"app.kubernetes.io/part-of":"recipe-db"}},
+    data:{"restore-state.json":$state}}' > cluster-state.json
+jq '{items:[.[] | .metadata.uid="original" | .metadata.resourceVersion="1"]}' \
+  "$work/reset-startup-rendered.json" > live.json
+kube() {
+  if [[ $* == 'get configmap recipe-db-restore -o json' ]]; then cat cluster-state.json
+  else cat live.json; fi
+}
+recovery_prepare_live_inventory "$restore_state"
+[[ $recovery_inventory_source == selected ]]
+recovery_validate_live_deployments
+jq '.items[0].metadata.uid="replacement"' live.json > changed.json
+mv changed.json live.json
+if recovery_validate_live_deployments; then exit 1; fi
+EOF
+  run bash harness.sh
+  [ "$status" -eq 0 ]
+}
+
 @test "unavailable pending restore can rebuild its selected live inventory" {
   cat >> harness.sh << 'EOF'
 restore_state=$FIXTURE_ROOT/state

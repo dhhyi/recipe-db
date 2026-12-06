@@ -956,8 +956,7 @@ recovery_prepare_live_inventory() {
     && jq -e --arg artifact "$artifact" --arg revision "$revision" '
       .reset.liveInventory.source == "selected"
       and .reset.liveInventory.artifact == $artifact
-      and .reset.liveInventory.revision == $revision
-      and has("priorWorkloads")' "$state/restore-state.json" > /dev/null; then
+      and .reset.liveInventory.revision == $revision' "$state/restore-state.json" > /dev/null; then
     cp "$work/reset-startup-rendered.json" "$work/reset-expected-live.json" || return 1
     recovery_inventory_source=selected
   elif jq -e '.reset.pendingRestore == true' "$state/restore-state.json" > /dev/null \
