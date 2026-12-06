@@ -132,6 +132,7 @@ async def test_lists_exactly_the_expected_tools():
             "add_recipe",
             "add_rating",
             "list_recipes",
+            "search_recipes",
             "get_recipe",
             "change_recipe",
             "add_recipe_image",
@@ -353,10 +354,17 @@ async def test_tool_argument_schemas_are_enforced_before_invocation():
         rating = next(tool for tool in tools.tools if tool.name == "add_rating")
         assert rating.input_schema["properties"]["rating"]["type"] == "integer"
         assert rating.input_schema["properties"]["rating"]["enum"] == [1, 2, 3, 4, 5]
+        search = next(tool for tool in tools.tools if tool.name == "search_recipes")
+        assert search.input_schema["required"] == ["query"]
+        assert search.input_schema["properties"]["page"]["minimum"] == 1
+        assert all(text in search.description.lower() for text in ("20", "page", "eventually consistent", "get_recipe"))
 
         for tool, arguments, expected in (
             ("add_recipe", {}, ("recipeJson", "required")),
             ("get_recipe", {"recipeId": 42}, ("recipeId", "string")),
+            ("search_recipes", {}, ("query", "required")),
+            ("search_recipes", {"query": "", "page": 0}, ("page",)),
+            ("search_recipes", {"query": "", "page": 1.5}, ("page", "integer")),
             ("change_recipe", {"recipeId": "id"}, ("recipeJson", "required")),
             ("add_rating", {"recipeId": "id", "rating": 6}, ("rating", "1", "2", "3", "4", "5")),
             ("add_rating", {"recipeId": "id", "rating": "3"}, ("rating", "integer", "1", "2", "3", "4", "5")),
@@ -539,6 +547,37 @@ async def test_list_recipes_includes_a_created_recipe():
         result = await session.call_tool("list_recipes", {})
         recipes = json.loads(result.content[0].text)
         assert any(r["id"] == recipe_id and r["name"] == "Listed Recipe" for r in recipes)
+
+
+async def test_search_recipes_returns_indexed_results_across_pages_for_anonymous_reader():
+    token = "search" + uuid.uuid4().hex
+    async with mcp_session() as owner:
+        expected = {
+            await create_recipe(owner, f"{token} recipe {number:02}")
+            for number in range(21)
+        }
+
+    async with mcp_session(authenticated=False) as reader:
+        deadline = time.monotonic() + 30
+        while True:
+            response = await reader.call_tool("search_recipes", {"query": f"  {token}  "})
+            first = None if response.is_error else json.loads(response.content[0].text)
+            if first is not None and first["found"] == 21:
+                break
+            assert time.monotonic() < deadline, f"Search index did not converge: {response}"
+            await anyio.sleep(0.2)
+
+        assert first["page"] == 1
+        assert first["perPage"] == 20
+        assert len(first["recipes"]) == 20
+        response = await reader.call_tool("search_recipes", {"query": token, "page": 2})
+        assert response.is_error is False, response.content
+        second = json.loads(response.content[0].text)
+        assert (second["found"], second["page"], second["perPage"]) == (21, 2, 20)
+        assert len(second["recipes"]) == 1
+        recipes = first["recipes"] + second["recipes"]
+        assert {recipe["id"] for recipe in recipes} == expected
+        assert all(set(recipe) == {"id", "name"} and token in recipe["name"] for recipe in recipes)
 
 
 async def test_get_recipe_returns_full_details():
