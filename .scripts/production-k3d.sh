@@ -1070,7 +1070,7 @@ backup_transition_cleanup() {
     if $signalled && ((result == 143 || result == 137)); then
       backup_transition_watch_cancelled=true
     fi
-    if ((result != 0)) && { ! $signalled || ((result != 143 && result != 137)); }; then
+    if ! $signalled || ((result != 143 && result != 137)); then
       return 1
     fi
   fi
@@ -1293,10 +1293,8 @@ backup_transition_watch_ok() {
     result=0
     wait "$pod_watch_pid" || result=$?
     pod_watch_pid=
-    if ((result != 0)); then
-      printf 'production: Pod termination watch exited unsuccessfully\n' >&2
-      return 1
-    fi
+    printf 'production: Pod termination watch exited before cancellation (status %s)\n' "$result" >&2
+    return 1
   fi
   backup_transition_watch_events || return 1
   jq -se 'all(.[]; .type == "ADDED" or .type == "MODIFIED" or .type == "DELETED"

@@ -21,6 +21,14 @@ setup() {
 }
 
 @test "a stop command that reports failure still resumes the search process" {
+  mkdir bin
+  cat > bin/sleep << 'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$$" > "$SLEEP_PID_FILE"
+exec /usr/bin/sleep "$@"
+SH
+  chmod +x bin/sleep
+  export PATH="$PWD/bin:$PATH" SLEEP_PID_FILE="$PWD/timer-pid"
   sed -n '/^cleanup() {/,/^}/p; /^pause_search() {/,/^}/p' \
     .scripts/production-k3d-overlap-rehearsal.sh > pause-functions.sh
   cat > exercise-pause.sh << 'SH'
@@ -34,7 +42,11 @@ forward_pid=''
 backup_pid=''
 search_process_matches() { :; }
 resume_search() { echo resumed > resumed; }
-docker() { echo delivered > stopped; return 1; }
+docker() {
+  while [[ ! -s $SLEEP_PID_FILE ]]; do /usr/bin/sleep 0.01; done
+  echo delivered > stopped
+  return 1
+}
 source ./pause-functions.sh
 trap cleanup EXIT
 pause_search
@@ -43,4 +55,6 @@ SH
   [ "$status" -ne 0 ]
   [ -f stopped ]
   [ -f resumed ]
+  run kill -0 "$(cat timer-pid)"
+  [ "$status" -ne 0 ]
 }

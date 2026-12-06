@@ -142,6 +142,10 @@ load production-k3d-transition-setup
   export MOCK_TRANSITION_FAULT=disconnected
   assert_transition_refused
 }
+@test "transition rejects a clean watch EOF after all shutdown events" {
+  export MOCK_TRANSITION_FAULT=clean-eof
+  assert_transition_refused
+}
 
 @test "transition rejects malformed complete watch events" {
   export MOCK_TRANSITION_FAULT=malformed

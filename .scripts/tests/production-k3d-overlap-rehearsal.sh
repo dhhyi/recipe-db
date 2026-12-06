@@ -86,7 +86,12 @@ pause_search() {
   search_stopped=true
   # Arm recovery before SIGSTOP, including when signal delivery reports an error.
   (
-    sleep 100
+    timer=''
+    trap 'if [[ -n $timer ]]; then kill "$timer" 2> /dev/null || true; wait "$timer" 2> /dev/null || true; fi; exit 0' TERM INT
+    sleep 100 &
+    timer=$!
+    wait "$timer"
+    timer=''
     resume_search
   ) > "$result/watchdog.log" 2>&1 &
   watchdog_pid=$!
