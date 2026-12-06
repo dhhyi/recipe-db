@@ -27,6 +27,9 @@ export async function openCropEditor(page) {
     });
     await expect(source).toHaveJSProperty("complete", true);
     await expect(selection).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Speichern", exact: true }),
+    ).toBeEnabled();
   };
   await chooseSource();
   // Rendered selection mapped to 1200×900 source pixels, independent of viewport.
