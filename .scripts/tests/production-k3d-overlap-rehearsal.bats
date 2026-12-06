@@ -20,6 +20,23 @@ setup() {
   [ "$status" -ne 0 ]
 }
 
+@test "rehearsal refuses unsafe targets before creating results" {
+  mkdir -p .scripts/tests .local
+  cp .scripts/production-k3d-overlap-rehearsal.sh .scripts/tests/
+  local script=.scripts/tests/production-k3d-overlap-rehearsal.sh
+  local release=ghcr.io/dhhyi/recipe-db-releases@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  printf '%s\n' 'target: production' 'cluster: not-a-rehearsal' > values.yaml
+  run bash "$script" values.yaml "$release" config "$PWD/.local/result"
+  [ "$status" -ne 0 ]
+  [ ! -e .local/result ]
+  run bash "$script" values.yaml invalid config "$PWD/.local/result"
+  [ "$status" -ne 0 ]
+  [ ! -e .local/result ]
+  run bash "$script" values.yaml "$release" config "$PWD/outside"
+  [ "$status" -ne 0 ]
+  [ ! -e outside ]
+}
+
 @test "a stop command that reports failure still resumes the search process" {
   mkdir bin
   cat > bin/sleep << 'SH'

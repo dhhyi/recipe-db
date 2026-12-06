@@ -13,6 +13,11 @@ result=${4:?missing new result directory}
   echo 'Result directory must be new and inside .local in this worktree' >&2
   exit 1
 }
+result_parent=$(dirname "$result")
+[[ -d $result_parent && $(realpath -e "$result_parent") == "$result_parent" ]] || {
+  echo 'Result directory parent must exist without symlink traversal' >&2
+  exit 1
+}
 [[ $release =~ ^ghcr\.io/dhhyi/recipe-db-releases@sha256:[a-f0-9]{64}$ ]] || exit 1
 cluster=$(yq -r '.cluster' "$values")
 context=$(yq -r '.context' "$values")
@@ -104,8 +109,11 @@ kube() {
 }
 graphql() {
   local query=$1 response=$2
+  local -a retry=()
+  [[ $query != query* ]] || retry=(--retry 5 --retry-delay 2 --retry-max-time 30 --retry-connrefused)
   jq -n --arg query "$query" '{query:$query}' > "$result/request.json"
   curl --silent --show-error --connect-timeout 5 --max-time 20 \
+    "${retry[@]}" \
     --config "$curl_config" --header 'Content-Type: application/json' \
     --data-binary "@$result/request.json" --output "$response" \
     --write-out '%{http_code}' "$origin/graphql"
@@ -242,4 +250,13 @@ backup_pid=''
 kube --namespace kube-system get lease recipe-db-deploy --ignore-not-found -o json \
   > "$result/lease-after.json"
 [[ ! -s $result/lease-after.json ]]
+status=$(graphql 'query { maintenance }' "$result/graphql-after.json")
+[[ $status == 200 ]]
+jq -e '.data.maintenance == false and (.errors // [] | length) == 0' \
+  "$result/graphql-after.json" > /dev/null
+kube get pods -l app.kubernetes.io/name=recipes -o json > "$result/recipes-after.json"
+recipe_pod=$(jq -er '.items | select(length == 1) | .[0].metadata.name' "$result/recipes-after.json")
+kube exec "$recipe_pod" -c recipes -- busybox wget -q -O- http://127.0.0.1:5000/recipes \
+  | jq -S 'sort_by(.id)' > "$result/after-sorted.json"
+cmp "$result/before-sorted.json" "$result/after-sorted.json"
 echo 'Controlled overlap rejected both writes and preserved recipe data; backup and recovery succeeded.'
