@@ -114,6 +114,8 @@ release:
       - .scripts/production-k3d.sh
       - .scripts/lib/release-data-cache.sh
       - .scripts/tests/production-k3d-setup.bash
+      - .scripts/tests/production-k3d-transition-double.bash
+      - .scripts/tests/production-k3d-transition-setup.bash
       - .scripts/tests/production-k3d-backup-helpers.bash
       - .scripts/lib/production-config.sh
       - .scripts/lib/cluster-operation-lock.sh
@@ -175,6 +177,7 @@ deploy:
       - .scripts/write-backup-archive.py
       - .scripts/lib/release-data-cache.sh
       - .scripts/tests/production-k3d-setup.bash
+      - .scripts/tests/production-k3d-transition-double.bash
       - .scripts/lib/production-config.sh
       - .scripts/lib/cluster-operation-lock.sh
       - .scripts/lib/production-storage.sh
@@ -227,6 +230,10 @@ deploy:
       - deploy/pi.yaml
 backup:
   tests:
+    - .scripts/tests/production-k3d-transition-watch.bats
+    - .scripts/tests/production-k3d-transition-convergence.bats
+    - .scripts/tests/production-k3d-transition-recovery.bats
+    - .scripts/tests/production-k3d-overlap-rehearsal.bats
     - .scripts/tests/retrieve-verified-backup.bats
     - .scripts/tests/backup-package.bats
     - .scripts/tests/backup-recovery-k3d.bats
@@ -253,9 +260,14 @@ backup:
       - .scripts/lib/rehearsal-k3d.sh
       - .scripts/tests/fixtures/rclone-local
       - deploy/local.yaml
+    .scripts/tests/production-k3d-overlap-rehearsal.bats:
+      - .scripts/tests/production-k3d-overlap-rehearsal.sh
     .scripts/tests/backup-snapshot.bats:
       - .scripts/validate-backup-snapshot.py
     .scripts/tests/production-k3d-backup.bats: *production-k3d-backup-inputs
+    .scripts/tests/production-k3d-transition-watch.bats: *production-k3d-backup-inputs
+    .scripts/tests/production-k3d-transition-convergence.bats: *production-k3d-backup-inputs
+    .scripts/tests/production-k3d-transition-recovery.bats: *production-k3d-backup-inputs
     .scripts/tests/production-k3d-backup-maintenance.bats: *production-k3d-backup-inputs
     .scripts/tests/production-k3d-backup-capture.bats: *production-k3d-backup-inputs
     .scripts/tests/production-k3d-backup-recovery.bats: *production-k3d-backup-inputs
@@ -287,6 +299,7 @@ restore:
       - .scripts/write-backup-archive.py
       - .scripts/lib/release-data-cache.sh
       - .scripts/tests/production-k3d-setup.bash
+      - .scripts/tests/production-k3d-transition-double.bash
       - .scripts/lib/production-config.sh
       - .scripts/lib/cluster-operation-lock.sh
       - .scripts/lib/production-storage.sh

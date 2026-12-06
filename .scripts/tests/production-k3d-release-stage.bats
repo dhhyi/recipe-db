@@ -52,7 +52,7 @@ EOF
   run bash .scripts/production-k3d.sh release-stage "$VALUES" "$STATE" "$CANDIDATE" \
     verified-upload "VERIFIED-$HOLDER-verified-upload"
   [ "$status" -ne 0 ]
-  [[ $output == *"force-killed or failed its bounded drain"* ]]
+  [[ $output == *"original Pod shutdown was unclean or its terminal status incomplete"* ]]
   jq -e '.status == "recovery-required" and .phase == "interrupted"' "$STATE/backup-state.json" > /dev/null
   jq -e --arg holder "$HOLDER" --arg old "$ARTIFACT" '
     .spec.holderIdentity == $holder
@@ -76,7 +76,7 @@ EOF
     verified-unchanged "VERIFIED-$HOLDER-verified-unchanged"
   [ "$status" -eq 0 ]
   workloads_stopped=$(awk -v start="$stage_start" \
-    'NR > start && /scale deployment\/graphql --replicas=0/ {print NR; exit}' "$MOCK_LOG")
+    'NR > start && /patch deployment\/graphql/ && /"replicas":0/ {print NR; exit}' "$MOCK_LOG")
   runtime_secret=$(awk -v start="$stage_start" \
     'NR > start && /create secret generic recipe-db-runtime/ {print NR; exit}' "$MOCK_LOG")
   routes_secret=$(awk -v start="$stage_start" \

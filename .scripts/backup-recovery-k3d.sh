@@ -469,6 +469,8 @@ source_snapshot="$result_directory/snapshots/source"
 run_logged "$result_directory/logs/source-backup.log" \
   release_lifecycle backup-run "$source_values" "$release" "$source_snapshot"
 if $manifest_seeded; then
+  run_logged "$result_directory/logs/source-backup-route.log" \
+    graphql_at "$source_values" 'query { maintenance }'
   run_logged "$result_directory/logs/source-backup-read-only.log" \
     run_release_verifier "$source_inventory" "$release" read-only "$preservation_manifest" source-backup
 fi

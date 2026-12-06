@@ -127,7 +127,7 @@ load production-k3d-backup-helpers
     and .storage.storageClassName == "local-path" and (has("layout") | not))' \
     "$snapshot/manifest.json"
   run ! grep -q ' MODE=production ' "$MOCK_LOG"
-  grep -q 'scale deployment/recipes --replicas=0' "$MOCK_LOG"
+  grep -q 'patch deployment/recipes .*"replicas":0' "$MOCK_LOG"
   grep -q 'create -f .*copy-pod.json' "$MOCK_LOG"
   run bash .scripts/production-k3d.sh backup-status "$VALUES" "$snapshot"
   [ "$status" -eq 0 ]
