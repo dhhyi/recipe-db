@@ -976,6 +976,12 @@ recovery_prepare_live_inventory() {
       and .reset.liveInventory == null and (has("priorWorkloads") | not)
       and (.reset.adoptedStandaloneRestore // false) == false
       and .restoreMode == null' "$state/restore-state.json" > /dev/null || return 1
+    kube get deployments -o json > "$work/reset-preview-live.json" || return 1
+    jq -e '.items | type == "array"' "$work/reset-preview-live.json" > /dev/null || return 1
+    if jq -e '.items | length > 0' "$work/reset-preview-live.json" > /dev/null; then
+      cp "$work/reset-startup-rendered.json" "$work/reset-expected-live.json" || return 1
+      recovery_inventory_source=selected
+    fi
   elif [[ $phase == reset-prepared || $phase == reset-stopping-workers ||
     $phase == reset-clearing-application-data || $phase == clearing-application-data ||
     $phase == empty-target ]]; then

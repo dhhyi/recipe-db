@@ -561,6 +561,44 @@ EOF
   [ "$status" -eq 0 ]
 }
 
+@test "idle reset validates live deployments against the selected release or an empty target" {
+  cat >> harness.sh << 'EOF'
+restore_state=$FIXTURE_ROOT/state
+artifact=selected-release
+revision=selected-revision
+jq -n --arg artifact "$artifact" '[{kind:"Deployment",
+  metadata:{name:"recipes",namespace:"recipe-db",
+    labels:{"app.kubernetes.io/part-of":"recipe-db","app.kubernetes.io/name":"recipes",
+      "recipe-db.io/startup-group":"backend"}},
+  spec:{template:{metadata:{annotations:{"recipe-db/release":$artifact}}}}}]' \
+  > "$work/reset-startup-rendered.json"
+jq -n '{status:"reset-planned",phase:"discard-preview",reset:{}}' \
+  > "$restore_state/restore-state.json"
+kube() { cat live.json; }
+printf '{"items":[]}\n' > live.json
+recovery_prepare_live_inventory "$restore_state"
+[[ $recovery_inventory_source == empty ]]
+recovery_validate_live_deployments
+rm "$work/reset-initial-live.json"
+jq '{items:[.[] | .metadata.uid="uid" | .metadata.resourceVersion="1"]}' \
+  "$work/reset-startup-rendered.json" > live.json
+recovery_prepare_live_inventory "$restore_state"
+[[ $recovery_inventory_source == selected ]]
+recovery_validate_live_deployments
+cp live.json original.json
+for mutation in release missing extra uid; do
+  jq --arg mutation "$mutation" '
+    if $mutation == "release" then .items[0].spec.template.metadata.annotations["recipe-db/release"]="other"
+    elif $mutation == "missing" then .items=[]
+    elif $mutation == "extra" then .items += [.items[0] | .metadata.name="extra"]
+    else .items[0].metadata.uid="replacement" end' original.json > live.json
+  if recovery_validate_live_deployments; then exit 1; fi
+done
+EOF
+  run bash harness.sh
+  [ "$status" -eq 0 ]
+}
+
 @test "unavailable pending restore can rebuild its selected live inventory" {
   cat >> harness.sh << 'EOF'
 restore_state=$FIXTURE_ROOT/state
