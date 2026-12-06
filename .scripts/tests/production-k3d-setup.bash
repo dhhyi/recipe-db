@@ -1158,11 +1158,17 @@ with path.open("rb") as events:
 PY
         ;;
       *" get deployments -o json"*)
-        transition_deployments | jq --arg drift "${MOCK_RECOVERY_DRIFT:-false}" --arg cleaned "$([[ -e $MOCK_LOG.cleaned ]] && echo true || echo false)" '
+        transition_deployments | jq --arg drift "${MOCK_RECOVERY_DRIFT:-false}" --arg cleaned "$([[ -e $MOCK_LOG.cleaned ]] && echo true || echo false)" \
+          --arg fault "$([[ -e $MOCK_LOG.convergence-active ]] && echo "${MOCK_CONVERGENCE_FAULT:-}" || true)" '
+          if $fault == "stalled" then
+            (.items[] | select(.metadata.name == "recipes").status.readyReplicas)=0
+          else . end |
           if $drift == "true" and $cleaned == "true" then
             (.items[] | select(.metadata.name == "tags").status.readyReplicas)=0
           else . end
         '
+        [[ ${MOCK_CONVERGENCE_FAULT:-} != stalled || ! -e $MOCK_LOG.convergence-active ]] \
+          || touch "$MOCK_LOG.convergence-observed"
         handled=true ;;
       *" get replicasets -o json"*)
         transition_replicasets
@@ -1269,7 +1275,16 @@ PY
           ( -e $MOCK_LOG.copy-pod-active || ${MOCK_COPY_GONE_FAIL:-false} == true ) ]]; then
           jq -n --slurpfile pod "$MOCK_LOG.copy-pod" '{items:[$pod[0]]}'
         else
-          transition_pods "$*"
+          if [[ ${MOCK_CONVERGENCE_FAULT:-} == pvc-user && -e $MOCK_LOG.convergence-active ]]; then
+            transition_pods "$*" | jq '
+              [.items[] | select(.metadata.labels["app.kubernetes.io/name"] == "recipes")][0] as $pod |
+              .items += [$pod | .metadata.name="unexpected-pvc-user" |
+                .metadata.uid="unexpected-pvc-user" |
+                .metadata.labels["app.kubernetes.io/name"]="unexpected"]'
+            touch "$MOCK_LOG.convergence-observed"
+          else
+            transition_pods "$*"
+          fi
         fi
         handled=true ;;
       *" get pod backup-copy-"*"--ignore-not-found -o json"*)

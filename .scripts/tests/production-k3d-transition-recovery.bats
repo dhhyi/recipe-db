@@ -95,6 +95,25 @@ assert_original_evidence_failure() {
   [ "$restore" -lt "$reopen" ]
 }
 
+@test "unconverged rollout and extra PVC user prevent cleanup and capture" {
+  local fault snapshot
+  for fault in stalled pvc-user; do
+    export MOCK_BACKUP=true MOCK_CONVERGENCE_FAULT="$fault"
+    snapshot="$FIXTURE_ROOT/backups/convergence-$fault"
+    rm -f "$MOCK_LOG.convergence-observed"
+    jq '.timeoutSeconds=5' "$VALUES" > values.next
+    mv values.next "$VALUES"
+    run bash .scripts/production-k3d.sh backup-run "$VALUES" "$ARTIFACT" "$snapshot"
+    [ "$status" -ne 0 ]
+    [ -e "$MOCK_LOG.convergence-observed" ]
+    [ ! -e "$snapshot/manifest.json" ]
+    [ ! -e "$MOCK_LOG.lease" ]
+    jq -e '.status == "failed" and .phase == "safely-recovered"' \
+      "$snapshot/backup-state.json"
+    run ! grep -Eq 'backup-cleanup-job|copy-pod.json' "$MOCK_LOG"
+  done
+}
+
 @test "failed transition and failed automatic recovery retain the barrier Lease and actionable state" {
   export MOCK_BACKUP=true MOCK_TRANSITION_PATCH_FAIL=recipes MOCK_RECOVERY_FAIL=true
   local snapshot="$FIXTURE_ROOT/backups/transition-unsafe"

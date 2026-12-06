@@ -107,6 +107,13 @@ transition_patch() {
     original_fault=$MOCK_TRANSITION_ORIGINAL_FAULT
     touch "$MOCK_LOG.original-fault"
   fi
+  if [[ $service == recipes && -n ${MOCK_CONVERGENCE_FAULT:-} ]]; then
+    if [[ $patch == *'"value":"backup"'* ]]; then
+      touch "$MOCK_LOG.convergence-active"
+    elif [[ $(jq -r '.spec.replicas' <<< "$patch") == 0 ]]; then
+      rm -f "$MOCK_LOG.convergence-active"
+    fi
+  fi
   transition_pods "" | jq -c --arg service "$service" \
     --arg original_fault "$original_fault" \
     --arg forced "${MOCK_FORCED_TERMINATION:-false}" \
