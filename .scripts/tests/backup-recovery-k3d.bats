@@ -441,12 +441,13 @@ SH
     verifier_last_status=passed
   }
   release_lifecycle() { printf 'backup %s\n' "$1" >> "$result_directory/calls"; }
+  graphql_at() { printf 'route %s\n' "$1" >> "$result_directory/calls"; }
   mark() { printf 'mark\n' >> "$result_directory/calls"; }
   # shellcheck source=/dev/null
   source ./source-seed-steps.sh
   [ "$manifest_seeded" = true ]
   [ "$(cat "$result_directory/calls")" = \
-    $'configure source-values\nverify seed source-seed\nverify read-only source-seed-read-only\nmark\nbackup backup-run\nverify read-only source-backup\nmark' ]
+    $'configure source-values\nverify seed source-seed\nverify read-only source-seed-read-only\nmark\nbackup backup-run\nroute source-values\nverify read-only source-backup\nmark' ]
   cmp "$preservation_manifest" <(printf '{"manifest":"same"}\n')
 
   rm "$preservation_manifest"
