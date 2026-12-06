@@ -173,8 +173,13 @@ kube() {
           elif [[ $MOCK_TRANSITION_FAULT == old-ephemeral ]]; then
             jq -c '.object.status.ephemeralContainerStatuses=[{name:"debug",
               state:{terminated:{exitCode:137,finishedAt:"2026-12-05T22:00:00Z"}}}]' "$MOCK_LOG.events"
-          elif [[ $MOCK_TRANSITION_FAULT == late-production-pod ]]; then
-            jq -sc '.[0] | .object.metadata.uid="late-production-pod" |
+          elif [[ $MOCK_TRANSITION_FAULT == late-production-pod || $MOCK_TRANSITION_FAULT == replacement-pod ]]; then
+            jq -sc --arg fault "$MOCK_TRANSITION_FAULT" '.[0] |
+              .object.metadata.uid="late-pod" |
+              if $fault == "replacement-pod" then
+                .object.spec.containers[0].env |=
+                  (map(if .name == "MODE" then .value="backup" else . end))
+              else . end |
               (.type="ADDED"), (.type="DELETED" |
                 .object.status.containerStatuses[0].state.terminated.exitCode=137)' "$MOCK_LOG.events"
             cat "$MOCK_LOG.events"

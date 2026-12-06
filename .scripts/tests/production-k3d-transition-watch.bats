@@ -137,6 +137,12 @@ load production-k3d-transition-setup
   assert_transition_refused
 }
 
+@test "transition accepts an untracked replacement in the intended mode" {
+  export MOCK_TRANSITION_FAULT=replacement-pod
+  run_transition
+  [ "$status" -eq 0 ]
+}
+
 @test "transition requires clean terminal evidence for an original running ephemeral container" {
   export MOCK_TRANSITION_FAULT=old-ephemeral
   assert_transition_refused
