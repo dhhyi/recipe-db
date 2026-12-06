@@ -181,7 +181,8 @@ class SearchSession:
         assert result["status"] == "succeeded", result
 
     def upload_image(self, recipe_id, crop=None):
-        status, image, _ = raw_request(FIXTURE + "/test.jpg", "GET", None, "image/jpeg")
+        filename = "landscape.jpg" if crop is not None else "test.jpg"
+        status, image, _ = raw_request(FIXTURE + "/" + filename, "GET", None, "image/jpeg")
         assert status == 200, (status, image)
         boundary = uuid.uuid4().hex
         parts = []

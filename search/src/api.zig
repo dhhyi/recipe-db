@@ -158,6 +158,34 @@ test "search cutoff is explicitly forwarded and missing or malformed metadata fa
     try std.testing.expectError(error.InvalidDependencyResponse, searchResponse(a, root));
 }
 
+test "grouped hits preserve order, pagination, facets and absent thumbnails" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const root = try parse(a,
+        \\{"grouped_hits":[{"hits":[{"document":{"id":"b","name":"Beta","rating_average":0,"rating_count":0,"tag_ids":[]}}]},
+        \\{"hits":[{"document":{"id":"a","name":"Alpha","rating_average":3.5,"rating_count":2,"tag_ids":["x","y"],"thumbnail_url":"/a"}}]}],
+        \\"facet_counts":[{"field_name":"ingredients","counts":[]}],"found":2,"out_of":12,
+        \\"page":3,"request_params":{"per_page":2},"search_cutoff":false}
+    );
+    const result = try parse(a, try searchResponse(a, root));
+    const hits = try array(try get(result, "hits"));
+    try std.testing.expectEqual(@as(usize, 2), hits.len);
+    try std.testing.expectEqualStrings("b", try text(try get(hits[0], "id")));
+    try std.testing.expectEqual(.null, try get(hits[0], "thumbnailUrl"));
+    try std.testing.expectEqualStrings("a", try text(try get(hits[1], "id")));
+    try std.testing.expectEqualStrings("/a", try text(try get(hits[1], "thumbnailUrl")));
+    try std.testing.expectEqual(@as(i64, 2), (try get(result, "found")).integer);
+    try std.testing.expectEqual(@as(i64, 12), (try get(result, "outOf")).integer);
+    try std.testing.expectEqual(@as(i64, 3), (try get(result, "page")).integer);
+    try std.testing.expectEqual(@as(i64, 2), (try get(result, "perPage")).integer);
+    try std.testing.expectEqualStrings("ingredients", try text(try get((try array(try get(result, "facetCounts")))[0], "field_name")));
+    var malformed = try parse(a, "{\"document\":{\"id\":\"x\",\"name\":\"X\",\"rating_average\":0,\"rating_count\":0}}");
+    try std.testing.expectError(error.InvalidDependencyResponse, searchHit(a, malformed));
+    malformed = try parse(a, "{\"document\":{\"id\":\"x\",\"name\":\"X\",\"rating_average\":0,\"rating_count\":0,\"tag_ids\":[3]}}");
+    try std.testing.expectError(error.InvalidDependencyResponse, searchHit(a, malformed));
+}
+
 test "Typesense unknown search fields are invalid options, not dependency outages" {
     try std.testing.expect(invalidTypesenseOptions(.{
         .status = 404,
@@ -357,6 +385,7 @@ test "stalled tag dependency does not block a recipe request" {
             var recipe_server = std.http.Server.init(recipe, &recipe_buffer);
             var recipe_request = try recipe_server.receiveHead();
             try std.testing.expect(std.mem.startsWith(u8, recipe_request.head.target, "/collections/recipes/"));
+            try std.testing.expect(std.mem.indexOf(u8, recipe_request.head.target, "include_fields=id,name,rating_average,rating_count,tag_ids,thumbnail_url") != null);
             try recipe_request.respond(
                 \\{"hits":[{"document":{"id":"r1","name":"One","rating_average":0,"rating_count":0,"tag_ids":[]}}],"facet_counts":[],"found":1,"out_of":1,"page":1,"request_params":{"per_page":10},"search_cutoff":false}
             , .{ .keep_alive = false });
