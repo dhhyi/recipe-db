@@ -46,14 +46,16 @@ setup() {
   run validate_preserved_pvcs live.json previous.json journal.tsv "$run_id"
   [ "$status" -eq 0 ]
   jq '[.items[] | {name:.metadata.name,uid:.metadata.uid,volume:.spec.volumeName}]' live.json > observed.json
-  for mutation in missing replaced rebound unknown wrong-run unjournaled verifier-replaced; do
+  for mutation in missing missing-verifier replaced rebound unknown wrong-run wrong-owner unjournaled verifier-replaced; do
     jq --arg mutation "$mutation" '
       if $mutation == "missing" then .items |= map(select(.metadata.name != "recipes"))
+      elif $mutation == "missing-verifier" then .items |= map(select(.metadata.name == "recipes"))
       elif $mutation == "replaced" then .items[0].metadata.uid="other"
       elif $mutation == "rebound" then .items[0].spec.volumeName="other"
       elif $mutation == "unknown" then .items += [{metadata:{name:"unexpected",uid:"uid"},
         spec:{volumeName:"pv"}}]
       elif $mutation == "wrong-run" then .items[1].metadata.labels["recipe-db/smoke-run"]="other"
+      elif $mutation == "wrong-owner" then .items[1].metadata.labels["app.kubernetes.io/part-of"]="other"
       elif $mutation == "unjournaled" then .items[1].metadata.name="smoke-bbbbbbbbbbbbbbbbbbbbbbbb-manifest"
       else .items[1].metadata.uid="replacement" end' live.json > changed.json
     local prior=previous.json
@@ -1061,6 +1063,11 @@ SH
     case " $* " in
       *" create -f "*)
         local manifest=${!#}
+        if [[ $(jq -r '.kind' "$manifest") == PersistentVolumeClaim ]]; then
+          [[ ${FAIL_STEP:-} != pvc-create ]] || return 1
+        else
+          [[ ${FAIL_STEP:-} != pod-create ]] || return 1
+        fi
         jq -e 'if .kind == "PersistentVolumeClaim" then
             .spec.storageClassName == "local-path"
             and .metadata.labels["app.kubernetes.io/part-of"] == null
@@ -1068,8 +1075,16 @@ SH
             and .spec.volumes[0].persistentVolumeClaim.claimName == .metadata.name
           end' "$manifest" > /dev/null
         ;;
-      *" logs "*) printf '%s\n' "${SENTINEL_CONTENT:-unrelated-storage-must-survive}" ;;
-      *" get pvc "*) printf '{"metadata":{"uid":"%s"}}\n' "${SENTINEL_UID:-original-uid}" ;;
+      *" wait "*) [[ ${FAIL_STEP:-} != wait ]] ;;
+      *" logs "*)
+        [[ ${FAIL_STEP:-} != logs ]] || return 1
+        printf '%s\n' "${SENTINEL_CONTENT:-unrelated-storage-must-survive}"
+        ;;
+      *" delete pod "*) [[ ${FAIL_STEP:-} != delete ]] ;;
+      *" get pvc "*)
+        [[ ${FAIL_STEP:-} != get ]] || return 1
+        printf '{"metadata":{"uid":"%s"}}\n' "${SENTINEL_UID:-original-uid}"
+        ;;
     esac
   }
   sentinel_volume recipe-db rehearsal-unrelated create
@@ -1081,6 +1096,13 @@ SH
   SENTINEL_UID=replaced-uid run sentinel_volume kube-system recipe-db-acme verify
   [ "$status" -ne 0 ]
   SENTINEL_CONTENT=overwritten run sentinel_volume recipe-db rehearsal-unrelated verify
+  [ "$status" -ne 0 ]
+  local step
+  for step in pod-create wait logs delete get; do
+    FAIL_STEP=$step run sentinel_volume recipe-db rehearsal-unrelated verify
+    [ "$status" -ne 0 ]
+  done
+  FAIL_STEP=pvc-create run sentinel_volume recipe-db rehearsal-unrelated create
   [ "$status" -ne 0 ]
 }
 
@@ -1097,7 +1119,12 @@ SH
   : > "$result_directory/smoke-target-resources.tsv"
   bash() {
     jq -nc --arg uid "${PVC_UID:-original}" --arg volume "${PV_NAME:-pv-original}" \
-      '{items:[{metadata:{name:"recipes",uid:$uid},spec:{volumeName:$volume}}]}'
+      --arg run "$smoke_verifier_run_id" --argjson count "${EXTRA_PVCS:-0}" '
+      {items:([{metadata:{name:"recipes",uid:$uid},spec:{volumeName:$volume}}] +
+        ([range(0;$count) | {
+          metadata:{name:("smoke-" + (if . == 0 then "aaaaaaaaaaaaaaaaaaaaaaaa" else "bbbbbbbbbbbbbbbbbbbbbbbb" end) + "-manifest"),
+            uid:("verifier-" + tostring),labels:{"app.kubernetes.io/part-of":"recipe-db","recipe-db/smoke-run":$run}},
+          spec:{volumeName:("verifier-pv-" + tostring)}}]))}'
   }
   sentinel_volume() {
     printf '%s\n' "$*" >> "$result_directory/sentinel-calls"
@@ -1115,6 +1142,16 @@ SH
   [ "$status" -ne 0 ]
   FAIL_SENTINEL=recipe-db-acme run verify_preserved_storage failed-acme-sentinel
   [ "$status" -ne 0 ]
+  printf 'pvc\tsmoke-aaaaaaaaaaaaaaaaaaaaaaaa-manifest\n' > "$result_directory/smoke-target-resources.tsv"
+  EXTRA_PVCS=1 run verify_preserved_storage verifier-added
+  [ "$status" -eq 0 ]
+  cp "$result_directory/recovery-observed-pvcs.json" before-failure.json
+  EXTRA_PVCS=0 run verify_preserved_storage verifier-missing
+  [ "$status" -ne 0 ]
+  printf 'pvc\tsmoke-bbbbbbbbbbbbbbbbbbbbbbbb-manifest\n' >> "$result_directory/smoke-target-resources.tsv"
+  EXTRA_PVCS=2 FAIL_SENTINEL=recipe-db-acme run verify_preserved_storage verifier-failed-sentinel
+  [ "$status" -ne 0 ]
+  cmp before-failure.json "$result_directory/recovery-observed-pvcs.json"
 }
 
 @test "recovery isolation requires retained holder, stopped workers and every public barrier route" {
@@ -1261,11 +1298,12 @@ run_release_verifier() {
   [[ ${FAIL_READ:-false} != true ]] || return 1
   verifier_last_status=${VERIFIER_STATUS:-passed}
 }
+verify_preserved_storage() { printf 'preserve %s\n' "$1" >> "$result_directory/operations"; }
 source ./retained-release-steps.sh
 SH
   run bash retained-release-test.sh
   [ "$status" -eq 0 ]
-  [ "$(cat "$result_directory/operations")" = $'maintenance-enter\nbackup-capture\nrelease-stage\nrelease-migration-plan\nrelease-start\nverifier read-only retained-candidate-read-only\nrelease-readonly-result\nrelease-reopen\nverifier read-write retained-candidate-read-write\nrelease-website-result' ]
+  [ "$(cat "$result_directory/operations")" = $'maintenance-enter\nbackup-capture\nrelease-stage\nrelease-migration-plan\nrelease-start\nverifier read-only retained-candidate-read-only\nrelease-readonly-result\nrelease-reopen\nverifier read-write retained-candidate-read-write\npreserve candidate-reopened\nrelease-website-result' ]
 
   rm -rf "$result_directory/state/maintenance"
   : > "$result_directory/operations"
@@ -1275,7 +1313,7 @@ SH
     cat "$result_directory/operations" >&2
   fi
   [ "$status" -eq 0 ]
-  [ "$(cat "$result_directory/operations")" = $'maintenance-enter\nbackup-capture\nrelease-stage\nrelease-migration-plan\nrelease-start\nverifier read-only retained-candidate-read-only\nrelease-readonly-result\nrelease-reopen\nverifier read-write retained-candidate-read-write\nrelease-website-result' ]
+  [ "$(cat "$result_directory/operations")" = $'maintenance-enter\nbackup-capture\nrelease-stage\nrelease-migration-plan\nrelease-start\nverifier read-only retained-candidate-read-only\nrelease-readonly-result\nrelease-reopen\nverifier read-write retained-candidate-read-write\npreserve candidate-reopened\nrelease-website-result' ]
 
   rm -rf "$result_directory/state/maintenance"
   : > "$result_directory/operations"
@@ -1287,7 +1325,7 @@ SH
   : > "$result_directory/operations"
   run env VERIFIER_STATUS=unavailable bash retained-release-test.sh
   [ "$status" -eq 0 ]
-  [ "$(cat "$result_directory/operations")" = $'maintenance-enter\nbackup-capture\nrelease-stage\nrelease-migration-plan\nrelease-start\nverifier read-only retained-candidate-read-only\nrelease-readonly-result\nrelease-reopen\nverifier read-write retained-candidate-read-write\nrelease-website-result\nrelease-disposition' ]
+  [ "$(cat "$result_directory/operations")" = $'maintenance-enter\nbackup-capture\nrelease-stage\nrelease-migration-plan\nrelease-start\nverifier read-only retained-candidate-read-only\nrelease-readonly-result\nrelease-reopen\nverifier read-write retained-candidate-read-write\npreserve candidate-reopened\nrelease-website-result\nrelease-disposition' ]
 }
 
 @test "closeout recovery ownership checks require the exact retained UID holder operation and phase" {

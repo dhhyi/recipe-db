@@ -555,15 +555,15 @@ mark
 
 sentinel_volume() {
   local namespace=$1 name=$2 action=$3 image manifest="$result_directory/sentinel.json"
-  image=$(yq -r '.infrastructure.maintenance' "$target_values")
+  image=$(yq -r '.infrastructure.maintenance' "$target_values") || return 1
   if [[ $action == create ]]; then
     jq -n --arg ns "$namespace" --arg name "$name" '{
       apiVersion:"v1",kind:"PersistentVolumeClaim",
       metadata:{namespace:$ns,name:$name,labels:{"recipe-db/rehearsal-sentinel":"true"}},
       spec:{accessModes:["ReadWriteOnce"],storageClassName:"local-path",
-        resources:{requests:{storage:"16Mi"}}}}' > "$manifest"
+        resources:{requests:{storage:"16Mi"}}}}' > "$manifest" || return 1
     bash "$driver" kubectl "$target_values" --namespace "$namespace" create -f "$manifest" \
-      > "$result_directory/logs/$name-create.log" 2>&1
+      > "$result_directory/logs/$name-create.log" 2>&1 || return 1
   fi
   local command='cat /data/rehearsal-marker'
   if [[ $action == create ]]; then
@@ -574,21 +574,21 @@ sentinel_volume() {
     spec:{restartPolicy:"Never",automountServiceAccountToken:false,
       activeDeadlineSeconds:120,containers:[{name:"sentinel",image:$image,
         command:["sh","-ec",$command],volumeMounts:[{name:"data",mountPath:"/data"}]}],
-      volumes:[{name:"data",persistentVolumeClaim:{claimName:$name}}]}}' > "$manifest"
+      volumes:[{name:"data",persistentVolumeClaim:{claimName:$name}}]}}' > "$manifest" || return 1
   bash "$driver" kubectl "$target_values" --namespace "$namespace" create -f "$manifest" \
-    > "$result_directory/logs/$name-pod-create.log" 2>&1
+    > "$result_directory/logs/$name-pod-create.log" 2>&1 || return 1
   bash "$driver" kubectl "$target_values" --namespace "$namespace" wait \
     --for=jsonpath='{.status.phase}'=Succeeded "pod/$name" --timeout=180s \
-    > "$result_directory/logs/$name-pod-wait.log" 2>&1
+    > "$result_directory/logs/$name-pod-wait.log" 2>&1 || return 1
   if [[ $action != create ]]; then
     bash "$driver" kubectl "$target_values" --namespace "$namespace" logs "$name" \
-      > "$result_directory/$name-content"
+      > "$result_directory/$name-content" || return 1
     [[ $(cat "$result_directory/$name-content") == unrelated-storage-must-survive ]] || return 1
   fi
   bash "$driver" kubectl "$target_values" --namespace "$namespace" delete pod "$name" \
-    --wait=true --timeout=180s > "$result_directory/logs/$name-pod-delete.log" 2>&1
+    --wait=true --timeout=180s > "$result_directory/logs/$name-pod-delete.log" 2>&1 || return 1
   bash "$driver" kubectl "$target_values" --namespace "$namespace" get pvc "$name" -o json \
-    | jq -er '.metadata.uid' > "$result_directory/$name-$action.uid"
+    | jq -er '.metadata.uid' > "$result_directory/$name-$action.uid" || return 1
   if [[ $action != create ]]; then
     cmp "$result_directory/$name-create.uid" "$result_directory/$name-$action.uid" || return 1
   fi
@@ -606,6 +606,10 @@ validate_preserved_pvcs() {
     all($previous[0][]; . as $old |
       any($live[]; .metadata.name == $old.name and .metadata.uid == $old.uid and
         .spec.volumeName == $old.volume)) and
+    all($owned[]; . as $name |
+      any($live[]; .metadata.name == $name and
+        .metadata.labels["app.kubernetes.io/part-of"] == "recipe-db" and
+        .metadata.labels["recipe-db/smoke-run"] == $run)) and
     all($live[]; . as $pvc |
       any($previous[0][]; .name == $pvc.metadata.name) or
       (($owned | index($pvc.metadata.name)) != null and
@@ -888,6 +892,7 @@ run_logged "$result_directory/logs/release-reopen.log" \
 run_logged "$result_directory/logs/candidate-read-write.log" \
   run_release_verifier "$candidate_inventory" "$candidate_release" read-write \
   "$result_directory/verifier-manifests/candidate-reopened.json" retained-candidate-read-write
+verify_preserved_storage candidate-reopened
 candidate_read_write_status=$verifier_last_status
 [[ $candidate_read_write_status == passed || $candidate_read_write_status == unavailable ]] \
   || die 'candidate smoke verifier returned an invalid read-write result'
