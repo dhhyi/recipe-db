@@ -263,7 +263,7 @@ restore_guard_start() { echo guard-start >> "$MOCK_LOG"; }
 restore_guard_check() { echo guard-check >> "$MOCK_LOG"; }
 restore_guard_stop() { echo guard-stop >> "$MOCK_LOG"; }
 restore_verify_installed_public_barrier() { echo barrier-verified >> "$MOCK_LOG"; }
-recovery_install_barrier() { echo barrier >> "$MOCK_LOG"; }
+recovery_install_barrier() { echo barrier >> "$MOCK_LOG"; [[ ${FAIL_BARRIER:-false} == false ]]; }
 recovery_stop_workers() { echo workers-stopped >> "$MOCK_LOG"; }
 restore_clear_migration_target() {
   echo wipe >> "$MOCK_LOG"
@@ -1556,6 +1556,22 @@ EOF
   jq -e '.status == "reset-ready"' "$RECOVERY_STATE/restore-state.json"
 }
 
+@test "initializing cleanup stops workers if barrier activation fails" {
+  state_machine_fixture
+  cat >> harness.sh << 'EOF'
+cluster_operation_lock_update() { return 1; }
+recovery_plan "$MANIFEST" "$ARCHIVE" "$BACKUP_ID" "$RECOVERY_STATE"
+recovery_reset "$MANIFEST" "$ARCHIVE" "$BACKUP_ID" "$RECOVERY_STATE" "RESET-$BACKUP_ID"
+EOF
+  FAIL_BARRIER=true run bash harness.sh
+  [ "$status" -ne 0 ]
+  [[ $output == *"isolate ingress immediately"* ]]
+  [ "$(grep -c '^barrier$' "$MOCK_LOG")" -eq 1 ]
+  [ "$(grep -c '^workers-stopped$' "$MOCK_LOG")" -eq 1 ]
+  run ! grep -q '^wipe$' "$MOCK_LOG"
+  jq -e '.metadata.uid == "lease-1" and .metadata.annotations["recipe-db/phase"] == "acquired"' lease.json
+}
+
 @test "reset reconciles a crash after acquisition before UID persistence" {
   state_machine_fixture
   cat >> harness.sh << 'EOF'
@@ -1934,6 +1950,21 @@ EOF
   [ "$(grep -c '^wipe$' "$MOCK_LOG")" -eq 1 ]
 }
 
+@test "barrier activation failure still stops workers without clearing data" {
+  state_machine_fixture
+  cat >> harness.sh << 'EOF'
+recovery_plan "$MANIFEST" "$ARCHIVE" "$BACKUP_ID" "$RECOVERY_STATE"
+recovery_reset "$MANIFEST" "$ARCHIVE" "$BACKUP_ID" "$RECOVERY_STATE" "RESET-$BACKUP_ID"
+EOF
+  FAIL_BARRIER=true run bash harness.sh
+  [ "$status" -ne 0 ]
+  [[ $output == *"isolate ingress immediately"* ]]
+  [ "$(grep -c '^barrier$' "$MOCK_LOG")" -eq 2 ]
+  [ "$(grep -c '^workers-stopped$' "$MOCK_LOG")" -eq 1 ]
+  run ! grep -q '^wipe$' "$MOCK_LOG"
+  jq -e '.metadata.uid == "lease-1" and .metadata.annotations["recipe-db/phase"] == "recovery-required"' lease.json
+}
+
 @test "reset-ready retry failure uses active recovery cleanup rather than initialization cleanup" {
   state_machine_fixture
   cat >> harness.sh << 'EOF'
@@ -2089,6 +2120,18 @@ EOF
   run ! grep -q '^exact-lease-deleted$' "$MOCK_LOG"
 }
 
+@test "closeout barrier activation failure still stops workers and retains the Lease" {
+  closeout_fixture
+  echo 'recovery_release_closeout "$snapshot" "$BACKUP_ID" "CLOSEOUT-$BACKUP_ID"' >> harness.sh
+  FAIL_BARRIER=true run bash harness.sh
+  [ "$status" -ne 0 ]
+  [[ $output == *"isolate ingress"* ]]
+  [ "$(grep -c '^barrier$' "$MOCK_LOG")" -eq 2 ]
+  [ "$(grep -c '^workers-stopped$' "$MOCK_LOG")" -eq 1 ]
+  [ -f lease.json ]
+  jq -e '.status == "recovery-required" and .phase == "recovery-closeout-pending"' state/backup-state.json
+}
+
 @test "barrier renders real routes with existing runtime ingress credential without rotating secrets" {
   sed -n '/^routes() {/,/^}/p' "$BATS_TEST_DIRNAME/../production-k3d.sh" >> harness.sh
   printf '{"name":"images","devcontainer":{"ports":[8082]}}\n' > work/projects.jsonl
@@ -2127,6 +2170,9 @@ EOF
       and .http.routers["restore-public-barrier"] != null' work/installed-routes.json
   grep -q '^wait-active .*/restore-barrier-routes.json 12345$' "$MOCK_LOG"
   grep -q '^forward-stop$' "$MOCK_LOG"
+  awk '/^wait-active / {active=NR} /^forward-stop$/ {stop=NR}
+    /patch service recipe-db-internal/ {patch=NR}
+    END {exit !(active && active < stop && stop < patch)}' "$MOCK_LOG"
   run ! grep -Eq 'create secret|apply .*runtime|set env' "$MOCK_LOG"
   for failure in FAIL_FORWARD FAIL_CONVERGENCE; do
     : > "$MOCK_LOG"
