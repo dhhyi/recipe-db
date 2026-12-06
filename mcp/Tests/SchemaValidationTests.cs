@@ -2,6 +2,9 @@ using System.Text.Json;
 using Json.Schema;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
+using Mcp.Tools;
+using Mcp.GraphQL;
+using Microsoft.AspNetCore.Http;
 using Moq;
 using Xunit;
 
@@ -9,6 +12,47 @@ namespace Mcp.Tests;
 
 public sealed class SchemaValidationTests
 {
+    [Theory]
+    [InlineData("{}", false)]
+    [InlineData("{\"query\":null}", false)]
+    [InlineData("{\"query\":\"soup\"}", true)]
+    [InlineData("{\"query\":\"\",\"page\":1}", true)]
+    [InlineData("{\"query\":\"soup\",\"page\":0}", false)]
+    [InlineData("{\"query\":\"soup\",\"page\":-1}", false)]
+    [InlineData("{\"query\":\"soup\",\"page\":1.5}", false)]
+    [InlineData("{\"query\":\"soup\",\"page\":\"2\"}", false)]
+    [InlineData("{\"query\":\"soup\",\"page\":null}", false)]
+    public async Task Search_tool_schema_validates_arguments(string arguments, bool expectedInvocation)
+    {
+        var tools = new RecipeTools(new Mock<IMcpClient>().Object, new Mock<IHttpClientFactory>().Object, new HttpContextAccessor());
+        var tool = McpServerTool.Create(
+            (Func<string, int, Task<string>>)tools.SearchRecipes,
+            new McpServerToolCreateOptions { Name = "search_recipes" });
+        var schema = ToolValidation.InputSchema(tool.ProtocolTool);
+        Assert.Equal(1, schema.GetProperty("properties").GetProperty("page").GetProperty("minimum").GetInt32());
+        Assert.Contains("query", schema.GetProperty("required").EnumerateArray().Select(value => value.GetString()));
+        Assert.DoesNotContain("page", schema.GetProperty("required").EnumerateArray().Select(value => value.GetString()));
+        var context = new RequestContext<CallToolRequestParams>(
+            new Mock<McpServer>().Object,
+            new JsonRpcRequest { Method = "tools/call" },
+            new CallToolRequestParams
+            {
+                Name = tool.ProtocolTool.Name,
+                Arguments = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(arguments),
+            })
+        { MatchedPrimitive = tool };
+        var invoked = false;
+        ValueTask<CallToolResult> Next(RequestContext<CallToolRequestParams> _, CancellationToken __)
+        {
+            invoked = true;
+            return ValueTask.FromResult(new CallToolResult());
+        }
+
+        var result = await ToolValidation.Validate(Next, context, CancellationToken.None);
+        Assert.Equal(expectedInvocation, invoked);
+        Assert.Equal(!expectedInvocation, result.IsError == true);
+    }
+
     [Theory]
     [InlineData("{}", false)]
     [InlineData("{\"recipeId\":1}", false)]

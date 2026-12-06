@@ -132,6 +132,7 @@ async def test_lists_exactly_the_expected_tools():
             "add_recipe",
             "add_rating",
             "list_recipes",
+            "search_recipes",
             "get_recipe",
             "change_recipe",
             "add_recipe_image",
@@ -353,10 +354,17 @@ async def test_tool_argument_schemas_are_enforced_before_invocation():
         rating = next(tool for tool in tools.tools if tool.name == "add_rating")
         assert rating.input_schema["properties"]["rating"]["type"] == "integer"
         assert rating.input_schema["properties"]["rating"]["enum"] == [1, 2, 3, 4, 5]
+        search = next(tool for tool in tools.tools if tool.name == "search_recipes")
+        assert search.input_schema["required"] == ["query"]
+        assert search.input_schema["properties"]["page"]["minimum"] == 1
+        assert all(text in search.description.lower() for text in ("20", "page", "eventually consistent", "get_recipe"))
 
         for tool, arguments, expected in (
             ("add_recipe", {}, ("recipeJson", "required")),
             ("get_recipe", {"recipeId": 42}, ("recipeId", "string")),
+            ("search_recipes", {}, ("query", "required")),
+            ("search_recipes", {"query": "", "page": 0}, ("page",)),
+            ("search_recipes", {"query": "", "page": 1.5}, ("page", "integer")),
             ("change_recipe", {"recipeId": "id"}, ("recipeJson", "required")),
             ("add_rating", {"recipeId": "id", "rating": 6}, ("rating", "1", "2", "3", "4", "5")),
             ("add_rating", {"recipeId": "id", "rating": "3"}, ("rating", "integer", "1", "2", "3", "4", "5")),
