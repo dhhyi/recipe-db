@@ -53,7 +53,7 @@ func browseTagEnrichmentErrorsOnly(err error, includeTag bool) bool {
 			return false
 		}
 		status := statusCode(gqlErr.Extensions["status"])
-		if status >= 400 && status < 500 ||
+		if status == http.StatusUnauthorized || status == http.StatusForbidden ||
 			gqlErr.Extensions["code"] == "authentication-required" ||
 			gqlErr.Extensions["code"] == "forbidden" ||
 			gqlErr.Extensions["code"] == "invalid-credentials" {

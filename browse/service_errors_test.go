@@ -20,9 +20,12 @@ func TestBrowseTagEnrichmentErrorsOnly(t *testing.T) {
 	}{
 		{"unstructured inventory error", gqlerror.List{tag}, false, true},
 		{"backend error", gqlerror.List{{Path: hitTags, Extensions: map[string]interface{}{"code": "internal-error", "status": 500}}}, false, true},
+		{"missing inventory endpoint", gqlerror.List{{Path: hitTags, Extensions: map[string]interface{}{"status": 404}}}, false, true},
+		{"rate-limited heading", gqlerror.List{{Path: ast.Path{ast.PathName("tag")}, Extensions: map[string]interface{}{"status": 429}}}, true, true},
 		{"combined heading and hit errors", gqlerror.List{tag, heading}, true, true},
 		{"unexpected heading error", gqlerror.List{heading}, false, false},
 		{"authorization", gqlerror.List{{Path: hitTags, Extensions: map[string]interface{}{"code": "forbidden", "status": 403}}}, false, false},
+		{"unauthorized heading", gqlerror.List{{Path: ast.Path{ast.PathName("tag")}, Extensions: map[string]interface{}{"status": 401}}}, true, false},
 		{"authorization without status", gqlerror.List{{Path: hitTags, Extensions: map[string]interface{}{"code": "authentication-required"}}}, false, false},
 		{"mixed search error", gqlerror.List{tag, {Path: ast.Path{ast.PathName("searchRecipes")}}}, true, false},
 		{"rating error", gqlerror.List{{Path: ast.Path{ast.PathName("searchRecipes"), ast.PathName("hits"), ast.PathIndex(0), ast.PathName("rating")}}}, false, false},
