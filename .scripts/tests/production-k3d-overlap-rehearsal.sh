@@ -29,9 +29,39 @@ $context == "k3d-$cluster" && $namespace == recipe-db ]] || {
 mkdir "$result"
 backup_pid=''
 forward_pid=''
+watchdog_pid=''
+search_stopped=false
+search_container=''
+search_pid=''
+node="k3d-$cluster-server-0"
+node_id=''
+search_process_matches() {
+  local current_node
+  current_node=$(docker inspect --format '{{.Id}}' "$node") || return 1
+  [[ $current_node == "$node_id" ]] || return 1
+  docker exec "$node" crictl inspect "$search_container" \
+    | jq -e --arg uid "$search_uid" --argjson pid "$search_pid" '
+      .status.state == "CONTAINER_RUNNING" and .status.metadata.name == "search"
+      and .status.labels["io.kubernetes.pod.uid"] == $uid and .info.pid == $pid' > /dev/null \
+    || return 1
+}
+resume_search() {
+  search_process_matches || return 1
+  docker exec "$node" kill -CONT "$search_pid"
+}
 cleanup() {
   local status=$?
   trap - EXIT INT TERM
+  if $search_stopped; then
+    resume_search || {
+      echo 'Could not resume the isolated search process' >&2
+      status=1
+    }
+  fi
+  if [[ -n $watchdog_pid ]]; then
+    kill "$watchdog_pid" 2> /dev/null || true
+    wait "$watchdog_pid" 2> /dev/null || true
+  fi
   if [[ -n $forward_pid ]]; then
     kill "$forward_pid" 2> /dev/null || true
     wait "$forward_pid" 2> /dev/null || true
@@ -72,12 +102,45 @@ jq -e --arg id "$seed_id" 'any(.[]; .id == $id)' "$result/before.json" > /dev/nu
 kube get pods -l app.kubernetes.io/name=search -o json > "$result/search-before.json"
 search_pod=$(jq -er '.items | select(length == 1) | .[0].metadata.name' "$result/search-before.json")
 search_uid=$(jq -er '.items[0].metadata.uid' "$result/search-before.json")
-# A process in the same container resumes PID 1 even if the probe fails.
-kube exec "$search_pod" -c search -- sh -c \
-  '(sleep 90; kill -CONT 1) </dev/null >/dev/null 2>&1 & kill -STOP 1'
+node_id=$(docker inspect --format '{{.Id}}' "$node")
+search_container=$(docker exec "$node" crictl ps --name search -o json \
+  | jq -er --arg uid "$search_uid" '
+    [.containers[] | select(.metadata.name == "search" and .state == "CONTAINER_RUNNING"
+      and .labels["io.kubernetes.pod.uid"] == $uid)] |
+    select(length == 1) | .[0].id')
+search_pid=$(docker exec "$node" crictl inspect "$search_container" \
+  | jq -er '.info.pid | select(type == "number" and . > 1 and floor == .)')
 bash "$driver" --release-sources-from-git backup-run "$values" "$release" "$result/snapshot" \
   > "$result/backup.log" 2>&1 &
 backup_pid=$!
+deadline=$((SECONDS + 120))
+while ((SECONDS < deadline)); do
+  kill -0 "$backup_pid" 2> /dev/null || {
+    echo 'Backup ended before the GraphQL barrier was submitted' >&2
+    exit 1
+  }
+  kube get deployment graphql -o json > "$result/graphql-barrier.json"
+  if jq -e 'any(.spec.template.spec.containers[]; .name == "graphql" and
+      any(.env[]?; .name == "MODE" and .value == "backup"))' \
+    "$result/graphql-barrier.json" > /dev/null; then
+    break
+  fi
+  sleep 1
+done
+((SECONDS < deadline)) || {
+  echo 'GraphQL barrier was not submitted' >&2
+  exit 1
+}
+search_process_matches
+docker exec "$node" kill -STOP "$search_pid"
+search_stopped=true
+# The watchdog resumes only the same verified container if the rehearsal is interrupted.
+(
+  sleep 100
+  resume_search
+) > "$result/watchdog.log" 2>&1 &
+watchdog_pid=$!
+docker exec "$node" grep -Eq '^State:[[:space:]]+T' "/proc/$search_pid/status"
 
 deadline=$((SECONDS + 80))
 while ((SECONDS < deadline)); do
@@ -139,6 +202,12 @@ kube get pod "$search_pod" -o json > "$result/search-after-probes.json"
 jq -e --arg uid "$search_uid" '.metadata.uid == $uid and .metadata.deletionTimestamp != null
   and any(.status.containerStatuses[]?; .name == "search" and .state.running != null)' \
   "$result/search-after-probes.json" > /dev/null
+docker exec "$node" grep -Eq '^State:[[:space:]]+T' "/proc/$search_pid/status"
+resume_search
+search_stopped=false
+kill "$watchdog_pid" 2> /dev/null || true
+wait "$watchdog_pid" 2> /dev/null || true
+watchdog_pid=''
 kill "$forward_pid"
 wait "$forward_pid" 2> /dev/null || true
 forward_pid=''
