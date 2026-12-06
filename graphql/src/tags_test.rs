@@ -27,6 +27,10 @@ struct Fixture {
     reindex_slow: bool,
     deletes: usize,
     tag_reads: Vec<String>,
+    assignment_reads: usize,
+    mutable_inventory: bool,
+    deleted: bool,
+    added: Option<Value>,
 }
 
 fn tags(fixture: &Fixture) -> Value {
@@ -41,10 +45,20 @@ fn tags(fixture: &Fixture) -> Value {
     if fixture.tag_mode == "one" {
         return json!([{"id": "opaque/one", "category": category, "name": "First"}]);
     }
-    json!([
+    let mut result = json!([
         {"id": "opaque/one", "category": category, "name": "First"},
         {"id": "opaque/two", "category": category, "name": "Second"}
     ])
+    .as_array()
+    .unwrap()
+    .clone();
+    if fixture.mutable_inventory && fixture.deleted {
+        result.remove(0);
+    }
+    if let Some(tag) = &fixture.added {
+        result.push(tag.clone());
+    }
+    json!(result)
 }
 
 async fn categories(State(state): State<Arc<Mutex<Fixture>>>) -> (StatusCode, Json<Value>) {
@@ -154,7 +168,11 @@ async fn reindex(State(state): State<Arc<Mutex<Fixture>>>) -> StatusCode {
 }
 
 async fn delete_tag(State(state): State<Arc<Mutex<Fixture>>>) -> StatusCode {
-    state.lock().unwrap().deletes += 1;
+    let mut fixture = state.lock().unwrap();
+    fixture.deletes += 1;
+    if fixture.mutable_inventory {
+        fixture.deleted = true;
+    }
     StatusCode::NO_CONTENT
 }
 
@@ -171,6 +189,11 @@ async fn create(
                 json!({"detail": "Invalid category", "code": "invalid-category", "field": "category"}),
             ),
         );
+    }
+    if fixture.mutable_inventory {
+        fixture.added =
+            Some(json!({"id":"created","category":body["category"],"name":body["name"]}));
+        return (StatusCode::OK, Json(fixture.added.clone().unwrap()));
     }
     (
         StatusCode::OK,
@@ -213,23 +236,15 @@ async fn tag_lookup_ranked_search_and_best_effort_reindex() {
     assert_eq!(response.data.into_json().unwrap()["tag"], Value::Null);
     let response = execute("{ tag(id: \"skipped\") @include(if: false) { id } }").await;
     assert!(response.errors.is_empty(), "{response:?}");
-    assert_eq!(fixture.lock().unwrap().tag_reads, ["opaque/one", "absent"]);
-    assert_eq!(fixture.lock().unwrap().inventory_reads, 0);
+    assert!(fixture.lock().unwrap().tag_reads.is_empty());
+    assert_eq!(fixture.lock().unwrap().inventory_reads, 1);
     fixture.lock().unwrap().tag_mode = "unrouted".into();
     let response = execute("{ tag(id: \"opaque/one\") { id } }").await;
-    assert_eq!(response.errors.len(), 1);
+    assert!(response.errors.is_empty(), "{response:?}");
     fixture.lock().unwrap().tag_mode.clear();
     fixture.lock().unwrap().inventory_offline = true;
     let response = execute("{ tag(id: \"opaque/one\") { id } }").await;
-    assert_eq!(response.errors.len(), 1);
-    assert_eq!(
-        response.errors[0]
-            .extensions
-            .as_ref()
-            .unwrap()
-            .get("service"),
-        Some(&async_graphql::value!("tags"))
-    );
+    assert!(response.errors.is_empty(), "{response:?}");
     fixture.lock().unwrap().inventory_offline = false;
 
     let response = execute("{ searchTags(query: \"fir\", excludedTagIds: [\"assigned/one\"]) { id name category { id name color } } }").await;
@@ -324,11 +339,11 @@ async fn tag_lookup_ranked_search_and_best_effort_reindex() {
     fixture.lock().unwrap().search_mode = "infix-offline".into();
     let response = schema.execute(request()).await;
     assert_eq!(response.errors.len(), 1);
-    assert_eq!(response.data, async_graphql::Value::Null);
+    assert!(response.data.into_json().unwrap()["searchTags"].is_null());
     fixture.lock().unwrap().search_mode = "legacy".into();
     let response = execute("{ searchTags(query: \"fir\", excludedTagIds: []) { id } }").await;
     assert_eq!(response.errors.len(), 1);
-    assert_eq!(response.data, async_graphql::Value::Null);
+    assert!(response.data.into_json().unwrap()["searchTags"].is_null());
     fixture.lock().unwrap().search_mode = "empty".into();
     let response = execute(
         "{ searchTags(query: \"\", excludedTagIds: [\"opaque/one\", \"opaque/two\"]) { id } }",
@@ -361,7 +376,7 @@ async fn tag_lookup_ranked_search_and_best_effort_reindex() {
     fixture.lock().unwrap().search_mode = "offline".into();
     let response = execute("{ searchTags(query: \"\", excludedTagIds: []) { id } }").await;
     assert_eq!(response.errors.len(), 1);
-    assert_eq!(response.data, async_graphql::Value::Null);
+    assert!(response.data.into_json().unwrap()["searchTags"].is_null());
     let response = execute("{ searchTags(query: \"fir\", excludedTagIds: []) { id } }").await;
     assert_eq!(response.errors.len(), 1);
     assert_eq!(
@@ -372,12 +387,12 @@ async fn tag_lookup_ranked_search_and_best_effort_reindex() {
             .get("service"),
         Some(&async_graphql::value!("search"))
     );
-    assert_eq!(response.data, async_graphql::Value::Null);
+    assert!(response.data.into_json().unwrap()["searchTags"].is_null());
 
     fixture.lock().unwrap().search_mode = "malformed".into();
     let response = execute("{ searchTags(query: \"fir\", excludedTagIds: []) { id } }").await;
     assert_eq!(response.errors.len(), 1);
-    assert_eq!(response.data, async_graphql::Value::Null);
+    assert!(response.data.into_json().unwrap()["searchTags"].is_null());
     fixture.lock().unwrap().search_mode = "empty".into();
     let response = execute("{ searchTags(query: \"none\", excludedTagIds: []) { id } }").await;
     assert!(response.errors.is_empty(), "{response:?}");
@@ -389,15 +404,7 @@ async fn tag_lookup_ranked_search_and_best_effort_reindex() {
         state.inventory_offline = true;
     }
     let response = execute("{ searchTags(query: \"fir\", excludedTagIds: []) { id } }").await;
-    assert_eq!(response.errors.len(), 1);
-    assert_eq!(
-        response.errors[0]
-            .extensions
-            .as_ref()
-            .unwrap()
-            .get("service"),
-        Some(&async_graphql::value!("tags"))
-    );
+    assert!(response.errors.is_empty(), "{response:?}");
     {
         let mut state = fixture.lock().unwrap();
         state.inventory_offline = false;
@@ -459,7 +466,9 @@ async fn tag_lookup_ranked_search_and_best_effort_reindex() {
 }
 
 async fn recipe_tags(State(state): State<Arc<Mutex<Fixture>>>) -> Json<Value> {
-    Json(tags(&state.lock().unwrap()))
+    let mut fixture = state.lock().unwrap();
+    fixture.assignment_reads += 1;
+    Json(tags(&fixture))
 }
 
 async fn change_tags(State(state): State<Arc<Mutex<Fixture>>>) -> Json<Value> {
@@ -515,9 +524,21 @@ async fn category_contract_and_failures() {
         json!({"id": "new-category", "name": "New", "color": "#123456"})
     );
     assert_eq!(data["tags"][1]["id"], "opaque/two");
+    let response = execute("{ tags(category: \"missing\") { id } }").await;
+    assert_eq!(response.errors[0].message, "The category does not exist.");
+    let extensions = response.errors[0].extensions.as_ref().unwrap();
+    assert_eq!(
+        extensions.get("code"),
+        Some(&async_graphql::value!("invalid-category"))
+    );
+    assert_eq!(
+        extensions.get("field"),
+        Some(&async_graphql::value!("category"))
+    );
+    assert_eq!(extensions.get("status"), Some(&async_graphql::value!(422)));
     {
         let state = fixture.lock().unwrap();
-        assert_eq!(state.filter.as_deref(), Some("new-category"));
+        assert_eq!(state.filter, None);
         assert_eq!(state.category_reads, 1);
     }
 
@@ -533,7 +554,8 @@ async fn category_contract_and_failures() {
     assert_eq!(data["recipes"].as_array().unwrap().len(), 2);
     assert_eq!(data["recipes"][0]["tags"][0]["category"]["name"], "New");
     assert_eq!(data["recipes"][1]["tags"][0]["category"]["name"], "New");
-    assert_eq!(fixture.lock().unwrap().category_reads, 1);
+    assert_eq!(fixture.lock().unwrap().category_reads, 0);
+    assert_eq!(fixture.lock().unwrap().assignment_reads, 2);
     {
         let mut state = fixture.lock().unwrap();
         state.category_name = "Changed".into();
@@ -542,14 +564,24 @@ async fn category_contract_and_failures() {
     assert!(response.errors.is_empty(), "{response:?}");
     assert_eq!(
         response.data.into_json().unwrap()["recipes"][0]["tags"][0]["category"]["name"],
-        "Changed"
+        "New"
     );
-    assert_eq!(fixture.lock().unwrap().category_reads, 2);
+    assert_eq!(fixture.lock().unwrap().category_reads, 0);
+    assert_eq!(fixture.lock().unwrap().assignment_reads, 4);
     {
         let mut state = fixture.lock().unwrap();
         state.category_name.clear();
         state.tag_mode.clear();
     }
+    let response = execute(query).await;
+    assert!(response.errors.is_empty(), "{response:?}");
+    assert_eq!(
+        response.data.into_json().unwrap()["recipes"][0]["tags"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
 
     let response = execute("mutation { createTag(category: \"new-category\", name: \"Custom\") { id category { id name color } } }").await;
     assert!(response.errors.is_empty(), "{response:?}");
@@ -602,6 +634,15 @@ async fn category_contract_and_failures() {
                 String::new()
             };
         }
+        let schema =
+            crate::schema::build_schema(crate::mode::RuntimeMode::Testing, Some(publisher.clone()));
+        let execute = |query: &'static str| {
+            schema.execute(
+                Request::new(query)
+                    .data(crate::test_context("owner"))
+                    .data(crate::mode::RuntimeMode::Testing),
+            )
+        };
         for (query, path) in [
             ("{ tags { id category { id } } }", "tags"),
             ("{ recipe(id: \"r\") { id tags { id category { id } } } }", "recipe"),
@@ -623,6 +664,11 @@ async fn category_contract_and_failures() {
             }
         }
     }
+    let schema =
+        crate::schema::build_schema(crate::mode::RuntimeMode::Testing, Some(publisher.clone()));
+    let execute = |query: &'static str| {
+        schema.execute(Request::new(query).data(crate::test_context("owner")))
+    };
     let response = execute("{ tagCategories { id } }").await;
     assert_eq!(response.errors.len(), 1);
     assert!(response.data.into_json().unwrap()["tagCategories"].is_null());
@@ -637,7 +683,7 @@ async fn category_contract_and_failures() {
             Some(&async_graphql::value!("service-unavailable"))
         );
     }
-    assert_eq!(fixture.lock().unwrap().category_reads, reads + 1);
+    assert_eq!(fixture.lock().unwrap().category_reads, reads);
 
     let before = serde_json::to_value(publisher.status()).unwrap()["failed"]
         .as_u64()
@@ -690,6 +736,11 @@ async fn category_contract_and_failures() {
         state.categories_mode.clear();
         state.tag_mode = "missing".into();
     }
+    let schema =
+        crate::schema::build_schema(crate::mode::RuntimeMode::Testing, Some(publisher.clone()));
+    let execute = |query: &'static str| {
+        schema.execute(Request::new(query).data(crate::test_context("owner")))
+    };
     let response = execute("mutation { changeRecipeTags(recipeId: \"r\") { id } }").await;
     assert!(response.errors[0].message.contains("missing category"));
     assert_eq!(
@@ -712,13 +763,18 @@ async fn category_contract_and_failures() {
         Some(&async_graphql::value!("committed"))
     );
     let response = execute("{ tagCategories { id } }").await;
-    assert!(response.errors.is_empty(), "{response:?}");
+    assert_eq!(response.errors.len(), 1);
 
     {
         let mut state = fixture.lock().unwrap();
         state.tag_mode = "empty".into();
         state.categories_mode.clear();
     }
+    let schema =
+        crate::schema::build_schema(crate::mode::RuntimeMode::Testing, Some(publisher.clone()));
+    let execute = |query: &'static str| {
+        schema.execute(Request::new(query).data(crate::test_context("owner")))
+    };
     for query in ["{ tags { id } }", "{ recipe(id: \"r\") { tags { id } } }"] {
         let response = execute(query).await;
         assert!(response.errors.is_empty(), "{response:?}");
@@ -734,5 +790,228 @@ async fn category_contract_and_failures() {
     match previous_nats {
         Some(value) => std::env::set_var("NATS_URL", value),
         None => std::env::remove_var("NATS_URL"),
+    }
+}
+
+#[tokio::test]
+async fn inventory_backoff_recovery_and_nullable_errors() {
+    let _lock = crate::REST_ENDPOINT_TEST_MUTEX.lock().await;
+    let fixture = Arc::new(Mutex::new(Fixture {
+        inventory_offline: true,
+        ..Fixture::default()
+    }));
+    let app = Router::new()
+        .route("/tags", get(inventory))
+        .route("/tags/categories", get(categories))
+        .route("/search/tags", axum::routing::post(search_tags))
+        .with_state(fixture.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let previous = std::env::var_os("REST_ENDPOINT");
+    std::env::set_var(
+        "REST_ENDPOINT",
+        format!("http://{}", listener.local_addr().unwrap()),
+    );
+    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let api = super::TagsApi::new();
+    assert_eq!(fixture.lock().unwrap().inventory_reads, 0);
+    for failures in 1..=8 {
+        let before = tokio::time::Instant::now();
+        assert!(api.list_tags(None).await.is_err());
+        let after = tokio::time::Instant::now();
+        let mut state = api.inventory.state.lock().await;
+        assert_eq!(state.failures, failures);
+        assert_eq!(
+            super::retry_delay(failures),
+            std::time::Duration::from_secs(1 << (failures - 1).min(5))
+        );
+        let deadline = state.failure.as_ref().unwrap().0;
+        assert!(deadline >= before + super::retry_delay(failures));
+        assert!(deadline <= after + super::retry_delay(failures));
+        drop(state);
+        let reads = fixture.lock().unwrap().inventory_reads;
+        assert!(api.list_categories().await.is_err());
+        assert_eq!(fixture.lock().unwrap().inventory_reads, reads);
+        state = api.inventory.state.lock().await;
+        state.failure.as_mut().unwrap().0 = tokio::time::Instant::now();
+    }
+    fixture.lock().unwrap().inventory_offline = false;
+    assert_eq!(api.list_tags(None).await.unwrap().len(), 2);
+    assert_eq!(api.inventory.state.lock().await.failures, 0);
+    fixture.lock().unwrap().inventory_offline = true;
+    assert_eq!(api.list_tags(None).await.unwrap().len(), 2);
+    api.invalidate().await;
+    assert!(api.list_tags(None).await.is_err());
+
+    let schema = crate::schema::build_schema(crate::mode::RuntimeMode::Testing, None);
+    let response = schema
+        .execute(
+            Request::new(
+                "{ maintenance tags { id } searchTags(query: \"x\", excludedTagIds: []) { id } }",
+            )
+            .data(crate::test_context("anonymous"))
+            .data(crate::mode::RuntimeMode::Testing),
+        )
+        .await;
+    assert_eq!(response.errors.len(), 2, "{response:?}");
+    let data = response.data.into_json().unwrap();
+    assert_eq!(data["maintenance"], false);
+    assert!(data["tags"].is_null());
+    assert!(data["searchTags"].is_null());
+    fixture.lock().unwrap().inventory_offline = false;
+    fixture.lock().unwrap().tag_mode = "empty".into();
+    api.invalidate().await;
+    assert!(api.list_tags(None).await.unwrap().is_empty());
+    task.abort();
+    match previous {
+        Some(value) => std::env::set_var("REST_ENDPOINT", value),
+        None => std::env::remove_var("REST_ENDPOINT"),
+    }
+}
+
+#[tokio::test]
+async fn successful_mutations_refresh_inventory_for_subsequent_graphql_reads() {
+    let _lock = crate::REST_ENDPOINT_TEST_MUTEX.lock().await;
+    let fixture = Arc::new(Mutex::new(Fixture {
+        mutable_inventory: true,
+        ..Fixture::default()
+    }));
+    let app = Router::new()
+        .route("/tags", get(inventory).post(create))
+        .route("/tags/{id}", get(get_tag).delete(delete_tag))
+        .route("/tags/categories", get(categories))
+        .route("/search/tags/reindex", axum::routing::post(reindex))
+        .with_state(fixture.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let previous = std::env::var_os("REST_ENDPOINT");
+    std::env::set_var(
+        "REST_ENDPOINT",
+        format!("http://{}", listener.local_addr().unwrap()),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let schema = crate::schema::build_schema(crate::mode::RuntimeMode::Testing, None);
+    let execute = |query: &'static str| {
+        schema.execute(
+            Request::new(query)
+                .data(crate::test_context("owner"))
+                .data(crate::mode::RuntimeMode::Testing),
+        )
+    };
+    let response = execute("{ maintenance tag(id: \"x\") @include(if: false) { id } }").await;
+    assert!(response.errors.is_empty(), "{response:?}");
+    assert_eq!(fixture.lock().unwrap().inventory_reads, 0);
+    let response = execute("{ tags { id } }").await;
+    assert_eq!(
+        response.data.into_json().unwrap()["tags"],
+        json!([{"id":"opaque/one"},{"id":"opaque/two"}])
+    );
+    let response =
+        execute("mutation { createTag(category: \"new-category\", name: \"Added\") { id } }").await;
+    assert!(response.errors.is_empty(), "{response:?}");
+    assert_eq!(
+        response.data.into_json().unwrap()["createTag"]["id"],
+        "created"
+    );
+    let response = execute("{ tags { id } }").await;
+    assert_eq!(
+        response.data.into_json().unwrap()["tags"],
+        json!([{"id":"opaque/one"},{"id":"opaque/two"},{"id":"created"}])
+    );
+    let response = execute("mutation { deleteTag(id: \"opaque/one\") }").await;
+    assert!(response.errors.is_empty(), "{response:?}");
+    let response = execute("{ tags { id } tag(id: \"opaque/one\") { id } }").await;
+    assert!(response.errors.is_empty(), "{response:?}");
+    let data = response.data.into_json().unwrap();
+    assert_eq!(data["tags"], json!([{"id":"opaque/two"},{"id":"created"}]));
+    assert!(data["tag"].is_null());
+    server.abort();
+    match previous {
+        Some(value) => std::env::set_var("REST_ENDPOINT", value),
+        None => std::env::remove_var("REST_ENDPOINT"),
+    }
+}
+
+#[tokio::test]
+async fn mutation_invalidates_before_reindex_and_discards_in_flight_load() {
+    use tokio::sync::Semaphore;
+    let _lock = crate::REST_ENDPOINT_TEST_MUTEX.lock().await;
+    let started = Arc::new(Semaphore::new(0));
+    let release = Arc::new(Semaphore::new(0));
+    let reindex_started = Arc::new(Semaphore::new(0));
+    let reindex_release = Arc::new(Semaphore::new(0));
+    let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let app = Router::new()
+        .route(
+            "/tags",
+            get({
+                let (started, release, reads) = (started.clone(), release.clone(), reads.clone());
+                move || {
+                    let (started, release, reads) =
+                        (started.clone(), release.clone(), reads.clone());
+                    async move {
+                        if reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                            started.add_permits(1);
+                            release.acquire().await.unwrap().forget();
+                            Json(json!([{"id":"old","category":"c","name":"Old"}]))
+                        } else {
+                            Json(json!([]))
+                        }
+                    }
+                }
+            }),
+        )
+        .route(
+            "/tags/categories",
+            get(|| async { Json(json!([{"id":"c","name":"C","color":"#000000"}])) }),
+        )
+        .route(
+            "/tags/{id}",
+            axum::routing::delete(|| async { StatusCode::NO_CONTENT }),
+        )
+        .route(
+            "/search/tags/reindex",
+            axum::routing::post({
+                let (started, release) = (reindex_started.clone(), reindex_release.clone());
+                move || {
+                    let (started, release) = (started.clone(), release.clone());
+                    async move {
+                        started.add_permits(1);
+                        release.acquire().await.unwrap().forget();
+                        StatusCode::ACCEPTED
+                    }
+                }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let previous = std::env::var_os("REST_ENDPOINT");
+    std::env::set_var(
+        "REST_ENDPOINT",
+        format!("http://{}", listener.local_addr().unwrap()),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let api = super::TagsApi::new();
+    let reader = {
+        let api = api.clone();
+        tokio::spawn(async move { api.list_tags(None).await.unwrap() })
+    };
+    started.acquire().await.unwrap().forget();
+    let mutation = {
+        let api = api.clone();
+        tokio::spawn(async move {
+            api.delete_tag("old", &crate::search::SearchApi::new())
+                .await
+                .unwrap()
+        })
+    };
+    reindex_started.acquire().await.unwrap().forget();
+    release.add_permits(1);
+    assert!(reader.await.unwrap().is_empty());
+    assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 2);
+    assert!(api.list_tags(None).await.unwrap().is_empty());
+    reindex_release.add_permits(1);
+    assert!(mutation.await.unwrap());
+    server.abort();
+    match previous {
+        Some(value) => std::env::set_var("REST_ENDPOINT", value),
+        None => std::env::remove_var("REST_ENDPOINT"),
     }
 }
