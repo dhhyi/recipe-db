@@ -208,6 +208,7 @@ defmodule Recipes.Router do
     else
       false ->
         detail = "Expected a JSON object"
+
         {:error, conn, 400, "Bad Request", detail, "invalid-json-object",
          [%{"pointer" => "", "detail" => detail}]}
 

@@ -167,8 +167,10 @@ defmodule Recipes.RouterTest do
     assert request.(%{"id" => nil}).status == 422
     removed_name = request.(%{"name" => nil})
     assert removed_name.status == 422
+
     assert [%{"pointer" => "/name", "detail" => "Required property."}] =
              Jason.decode!(removed_name.resp_body)["errors"]
+
     assert request.(%{"ingredients" => [%{"name" => "Rice", "amount" => 42}]}).status == 422
     assert {:ok, ^created} = Repository.get(created["id"])
     assert Jason.decode!(request.(%{}).resp_body) == created
