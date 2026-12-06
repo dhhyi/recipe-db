@@ -173,7 +173,7 @@ func browseHandler(client graphql.Client) http.HandlerFunc {
 						pageRequest := request
 						pageRequest.page = page
 						response, searchErr := gql.BrowseSearch(r.Context(), client, pageRequest.options(), tagID, includeTag && page == firstPage)
-						optionalOnly := optionalServiceErrors(searchErr)
+						optionalOnly := searchHitTagErrorsOnly(searchErr)
 						if searchErr != nil && !optionalOnly || response == nil || response.SearchRecipes == nil {
 							log.Printf("failed to search recipes: %v", searchErr)
 							status = http.StatusBadGateway
@@ -203,17 +203,18 @@ func browseHandler(client graphql.Client) http.HandlerFunc {
 							break
 						} else {
 							state.Kind, state.Found, state.Page = "search", result.Found, page
-							for _, recipe := range result.Recipes {
-								if recipe == nil {
-									continue
-								}
-								if !seen[recipe.Id] {
-									state.Recipes = append(state.Recipes, *recipe)
-									seen[recipe.Id] = true
-									state.SeenIDs = append(state.SeenIDs, recipe.Id)
+							for _, hit := range result.Hits {
+								if !seen[hit.Id] {
+									recipe := gql.RecipeStub{Id: hit.Id, Name: hit.Name, Rating: hit.Rating, Tags: hit.Tags}
+									if hit.ThumbnailUrl != nil {
+										recipe.Image = &gql.RecipeStubImageImageMetadata{ThumbUrl: *hit.ThumbnailUrl}
+									}
+									state.Recipes = append(state.Recipes, recipe)
+									seen[hit.Id] = true
+									state.SeenIDs = append(state.SeenIDs, hit.Id)
 								}
 							}
-							// Use hit metadata, not the number of successfully hydrated cards.
+							// Use hit metadata, not the number of deduplicated cards.
 							if int64(result.Page)*int64(result.PerPage) < int64(result.Found) {
 								state.NextURL = request.pageURL(page + 1)
 							} else {
