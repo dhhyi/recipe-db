@@ -44,7 +44,8 @@ fn recipeSchemaPresent(schema: Value) !bool {
     const tags = try tagSchemaPresent(schema);
     const thumbnail = try fieldPresent(schema, "thumbnail_url", "string", false);
     const image_complete = try fieldPresent(schema, "image_projection_complete", "bool", false);
-    return tags and thumbnail and image_complete;
+    const image_pending = try fieldPresent(schema, "image_reconcile_pending", "bool", false);
+    return tags and thumbnail and image_complete and image_pending;
 }
 
 const OptionalSource = enum { rating, image, inspirations, tags };
@@ -94,13 +95,7 @@ pub const Index = struct {
     cfg: Config,
     message: ?*c.natsMsg = null,
     checkpoint: u64 = 0,
-    image_degraded: bool = false,
-
-    pub fn takeImageDegraded(self: *Index) bool {
-        const degraded = self.image_degraded;
-        self.image_degraded = false;
-        return degraded;
-    }
+    last_image_degraded: bool = false,
 
     pub fn saveCheckpoint(self: *Index, sequence: u64) !void {
         // O_PATH directory descriptors cannot be fsynced on Linux.
@@ -137,12 +132,14 @@ pub const Index = struct {
             const names = try tagFieldPresent(current, "tag_names", false);
             const thumbnail = try fieldPresent(current, "thumbnail_url", "string", false);
             const image_complete = try fieldPresent(current, "image_projection_complete", "bool", false);
-            if (ids and names and thumbnail and image_complete) return;
+            const image_pending = try fieldPresent(current, "image_reconcile_pending", "bool", false);
+            if (ids and names and thumbnail and image_complete and image_pending) return;
             var fields = std.ArrayList(Value).init(a);
             if (!ids) try fields.append(try parse(a, "{\"name\":\"tag_ids\",\"type\":\"string[]\",\"optional\":true,\"facet\":true}"));
             if (!names) try fields.append(try parse(a, "{\"name\":\"tag_names\",\"type\":\"string[]\",\"optional\":true,\"facet\":false,\"locale\":\"de\"}"));
             if (!thumbnail) try fields.append(try parse(a, "{\"name\":\"thumbnail_url\",\"type\":\"string\",\"optional\":true,\"facet\":false}"));
             if (!image_complete) try fields.append(try parse(a, "{\"name\":\"image_projection_complete\",\"type\":\"bool\",\"optional\":true,\"facet\":false}"));
+            if (!image_pending) try fields.append(try parse(a, "{\"name\":\"image_reconcile_pending\",\"type\":\"bool\",\"optional\":true,\"facet\":false}"));
             const migrated = try self.typesense(a, "PATCH", collection, try encode(a, .{ .fields = fields.items }));
             if (migrated.status != 200) return error.TypesenseSchema;
             // Confirm the deployed schema, not merely acceptance of the update.
@@ -165,6 +162,7 @@ pub const Index = struct {
         if (response.status != 200 and response.status != 404) return error.TypesenseUnavailable;
     }
     pub fn reload(self: *Index, a: Allocator, id: []const u8) !bool {
+        self.last_image_degraded = false;
         var vars = object(a);
         try vars.object.put("id", str(id));
         const response = try self.gql(a, operations.IndexRecipe, vars, true);
@@ -174,12 +172,28 @@ pub const Index = struct {
             return false;
         }
         const old = try self.previous(a, id);
-        const doc = try recipeDocument(a, recipe, response.failed, old, id);
+        var doc = try recipeDocument(a, recipe, response.failed, old, id);
+        try doc.object.put("image_reconcile_pending", .{ .bool = response.failed.contains(.image) });
         // POST upsert replaces the whole document, unlike PATCH which retains omitted fields.
         const written = try self.typesense(a, "POST", collection ++ "/documents?action=upsert", try encode(a, doc));
         if (written.status != 200 and written.status != 201) return error.TypesenseWriteFailed;
-        if (response.failed.contains(.image)) self.image_degraded = true;
+        self.last_image_degraded = response.failed.contains(.image);
         return true;
+    }
+    pub fn reconcileImage(self: *Index, a: Allocator, page: *u64) !bool {
+        const path = try std.fmt.allocPrint(a, collection ++ "/documents/search?q=%2A&query_by=name&filter_by=image_reconcile_pending%3A%3Dtrue&sort_by=recipe_id_sort%3Aasc&per_page=1&page={d}&include_fields=id&highlight_fields=none", .{page.*});
+        const response = try self.typesense(a, "GET", path, null);
+        if (response.status != 200) return error.TypesenseUnavailable;
+        const pending = try pendingImageHit(try parse(a, response.body), page.*);
+        const id = pending.id orelse {
+            page.* = 1;
+            return false;
+        };
+        const cleared = if (self.reload(a, id)) |_| !self.last_image_degraded else |err| failed: {
+            std.log.warn("image reconciliation for recipe {s} failed: {s}", .{ id, @errorName(err) });
+            break :failed false;
+        };
+        return advanceImagePage(page, pending.found, cleared);
     }
     pub fn rebuild(self: *Index, a: Allocator) !void {
         try self.schema(a);
@@ -205,6 +219,61 @@ pub const Index = struct {
         }
     }
 };
+
+fn pendingImageHit(root: Value, page: u64) !struct { id: ?[]const u8, found: u64 } {
+    const cutoff = try get(root, "search_cutoff");
+    if (cutoff != .bool or cutoff.bool) return error.InvalidDependencyResponse;
+    const count = try get(root, "found");
+    if (count != .integer or count.integer < 0) return error.InvalidDependencyResponse;
+    const found: u64 = @intCast(count.integer);
+    const hits = try array(try get(root, "hits"));
+    if (hits.len > 1 or page == 0) return error.InvalidDependencyResponse;
+    if (hits.len == 0) {
+        if (page <= found) return error.InvalidDependencyResponse;
+        return .{ .id = null, .found = found };
+    }
+    if (page > found) return error.InvalidDependencyResponse;
+    const id = try text(try get(try get(hits[0], "document"), "id"));
+    if (id.len == 0) return error.InvalidDependencyResponse;
+    return .{ .id = id, .found = found };
+}
+
+test "image reconciliation rejects incomplete or malformed search results" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_][]const u8{
+        "{\"found\":1,\"hits\":[{\"document\":{\"id\":\"a\"}}]}",
+        "{\"found\":1,\"search_cutoff\":true,\"hits\":[{\"document\":{\"id\":\"a\"}}]}",
+        "{\"found\":1,\"search_cutoff\":false}",
+        "{\"found\":1,\"search_cutoff\":false,\"hits\":[]}",
+        "{\"found\":1,\"search_cutoff\":false,\"hits\":[{\"document\":{\"id\":\"\"}}]}",
+        "{\"found\":0,\"search_cutoff\":false,\"hits\":[{\"document\":{\"id\":\"a\"}}]}",
+    }) |response| try std.testing.expectError(error.InvalidDependencyResponse, pendingImageHit(try parse(a, response), 1));
+    try std.testing.expect((try pendingImageHit(try parse(a, "{\"found\":0,\"search_cutoff\":false,\"hits\":[]}"), 1)).id == null);
+    try std.testing.expect((try pendingImageHit(try parse(a, "{\"found\":1,\"search_cutoff\":false,\"hits\":[]}"), 2)).id == null);
+}
+
+fn advanceImagePage(page: *u64, found: u64, cleared: bool) bool {
+    if (!cleared) page.* += 1;
+    const end = if (cleared) found - 1 else found;
+    if (page.* > end) {
+        page.* = 1;
+        return false;
+    }
+    return true;
+}
+
+test "image reconciliation rotates past failures and handles shrinking results" {
+    var page: u64 = 1;
+    try std.testing.expect(advanceImagePage(&page, 3, false));
+    try std.testing.expectEqual(@as(u64, 2), page);
+    try std.testing.expect(advanceImagePage(&page, 3, true));
+    try std.testing.expectEqual(@as(u64, 2), page);
+    try std.testing.expect(!advanceImagePage(&page, 2, false));
+    try std.testing.expectEqual(@as(u64, 1), page);
+    try std.testing.expect(!advanceImagePage(&page, 1, true));
+}
 
 fn recipeDocument(a: Allocator, recipe: Value, failed: std.EnumSet(OptionalSource), old: ?Value, id: []const u8) !Value {
     if (!std.mem.eql(u8, try text(try get(recipe, "id")), id)) return error.InvalidDependencyResponse;
@@ -620,7 +689,7 @@ test "recoverable image outage preserves the thumbnail without blocking other re
             var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
             defer arena.deinit();
             const a = arena.allocator();
-            for (0..11) |step| {
+            for (0..16) |step| {
                 var fds = [_]std.posix.pollfd{.{ .fd = self.server.stream.handle, .events = std.posix.POLL.IN, .revents = 0 }};
                 if (try std.posix.poll(&fds, 5000) == 0) return error.FixtureTimeout;
                 const connection = try self.server.accept();
@@ -630,7 +699,7 @@ test "recoverable image outage preserves the thumbnail without blocking other re
                 var request = try server.receiveHead();
                 const body = try (try request.reader()).readAllAlloc(a, 8192);
                 switch (step) {
-                    0 => {
+                    0, 9 => {
                         try std.testing.expectEqualStrings("/graphql", request.head.target);
                         try std.testing.expectEqual(.POST, request.head.method);
                         var headers = request.iterateHeaders();
@@ -649,12 +718,12 @@ test "recoverable image outage preserves the thumbnail without blocking other re
                             \\"errors":[{"message":"images unavailable","path":["recipe","image"],"extensions":{"code":"service-unavailable","status":503,"service":"images"}}]}
                         , .{ .keep_alive = false });
                     },
-                    1 => {
+                    1, 10 => {
                         try std.testing.expectEqualStrings(collection ++ "/documents/r1", request.head.target);
                         try std.testing.expectEqual(.GET, request.head.method);
                         try request.respond(previousFixture, .{ .keep_alive = false });
                     },
-                    2 => {
+                    2, 11 => {
                         try std.testing.expectEqualStrings(collection ++ "/documents?action=upsert", request.head.target);
                         try std.testing.expectEqual(.POST, request.head.method);
                         const doc = try parse(a, body);
@@ -665,11 +734,12 @@ test "recoverable image outage preserves the thumbnail without blocking other re
                         try std.testing.expectEqual(try @import("timestamp.zig").microseconds("2026-10-09T14:00:00.654321Z"), (try get(doc, "updated_at")).integer);
                         try std.testing.expect((try get(doc, "has_image")).bool);
                         try std.testing.expectEqualStrings("/old-thumb", try text(try get(doc, "thumbnail_url")));
+                        try std.testing.expect((try get(doc, "image_reconcile_pending")).bool);
                         try std.testing.expectEqual(@as(i64, 5), (try get(doc, "rating_average")).integer);
                         try std.testing.expectEqual(@as(usize, 0), (try array(try get(doc, "inspiration_urls"))).len);
                         try request.respond("{}", .{ .keep_alive = false });
                     },
-                    3, 8 => {
+                    3, 13 => {
                         try std.testing.expectEqualStrings("/graphql", request.head.target);
                         const payload = try parse(a, body);
                         const id = if (step == 3) "r2" else "r1";
@@ -679,15 +749,16 @@ test "recoverable image outage preserves the thumbnail without blocking other re
                         try recipe.object.put("image", try parse(a, "{\"thumbUrl\":\"/recovered\"}"));
                         try request.respond(try encode(a, .{ .data = .{ .recipe = recipe } }), .{ .keep_alive = false });
                     },
-                    4, 9 => {
+                    4, 14 => {
                         try std.testing.expectEqualStrings(if (step == 4) collection ++ "/documents/r2" else collection ++ "/documents/r1", request.head.target);
                         try request.respond(previousFixture, .{ .keep_alive = false });
                     },
-                    5, 10 => {
+                    5, 15 => {
                         try std.testing.expectEqualStrings(collection ++ "/documents?action=upsert", request.head.target);
                         const doc = try parse(a, body);
                         try std.testing.expectEqualStrings(if (step == 5) "r2" else "r1", try text(try get(doc, "id")));
                         try std.testing.expectEqualStrings("/recovered", try text(try get(doc, "thumbnail_url")));
+                        try std.testing.expect(!(try get(doc, "image_reconcile_pending")).bool);
                         try request.respond("{}", .{ .keep_alive = false });
                     },
                     6 => {
@@ -700,6 +771,10 @@ test "recoverable image outage preserves the thumbnail without blocking other re
                         try std.testing.expectEqualStrings(collection ++ "/documents/r3", request.head.target);
                         try std.testing.expectEqual(.DELETE, request.head.method);
                         try request.respond("{}", .{ .keep_alive = false });
+                    },
+                    8, 12 => {
+                        try std.testing.expect(std.mem.indexOf(u8, request.head.target, "filter_by=image_reconcile_pending%3A%3Dtrue") != null);
+                        try request.respond("{\"found\":1,\"search_cutoff\":false,\"hits\":[{\"document\":{\"id\":\"r1\"}}]}", .{ .keep_alive = false });
                     },
                     else => unreachable,
                 }
@@ -726,18 +801,19 @@ test "recoverable image outage preserves the thumbnail without blocking other re
     } };
     const thread = try std.Thread.spawn(.{}, Fixture.run, .{&fixture});
     const result = index.reload(a, "r1");
-    const degraded = index.takeImageDegraded();
     const unrelated = index.reload(a, "r2");
     const deleted = index.reload(a, "r3");
-    const recovered = index.reload(a, "r1");
+    var page: u64 = 1;
+    const retry = index.reconcileImage(a, &page);
+    const recovered = index.reconcileImage(a, &page);
     thread.join();
     if (fixture.failure) |err| return err;
     try std.testing.expect(try result);
-    try std.testing.expect(degraded);
-    try std.testing.expect(!index.takeImageDegraded());
     try std.testing.expect(try unrelated);
     try std.testing.expect(!try deleted);
-    try std.testing.expect(try recovered);
+    try std.testing.expect(!try retry);
+    try std.testing.expect(!try recovered);
+    try std.testing.expectEqual(@as(u64, 1), page);
 }
 
 test "startup rebuild creates the recipe collection from the current schema" {
@@ -839,11 +915,12 @@ test "populated legacy thumbnail migration fails closed on image outage and reco
                     0 => {
                         var legacy = try parse(a, @embedFile("schema.json"));
                         const fields = &legacy.object.getPtr("fields").?.array;
-                        for (fields.items, 0..) |field, i| {
-                            if (std.mem.eql(u8, try text(try get(field, "name")), "thumbnail_url")) {
+                        var i: usize = 0;
+                        while (i < fields.items.len) {
+                            const name = try text(try get(fields.items[i], "name"));
+                            if (std.mem.eql(u8, name, "thumbnail_url") or std.mem.eql(u8, name, "image_projection_complete") or std.mem.eql(u8, name, "image_reconcile_pending")) {
                                 _ = fields.orderedRemove(i);
-                                break;
-                            }
+                            } else i += 1;
                         }
                         try legacy.object.put("num_documents", .{ .integer = 1 });
                         try request.respond(try encode(a, legacy), .{ .keep_alive = false });
@@ -851,8 +928,10 @@ test "populated legacy thumbnail migration fails closed on image outage and reco
                     1 => {
                         try std.testing.expectEqual(.PATCH, request.head.method);
                         const patch = try parse(a, body);
-                        try std.testing.expectEqual(@as(usize, 1), (try array(try get(patch, "fields"))).len);
+                        try std.testing.expectEqual(@as(usize, 3), (try array(try get(patch, "fields"))).len);
                         try std.testing.expect(try fieldPresent(patch, "thumbnail_url", "string", false));
+                        try std.testing.expect(try fieldPresent(patch, "image_projection_complete", "bool", false));
+                        try std.testing.expect(try fieldPresent(patch, "image_reconcile_pending", "bool", false));
                         try request.respond("{}", .{ .keep_alive = false });
                     },
                     2, 6, 12, 18 => try request.respond(@embedFile("schema.json"), .{ .keep_alive = false }),
@@ -878,6 +957,7 @@ test "populated legacy thumbnail migration fails closed on image outage and reco
                         const doc = try parse(a, body);
                         try std.testing.expect(!(try get(doc, "has_image")).bool);
                         try std.testing.expect(!doc.object.contains("thumbnail_url"));
+                        try std.testing.expect((try get(doc, "image_reconcile_pending")).bool);
                         try request.respond("{}", .{ .keep_alive = false });
                     },
                     10, 22 => {
@@ -916,18 +996,14 @@ test "populated legacy thumbnail migration fails closed on image outage and reco
     const retry = index.rebuild(a);
     state.complete(2, if (retry) null else |err| @errorName(err));
     const outage = index.rebuild(a);
-    const degraded = index.takeImageDegraded();
     const recovered = index.rebuild(a);
-    const still_degraded = index.takeImageDegraded();
     thread.join();
     if (fixture.failure) |err| return err;
     try std.testing.expectError(error.OptionalSourceUnavailableWithoutPreviousDocument, first);
     try retry;
     try std.testing.expect(state.ready);
     try outage;
-    try std.testing.expect(degraded);
     try recovered;
-    try std.testing.expect(!still_degraded);
 }
 
 test "legacy migration retries across restart and manual rebuild clears a private source reset" {
@@ -973,6 +1049,7 @@ test "legacy migration retries across restart and manual rebuild clears a privat
                         try std.testing.expect(try tagFieldPresent(patch, "tag_names", false));
                         try std.testing.expect(try fieldPresent(patch, "thumbnail_url", "string", false));
                         try std.testing.expect(try fieldPresent(patch, "image_projection_complete", "bool", false));
+                        try std.testing.expect(try fieldPresent(patch, "image_reconcile_pending", "bool", false));
                         try request.respond("{}", .{ .keep_alive = false });
                     },
                     2, 6, 12, 18 => try request.respond(@embedFile("schema.json"), .{ .keep_alive = false }),
