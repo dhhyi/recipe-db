@@ -1,0 +1,152 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+set +x
+umask 077
+
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+driver="$root/.scripts/production-k3d.sh"
+values=${1:?usage: production-k3d-overlap-rehearsal.sh VALUES RELEASE CURL_CONFIG RESULT_DIRECTORY}
+release=${2:?missing immutable release}
+curl_config=${3:?missing owner curl configuration}
+result=${4:?missing new result directory}
+[[ $# == 4 && $result == "$root/.local/"* && ! -e $result ]] || {
+  echo 'Result directory must be new and inside .local in this worktree' >&2
+  exit 1
+}
+[[ $release =~ ^ghcr\.io/dhhyi/recipe-db-releases@sha256:[a-f0-9]{64}$ ]] || exit 1
+cluster=$(yq -r '.cluster' "$values")
+context=$(yq -r '.context' "$values")
+namespace=$(yq -r '.namespace' "$values")
+origin=$(yq -r '.origin' "$values")
+rehearsal_id=$(yq -r '.rehearsalId' "$values")
+[[ $(yq -r '.target' "$values") == local &&
+$rehearsal_id =~ ^[a-f0-9]{16}$ &&
+$cluster == "recipe-db-rehearsal-${rehearsal_id:0:8}-s" &&
+$context == "k3d-$cluster" && $namespace == recipe-db ]] || {
+  echo 'Expected the isolated source cluster of a local backup rehearsal' >&2
+  exit 1
+}
+mkdir "$result"
+backup_pid=''
+forward_pid=''
+cleanup() {
+  local status=$?
+  trap - EXIT INT TERM
+  if [[ -n $forward_pid ]]; then
+    kill "$forward_pid" 2> /dev/null || true
+    wait "$forward_pid" 2> /dev/null || true
+  fi
+  if [[ -n $backup_pid ]]; then
+    wait "$backup_pid" || status=1
+  fi
+  exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+kube() {
+  bash "$driver" kubectl "$values" "$@"
+}
+graphql() {
+  local query=$1 response=$2
+  jq -n --arg query "$query" '{query:$query}' > "$result/request.json"
+  curl --silent --show-error --connect-timeout 5 --max-time 20 \
+    --config "$curl_config" --header 'Content-Type: application/json' \
+    --data-binary "@$result/request.json" --output "$response" \
+    --write-out '%{http_code}' "$origin/graphql"
+}
+
+bash "$driver" verify "$values" > "$result/verify.log" 2>&1
+status=$(graphql 'mutation { createRecipe(value: {name: "Overlap rehearsal seed"}) { id } }' \
+  "$result/seed.json")
+[[ $status == 200 ]]
+seed_id=$(jq -er '.data.createRecipe.id | select(type == "string" and length > 0)' "$result/seed.json")
+kube get pods -l app.kubernetes.io/name=recipes -o json > "$result/recipes-before.json"
+recipe_pod=$(jq -er '.items | select(length == 1) | .[0].metadata.name' "$result/recipes-before.json")
+recipe_uid=$(jq -er '.items[0].metadata.uid' "$result/recipes-before.json")
+kube exec "$recipe_pod" -c recipes -- busybox wget -q -O- http://127.0.0.1:5000/recipes \
+  > "$result/before.json"
+jq -e --arg id "$seed_id" 'any(.[]; .id == $id)' "$result/before.json" > /dev/null
+
+kube get pods -l app.kubernetes.io/name=search -o json > "$result/search-before.json"
+search_pod=$(jq -er '.items | select(length == 1) | .[0].metadata.name' "$result/search-before.json")
+search_uid=$(jq -er '.items[0].metadata.uid' "$result/search-before.json")
+# A process in the same container resumes PID 1 even if the probe fails.
+kube exec "$search_pod" -c search -- sh -c \
+  '(sleep 90; kill -CONT 1) </dev/null >/dev/null 2>&1 & kill -STOP 1'
+bash "$driver" --release-sources-from-git backup-run "$values" "$release" "$result/snapshot" \
+  > "$result/backup.log" 2>&1 &
+backup_pid=$!
+
+deadline=$((SECONDS + 80))
+while ((SECONDS < deadline)); do
+  kill -0 "$backup_pid" 2> /dev/null || {
+    echo 'Backup ended before the controlled overlap was observed' >&2
+    exit 1
+  }
+  kube get pods -o json > "$result/overlap-pods.json"
+  if jq -e --arg uid "$search_uid" --arg recipe_uid "$recipe_uid" '
+      any(.items[]; .metadata.uid == $uid and .metadata.deletionTimestamp != null
+        and any(.status.containerStatuses[]?; .name == "search" and .state.running != null))
+      and any(.items[]; .metadata.labels["app.kubernetes.io/name"] == "recipes"
+        and .metadata.uid != $recipe_uid and .metadata.deletionTimestamp == null
+        and any(.spec.containers[]; .name == "recipes" and
+          any(.env[]?; .name == "MODE" and .value == "backup"))
+        and any(.status.conditions[]?; .type == "Ready" and .status == "True"))
+    ' "$result/overlap-pods.json" > /dev/null; then
+    break
+  fi
+  sleep 1
+done
+((SECONDS < deadline)) || {
+  echo 'Controlled overlap did not converge' >&2
+  exit 1
+}
+recipe_pod=$(jq -er --arg uid "$recipe_uid" '
+  [.items[] | select(.metadata.labels["app.kubernetes.io/name"] == "recipes"
+    and .metadata.uid != $uid and .metadata.deletionTimestamp == null
+    and any(.status.conditions[]?; .type == "Ready" and .status == "True"))]
+  | select(length == 1) | .[0].metadata.name' "$result/overlap-pods.json")
+kube port-forward "pod/$recipe_pod" :5000 > "$result/port-forward.log" 2>&1 &
+forward_pid=$!
+deadline=$((SECONDS + 15))
+port=''
+while ((SECONDS < deadline)); do
+  port=$(sed -n 's/^Forwarding from 127\.0\.0\.1:\([0-9][0-9]*\) -> 5000$/\1/p' \
+    "$result/port-forward.log")
+  [[ -n $port ]] && break
+  kill -0 "$forward_pid" 2> /dev/null || exit 1
+  sleep 1
+done
+[[ $port =~ ^[0-9]+$ ]]
+recipe_url="http://127.0.0.1:$port/recipes"
+curl --silent --show-error --fail --max-time 10 "$recipe_url" > "$result/during-before.json"
+status=$(graphql 'mutation { createRecipe(value: {name: "Overlap GraphQL write"}) { id } }' \
+  "$result/graphql-denied.json")
+[[ $status == 503 ]] && jq -e '.code == "maintenance-mode"' "$result/graphql-denied.json" > /dev/null
+status=$(curl --silent --show-error --max-time 10 --header 'Content-Type: application/json' \
+  --data '{"name":"Overlap direct write"}' --output "$result/rest-denied.json" \
+  --write-out '%{http_code}' "$recipe_url")
+[[ $status == 503 ]] && jq -e '.code == "maintenance-mode"' "$result/rest-denied.json" > /dev/null
+curl --silent --show-error --fail --max-time 10 "$recipe_url" > "$result/during-after.json"
+jq -S 'sort_by(.id)' "$result/before.json" > "$result/before-sorted.json"
+jq -S 'sort_by(.id)' "$result/during-before.json" > "$result/during-before-sorted.json"
+jq -S 'sort_by(.id)' "$result/during-after.json" > "$result/during-after-sorted.json"
+cmp "$result/before-sorted.json" "$result/during-before-sorted.json"
+cmp "$result/before-sorted.json" "$result/during-after-sorted.json"
+kube get pod "$search_pod" -o json > "$result/search-after-probes.json"
+jq -e --arg uid "$search_uid" '.metadata.uid == $uid and .metadata.deletionTimestamp != null
+  and any(.status.containerStatuses[]?; .name == "search" and .state.running != null)' \
+  "$result/search-after-probes.json" > /dev/null
+kill "$forward_pid"
+wait "$forward_pid" 2> /dev/null || true
+forward_pid=''
+wait "$backup_pid"
+backup_pid=''
+[[ -s $result/snapshot/manifest.json ]]
+[[ ! -e $result/snapshot/backup-state.json ]]
+kube --namespace kube-system get lease recipe-db-deploy --ignore-not-found -o json \
+  > "$result/lease-after.json"
+[[ ! -s $result/lease-after.json ]]
+echo 'Controlled overlap rejected both writes and preserved recipe data; backup and recovery succeeded.'
