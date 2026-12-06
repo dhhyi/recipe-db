@@ -78,7 +78,7 @@ Feature: search recipes
     * status 200
     * match response.errors == '#notpresent'
     * def thumbnail = response.data.addImage.thumbUrl
-    * def hitQuery = 'query($options: JSON!) { searchRecipes(options: $options) { found hits { id name ratingAverage ratingCount thumbnailUrl tags { id name category { id } } } } }'
+    * def hitQuery = 'query($options: JSON!) { searchRecipes(options: $options) { found hits { id name rating { ...RatingFields } thumbnailUrl tags { id name category { id } } } } } fragment RatingFields on Rating { recipeId average count }'
     * request { query: '#(hitQuery)', variables: { options: { q: '#(searchToken + " Kartoffel")', query_by: 'name', sort_by: 'rating_average:desc' } } }
     * retry until response.data != null && response.data.searchRecipes != null && response.data.searchRecipes.hits.length == 2 && response.data.searchRecipes.hits[0].thumbnailUrl == thumbnail && response.data.searchRecipes.hits[0].tags != null && response.data.searchRecipes.hits[0].tags.length == 1
     * method post
@@ -87,8 +87,8 @@ Feature: search recipes
     * match response.data.searchRecipes ==
       """
       { found: 2, hits: [
-        { id: '#(soupId)', name: '#(searchToken + " Kartoffelsuppe")', ratingAverage: 5, ratingCount: 1, thumbnailUrl: '#(thumbnail)', tags: ['#(tag)'] },
-        { id: '#(saladId)', name: '#(searchToken + " Kartoffelsalat")', ratingAverage: 3, ratingCount: 1, thumbnailUrl: null, tags: [] }
+        { id: '#(soupId)', name: '#(searchToken + " Kartoffelsuppe")', rating: { recipeId: '#(soupId)', average: 5, count: 1 }, thumbnailUrl: '#(thumbnail)', tags: ['#(tag)'] },
+        { id: '#(saladId)', name: '#(searchToken + " Kartoffelsalat")', rating: { recipeId: '#(saladId)', average: 3, count: 1 }, thumbnailUrl: null, tags: [] }
       ] }
       """
 

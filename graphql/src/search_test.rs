@@ -225,8 +225,7 @@ fn similarity_schema_is_nullable_and_id_only() {
     for field in [
         "similarRecipeIds(recipeId: ID!): [ID!]\n",
         "hits: [RecipeSearchHit!]!",
-        "ratingAverage: Float",
-        "ratingCount: Int",
+        "rating: Rating",
         "thumbnailUrl: String",
         "tags: [Tag!]",
         "recipes: [Recipe]!",
@@ -584,8 +583,13 @@ async fn indexed_hits_are_ordered_lazy_and_enriched_from_inventory() {
     let _server = start(fixture.clone()).await;
     let schema = crate::schema::build_schema(crate::mode::RuntimeMode::Testing, None);
     let query = |fields: &str| {
+        let fragment = if fields.contains("...RatingFields") {
+            "fragment RatingFields on Rating { recipeId average count }"
+        } else {
+            ""
+        };
         Request::new(format!(
-                        "query($options: JSON!) {{ searchRecipes(options: $options) {{ hits {{ {fields} }} }} }}"
+                        "query($options: JSON!) {{ searchRecipes(options: $options) {{ hits {{ {fields} }} }} }} {fragment}"
                     ))
                     .variables(Variables::from_json(json!({"options": {"page": 1}})))
                     .data(crate::test_context("anonymous"))
@@ -612,7 +616,7 @@ async fn indexed_hits_are_ordered_lazy_and_enriched_from_inventory() {
         );
     }
 
-    let response = schema.execute(query("id name ratingAverage ratingCount thumbnailUrl tags { id name category { id name color } }")).await;
+    let response = schema.execute(query("id name rating { ...RatingFields } thumbnailUrl tags { id name category { id name color } }")).await;
     assert!(response.errors.is_empty(), "{:?}", response.errors);
     let hits = response.data.into_json().unwrap()["searchRecipes"]["hits"]
         .as_array()
@@ -622,7 +626,7 @@ async fn indexed_hits_are_ordered_lazy_and_enriched_from_inventory() {
         hits[0],
         json!({
             "id": "match-0000", "name": "Indexed match-0000",
-            "ratingAverage": 4.5, "ratingCount": 2, "thumbnailUrl": "/image.jpg",
+            "rating": {"recipeId": "match-0000", "average": 4.5, "count": 2}, "thumbnailUrl": "/image.jpg",
             "tags": [
                 {"id": "tag-two", "name": "Second", "category": {"id": "course", "name": "Gang", "color": "#d8b4fe"}},
                 {"id": "tag-one", "name": "First", "category": {"id": "cuisine", "name": "Küche", "color": "#93c5fd"}}
@@ -683,7 +687,7 @@ async fn indexed_search_requires_request_context() {
     let _server = start(fixture.clone()).await;
     let schema = crate::schema::build_schema(crate::mode::RuntimeMode::Testing, None);
     let response = schema.execute(
-                    Request::new("query($options: JSON!) { searchRecipes(options: $options) { hits { id ratingAverage ratingCount tags { id } } } }")
+                    Request::new("query($options: JSON!) { searchRecipes(options: $options) { hits { id rating { average count } tags { id } } } }")
                         .variables(Variables::from_json(json!({"options": {"page": 1}}))),
                 ).await;
     assert_eq!(
@@ -710,13 +714,13 @@ async fn indexed_rating_fields_enforce_request_context() {
         async_graphql::EmptySubscription,
     )
     .finish();
-    let query = "{ hit { id ratingAverage ratingCount } }";
+    let query = "{ hit { id rating { recipeId average count } } }";
     let response = schema.execute(query).await;
     assert_eq!(
         response.data.into_json().unwrap(),
-        json!({"hit": {"id": "match-0000", "ratingAverage": null, "ratingCount": null}})
+        json!({"hit": {"id": "match-0000", "rating": null}})
     );
-    assert_eq!(response.errors.len(), 2);
+    assert_eq!(response.errors.len(), 1);
 
     for role in ["anonymous", "member", "owner"] {
         let response = schema
@@ -725,7 +729,7 @@ async fn indexed_rating_fields_enforce_request_context() {
         assert!(response.errors.is_empty(), "{role}: {:?}", response.errors);
         assert_eq!(
             response.data.into_json().unwrap(),
-            json!({"hit": {"id": "match-0000", "ratingAverage": 4.5, "ratingCount": 2}})
+            json!({"hit": {"id": "match-0000", "rating": {"recipeId": "match-0000", "average": 4.5, "count": 2}}})
         );
     }
 }

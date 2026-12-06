@@ -261,21 +261,16 @@ pub struct RecipeSearchHit {
 
 #[ComplexObject]
 impl RecipeSearchHit {
-    async fn rating_average(&self, ctx: &Context<'_>) -> Option<Result<f64, Error>> {
+    async fn rating(&self, ctx: &Context<'_>) -> Option<Result<crate::ratings::Rating, Error>> {
         Some((|| {
             ctx.data::<crate::auth::RequestContext>()?
                 .require(crate::auth::Capability::ReadAggregateRatings)
                 .map_err(crate::auth::AuthorizationError::into_graphql_error)?;
-            Ok(self.rating_average)
-        })())
-    }
-
-    async fn rating_count(&self, ctx: &Context<'_>) -> Option<Result<i32, Error>> {
-        Some((|| {
-            ctx.data::<crate::auth::RequestContext>()?
-                .require(crate::auth::Capability::ReadAggregateRatings)
-                .map_err(crate::auth::AuthorizationError::into_graphql_error)?;
-            Ok(self.rating_count)
+            Ok(crate::ratings::Rating {
+                recipe_id: self.id.clone(),
+                average: Some(self.rating_average),
+                count: Some(self.rating_count),
+            })
         })())
     }
 
