@@ -638,7 +638,8 @@ async def test_advanced_search_discovery_validation_and_indexed_results():
             await anyio.sleep(0.2)
         assert (result["page"], result["perPage"]) == (1, 1)
         assert result["hits"][0]["tags"] == [tag]
-        assert result["facets"]
+        tag_facet = next(facet for facet in result["facets"] if facet["field_name"] == "tag_ids")
+        assert any(count["value"] == tag["id"] and count["count"] == 2 for count in tag_facet["counts"])
         response = await owner.call_tool(
             "search_recipes_advanced", {"options": {**options, "page": 2}}
         )

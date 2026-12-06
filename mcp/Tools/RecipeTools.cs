@@ -170,6 +170,8 @@ public class RecipeTools(
         "filter_by: '<field>:=<value>', sort_by: '<field>:asc', or facet_by: '<facet-field>'. " +
         "Indexed tag IDs identify tags for filtering; selected tags are enriched from current inventory " +
         "and missing IDs are omitted. Ratings are indexed aggregates, not authoritative live ratings. " +
+        "Application semantics: indexed timestamps are Unix microseconds; unrated recipes have rating " +
+        "average and count zero; the name-sort key is normalized for ordering, not display. " +
         "ID and name always return; request rating or tags via fields. Use 'get_recipe' for authoritative details."
     )]
     public async Task<string> SearchRecipesAdvanced(

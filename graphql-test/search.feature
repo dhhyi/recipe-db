@@ -48,11 +48,12 @@ Feature: search recipes
     * match schema.name == 'recipes'
     * assert schema.num_documents >= 3
     * match schema.fields == '#array'
+    * match each schema.fields contains { name: '#string', type: '#string' }
     * def fieldsNamed = function(name){ return karate.filter(schema.fields, function(field){ return field.name == name }) }
     * match fieldsNamed('name')[0] contains { type: 'string' }
     * match fieldsNamed('tag_ids')[0] contains { type: 'string[]', facet: true }
     * match fieldsNamed('rating_average')[0] contains { type: 'float', facet: true }
-    * def hasSensitiveKey = function(value){ if (value == null || typeof value != 'object') return false; return Object.keys(value).some(function(key){ return /api.?key|secret|password|credential|token/i.test(key) || hasSensitiveKey(value[key]) }) }
+    * def hasSensitiveKey = function(value){ if (value == null || typeof value != 'object') return false; return Object.keys(value).some(function(key){ return /api.?key|secret|password|credential|^(token|access.?token|auth.?token|bearer.?token|refresh.?token)$/i.test(key) || hasSensitiveKey(value[key]) }) }
     * assert !hasSensitiveKey(schema)
 
   Scenario: German search returns ordered recipes with full GraphQL fields
@@ -125,7 +126,7 @@ Feature: search recipes
     * match response.data.searchRecipes.facets[0] contains { field_name: 'ingredients' }
     * match response.data.searchRecipes.facets[0].counts contains { value: 'Kartoffeln', count: 2, highlighted: 'Kartoffeln' }
     * def excludedFilter = 'tag_ids:!=`' + tag.id + '`'
-    * request { query: '#(advancedQuery)', variables: { options: { q: '#(searchToken + " Kartoffel")', query_by: 'name', filter_by: '#(excludedFilter)' } } }
+    * request { query: '#(advancedQuery)', variables: { options: { q: '#(searchToken + " Kartoffel")', query_by: 'name', filter_by: '#(excludedFilter)', drop_tokens_threshold: 0 } } }
     * method post
     * status 200
     * match response.errors == '#notpresent'
@@ -143,14 +144,6 @@ Feature: search recipes
     * match response.data.searchRecipes.facets[0] contains { field_name: 'ingredients', counts: '#array' }
     * match response.data.searchRecipes.facets[0].counts contains { value: 'Kartoffeln', count: 2, highlighted: 'Kartoffeln' }
     * match response.data.searchRecipes.facets[0].counts contains { value: 'Apfel', count: 1, highlighted: 'Apfel' }
-
-  Scenario: discover the live search collection schema
-    * request { query: '{ searchSchema }' }
-    When method post
-    Then status 200
-    * match response.errors == '#notpresent'
-    * match response.data.searchSchema contains { name: '#string', fields: '#[]' }
-    * match each response.data.searchSchema.fields contains { name: '#string', type: '#string' }
 
   Scenario: a deleted recipe disappears from search
     * request { query: '#(read("graphql/search-recipes.graphql"))', variables: { options: { q: '#(searchToken + " Kartoffelsuppe")', drop_tokens_threshold: 0 } } }

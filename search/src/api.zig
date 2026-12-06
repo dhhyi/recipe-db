@@ -225,10 +225,13 @@ fn serve(request: *std.http.Server.Request, a: Allocator, cfg: Config, state: *S
             std.log.err("search schema request failed: {s}", .{@errorName(err)});
             return problem(request, a, .service_unavailable, "search-dependency-unavailable", "Search could not reach or validate its Typesense dependency.");
         };
-        if (response.status != 200 or !validSchema(a, response.body)) {
+        if (response.status != 200) {
             return problem(request, a, .service_unavailable, "search-dependency-unavailable", "Search could not reach or validate its Typesense dependency.");
         }
-        return request.respond(response.body, .{ .keep_alive = false, .extra_headers = &.{.{ .name = "Content-Type", .value = "application/json" }} });
+        const schema = projectSchema(a, response.body) catch {
+            return problem(request, a, .service_unavailable, "search-dependency-unavailable", "Search could not reach or validate its Typesense dependency.");
+        };
+        return request.respond(schema, .{ .keep_alive = false, .extra_headers = &.{.{ .name = "Content-Type", .value = "application/json" }} });
     }
     if (std.mem.eql(u8, path, "/search/tags/reindex")) {
         if (request.head.method != .POST) return problem(request, a, .method_not_allowed, "method-not-allowed", "Use POST to request a tag rebuild.");
@@ -317,16 +320,42 @@ fn serve(request: *std.http.Server.Request, a: Allocator, cfg: Config, state: *S
     try request.respond(response.body, .{ .keep_alive = false, .extra_headers = &.{.{ .name = "Content-Type", .value = "application/json" }} });
 }
 
-fn validSchema(a: Allocator, body: []const u8) bool {
-    const root = parse(a, body) catch return false;
-    const name = text(get(root, "name") catch return false) catch return false;
-    if (!std.mem.eql(u8, name, "recipes")) return false;
-    const fields = array(get(root, "fields") catch return false) catch return false;
-    for (fields) |field| {
-        _ = text(get(field, "name") catch return false) catch return false;
-        _ = text(get(field, "type") catch return false) catch return false;
+const SchemaType = enum { string, boolean, integer, strings };
+
+fn copySchemaProperty(target: *Value, source: Value, key: []const u8, kind: SchemaType) !void {
+    const value = source.object.get(key) orelse return;
+    switch (kind) {
+        .string => if (value != .string) return error.InvalidDependencyResponse,
+        .boolean => if (value != .bool) return error.InvalidDependencyResponse,
+        .integer => if (value != .integer) return error.InvalidDependencyResponse,
+        .strings => {
+            for (try array(value)) |item| _ = try text(item);
+        },
     }
-    return true;
+    try target.object.put(key, value);
+}
+
+fn projectSchema(a: Allocator, body: []const u8) ![]const u8 {
+    const root = try parse(a, body);
+    if (!std.mem.eql(u8, try text(try get(root, "name")), "recipes")) return error.InvalidDependencyResponse;
+    const fields = try array(try get(root, "fields"));
+    var projected = json.object(a);
+    inline for (.{ "name", "default_sorting_field" }) |key| try copySchemaProperty(&projected, root, key, .string);
+    inline for (.{ "num_documents", "created_at" }) |key| try copySchemaProperty(&projected, root, key, .integer);
+    try copySchemaProperty(&projected, root, "enable_nested_fields", .boolean);
+    inline for (.{ "token_separators", "symbols_to_index" }) |key| try copySchemaProperty(&projected, root, key, .strings);
+    var safe_fields = std.ArrayList(Value).init(a);
+    for (fields) |field| {
+        _ = try text(try get(field, "name"));
+        _ = try text(try get(field, "type"));
+        var safe_field = json.object(a);
+        inline for (.{ "name", "type", "locale", "vec_dist", "reference", "stem_dictionary" }) |key| try copySchemaProperty(&safe_field, field, key, .string);
+        inline for (.{ "facet", "optional", "index", "sort", "infix", "store", "range_index", "stem" }) |key| try copySchemaProperty(&safe_field, field, key, .boolean);
+        try copySchemaProperty(&safe_field, field, "num_dim", .integer);
+        try safe_fields.append(safe_field);
+    }
+    try projected.object.put("fields", .{ .array = safe_fields });
+    return encode(a, projected);
 }
 
 const ServerContext = struct {
@@ -383,7 +412,7 @@ pub fn run(cfg: Config, state: *State, tag_state: *State, backup_mode: bool, tes
     }
 }
 
-test "schema endpoint passes through live collection and sanitizes dependency failures" {
+test "schema endpoint projects live capabilities and sanitizes dependency failures" {
     const Fixture = struct {
         server: *std.net.Server,
         failure: ?anyerror = null,
@@ -394,10 +423,11 @@ test "schema endpoint passes through live collection and sanitizes dependency fa
         }
         fn serve(self: *@This()) !void {
             const bodies = [_][]const u8{
-                "{\"name\":\"recipes\",\"fields\":[{\"name\":\"first\",\"type\":\"string\"}],\"num_documents\":1}",
+                "{\"name\":\"recipes\",\"fields\":[{\"name\":\"first\",\"type\":\"string\",\"index\":true,\"sort\":true,\"embed\":{\"model_config\":{\"api_key\":\"embedded-secret\"}},\"metadata\":{\"password\":\"field-secret\"}}],\"num_documents\":1,\"token_separators\":[\"-\"],\"metadata\":{\"nested\":{\"api_key\":\"metadata-secret\"}}}",
                 "{\"name\":\"recipes\",\"fields\":[{\"name\":\"changed\",\"type\":\"int32\",\"facet\":true}],\"num_documents\":2}",
                 "{\"message\":\"private dependency detail secret-key\"}",
                 "{\"name\":\"recipes\",\"fields\":\"invalid\"}",
+                "{\"name\":\"recipes\",\"fields\":[],\"token_separators\":[{\"secret\":\"nested-secret\"}]}",
             };
             for (bodies, 0..) |body, i| {
                 const connection = try self.server.accept();
@@ -449,18 +479,22 @@ test "schema endpoint passes through live collection and sanitizes dependency fa
     try std.testing.expect(std.mem.indexOf(u8, first, "200 OK") != null);
     try std.testing.expect(std.mem.indexOf(u8, first, "application/json") != null);
     try std.testing.expect(std.mem.indexOf(u8, first, "secret-key") == null);
-    try std.testing.expect(std.mem.endsWith(u8, first, "{\"name\":\"recipes\",\"fields\":[{\"name\":\"first\",\"type\":\"string\"}],\"num_documents\":1}"));
+    try std.testing.expect(std.mem.indexOf(u8, first, "embedded-secret") == null);
+    try std.testing.expect(std.mem.indexOf(u8, first, "field-secret") == null);
+    try std.testing.expect(std.mem.indexOf(u8, first, "metadata-secret") == null);
+    try std.testing.expect(std.mem.endsWith(u8, first, "{\"name\":\"recipes\",\"num_documents\":1,\"token_separators\":[\"-\"],\"fields\":[{\"name\":\"first\",\"type\":\"string\",\"index\":true,\"sort\":true}]}"));
     ctx.testing_mode = true;
     const changed = try Client.request(a, &frontend, &ctx, get_schema);
     try std.testing.expect(std.mem.indexOf(u8, changed, "200 OK") != null);
-    try std.testing.expect(std.mem.endsWith(u8, changed, "{\"name\":\"recipes\",\"fields\":[{\"name\":\"changed\",\"type\":\"int32\",\"facet\":true}],\"num_documents\":2}"));
-    for (0..2) |_| {
+    try std.testing.expect(std.mem.endsWith(u8, changed, "{\"name\":\"recipes\",\"num_documents\":2,\"fields\":[{\"name\":\"changed\",\"type\":\"int32\",\"facet\":true}]}"));
+    for (0..3) |_| {
         const failed = try Client.request(a, &frontend, &ctx, get_schema);
         try std.testing.expect(std.mem.indexOf(u8, failed, "503 Service Unavailable") != null);
         try std.testing.expect(std.mem.indexOf(u8, failed, "application/problem+json") != null);
         try std.testing.expect(std.mem.indexOf(u8, failed, "search-dependency-unavailable") != null);
         try std.testing.expect(std.mem.indexOf(u8, failed, "secret-key") == null);
         try std.testing.expect(std.mem.indexOf(u8, failed, "private dependency detail") == null);
+        try std.testing.expect(std.mem.indexOf(u8, failed, "nested-secret") == null);
     }
     thread.join();
     if (fixture.failure) |err| return err;

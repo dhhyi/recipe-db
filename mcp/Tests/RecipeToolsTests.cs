@@ -20,7 +20,7 @@ public sealed class RecipeToolsTests
     public async Task Advanced_search_forwards_options_and_preserves_order_metadata_and_selected_fields(bool rating, bool tags)
     {
         using var options = JsonDocument.Parse(
-            """{"q":"soup","filter_by":"tag_ids:=tag-1","sort_by":"rating_average:desc","facet_by":"tag_ids","page":2,"per_page":3,"exhaustive_search":true}""");
+            """{"q":"soup","filter_by":"tag_ids:=[tag-1,stale-id]","sort_by":"rating_average:desc","facet_by":"tag_ids","page":2,"per_page":3,"exhaustive_search":true}""");
         using var facets = JsonDocument.Parse("""[{"field_name":"tag_ids","counts":[{"value":"tag-1","count":2}]}]""");
         var category = new SearchRecipesAdvanced_SearchRecipes_Hits_Tags_Category_TagCategory("other", "Other", "#fff");
         var tag = new SearchRecipesAdvanced_SearchRecipes_Hits_Tags_Tag("tag-1", "Soup", category);
@@ -56,6 +56,7 @@ public sealed class RecipeToolsTests
         if (tags)
         {
             Assert.Equal("tag-1", returnedTags[0].GetProperty("id").GetString());
+            Assert.Single(returnedTags.EnumerateArray());
             Assert.Equal("other", returnedTags[0].GetProperty("category").GetProperty("id").GetString());
             Assert.Empty(hits[1].GetProperty("tags").EnumerateArray());
         }
@@ -81,6 +82,23 @@ public sealed class RecipeToolsTests
         using var options = JsonDocument.Parse("""{"q":"*"}""");
         var error = await Assert.ThrowsAsync<McpException>(() => CreateTools(client.Object).SearchRecipesAdvanced(options.RootElement, ["tags"]));
         Assert.Contains(hasError ? "service-unavailable" : "tag enrichment unavailable", error.Message);
+    }
+
+    [Theory]
+    [InlineData("invalid-search-options", "Invalid search option")]
+    [InlineData("service-unavailable", "Search unavailable")]
+    public async Task Advanced_search_reports_backend_errors(string code, string message)
+    {
+        var search = new Mock<ISearchRecipesAdvancedQuery>();
+        search.Setup(operation => operation.ExecuteAsync(It.IsAny<JsonElement>(), false, false, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(OperationResult<ISearchRecipesAdvancedResult>(null,
+                GraphQLError(["searchRecipes"], new Dictionary<string, object?> { ["code"] = code }, message)));
+        var client = new Mock<IMcpClient>();
+        client.SetupGet(value => value.SearchRecipesAdvanced).Returns(search.Object);
+        using var options = JsonDocument.Parse("""{"q":"*","invalid_option":"bad"}""");
+        var error = await Assert.ThrowsAsync<McpException>(() => CreateTools(client.Object).SearchRecipesAdvanced(options.RootElement));
+        Assert.Contains(code, error.Message);
+        Assert.Contains(message, error.Message);
     }
 
     [Theory]
@@ -142,7 +160,7 @@ public sealed class RecipeToolsTests
         Assert.Contains("tags @include(if: $includeTags)", document);
         Assert.Contains("facets", document);
         Assert.DoesNotContain("thumbnailUrl", document);
-        Assert.DoesNotContain(" recipes ", document);
+        Assert.DoesNotMatch(@"\brecipes\b", document);
     }
 
     [Theory]
@@ -231,7 +249,7 @@ public sealed class RecipeToolsTests
     {
         var document = SearchRecipesQueryDocument.Instance.ToString();
         Assert.Contains("hits { __typename id name }", document);
-        Assert.DoesNotContain(" recipes ", document);
+        Assert.DoesNotMatch(@"\brecipes\b", document);
         Assert.DoesNotContain(" tags ", document);
     }
 
