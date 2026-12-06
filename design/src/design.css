@@ -144,6 +144,8 @@
       details.dropdown *,
       [popover],
       [role="list"],
+      .flex,
+      :has(> li.list-none),
       .markerless,
       .unlist,
       .unlist-all,
