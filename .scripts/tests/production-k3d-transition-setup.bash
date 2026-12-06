@@ -135,7 +135,7 @@ kube() {
       printf '%s\n' "$BASHPID" > "$MOCK_LOG.watch-pid"
       touch "$MOCK_LOG.watch-started"
       case "$MOCK_TRANSITION_FAULT" in
-        disconnected | clean-eof | history | watch-error | malformed | truncated-eof | missing-evidence | unclean | incomplete-evidence | late-sidecar | old-ephemeral | cancelled-unknown | cancelled-error)
+        disconnected | clean-eof | history | watch-error | malformed | truncated-eof | missing-evidence | unclean | incomplete-evidence | late-sidecar | late-production-pod | old-ephemeral | cancelled-unknown | cancelled-error)
           echo "fault:$MOCK_TRANSITION_FAULT" >> "$MOCK_LOG" ;;
       esac
       if [[ $MOCK_TRANSITION_FAULT == ignores-term ]]; then trap '' TERM; fi
@@ -173,6 +173,11 @@ kube() {
           elif [[ $MOCK_TRANSITION_FAULT == old-ephemeral ]]; then
             jq -c '.object.status.ephemeralContainerStatuses=[{name:"debug",
               state:{terminated:{exitCode:137,finishedAt:"2026-12-05T22:00:00Z"}}}]' "$MOCK_LOG.events"
+          elif [[ $MOCK_TRANSITION_FAULT == late-production-pod ]]; then
+            jq -sc '.[0] | .object.metadata.uid="late-production-pod" |
+              (.type="ADDED"), (.type="DELETED" |
+                .object.status.containerStatuses[0].state.terminated.exitCode=137)' "$MOCK_LOG.events"
+            cat "$MOCK_LOG.events"
           else cat "$MOCK_LOG.events"; fi
           if [[ $MOCK_TRANSITION_FAULT == clean-eof ]]; then
             touch "$MOCK_LOG.clean-eof"
@@ -239,7 +244,7 @@ assert_transition_refused() {
   [ "$status" -ne 0 ]
   grep -Fq "fault:$MOCK_TRANSITION_FAULT" "$MOCK_LOG"
   case "$MOCK_TRANSITION_FAULT" in
-    unclean | incomplete-evidence | late-sidecar | old-ephemeral)
+    unclean | incomplete-evidence | late-sidecar | late-production-pod | old-ephemeral)
       [[ $output == *"original Pod shutdown was unclean"* ]]
       ;;
     missing-evidence) [[ $output == *"termination evidence is missing"* ]] ;;

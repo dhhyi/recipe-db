@@ -132,6 +132,11 @@ load production-k3d-transition-setup
   assert_transition_refused
 }
 
+@test "transition refuses an untracked production pod created after the initial list" {
+  export MOCK_TRANSITION_FAULT=late-production-pod
+  assert_transition_refused
+}
+
 @test "transition requires clean terminal evidence for an original running ephemeral container" {
   export MOCK_TRANSITION_FAULT=old-ephemeral
   assert_transition_refused
@@ -155,12 +160,12 @@ load production-k3d-transition-setup
   export MOCK_TRANSITION_FAULT=clean-eof
   assert_transition_refused
 }
-@test "already-stopped workloads converge without starting a shutdown watch" {
+@test "already-stopped workloads converge while watching for late pods" {
   jq '.items[].spec.replicas=0' "$MOCK_LOG.deployments" > deployments.next
   mv deployments.next "$MOCK_LOG.deployments"
   run_transition
   [ "$status" -eq 0 ]
-  [ ! -e "$MOCK_LOG.watch-pid" ]
+  [ -e "$MOCK_LOG.watch-pid" ]
   jq -e 'length == 0' "$TRANSITION_WORK/transition-1/original-identities.json"
 }
 @test "already-stopped workloads still require final convergence" {
@@ -168,7 +173,7 @@ load production-k3d-transition-setup
   mv deployments.next "$MOCK_LOG.deployments"
   export MOCK_TRANSITION_FAULT=stale
   assert_transition_refused
-  [ ! -e "$MOCK_LOG.watch-pid" ]
+  [ -e "$MOCK_LOG.watch-pid" ]
 }
 
 @test "transition rejects malformed complete watch events" {

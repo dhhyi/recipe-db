@@ -1154,10 +1154,6 @@ backup_transition_begin() {
   : > "$backup_transition_dir/termination-events.json"
   : > "$backup_transition_dir/watch-error"
   backup_transition_deadline=$((SECONDS + timeout))
-  # Already-stopped workloads have no shutdown whose history must be watched.
-  if jq -e 'length == 0' "$backup_transition_dir/original-identities.json" > /dev/null; then
-    return 0
-  fi
   # The resource version covers changes even if the watch connects after submission.
   kubectl --kubeconfig "$work/kubeconfig" --context "$context" --namespace "$namespace" \
     --request-timeout="${timeout}s" get \
@@ -1310,13 +1306,32 @@ backup_transition_watch_ok() {
 backup_transition_evidence() {
   local evidence
   backup_transition_watch_events || return 2
-  evidence=$(jq -s --slurpfile expected "$backup_transition_dir/original-identities.json" '
+  evidence=$(jq -s --slurpfile expected "$backup_transition_dir/original-identities.json" \
+    --slurpfile desired "$backup_transition_dir/desired.json" \
+    --slurpfile deployments "$backup_transition_dir/initial-deployments.json" \
+    --slurpfile replicasets "$backup_transition_dir/initial-replicasets.json" '
     def clean:
       .state.terminated as $end |
       $end != null and ($end.finishedAt | type == "string" and length > 0)
       and ($end.exitCode == 0 or ($end.exitCode == 143 and ($end.signal // 15) == 15))
       and ($end.signal // 0) != 9 and $end.reason != "OOMKilled";
     . as $events |
+    def selected($pod; $want):
+      $pod.metadata.labels["app.kubernetes.io/name"] == $want.name
+      or any($replicasets[0].items[]; . as $rs |
+        any($pod.metadata.ownerReferences[]?; .controller == true and .kind == "ReplicaSet"
+          and .uid == $rs.metadata.uid)
+        and any($deployments[0].items[]; . as $deployment |
+          $deployment.metadata.name == $want.name
+          and any($rs.metadata.ownerReferences[]?; .controller == true and .kind == "Deployment"
+            and .uid == $deployment.metadata.uid)));
+    any($events[] | select(.type == "ADDED" or .type == "MODIFIED" or .type == "DELETED");
+      .object as $pod |
+      ($pod.metadata.uid as $uid | all($expected[0][]; .uid != $uid))
+      and any($desired[0][]; . as $want | selected($pod; $want)
+        and (if $want.replicas == 0 then true else
+          [$pod.spec.containers[]? | select(.name == $want.name) |
+            .env[]? | select(.name == "MODE") | .value] != [$want.mode] end))) as $unexpected |
     [$expected[0][] | . as $pod |
       [$events[] | select(.type == "DELETED" and .object.metadata.uid == $pod.uid)] as $deleted |
       {observed:($deleted | length > 0),
@@ -1331,7 +1346,7 @@ backup_transition_evidence() {
             select(.name as $name | $optional | index($name)) |
             select(.state.running != null or .state.terminated != null or (.restartCount // 0) > 0);
             clean))}] |
-    if any(.[]; .observed and (.clean | not)) then 2
+    if $unexpected or any(.[]; .observed and (.clean | not)) then 2
     elif all(.[]; .observed and .clean) then 0 else 1 end
   ' "$backup_transition_dir/events-complete.json" 2> /dev/null) || return 2
   return "$evidence"
