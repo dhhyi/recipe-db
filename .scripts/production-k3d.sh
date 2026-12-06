@@ -5864,6 +5864,7 @@ backup_verify_graphql_barrier() {
   local replicas=$1 identities=$2 initial=$3 deadline=$((SECONDS + timeout)) result
   local backup_transition_dir="$work/graphql-barrier-verification"
   mkdir -p "$backup_transition_dir" || return 1
+  : > "$backup_transition_dir/barrier.jsonl"
   kube get deployments -o json > "$backup_transition_dir/barrier-deployments.json" || return 1
   jq -e --slurpfile initial "$initial" '
     def normalize: .spec.containers |= map(.env = ((.env // []) | sort_by(.name)));
