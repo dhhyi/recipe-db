@@ -549,6 +549,37 @@ async def test_list_recipes_includes_a_created_recipe():
         assert any(r["id"] == recipe_id and r["name"] == "Listed Recipe" for r in recipes)
 
 
+async def test_search_recipes_returns_indexed_results_across_pages_for_anonymous_reader():
+    token = "search" + uuid.uuid4().hex
+    async with mcp_session() as owner:
+        expected = {
+            await create_recipe(owner, f"{token} recipe {number:02}")
+            for number in range(21)
+        }
+
+    async with mcp_session(authenticated=False) as reader:
+        deadline = time.monotonic() + 30
+        while True:
+            response = await reader.call_tool("search_recipes", {"query": f"  {token}  "})
+            first = None if response.is_error else json.loads(response.content[0].text)
+            if first is not None and first["found"] == 21:
+                break
+            assert time.monotonic() < deadline, f"Search index did not converge: {response}"
+            await anyio.sleep(0.2)
+
+        assert first["page"] == 1
+        assert first["perPage"] == 20
+        assert len(first["recipes"]) == 20
+        response = await reader.call_tool("search_recipes", {"query": token, "page": 2})
+        assert response.is_error is False, response.content
+        second = json.loads(response.content[0].text)
+        assert (second["found"], second["page"], second["perPage"]) == (21, 2, 20)
+        assert len(second["recipes"]) == 1
+        recipes = first["recipes"] + second["recipes"]
+        assert {recipe["id"] for recipe in recipes} == expected
+        assert all(set(recipe) == {"id", "name"} and token in recipe["name"] for recipe in recipes)
+
+
 async def test_get_recipe_returns_full_details():
     async with mcp_session() as session:
         recipe_id = await create_recipe(session, "Detailed Recipe")
