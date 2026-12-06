@@ -37,6 +37,11 @@ test("tag changes animate without lifting recipe images or ratings", async ({
     .hits[0];
   card.thumbnailUrl = url;
   card.rating = { recipeId: relatedId, average: 5, count: 1 };
+  const similarRecipe = {
+    ...card,
+    image: { url, thumbUrl: url },
+  };
+  delete similarRecipe.thumbnailUrl;
   const fragments = detailFragments(id);
   fragments[0] = assignments(id);
   fragments[1] = controls("owner", true);
@@ -53,7 +58,7 @@ test("tag changes animate without lifting recipe images or ratings", async ({
     {
       operationName: "SimilarRecipeCard",
       variables: { id: relatedId },
-      response: { data: { recipe: card } },
+      response: { data: { recipe: similarRecipe } },
     },
     assignments(id),
     assignments(id),
