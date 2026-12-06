@@ -16,8 +16,8 @@ function overview(ids, withAssets) {
   const url =
     "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='300' height='225'%3E%3C/svg%3E";
   if (withAssets) {
-    for (const recipe of search.response.data.searchRecipes.recipes) {
-      recipe.image = { url, thumbUrl: url };
+    for (const recipe of search.response.data.searchRecipes.hits) {
+      recipe.thumbnailUrl = url;
       recipe.rating = { recipeId: recipe.id, average: 5, count: 1 };
     }
   }
@@ -33,8 +33,8 @@ for (const home of ["detail", "header"]) {
     const id = ids[0];
     const listing = overview(ids, true);
     const recipe = recipeById(id, []);
-    recipe.response.data.recipe.image =
-      listing[1].response.data.searchRecipes.recipes[0].image;
+    const url = listing[1].response.data.searchRecipes.hits[0].thumbnailUrl;
+    recipe.response.data.recipe.image = { url, thumbUrl: url };
     recipe.response.data.recipe.images = [
       { id: "image", url: recipe.response.data.recipe.image.url },
     ];

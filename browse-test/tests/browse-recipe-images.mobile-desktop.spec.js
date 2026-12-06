@@ -13,10 +13,8 @@ for (const image of ["missing", "failed"]) {
     const id = randomUUID();
     const result = searchResults("image", 1, 1, [id]);
     if (image === "failed") {
-      result.response.data.searchRecipes.recipes[0].image = {
-        url: "/missing-recipe-image.png",
-        thumbUrl: "/missing-recipe-image.png",
-      };
+      result.response.data.searchRecipes.hits[0].thumbnailUrl =
+        "/missing-recipe-image.png";
       await page.route("**/missing-recipe-image.png", (route) =>
         route.abort("failed"),
       );

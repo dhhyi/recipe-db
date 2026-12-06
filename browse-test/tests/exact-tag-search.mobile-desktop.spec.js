@@ -29,7 +29,7 @@ test("exact-tag search preserves pagination, sorting, history, and text replacem
   const unrelated = "other-category-recipe";
   const all = [...matches, unrelated];
   const overview = searchResults("*", 1, 26, all.toReversed().slice(0, 24));
-  for (const recipe of overview.response.data.searchRecipes.recipes) {
+  for (const recipe of overview.response.data.searchRecipes.hits) {
     recipe.tags = [recipe.id === unrelated ? otherTag : tag];
   }
   const filtered = (page, sort = "") => {

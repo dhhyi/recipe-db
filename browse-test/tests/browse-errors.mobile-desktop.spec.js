@@ -29,7 +29,10 @@ function browseSearchSuccess(recipes = []) {
     response: {
       data: {
         searchRecipes: {
-          recipes,
+          hits: recipes.map(({ image, ...recipe }) => ({
+            ...recipe,
+            thumbnailUrl: image?.thumbUrl ?? null,
+          })),
           found: recipes.length,
           page: 1,
           perPage: 24,

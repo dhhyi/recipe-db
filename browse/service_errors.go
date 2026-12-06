@@ -43,6 +43,37 @@ func tagErrorsOnly(err error) bool {
 	return serviceUnavailableOnly(err, map[string]string{"tags": "tags,tagCategories"})
 }
 
+func browseTagEnrichmentErrorsOnly(err error, includeTag bool) bool {
+	var list gqlerror.List
+	if !errors.As(err, &list) || len(list) == 0 {
+		return false
+	}
+	for _, gqlErr := range list {
+		if gqlErr == nil {
+			return false
+		}
+		status := statusCode(gqlErr.Extensions["status"])
+		if status == http.StatusUnauthorized || status == http.StatusForbidden ||
+			gqlErr.Extensions["code"] == "authentication-required" ||
+			gqlErr.Extensions["code"] == "forbidden" ||
+			gqlErr.Extensions["code"] == "invalid-credentials" {
+			return false
+		}
+		if includeTag && len(gqlErr.Path) == 1 && gqlErr.Path[0] == ast.PathName("tag") {
+			continue
+		}
+		if len(gqlErr.Path) != 4 || gqlErr.Path[0] != ast.PathName("searchRecipes") ||
+			gqlErr.Path[1] != ast.PathName("hits") ||
+			gqlErr.Path[3] != ast.PathName("tags") {
+			return false
+		}
+		if _, ok := gqlErr.Path[2].(ast.PathIndex); !ok {
+			return false
+		}
+	}
+	return true
+}
+
 func invalidSearchOptions(err error) bool {
 	if err == nil {
 		return false

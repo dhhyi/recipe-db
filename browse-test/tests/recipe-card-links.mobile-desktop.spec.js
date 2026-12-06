@@ -16,10 +16,10 @@ for (const slot of ["title", "image", "rating"]) {
     const id = randomUUID();
     const name = `Recipe ${id}`;
     const listing = searchResults(name, 1, 1, [id]);
-    const card = listing.response.data.searchRecipes.recipes[0];
+    const card = listing.response.data.searchRecipes.hits[0];
     const url =
       "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='300' height='225'%3E%3C/svg%3E";
-    card.image = { url, thumbUrl: url };
+    card.thumbnailUrl = url;
     card.rating = { recipeId: id, average: 5, count: 1 };
     card.tags = [
       { id: "card-tag", category: tagCategory("course"), name: "Milchreis" },
@@ -27,7 +27,7 @@ for (const slot of ["title", "image", "rating"]) {
     const services = browseServices();
     services.response.data.ratingsOnline = true;
     const recipe = recipeById(id, []);
-    recipe.response.data.recipe.image = card.image;
+    recipe.response.data.recipe.image = { url, thumbUrl: url };
     recipe.response.data.recipe.images = [{ id: "image", url }];
     await graphqlMocks.add([
       services,

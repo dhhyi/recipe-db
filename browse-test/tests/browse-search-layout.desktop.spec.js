@@ -12,7 +12,7 @@ function browseSearchMocks() {
       variables: { options: { q: "*", page: 1, per_page: 24 } },
       response: {
         data: {
-          searchRecipes: { recipes: [], found: 0, page: 1, perPage: 24 },
+          searchRecipes: { hits: [], found: 0, page: 1, perPage: 24 },
         },
       },
     },
