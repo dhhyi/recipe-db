@@ -1177,20 +1177,30 @@ SH
     esac
   }
   release_lifecycle() {
+    [[ $# == 3 && $1 == restore-status && $2 == "$target_values" && $3 == "$result_directory/state" ]] \
+      || return 1
     printf '{"observed":{"publicRoutes":{"barrierValidated":%s,"activeRoutesMatchConfiguration":%s}}}\n' \
       "${BARRIER_VALID:-true}" "${ACTIVE_ROUTES_MATCH:-true}"
   }
   curl() {
+    local accept=default
+    [[ " $* " != *' Accept: text/html '* ]] || accept=html
+    printf '%s %s\n' "$accept" "${!#}" >> "$result_directory/probes"
     if [[ ${BARRIER_FAIL:-false} == true && ${!#} == */graphql ]]; then
       printf 200
+    elif [[ $accept == html ]]; then
+      printf '%s' "${HTML_BARRIER_STATUS:-502}"
     else
       printf '%s' "${BARRIER_STATUS:-404}"
     fi
   }
   run verify_recovery_isolation "$result_directory/state"
   [ "$status" -eq 0 ]
+  [ "$(cat "$result_directory/probes")" = $'default http://127.0.0.1:22000/\nhtml http://127.0.0.1:22000/\ndefault http://127.0.0.1:22000/graphql\nhtml http://127.0.0.1:22000/graphql\ndefault http://127.0.0.1:22000/public/rehearsal-missing.png\nhtml http://127.0.0.1:22000/public/rehearsal-missing.png' ]
   BARRIER_STATUS=503 run verify_recovery_isolation "$result_directory/state"
   [ "$status" -eq 0 ]
+  HTML_BARRIER_STATUS=200 run verify_recovery_isolation "$result_directory/state"
+  [ "$status" -ne 0 ]
   BARRIER_VALID=false run verify_recovery_isolation "$result_directory/state"
   [ "$status" -ne 0 ]
   ACTIVE_ROUTES_MATCH=false run verify_recovery_isolation "$result_directory/state"

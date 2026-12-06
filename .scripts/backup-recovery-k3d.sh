@@ -669,6 +669,13 @@ verify_recovery_barrier() {
       # shellcheck disable=SC2317
       return 1
     }
+    status=$(curl --silent --show-error --connect-timeout 5 --max-time 40 \
+      --header 'Accept: text/html' --output /dev/null --write-out '%{http_code}' "$origin$path")
+    [[ $status == 502 || $status == 503 || $status == 504 ]] || {
+      die "recovery HTML barrier did not block $path"
+      # shellcheck disable=SC2317
+      return 1
+    }
   done
 }
 
