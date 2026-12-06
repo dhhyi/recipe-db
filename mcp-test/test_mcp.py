@@ -677,6 +677,37 @@ async def test_advanced_search_omits_stale_indexed_tag_id():
             await anyio.sleep(0.2)
         assert {tag["id"] for tag in result["hits"][0]["tags"]} == {live["id"], stale["id"]}
 
+        # Bus counters are refreshed every ten seconds; wait for an inspection after assignment.
+        await anyio.sleep(11)
+        async with httpx.AsyncClient(headers=TRAEFIK_HEADERS, timeout=5) as rest:
+            deadline = time.monotonic() + 25
+            while True:
+                status_response = await rest.get(f"{REST_API}/search/reindex")
+                assert status_response.status_code == 200, status_response.text
+                status = status_response.json()
+                if (
+                    status["ready"]
+                    and status["connected"]
+                    and status["eventError"] is None
+                    and status["lastError"] is None
+                    and not status["retentionGap"]
+                    and status["pendingMessages"] == 0
+                    and status["outstandingAcks"] == 0
+                    and status["active"] == 0
+                    and status["requested"] == status["completed"]
+                ):
+                    break
+                assert time.monotonic() < deadline, f"Search event queue did not drain: {status}"
+                await anyio.sleep(0.5)
+
+        response = await owner.call_tool(
+            "search_recipes_advanced", {"options": options, "fields": ["tags"]}
+        )
+        assert response.is_error is False, response.content
+        result = json.loads(response.content[0].text)
+        assert result["found"] == 1
+        assert {tag["id"] for tag in result["hits"][0]["tags"]} == {live["id"], stale["id"]}
+
         # Test fixture only: remove the assignment without publishing the GraphQL reindex event.
         async with httpx.AsyncClient(headers=TRAEFIK_HEADERS) as rest:
             removed = await rest.delete(f"{REST_API}/tags/recipes/{recipe_id}/assignments/{stale['id']}")
