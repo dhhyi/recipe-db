@@ -2078,7 +2078,7 @@ restore_forward() {
   [[ $resource != deployment/traefik ]] || forward_namespace=kube-system
   : > "$file" || return 1
   # Launch the executable, not the kube shell function, so the saved PID owns the tunnel.
-  kubectl --kubeconfig "$work/kubeconfig" --context "$context" --namespace "$forward_namespace" \
+  command kubectl --kubeconfig "$work/kubeconfig" --context "$context" --namespace "$forward_namespace" \
     --request-timeout="${timeout}s" port-forward --address=127.0.0.1 "$resource" ":$port" \
     > "$file" 2>&1 &
   pid=$!

@@ -1038,8 +1038,8 @@ SH
 #!/usr/bin/env bash
 set -e
 [[ $1 == --release-sources-from-git ]]
-kubectl --context k3d-disposable-target exec backup-volume-recipes -- sh -ec 'set -o pipefail; tar -C /data -cf - . | wc -c'
-kubectl --context k3d-disposable-target exec backup-volume-recipes -- tar -C /data -cf - .
+kubectl --context k3d-disposable-target exec backup-volume-recipes -- sh -ec 'set -o pipefail; tar -C /data/recipes -cf - . | wc -c'
+kubectl --context k3d-disposable-target exec backup-volume-recipes -- tar -C /data/recipes -cf - .
 printf 'unexpectedly reached\n' > "$result_directory/after-fault"
 SH
   phase=failed-post-release-capture

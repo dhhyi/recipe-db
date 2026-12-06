@@ -746,7 +746,8 @@ run_faulted_recovery() (
         $arguments == *"-exec rm -rf"*) ||
         ($REHEARSAL_FAULT_OPERATION == restore && $arguments == *" tar -xpkf "* &&
         $arguments == *" -C /data "*) ||
-        ($REHEARSAL_FAULT_OPERATION == backup && $arguments == *" -- tar -C /data -cf - . "*) ]]; then
+        ($REHEARSAL_FAULT_OPERATION == backup &&
+        $arguments == *" -- tar -C /data/"* && $arguments == *" -cf - . "*) ]]; then
         printf '%s\n' "$REHEARSAL_FAULT_ACTION" > "$REHEARSAL_FAULT_MARKER"
         if [[ $REHEARSAL_FAULT_ACTION == term ]]; then
           kill -TERM "$$"

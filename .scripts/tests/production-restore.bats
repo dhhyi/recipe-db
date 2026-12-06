@@ -2,6 +2,38 @@
 
 load test_helper
 
+@test "restore forward tracks the kubectl process instead of an exported wrapper" {
+  mkdir -p bin
+  cat > bin/kubectl << 'EOF'
+#!/usr/bin/env bash
+printf 'Forwarding from 127.0.0.1:12345 -> 3000\n'
+exec sleep 60
+EOF
+  chmod +x bin/kubectl
+  cat > forward-harness.sh << 'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+source "$FIXTURE_ROOT/.scripts/production-restore.sh"
+work="$FIXTURE_ROOT/work"
+context=k3d-disposable
+namespace=recipe-db
+timeout=3
+kubectl() {
+  printf 'exported wrapper was used\n' > "$FIXTURE_ROOT/work/wrapper-used"
+  return 1
+}
+export -f kubectl
+restore_forward deployment/traefik 3000 "$work/forward.log" > "$work/forwarded-port"
+[ "$(cat "$work/forwarded-port")" = 12345 ]
+pid=$restore_forward_pid
+restore_stop_forwards
+! kill -0 "$pid" 2> /dev/null
+EOF
+  run env "PATH=$FIXTURE_ROOT/bin:$PATH" bash forward-harness.sh
+  [ "$status" -eq 0 ]
+  [ ! -e work/wrapper-used ]
+}
+
 @test "restore changes only target-specific Traefik service policy in historical values" {
   cat > work/rendered-base.yml << 'EOF'
 kind: HelmChartConfig
