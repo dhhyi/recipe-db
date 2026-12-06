@@ -218,6 +218,18 @@ fn serve(request: *std.http.Server.Request, a: Allocator, cfg: Config, state: *S
         try request.respond("", .{ .status = .no_content, .keep_alive = false });
         return;
     }
+    if (std.mem.eql(u8, path, "/search/schema")) {
+        if (request.head.method != .GET) return problem(request, a, .method_not_allowed, "method-not-allowed", "Use GET to inspect the search schema.");
+        var index = Index{ .cfg = cfg };
+        const response = index.typesense(a, "GET", collection, null) catch |err| {
+            std.log.err("search schema request failed: {s}", .{@errorName(err)});
+            return problem(request, a, .service_unavailable, "search-dependency-unavailable", "Search could not reach or validate its Typesense dependency.");
+        };
+        if (response.status != 200 or !validSchema(a, response.body)) {
+            return problem(request, a, .service_unavailable, "search-dependency-unavailable", "Search could not reach or validate its Typesense dependency.");
+        }
+        return request.respond(response.body, .{ .keep_alive = false, .extra_headers = &.{.{ .name = "Content-Type", .value = "application/json" }} });
+    }
     if (std.mem.eql(u8, path, "/search/tags/reindex")) {
         if (request.head.method != .POST) return problem(request, a, .method_not_allowed, "method-not-allowed", "Use POST to request a tag rebuild.");
         const job = tag_state.request();
@@ -305,6 +317,18 @@ fn serve(request: *std.http.Server.Request, a: Allocator, cfg: Config, state: *S
     try request.respond(response.body, .{ .keep_alive = false, .extra_headers = &.{.{ .name = "Content-Type", .value = "application/json" }} });
 }
 
+fn validSchema(a: Allocator, body: []const u8) bool {
+    const root = parse(a, body) catch return false;
+    const name = text(get(root, "name") catch return false) catch return false;
+    if (!std.mem.eql(u8, name, "recipes")) return false;
+    const fields = array(get(root, "fields") catch return false) catch return false;
+    for (fields) |field| {
+        _ = text(get(field, "name") catch return false) catch return false;
+        _ = text(get(field, "type") catch return false) catch return false;
+    }
+    return true;
+}
+
 const ServerContext = struct {
     cfg: Config,
     state: *State,
@@ -357,6 +381,95 @@ pub fn run(cfg: Config, state: *State, tag_state: *State, backup_mode: bool, tes
         };
         thread.detach();
     }
+}
+
+test "schema endpoint passes through live collection and sanitizes dependency failures" {
+    const Fixture = struct {
+        server: *std.net.Server,
+        failure: ?anyerror = null,
+        fn run(self: *@This()) void {
+            self.serve() catch |err| {
+                self.failure = err;
+            };
+        }
+        fn serve(self: *@This()) !void {
+            const bodies = [_][]const u8{
+                "{\"name\":\"recipes\",\"fields\":[{\"name\":\"first\",\"type\":\"string\"}],\"num_documents\":1}",
+                "{\"name\":\"recipes\",\"fields\":[{\"name\":\"changed\",\"type\":\"int32\",\"facet\":true}],\"num_documents\":2}",
+                "{\"message\":\"private dependency detail secret-key\"}",
+                "{\"name\":\"recipes\",\"fields\":\"invalid\"}",
+            };
+            for (bodies, 0..) |body, i| {
+                const connection = try self.server.accept();
+                defer connection.stream.close();
+                var buffer: [8192]u8 = undefined;
+                var server = std.http.Server.init(connection, &buffer);
+                var request = try server.receiveHead();
+                try std.testing.expectEqual(std.http.Method.GET, request.head.method);
+                try std.testing.expectEqualStrings("/collections/recipes", request.head.target);
+                try request.respond(body, .{ .status = if (i == 2) .internal_server_error else .ok, .keep_alive = false });
+            }
+        }
+    };
+    const Client = struct {
+        fn request(a: Allocator, server: *std.net.Server, ctx: *ServerContext, raw: []const u8) ![]const u8 {
+            const client = try std.net.tcpConnectToAddress(server.listen_address);
+            defer client.close();
+            _ = ctx.active.fetchAdd(1, .monotonic);
+            const handler = try std.Thread.spawn(.{}, handleConnection, .{ ctx, try server.accept() });
+            try client.writeAll(raw);
+            const response = try client.reader().readAllAlloc(a, 8192);
+            handler.join();
+            return response;
+        }
+    };
+    if (c.curl_global_init(c.CURL_GLOBAL_DEFAULT) != c.CURLE_OK) return error.CurlInit;
+    defer c.curl_global_cleanup();
+    var backend = try (try std.net.Address.parseIp("127.0.0.1", 0)).listen(.{});
+    defer backend.deinit();
+    var frontend = try (try std.net.Address.parseIp("127.0.0.1", 0)).listen(.{});
+    defer frontend.deinit();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const base = try std.fmt.allocPrint(a, "http://127.0.0.1:{d}", .{backend.listen_address.getPort()});
+    var recipe_state = State{};
+    var tag_state = State{};
+    var ctx = ServerContext{
+        .cfg = .{ .graphql = base, .typesense = base, .key = "secret-key", .nats = "", .port = 0, .state_dir = "", .checkpoint = 0 },
+        .state = &recipe_state,
+        .tag_state = &tag_state,
+        .backup_mode = false,
+        .testing_mode = false,
+    };
+    var fixture = Fixture{ .server = &backend };
+    const thread = try std.Thread.spawn(.{}, Fixture.run, .{&fixture});
+    const get_schema = "GET /search/schema HTTP/1.1\r\nHost: localhost\r\n\r\n";
+    const first = try Client.request(a, &frontend, &ctx, get_schema);
+    try std.testing.expect(std.mem.indexOf(u8, first, "200 OK") != null);
+    try std.testing.expect(std.mem.indexOf(u8, first, "application/json") != null);
+    try std.testing.expect(std.mem.indexOf(u8, first, "secret-key") == null);
+    try std.testing.expect(std.mem.endsWith(u8, first, "{\"name\":\"recipes\",\"fields\":[{\"name\":\"first\",\"type\":\"string\"}],\"num_documents\":1}"));
+    ctx.testing_mode = true;
+    const changed = try Client.request(a, &frontend, &ctx, get_schema);
+    try std.testing.expect(std.mem.indexOf(u8, changed, "200 OK") != null);
+    try std.testing.expect(std.mem.endsWith(u8, changed, "{\"name\":\"recipes\",\"fields\":[{\"name\":\"changed\",\"type\":\"int32\",\"facet\":true}],\"num_documents\":2}"));
+    for (0..2) |_| {
+        const failed = try Client.request(a, &frontend, &ctx, get_schema);
+        try std.testing.expect(std.mem.indexOf(u8, failed, "503 Service Unavailable") != null);
+        try std.testing.expect(std.mem.indexOf(u8, failed, "application/problem+json") != null);
+        try std.testing.expect(std.mem.indexOf(u8, failed, "search-dependency-unavailable") != null);
+        try std.testing.expect(std.mem.indexOf(u8, failed, "secret-key") == null);
+        try std.testing.expect(std.mem.indexOf(u8, failed, "private dependency detail") == null);
+    }
+    thread.join();
+    if (fixture.failure) |err| return err;
+    const method = try Client.request(a, &frontend, &ctx, "POST /search/schema HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n");
+    try std.testing.expect(std.mem.indexOf(u8, method, "405 Method Not Allowed") != null);
+    ctx.backup_mode = true;
+    const backup = try Client.request(a, &frontend, &ctx, get_schema);
+    try std.testing.expect(std.mem.indexOf(u8, backup, "503 Service Unavailable") != null);
+    try std.testing.expect(std.mem.indexOf(u8, backup, "maintenance-mode") != null);
 }
 
 test "stalled tag dependency does not block a recipe request" {

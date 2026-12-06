@@ -148,6 +148,70 @@ public class RecipeTools(
         }, JsonOptions);
     }
 
+    [McpServerTool(Name = "get_search_schema")]
+    [Description(
+        "Returns the live search collection schema through GraphQL. Use it to discover indexed fields " +
+        "and their search, filter, sort and facet capabilities before advanced search. The index is " +
+        "eventually consistent and may lag authoritative recipe data."
+    )]
+    public async Task<string> GetSearchSchema()
+    {
+        var response = await client.GetSearchSchema.ExecuteAsync();
+        if (response.Errors.Count > 0) throw GraphQLError(response.Errors);
+        var schema = response.Data?.SearchSchema
+            ?? throw new McpException("Failed to get search schema: no result returned");
+        return JsonSerializer.Serialize(schema, JsonOptions);
+    }
+
+    [McpServerTool(Name = "search_recipes_advanced")]
+    [Description(
+        "Searches the eventually consistent index using flat search options. Call 'get_search_schema' " +
+        "to discover supported fields and capabilities. For example, use query_by: '<text-field>', " +
+        "filter_by: '<field>:=<value>', sort_by: '<field>:asc', or facet_by: '<facet-field>'. " +
+        "Indexed tag IDs identify tags for filtering; selected tags are enriched from current inventory " +
+        "and missing IDs are omitted. Ratings are indexed aggregates, not authoritative live ratings. " +
+        "ID and name always return; request rating or tags via fields. Use 'get_recipe' for authoritative details."
+    )]
+    public async Task<string> SearchRecipesAdvanced(
+        [Description("Flat options object with required string q and string, number or boolean values.")] JsonElement options,
+        [Description("Optional indexed rating and enriched tags to include.")] string[]? fields = null
+    )
+    {
+        if (options.ValueKind != JsonValueKind.Object ||
+            !options.TryGetProperty("q", out var query) || query.ValueKind != JsonValueKind.String ||
+            options.EnumerateObject().Any(option => option.Value.ValueKind is not
+                (JsonValueKind.String or JsonValueKind.Number or JsonValueKind.True or JsonValueKind.False)))
+            throw new McpException("Options must be a flat object with a string q and only string, number or boolean values.");
+        if (fields is not null && fields.Any(field => field is not ("rating" or "tags")))
+            throw new McpException("Fields must contain only rating or tags.");
+
+        var includeRating = fields?.Contains("rating") == true;
+        var includeTags = fields?.Contains("tags") == true;
+        var response = await client.SearchRecipesAdvanced.ExecuteAsync(options, includeRating, includeTags);
+        if (response.Errors.Count > 0) throw GraphQLError(response.Errors);
+        var result = response.Data?.SearchRecipes
+            ?? throw new McpException("Failed to search recipes: no result returned");
+        if (includeTags && result.Hits.Any(hit => hit.Tags is null))
+            throw new McpException("Failed to search recipes: requested tag enrichment unavailable");
+        var hits = result.Hits.Select(hit =>
+        {
+            var value = new Dictionary<string, object?> { ["id"] = hit.Id, ["name"] = hit.Name };
+            if (includeRating) value["rating"] = hit.Rating is null ? null : new
+            {
+                hit.Rating.Average,
+                hit.Rating.Count,
+            };
+            if (includeTags) value["tags"] = hit.Tags!.Select(tag => new
+            {
+                tag.Id,
+                tag.Name,
+                category = new { tag.Category.Id, tag.Category.Name, tag.Category.Color },
+            });
+            return value;
+        });
+        return JsonSerializer.Serialize(new { hits, result.Found, result.Page, result.PerPage, result.Facets }, JsonOptions);
+    }
+
     [McpServerTool(Name = "get_recipe")]
     [Description(
         "Returns the full details of a single recipe (name, method, ingredients, rating, ordered images, " +

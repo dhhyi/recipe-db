@@ -133,6 +133,8 @@ async def test_lists_exactly_the_expected_tools():
             "add_rating",
             "list_recipes",
             "search_recipes",
+            "get_search_schema",
+            "search_recipes_advanced",
             "get_recipe",
             "change_recipe",
             "add_recipe_image",
@@ -578,6 +580,72 @@ async def test_search_recipes_returns_indexed_results_across_pages_for_anonymous
         recipes = first["recipes"] + second["recipes"]
         assert {recipe["id"] for recipe in recipes} == expected
         assert all(set(recipe) == {"id", "name"} and token in recipe["name"] for recipe in recipes)
+
+
+async def test_advanced_search_discovery_validation_and_indexed_results():
+    token = "advanced" + uuid.uuid4().hex
+    async with mcp_session() as owner:
+        tools = {tool.name: tool for tool in (await owner.list_tools()).tools}
+        schema = tools["search_recipes_advanced"].input_schema
+        assert "options" in schema["required"]
+        assert "fields" not in schema["required"]
+        assert schema["properties"]["fields"]["items"]["enum"] == ["rating", "tags"]
+        discovered = await owner.call_tool("get_search_schema", {})
+        assert discovered.is_error is False, discovered.content
+        collection = json.loads(discovered.content[0].text)
+        assert "tag_ids" in {field["name"] for field in collection["fields"]}
+
+        for arguments in (
+            {"options": {}},
+            {"options": {"q": None}},
+            {"options": {"q": "*", "page": []}},
+            {"options": {"q": "*"}, "fields": ["thumbnail"]},
+        ):
+            result = await owner.call_tool("search_recipes_advanced", arguments)
+            assert result.is_error is True, result.content
+
+        tag_response = await owner.call_tool("create_tag", {"category": "other", "name": token})
+        assert tag_response.is_error is False, tag_response.content
+        tag = json.loads(tag_response.content[0].text)
+        first = await create_recipe(owner, token + " alpha")
+        second = await create_recipe(owner, token + " beta")
+        for recipe_id in (first, second):
+            assigned = await owner.call_tool(
+                "change_recipe_tags", {"recipeId": recipe_id, "addTagIds": [tag["id"]]}
+            )
+            assert assigned.is_error is False, assigned.content
+        rated = await owner.call_tool("add_rating", {"recipeId": first, "rating": 5})
+        assert rated.is_error is False, rated.content
+
+        options = {
+            "q": token,
+            "filter_by": f"tag_ids:={tag['id']}",
+            "sort_by": "rating_average:desc",
+            "facet_by": "tag_ids",
+            "per_page": 1,
+            "page": 1,
+        }
+        deadline = time.monotonic() + 30
+        while True:
+            response = await owner.call_tool(
+                "search_recipes_advanced", {"options": options, "fields": ["rating", "tags"]}
+            )
+            result = None if response.is_error else json.loads(response.content[0].text)
+            if result and result["found"] == 2 and result["hits"][0]["id"] == first \
+                    and result["hits"][0]["rating"]["average"] == 5:
+                break
+            assert time.monotonic() < deadline, f"Search index did not converge: {response}"
+            await anyio.sleep(0.2)
+        assert (result["page"], result["perPage"]) == (1, 1)
+        assert result["hits"][0]["tags"] == [tag]
+        assert result["facets"]
+        response = await owner.call_tool(
+            "search_recipes_advanced", {"options": {**options, "page": 2}}
+        )
+        assert response.is_error is False, response.content
+        next_page = json.loads(response.content[0].text)
+        assert (next_page["found"], next_page["page"], next_page["perPage"]) == (2, 2, 1)
+        assert next_page["hits"] == [{"id": second, "name": token + " beta"}]
 
 
 async def test_get_recipe_returns_full_details():

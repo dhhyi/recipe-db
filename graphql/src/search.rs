@@ -144,6 +144,13 @@ impl SearchApi {
             .map_err(RestError::into_error)
     }
 
+    async fn schema(&self) -> Result<Value, Error> {
+        self.client
+            .get("schema")
+            .await
+            .map_err(RestError::into_error)
+    }
+
     pub async fn tag_ids(
         &self,
         query: &str,
@@ -337,6 +344,19 @@ pub struct SearchQuery;
 
 #[Object]
 impl SearchQuery {
+    /// The live Typesense recipe collection schema.
+    async fn search_schema(&self, ctx: &Context<'_>) -> Option<Result<FacetJson, Error>> {
+        Some(
+            async {
+                ctx.data::<crate::auth::RequestContext>()?
+                    .require(crate::auth::Capability::ReadPublic)
+                    .map_err(crate::auth::AuthorizationError::into_graphql_error)?;
+                Ok(FacetJson(ctx.data::<SearchApi>()?.schema().await?))
+            }
+            .await,
+        )
+    }
+
     async fn similar_recipe_ids(
         &self,
         ctx: &Context<'_>,
