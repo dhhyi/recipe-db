@@ -50,6 +50,36 @@ load production-k3d-transition-setup
   ' "$MOCK_LOG.overlap-pods"
 }
 
+@test "each selected participant receives its saved replicas and consistent backup modes" {
+  jq '.items += [(.items[0] |
+    .metadata.name="images" |
+    .spec.replicas=1 |
+    .spec.template.spec.containers[0].name="images" |
+    .spec.template.spec.volumes[0].persistentVolumeClaim.claimName="images")]' \
+    "$MOCK_LOG.deployments" > deployments.next
+  mv deployments.next "$MOCK_LOG.deployments"
+  printf '[{"name":"recipes","replicas":2,"mode":"backup"},{"name":"images","replicas":1,"mode":"backup"},{"name":"search","replicas":0}]\n' \
+    > "$TRANSITION_WORK/desired.json"
+  printf '{"name":"recipes","pvc":"recipes"}\n{"name":"images","pvc":"images"}\n' \
+    > "$TRANSITION_WORK/backup-pvcs.jsonl"
+  run_transition
+  [ "$status" -eq 0 ]
+  local name replicas
+  for name in recipes images; do
+    replicas=1
+    [[ $name != recipes ]] || replicas=2
+    awk -F '\t' -v name="$name" '$1 == name {print $2}' "$MOCK_LOG.transition-patches" \
+      | jq -s -e --arg name "$name" --argjson replicas "$replicas" '
+        . as $patches |
+        length == 1 and $patches[0].spec.replicas == $replicas and
+        $patches[0].spec.strategy.type == "Recreate" and
+        all([$name,"storage-version","storage-version-gate"][]; . as $container |
+          any(($patches[0].spec.template.spec.containers[], $patches[0].spec.template.spec.initContainers[]);
+            .name == $container and any(.env[]; .name == "MODE" and .value == "backup")))
+      '
+  done
+}
+
 @test "transition rejects an empty list resourceVersion before submission" {
   export MOCK_TRANSITION_RV=
   assert_transition_refused
