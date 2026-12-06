@@ -254,7 +254,7 @@
         (:message feedback)])
      [:div.flex.flex-wrap.gap-2
       [:button.w-auto!.max-w-full
-       (cond-> {:type "submit" :disabled (or busy? inspirations-conflict? (not authorized?) (not dirty?))}
+       (cond-> {:type "submit" :disabled (or busy? (= :outcome-unknown status) inspirations-conflict? (not authorized?) (not dirty?))}
          busy? (assoc :aria-busy "true"))
        (if save-failed? "Erneut speichern" "Speichern")]
       [:button.outline.w-auto!.max-w-full

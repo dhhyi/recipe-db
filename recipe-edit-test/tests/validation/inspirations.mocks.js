@@ -74,13 +74,13 @@ export const graphqlMocks = [
     operationName: "UpdateRecipe",
     variables: {
       id: "offline-missing",
-      input: { name: "Soup", method: "Mix", ingredients: [] },
+      input: { name: "Changed soup", method: "Mix", ingredients: [] },
     },
     response: {
       data: {
         updateRecipe: {
           id: "offline-missing",
-          name: "Soup",
+          name: "Changed soup",
           method: "Mix",
           ingredients: [],
           inspirations: [{ url: "https://stored.example" }],

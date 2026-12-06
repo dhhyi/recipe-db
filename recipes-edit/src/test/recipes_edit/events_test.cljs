@@ -131,7 +131,35 @@
     (is (= "Soup" (get-in next-db [:form :name])))
     (is (= (model/normalize-inspirations []) (get-in next-db [:form :inspirations])))
     (is (false? (:inspirations-online next-db)))
+    (is (empty? (:unresolved-saved-fields next-db)))
     (is (= (:form next-db) (:baseline next-db)))))
+
+(deftest unknown-save-outcome-with-inspirations-outage-preserves-draft-and-blocks-retry
+  (let [form (assoc (model/blank-form) :name "Edited" :inspirations ["https://draft.example" ""])
+        baseline (assoc (model/blank-form) :name "Soup" :inspirations ["https://old.example" ""])
+        db {:status :saving :authorization :allowed
+            :route {:page :edit :id "123"} :form form :baseline baseline}
+        unknown (event-effects db [::events/saved
+                                   {:response {:errors [{:message "Timeout"
+                                                         :extensions {:outcome "unknown"}}]}}])
+        loaded (event-db (:db unknown) [::events/recipe-loaded
+                                        {:response {:data {:recipe {:id "123" :name "Saved"
+                                                                    :method nil :ingredients [] :inspirations nil}
+                                                           :inspirationsOnline false}
+                                                    :errors [{:message "Inspirations unavailable"
+                                                              :path ["recipe" "inspirations"]
+                                                              :extensions {:code "service-unavailable" :status 503
+                                                                           :service "inspirations"}}]}}])]
+    (is (= ::re-graph/query (first (:dispatch unknown))))
+    (is (= :outcome-unknown (:status loaded)))
+    (is (= #{:inspirations} (:unresolved-saved-fields loaded)))
+    (is (= (:inspirations form) (get-in loaded [:form :inspirations])))
+    (is (= (:inspirations baseline) (get-in loaded [:baseline :inspirations])))
+    (is (= "Saved" (get-in loaded [:form :name])))
+    (is (= {} (event-effects loaded [::events/save])))
+    (let [discarded (event-db loaded [::events/discard])]
+      (is (= (:inspirations form) (get-in discarded [:form :inspirations])))
+      (is (= {} (event-effects discarded [::events/save]))))))
 
 (deftest recipe-loaded-does-not-ignore-discovery-or-application-errors
   (doseq [error [{:message "Traefik unavailable"

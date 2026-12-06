@@ -263,10 +263,15 @@
        (and (seq errors) (not (optional-inspirations-errors? errors)))
        (assoc db :status :error :feedback {:kind :error :message (model/error-message errors)})
        (nil? (:recipe data)) (assoc db :status :not-found)
-       :else (let [form (model/recipe->form (:recipe data))]
+       :else (let [saved-form (model/recipe->form (:recipe data))
+                   unresolved? (and (:save-failed? db) (seq errors))
+                   form (cond-> saved-form
+                          unresolved? (assoc :inspirations (get-in db [:form :inspirations])))
+                   baseline (cond-> saved-form
+                              unresolved? (assoc :inspirations (get-in db [:baseline :inspirations])))]
                (assoc db
-                      :status :idle
-                      :unresolved-saved-fields (if (seq errors) #{:inspirations} #{})
+                      :status (if unresolved? :outcome-unknown :idle)
+                      :unresolved-saved-fields (if unresolved? #{:inspirations} #{})
                       :inspirations-conflict? false
                       :ingredient-errors {}
                       :ingredient-structure-version (inc (or (:ingredient-structure-version db) 0))
@@ -278,7 +283,7 @@
                                                  (model/error-message errors))}
                                   (:feedback db))
                       :form form
-                      :baseline form))))))
+                      :baseline baseline))))))
 
 (rf/reg-event-db
  ::service-online-loaded

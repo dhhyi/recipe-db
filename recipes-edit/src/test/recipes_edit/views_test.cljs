@@ -101,3 +101,15 @@
       (finally
         (reset! db/app-db previous)
         (rf/clear-subscription-cache!)))))
+
+(deftest unknown-save-outcome-disables-retry
+  (let [state {:authorization :allowed :route {:page :edit :id "123"}
+               :status :outcome-unknown
+               :unresolved-saved-fields #{:inspirations}
+               :form (assoc (model/blank-form) :name "Edited")
+               :baseline (model/blank-form)}
+        form (#'views/recipe-form-content state (fn [_]))
+        submit (some #(when (and (vector? %) (= "submit" (get-in % [1 :type]))) %)
+                     (tree-seq coll? seq form))]
+    (is (some? submit))
+    (is (true? (get-in submit [1 :disabled])))))

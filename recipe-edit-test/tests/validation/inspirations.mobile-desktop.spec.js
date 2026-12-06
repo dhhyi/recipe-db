@@ -393,8 +393,33 @@ test("an unavailable initial inspirations read hides the form until recovery", a
 }) => {
   await page.goto("/edit/offline-missing");
   const inspiration = page.locator("#inspiration-0");
-  await expect(page.getByRole("textbox", { name: "Name" })).toHaveValue("Soup");
+  const name = page.getByRole("textbox", { name: "Name" });
+  await expect(name).toHaveValue("Soup");
   await expect(inspiration).toHaveCount(0);
+  await expect(page.getByRole("alert")).toContainText(
+    "Inspirations unavailable",
+  );
+  await expect(page.getByText("Ungespeicherte Änderungen.")).toHaveCount(0);
+  await expect(
+    page.getByText(/Diese Eingaben bleiben beim Verwerfen erhalten/),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Speichern", exact: true }),
+  ).toBeDisabled();
+  await expect(
+    page.getByRole("button", { name: "Änderungen verwerfen" }),
+  ).toBeDisabled();
+  let dialogs = 0;
+  page.on("dialog", async (dialog) => {
+    dialogs += 1;
+    await dialog.dismiss();
+  });
+  await page.getByRole("link", { name: "Zurück zum Rezept" }).click();
+  await expect(page).toHaveURL(/\/recipe\/offline-missing$/);
+  expect(dialogs).toBe(0);
+  await page.goto("/edit/offline-missing");
+  await expect(name).toHaveValue("Soup");
+  await name.fill("Changed soup");
   await page.getByRole("button", { name: "Speichern", exact: true }).click();
   await expect(inspiration).toHaveValue("https://stored.example");
 });

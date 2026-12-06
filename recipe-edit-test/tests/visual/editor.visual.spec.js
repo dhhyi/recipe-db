@@ -44,6 +44,14 @@ for (const role of ["anonymous", "member", "owner"]) {
           });
           if (online) await expect(inspirations).toBeVisible();
           else await expect(inspirations).toHaveCount(0);
+          if (!online && pageKind === "new") {
+            await expect(
+              page.getByText("Ungespeicherte Änderungen."),
+            ).toHaveCount(0);
+            await expect(
+              page.getByRole("button", { name: "Speichern", exact: true }),
+            ).toBeDisabled();
+          }
           await expect(
             page.locator("main .editor-actions, main .editor-buttons"),
           ).toHaveCount(0);
