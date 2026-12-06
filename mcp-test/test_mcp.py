@@ -1,5 +1,7 @@
+import datetime
 import json
 import os
+import socket
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -14,6 +16,7 @@ from mcp.client.streamable_http import streamable_http_client
 
 MCP_URL = os.environ.get("MCP_URL", "http://traefik/mcp")
 FIXTURE_API = os.environ.get("FIXTURE_API", "http://fixtures/mcp-test-fixture")
+REST_API = os.environ.get("REST_API", "http://traefik:3000")
 MCP_API_TOKEN = os.environ.get("MCP_API_TOKEN")
 AUTH_TOKENS = json.loads(os.environ.get("E2E_AUTH_TOKENS", "{}"))
 MCP_REQUEST_TIMEOUT = 30
@@ -133,6 +136,8 @@ async def test_lists_exactly_the_expected_tools():
             "add_rating",
             "list_recipes",
             "search_recipes",
+            "get_search_schema",
+            "search_recipes_advanced",
             "get_recipe",
             "change_recipe",
             "add_recipe_image",
@@ -578,6 +583,176 @@ async def test_search_recipes_returns_indexed_results_across_pages_for_anonymous
         recipes = first["recipes"] + second["recipes"]
         assert {recipe["id"] for recipe in recipes} == expected
         assert all(set(recipe) == {"id", "name"} and token in recipe["name"] for recipe in recipes)
+
+
+async def test_advanced_search_discovery_validation_and_indexed_results():
+    token = "advanced" + uuid.uuid4().hex
+    async with mcp_session() as owner:
+        tools = {tool.name: tool for tool in (await owner.list_tools()).tools}
+        schema = tools["search_recipes_advanced"].input_schema
+        assert "options" in schema["required"]
+        assert "fields" not in schema["required"]
+        assert schema["properties"]["fields"]["items"]["enum"] == ["rating", "tags"]
+        discovered = await owner.call_tool("get_search_schema", {})
+        assert discovered.is_error is False, discovered.content
+        collection = json.loads(discovered.content[0].text)
+        assert "tag_ids" in {field["name"] for field in collection["fields"]}
+
+        for arguments in (
+            {"options": {}},
+            {"options": {"q": None}},
+            {"options": {"q": "*", "page": []}},
+            {"options": {"q": "*"}, "fields": ["thumbnail"]},
+        ):
+            result = await owner.call_tool("search_recipes_advanced", arguments)
+            assert result.is_error is True, result.content
+
+        tag_response = await owner.call_tool("create_tag", {"category": "other", "name": token})
+        assert tag_response.is_error is False, tag_response.content
+        tag = json.loads(tag_response.content[0].text)
+        first = await create_recipe(owner, token + " alpha")
+        second = await create_recipe(owner, token + " beta")
+        for recipe_id in (first, second):
+            assigned = await owner.call_tool(
+                "change_recipe_tags", {"recipeId": recipe_id, "addTagIds": [tag["id"]]}
+            )
+            assert assigned.is_error is False, assigned.content
+        rated = await owner.call_tool("add_rating", {"recipeId": first, "rating": 5})
+        assert rated.is_error is False, rated.content
+
+        options = {
+            "q": token,
+            "filter_by": f"tag_ids:={tag['id']}",
+            "sort_by": "rating_average:desc",
+            "facet_by": "tag_ids",
+            "per_page": 1,
+            "page": 1,
+        }
+        deadline = time.monotonic() + 30
+        while True:
+            response = await owner.call_tool(
+                "search_recipes_advanced", {"options": options, "fields": ["rating", "tags"]}
+            )
+            result = None if response.is_error else json.loads(response.content[0].text)
+            if result and result["found"] == 2 and result["hits"][0]["id"] == first \
+                    and result["hits"][0]["rating"]["average"] == 5:
+                break
+            assert time.monotonic() < deadline, f"Search index did not converge: {response}"
+            await anyio.sleep(0.2)
+        assert (result["page"], result["perPage"]) == (1, 1)
+        assert result["hits"][0]["tags"] == [tag]
+        tag_facet = next(facet for facet in result["facets"] if facet["field_name"] == "tag_ids")
+        assert any(count["value"] == tag["id"] and count["count"] == 2 for count in tag_facet["counts"])
+        response = await owner.call_tool(
+            "search_recipes_advanced", {"options": {**options, "page": 2}}
+        )
+        assert response.is_error is False, response.content
+        next_page = json.loads(response.content[0].text)
+        assert (next_page["found"], next_page["page"], next_page["perPage"]) == (2, 2, 1)
+        assert next_page["hits"] == [{"id": second, "name": token + " beta"}]
+
+
+def jetstream_request(subject, payload):
+    payload = json.dumps(payload).encode()
+    with socket.create_connection(("nats", 4222), timeout=5) as connection:
+        stream = connection.makefile("rb")
+        assert stream.readline().startswith(b"INFO ")
+        inbox = f"_INBOX.mcp_test.{uuid.uuid4().hex}"
+        connection.sendall(
+            b'CONNECT {"verbose":false,"pedantic":false}\r\n'
+            + f"SUB {inbox} 1\r\nPUB {subject} {inbox} {len(payload)}\r\n".encode()
+            + payload + b"\r\n"
+        )
+        while True:
+            line = stream.readline()
+            if line == b"PING\r\n":
+                connection.sendall(b"PONG\r\n")
+            elif line.startswith(b"MSG "):
+                result = json.loads(stream.read(int(line.split()[-1])))
+                assert stream.read(2) == b"\r\n"
+                assert "error" not in result, result
+                return result
+            elif line.startswith(b"-ERR") or not line:
+                raise AssertionError(f"NATS request failed: {line!r}")
+
+
+async def test_advanced_search_omits_stale_indexed_tag_id():
+    token = "staletag" + uuid.uuid4().hex
+    async with mcp_session() as owner:
+        tags = []
+        for suffix in ("live", "stale"):
+            response = await owner.call_tool("create_tag", {"category": "other", "name": token + suffix})
+            assert response.is_error is False, response.content
+            tags.append(json.loads(response.content[0].text))
+        live, stale = tags
+        recipe_id = await create_recipe(owner, token)
+        assigned = await owner.call_tool(
+            "change_recipe_tags", {"recipeId": recipe_id, "addTagIds": [live["id"], stale["id"]]}
+        )
+        assert assigned.is_error is False, assigned.content
+        options = {"q": token, "filter_by": f"tag_ids:={stale['id']}"}
+        deadline = time.monotonic() + 30
+        while True:
+            response = await owner.call_tool(
+                "search_recipes_advanced", {"options": options, "fields": ["tags"]}
+            )
+            result = None if response.is_error else json.loads(response.content[0].text)
+            if result and result["found"] == 1 and len(result["hits"][0]["tags"]) == 2:
+                break
+            assert time.monotonic() < deadline, f"Search index did not converge: {response}"
+            await anyio.sleep(0.2)
+        assert {tag["id"] for tag in result["hits"][0]["tags"]} == {live["id"], stale["id"]}
+
+        # A marker acknowledged by the durable consumer proves preceding recipe events completed.
+        marker = jetstream_request("recipes.events.v1", {
+            "version": 1,
+            "eventId": str(uuid.uuid4()),
+            "occurredAt": datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z"),
+            "recipeId": recipe_id,
+            "kind": "recipe.changed",
+        })["seq"]
+        async with httpx.AsyncClient(headers=TRAEFIK_HEADERS, timeout=5) as rest:
+            deadline = time.monotonic() + 25
+            while True:
+                consumer = jetstream_request("$JS.API.CONSUMER.INFO.RECIPE_EVENTS.search-index-v1", {})
+                status_response = await rest.get(f"{REST_API}/search/reindex")
+                assert status_response.status_code == 200, status_response.text
+                status = status_response.json()
+                if (
+                    consumer["ack_floor"]["stream_seq"] >= marker
+                    and status["ready"]
+                    and status["connected"]
+                    and status["eventError"] is None
+                    and status["lastError"] is None
+                    and not status["retentionGap"]
+                    and status["active"] == 0
+                    and status["requested"] == status["completed"]
+                ):
+                    break
+                assert time.monotonic() < deadline, f"Search event queue did not drain: {status}"
+                await anyio.sleep(0.5)
+
+        response = await owner.call_tool(
+            "search_recipes_advanced", {"options": options, "fields": ["tags"]}
+        )
+        assert response.is_error is False, response.content
+        result = json.loads(response.content[0].text)
+        assert result["found"] == 1
+        assert {tag["id"] for tag in result["hits"][0]["tags"]} == {live["id"], stale["id"]}
+
+        # Test fixture only: remove the assignment without publishing the GraphQL reindex event.
+        async with httpx.AsyncClient(headers=TRAEFIK_HEADERS) as rest:
+            removed = await rest.delete(f"{REST_API}/tags/recipes/{recipe_id}/assignments/{stale['id']}")
+            assert removed.status_code == 204, removed.text
+        deleted = await owner.call_tool("delete_tag", {"tagId": stale["id"]})
+        assert deleted.is_error is False, deleted.content
+        response = await owner.call_tool(
+            "search_recipes_advanced", {"options": options, "fields": ["tags"]}
+        )
+        assert response.is_error is False, response.content
+        result = json.loads(response.content[0].text)
+        assert result["found"] == 1
+        assert result["hits"] == [{"id": recipe_id, "name": token, "tags": [live]}]
 
 
 async def test_get_recipe_returns_full_details():

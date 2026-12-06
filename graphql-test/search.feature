@@ -39,6 +39,23 @@ Feature: search recipes
     * call read('graphql/rebuild-search-index.feature')
     * url graphqlApi
 
+  Scenario: search schema exposes live collection metadata without credentials
+    * request { query: '{ searchSchema }' }
+    * method post
+    * status 200
+    * match response.errors == '#notpresent'
+    * def schema = response.data.searchSchema
+    * match schema.name == 'recipes'
+    * assert schema.num_documents >= 3
+    * match schema.fields == '#array'
+    * match each schema.fields contains { name: '#string', type: '#string' }
+    * def fieldsNamed = function(name){ return karate.filter(schema.fields, function(field){ return field.name == name }) }
+    * match fieldsNamed('name')[0] contains { type: 'string' }
+    * match fieldsNamed('tag_ids')[0] contains { type: 'string[]', facet: true }
+    * match fieldsNamed('rating_average')[0] contains { type: 'float', facet: true }
+    * def hasSensitiveKey = function(value){ if (value == null || typeof value != 'object') return false; return Object.keys(value).some(function(key){ return /api.?key|secret|password|credential|^(token|access.?token|auth.?token|bearer.?token|refresh.?token)$/i.test(key) || hasSensitiveKey(value[key]) }) }
+    * assert !hasSensitiveKey(schema)
+
   Scenario: German search returns ordered recipes with full GraphQL fields
     * request { query: '#(read("graphql/search-recipes.graphql"))', variables: { options: { q: '#(searchToken + " Kartoffel")', query_by: 'name', sort_by: '_text_match:desc,rating_average:desc' } } }
     * retry until response.data != null && response.data.searchRecipes.found == 2 && response.data.searchRecipes.recipes.length == 2 && response.data.searchRecipes.recipes[0].id == soupId && response.data.searchRecipes.recipes[1].id == saladId
@@ -91,6 +108,30 @@ Feature: search recipes
         { id: '#(saladId)', name: '#(searchToken + " Kartoffelsalat")', rating: { recipeId: '#(saladId)', average: 3, count: 1 }, thumbnailUrl: null, tags: [] }
       ] }
       """
+    * request { query: 'mutation($recipe: ID!, $tag: ID!) { addRecipeTag(recipeId: $recipe, tagId: $tag) }', variables: { recipe: '#(saladId)', tag: '#(tag.id)' } }
+    * method post
+    * status 200
+    * match response.data.addRecipeTag == true
+    * call read('graphql/rebuild-search-index.feature')
+    * url graphqlApi
+    * def advancedQuery = 'query($options: JSON!) { searchRecipes(options: $options) { found page perPage facets hits { id name rating { average count } tags { id name category { id } } } } }'
+    * def filter = 'tag_ids:=[`' + tag.id + '`] && rating_average:>=3'
+    * request { query: '#(advancedQuery)', variables: { options: { q: '#(searchToken + " Kartoffel")', query_by: 'name', filter_by: '#(filter)', sort_by: 'rating_average:desc', facet_by: 'ingredients', page: 2, per_page: 1 } } }
+    * retry until response.data != null && response.data.searchRecipes != null && response.data.searchRecipes.found == 2 && response.data.searchRecipes.hits.length == 1 && response.data.searchRecipes.hits[0].id == saladId
+    * method post
+    * status 200
+    * match response.errors == '#notpresent'
+    * match response.data.searchRecipes contains { found: 2, page: 2, perPage: 1 }
+    * match response.data.searchRecipes.hits == [{ id: '#(saladId)', name: '#(searchToken + " Kartoffelsalat")', rating: { average: 3, count: 1 }, tags: ['#(tag)'] }]
+    * match response.data.searchRecipes.facets[0] contains { field_name: 'ingredients' }
+    * match response.data.searchRecipes.facets[0].counts contains { value: 'Kartoffeln', count: 2, highlighted: 'Kartoffeln' }
+    * def excludedFilter = 'tag_ids:!=`' + tag.id + '`'
+    * request { query: '#(advancedQuery)', variables: { options: { q: '#(searchToken + " Kartoffel")', query_by: 'name', filter_by: '#(excludedFilter)', drop_tokens_threshold: 0 } } }
+    * method post
+    * status 200
+    * match response.errors == '#notpresent'
+    * match response.data.searchRecipes.found == 0
+    * match response.data.searchRecipes.hits == []
 
   Scenario: pagination and facets preserve search metadata
     * request { query: '#(read("graphql/search-recipes-with-facets.graphql"))', variables: { options: { q: '#(searchToken)', query_by: 'name', sort_by: 'name_sort:asc,recipe_id_sort:asc', page: 2, per_page: 1, facet_by: 'ingredients' } } }
@@ -132,3 +173,16 @@ Feature: search recipes
     * match response.data.searchRecipes == null
     * match response.errors == '#[1]'
     * match response.errors[0].extensions contains { code: 'invalid-search-options', status: 400 }
+
+  Scenario Outline: invalid indexed search fields return explicit errors
+    * request { query: '#(read("graphql/search-recipes.graphql"))', variables: { options: <options> } }
+    * method post
+    * status 200
+    * match response.data.searchRecipes == null
+    * match response.errors == '#[1]'
+    * match response.errors[0].extensions contains { code: 'invalid-search-options', status: 400 }
+
+    Examples:
+      | options                             |
+      | { q: '*', filter_by: 'missing:=1' } |
+      | { q: '*', sort_by: 'missing:desc' } |

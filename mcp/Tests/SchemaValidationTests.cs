@@ -14,6 +14,49 @@ public sealed class SchemaValidationTests
 {
     [Theory]
     [InlineData("{}", false)]
+    [InlineData("{\"options\":{}}", false)]
+    [InlineData("{\"options\":{\"q\":null}}", false)]
+    [InlineData("{\"options\":{\"q\":1}}", false)]
+    [InlineData("{\"options\":{\"q\":\"*\",\"filter_by\":{\"x\":1}}}", false)]
+    [InlineData("{\"options\":{\"q\":\"*\",\"page\":[1]}}", false)]
+    [InlineData("{\"options\":{\"q\":\"*\",\"page\":null}}", false)]
+    [InlineData("{\"options\":{\"q\":\"*\"},\"fields\":[\"thumbnail\"]}", false)]
+    [InlineData("{\"options\":{\"q\":\"*\"},\"fields\":null}", false)]
+    [InlineData("{\"options\":{\"q\":\"soup\",\"page\":2,\"enabled\":true,\"filter_by\":\"x:=1\"},\"fields\":[\"rating\",\"tags\"]}", true)]
+    public async Task Advanced_search_schema_validates_options_and_fields(string arguments, bool expectedInvocation)
+    {
+        var tools = new RecipeTools(new Mock<IMcpClient>().Object, new Mock<IHttpClientFactory>().Object, new HttpContextAccessor());
+        var tool = McpServerTool.Create(
+            (Func<JsonElement, string[]?, Task<string>>)tools.SearchRecipesAdvanced,
+            new McpServerToolCreateOptions { Name = "search_recipes_advanced" });
+        var schema = ToolValidation.InputSchema(tool.ProtocolTool);
+        Assert.Contains("options", schema.GetProperty("required").EnumerateArray().Select(value => value.GetString()));
+        Assert.DoesNotContain("fields", schema.GetProperty("required").EnumerateArray().Select(value => value.GetString()));
+        Assert.Equal(new[] { "rating", "tags" }, schema.GetProperty("properties").GetProperty("fields")
+            .GetProperty("items").GetProperty("enum").EnumerateArray().Select(value => value.GetString()));
+        var context = new RequestContext<CallToolRequestParams>(
+            new Mock<McpServer>().Object,
+            new JsonRpcRequest { Method = "tools/call" },
+            new CallToolRequestParams
+            {
+                Name = tool.ProtocolTool.Name,
+                Arguments = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(arguments),
+            })
+        { MatchedPrimitive = tool };
+        var invoked = false;
+        ValueTask<CallToolResult> Next(RequestContext<CallToolRequestParams> _, CancellationToken __)
+        {
+            invoked = true;
+            return ValueTask.FromResult(new CallToolResult());
+        }
+
+        var result = await ToolValidation.Validate(Next, context, CancellationToken.None);
+        Assert.Equal(expectedInvocation, invoked);
+        Assert.Equal(!expectedInvocation, result.IsError == true);
+    }
+
+    [Theory]
+    [InlineData("{}", false)]
     [InlineData("{\"query\":null}", false)]
     [InlineData("{\"query\":\"soup\"}", true)]
     [InlineData("{\"query\":\"\",\"page\":1}", true)]

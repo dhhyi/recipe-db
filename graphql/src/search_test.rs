@@ -17,6 +17,33 @@ struct Fixture {
     recipe_reads: usize,
     tag_reads: usize,
     inventory_reads: usize,
+    schema_reads: usize,
+}
+
+async fn search_schema(State(fixture): State<Arc<Mutex<Fixture>>>) -> (StatusCode, Json<Value>) {
+    let mut fixture = fixture.lock().unwrap();
+    fixture.schema_reads += 1;
+    if fixture.mode == "schema-offline" {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"detail": "Search unavailable", "code": "search-unavailable"})),
+        );
+    }
+    if fixture.mode == "schema-error" {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"detail": "Schema request failed", "code": "schema-error"})),
+        );
+    }
+    (
+        StatusCode::OK,
+        Json(json!({
+            "name": "recipes",
+            "fields": [{"name": fixture.mode, "type": "string", "facet": true}],
+            "num_documents": fixture.count,
+            "nested": {"optional": null, "ratio": 0.5}
+        })),
+    )
 }
 
 fn hit(id: &str) -> Value {
@@ -200,6 +227,7 @@ async fn start(fixture: Arc<Mutex<Fixture>>) -> Server {
         .route("/tags", get(inventory_tags))
         .route("/tags/categories", get(inventory_categories))
         .route("/search", post(search))
+        .route("/search/schema", get(search_schema))
         .with_state(fixture);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
@@ -224,6 +252,7 @@ fn similarity_schema_is_nullable_and_id_only() {
     let sdl = schema.sdl();
     for field in [
         "similarRecipeIds(recipeId: ID!): [ID!]\n",
+        "searchSchema: JSON\n",
         "hits: [RecipeSearchHit!]!",
         "rating: Rating",
         "thumbnailUrl: String",
@@ -232,6 +261,76 @@ fn similarity_schema_is_nullable_and_id_only() {
     ] {
         assert!(sdl.contains(field), "schema is missing {field}");
     }
+}
+
+#[tokio::test]
+async fn search_schema_is_live_public_and_reports_dependency_errors() {
+    let _lock = crate::REST_ENDPOINT_TEST_MUTEX.lock().await;
+    let fixture = Arc::new(Mutex::new(Fixture::default()));
+    let _server = start(fixture.clone()).await;
+    let schema = crate::schema::build_schema(crate::mode::RuntimeMode::Testing, None);
+    for (role, field) in [
+        ("anonymous", "first"),
+        ("member", "second"),
+        ("owner", "third"),
+    ] {
+        fixture.lock().unwrap().mode = field.into();
+        let response = schema
+            .execute(Request::new("{ searchSchema }").data(crate::test_context(role)))
+            .await;
+        assert!(response.errors.is_empty(), "{:?}", response.errors);
+        assert_eq!(
+            response.data.into_json().unwrap(),
+            json!({"searchSchema": {
+                "name": "recipes",
+                "fields": [{"name": field, "type": "string", "facet": true}],
+                "num_documents": 0,
+                "nested": {"optional": null, "ratio": 0.5}
+            }})
+        );
+    }
+    assert_eq!(fixture.lock().unwrap().schema_reads, 3);
+    let response = schema.execute("{ searchSchema }").await;
+    assert_eq!(response.errors.len(), 1);
+    assert_eq!(fixture.lock().unwrap().schema_reads, 3);
+
+    fixture.lock().unwrap().mode = "schema-offline".into();
+    let response = schema
+        .execute(
+            Request::new("{ myCapabilities { role } searchSchema }")
+                .data(crate::test_context("anonymous")),
+        )
+        .await;
+    assert_eq!(
+        response.data.into_json().unwrap(),
+        json!({"myCapabilities": {"role": "anonymous"}, "searchSchema": null})
+    );
+    assert_eq!(response.errors.len(), 1);
+    assert_eq!(
+        response.errors[0].path,
+        vec![async_graphql::PathSegment::Field("searchSchema".into())]
+    );
+    let extensions = response.errors[0].extensions.as_ref().unwrap();
+    assert_eq!(extensions.get("code"), Some(&"service-unavailable".into()));
+    assert_eq!(extensions.get("status"), Some(&503.into()));
+    assert_eq!(extensions.get("service"), Some(&"search".into()));
+    fixture.lock().unwrap().mode = "schema-error".into();
+    let response = schema
+        .execute(Request::new("{ searchSchema }").data(crate::test_context("anonymous")))
+        .await;
+    assert_eq!(
+        response.data.into_json().unwrap(),
+        json!({"searchSchema": null})
+    );
+    assert_eq!(response.errors.len(), 1);
+    let extensions = response.errors[0].extensions.as_ref().unwrap();
+    assert_eq!(extensions.get("code"), Some(&"schema-error".into()));
+    assert_eq!(extensions.get("status"), Some(&400.into()));
+    let fixture = fixture.lock().unwrap();
+    assert_eq!(fixture.schema_reads, 5);
+    assert_eq!(fixture.recipe_reads, 0);
+    assert_eq!(fixture.inventory_reads, 0);
+    assert!(fixture.requests.is_empty());
 }
 
 #[test]

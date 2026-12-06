@@ -13,6 +13,157 @@ namespace Mcp.Tests;
 public sealed class RecipeToolsTests
 {
     [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task Advanced_search_forwards_options_and_preserves_order_metadata_and_selected_fields(bool rating, bool tags)
+    {
+        using var options = JsonDocument.Parse(
+            """{"q":"soup","filter_by":"tag_ids:=[tag-1,stale-id]","sort_by":"rating_average:desc","facet_by":"tag_ids","page":2,"per_page":3,"exhaustive_search":true}""");
+        using var facets = JsonDocument.Parse("""[{"field_name":"tag_ids","counts":[{"value":"tag-1","count":2}]}]""");
+        var category = new SearchRecipesAdvanced_SearchRecipes_Hits_Tags_Category_TagCategory("other", "Other", "#fff");
+        var tag = new SearchRecipesAdvanced_SearchRecipes_Hits_Tags_Tag("tag-1", "Soup", category);
+        var indexedRating = new SearchRecipesAdvanced_SearchRecipes_Hits_Rating_Rating(4.5, 2);
+        var data = new SearchRecipesAdvancedResult(new SearchRecipesAdvanced_SearchRecipes_RecipeSearchResult(
+            [
+                new SearchRecipesAdvanced_SearchRecipes_Hits_RecipeSearchHit("b", "Beta", indexedRating, [tag]),
+                new SearchRecipesAdvanced_SearchRecipes_Hits_RecipeSearchHit("a", "Alpha", indexedRating, []),
+            ], 23, 2, 3, facets.RootElement.Clone()));
+        var search = new Mock<ISearchRecipesAdvancedQuery>();
+        search.Setup(operation => operation.ExecuteAsync(It.IsAny<JsonElement>(), rating, tags, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(OperationResult<ISearchRecipesAdvancedResult>(data));
+        var client = new Mock<IMcpClient>(MockBehavior.Strict);
+        client.SetupGet(value => value.SearchRecipesAdvanced).Returns(search.Object);
+        var fields = new List<string>();
+        if (rating) fields.Add("rating");
+        if (tags) fields.Add("tags");
+
+        using var result = JsonDocument.Parse(await CreateTools(client.Object).SearchRecipesAdvanced(options.RootElement, fields.ToArray()));
+        search.Verify(operation => operation.ExecuteAsync(
+            It.Is<JsonElement>(value => value.GetRawText() == options.RootElement.GetRawText()),
+            rating, tags, It.IsAny<CancellationToken>()), Times.Once);
+        Assert.Equal(23, result.RootElement.GetProperty("found").GetInt32());
+        Assert.Equal(2, result.RootElement.GetProperty("page").GetInt32());
+        Assert.Equal(3, result.RootElement.GetProperty("perPage").GetInt32());
+        Assert.Equal(facets.RootElement.GetRawText(), result.RootElement.GetProperty("facets").GetRawText());
+        var hits = result.RootElement.GetProperty("hits").EnumerateArray().ToArray();
+        Assert.Equal(new[] { "b", "a" }, hits.Select(hit => hit.GetProperty("id").GetString()));
+        Assert.Equal(new[] { "Beta", "Alpha" }, hits.Select(hit => hit.GetProperty("name").GetString()));
+        Assert.Equal(rating, hits[0].TryGetProperty("rating", out var returnedRating));
+        Assert.Equal(tags, hits[0].TryGetProperty("tags", out var returnedTags));
+        if (rating) Assert.Equal(4.5, returnedRating.GetProperty("average").GetDouble());
+        if (tags)
+        {
+            Assert.Equal("tag-1", returnedTags[0].GetProperty("id").GetString());
+            Assert.Single(returnedTags.EnumerateArray());
+            Assert.Equal("other", returnedTags[0].GetProperty("category").GetProperty("id").GetString());
+            Assert.Empty(hits[1].GetProperty("tags").EnumerateArray());
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Advanced_search_reports_partial_errors_and_unavailable_tags(bool hasError)
+    {
+        using var facets = JsonDocument.Parse("[]");
+        var data = new SearchRecipesAdvancedResult(new SearchRecipesAdvanced_SearchRecipes_RecipeSearchResult(
+            [new SearchRecipesAdvanced_SearchRecipes_Hits_RecipeSearchHit("a", "Alpha", null, null)],
+            1, 1, 20, facets.RootElement.Clone()));
+        var errors = hasError
+            ? new[] { GraphQLError(["searchRecipes", "hits", 0, "tags"], new Dictionary<string, object?> { ["code"] = "service-unavailable" }, "Tags unavailable") }
+            : Array.Empty<IClientError>();
+        var search = new Mock<ISearchRecipesAdvancedQuery>();
+        search.Setup(operation => operation.ExecuteAsync(It.IsAny<JsonElement>(), false, true, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(OperationResult<ISearchRecipesAdvancedResult>(data, errors));
+        var client = new Mock<IMcpClient>();
+        client.SetupGet(value => value.SearchRecipesAdvanced).Returns(search.Object);
+        using var options = JsonDocument.Parse("""{"q":"*"}""");
+        var error = await Assert.ThrowsAsync<McpException>(() => CreateTools(client.Object).SearchRecipesAdvanced(options.RootElement, ["tags"]));
+        Assert.Contains(hasError ? "service-unavailable" : "tag enrichment unavailable", error.Message);
+    }
+
+    [Theory]
+    [InlineData("invalid-search-options", "Invalid search option")]
+    [InlineData("service-unavailable", "Search unavailable")]
+    public async Task Advanced_search_reports_backend_errors(string code, string message)
+    {
+        var search = new Mock<ISearchRecipesAdvancedQuery>();
+        search.Setup(operation => operation.ExecuteAsync(It.IsAny<JsonElement>(), false, false, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(OperationResult<ISearchRecipesAdvancedResult>(null,
+                GraphQLError(["searchRecipes"], new Dictionary<string, object?> { ["code"] = code }, message)));
+        var client = new Mock<IMcpClient>();
+        client.SetupGet(value => value.SearchRecipesAdvanced).Returns(search.Object);
+        using var options = JsonDocument.Parse("""{"q":"*","invalid_option":"bad"}""");
+        var error = await Assert.ThrowsAsync<McpException>(() => CreateTools(client.Object).SearchRecipesAdvanced(options.RootElement));
+        Assert.Contains(code, error.Message);
+        Assert.Contains(message, error.Message);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Search_schema_reports_graphql_errors_and_missing_results(bool hasError)
+    {
+        var query = new Mock<IGetSearchSchemaQuery>();
+        var errors = hasError
+            ? new[] { GraphQLError(["searchSchema"], new Dictionary<string, object?> { ["code"] = "service-unavailable" }, "Search unavailable") }
+            : Array.Empty<IClientError>();
+        query.Setup(operation => operation.ExecuteAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(OperationResult<IGetSearchSchemaResult>(new GetSearchSchemaResult(null), errors));
+        var client = new Mock<IMcpClient>();
+        client.SetupGet(value => value.GetSearchSchema).Returns(query.Object);
+        var error = await Assert.ThrowsAsync<McpException>(() => CreateTools(client.Object).GetSearchSchema());
+        Assert.Contains(hasError ? "service-unavailable" : "no result returned", error.Message);
+    }
+
+    [Fact]
+    public async Task Search_schema_returns_live_json()
+    {
+        using var schema = JsonDocument.Parse("""{"name":"recipes","fields":[{"name":"dynamic","facet":true}]}""");
+        var query = new Mock<IGetSearchSchemaQuery>();
+        query.Setup(operation => operation.ExecuteAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(OperationResult<IGetSearchSchemaResult>(new GetSearchSchemaResult(schema.RootElement.Clone())));
+        var client = new Mock<IMcpClient>();
+        client.SetupGet(value => value.GetSearchSchema).Returns(query.Object);
+        using var result = JsonDocument.Parse(await CreateTools(client.Object).GetSearchSchema());
+        Assert.Equal("dynamic", result.RootElement.GetProperty("fields")[0].GetProperty("name").GetString());
+    }
+
+    [Theory]
+    [InlineData("{}")]
+    [InlineData("{\"q\":null}")]
+    [InlineData("{\"q\":\"*\",\"page\":[]}")]
+    [InlineData("{\"q\":\"*\",\"page\":{}}")]
+    [InlineData("[]")]
+    public async Task Advanced_search_rejects_invalid_options_without_querying(string json)
+    {
+        using var options = JsonDocument.Parse(json);
+        var client = new Mock<IMcpClient>(MockBehavior.Strict);
+        await Assert.ThrowsAsync<McpException>(() => CreateTools(client.Object).SearchRecipesAdvanced(options.RootElement));
+    }
+
+    [Fact]
+    public async Task Advanced_search_rejects_unknown_fields_without_querying()
+    {
+        using var options = JsonDocument.Parse("""{"q":"*"}""");
+        var client = new Mock<IMcpClient>(MockBehavior.Strict);
+        await Assert.ThrowsAsync<McpException>(() => CreateTools(client.Object).SearchRecipesAdvanced(options.RootElement, ["thumbnail"]));
+    }
+
+    [Fact]
+    public void Advanced_search_operation_conditionally_selects_indexed_fields_without_hydration()
+    {
+        var document = SearchRecipesAdvancedQueryDocument.Instance.ToString();
+        Assert.Contains("rating @include(if: $includeRating)", document);
+        Assert.Contains("tags @include(if: $includeTags)", document);
+        Assert.Contains("facets", document);
+        Assert.DoesNotContain("thumbnailUrl", document);
+        Assert.DoesNotMatch(@"\brecipes\b", document);
+    }
+
+    [Theory]
     [InlineData("  soup  ", 1, "soup")]
     [InlineData(" \t ", 2, "*")]
     [InlineData("", 3, "*")]
@@ -98,7 +249,7 @@ public sealed class RecipeToolsTests
     {
         var document = SearchRecipesQueryDocument.Instance.ToString();
         Assert.Contains("hits { __typename id name }", document);
-        Assert.DoesNotContain(" recipes ", document);
+        Assert.DoesNotMatch(@"\brecipes\b", document);
         Assert.DoesNotContain(" tags ", document);
     }
 
