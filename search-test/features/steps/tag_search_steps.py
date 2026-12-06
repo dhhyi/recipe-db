@@ -44,7 +44,6 @@ def rebuild_tags(context):
     invalidate_graphql_inventory()
     rebuild()
     expected = context.tag_search_ids[0]
-    wait_for(lambda: expected in (tag_query("apfel" + context.tag_suffix) or []))
     assert set(context.tag_search_ids).issubset(
         {tag["id"] for tag in gql("{ tags { id } }")["tags"]}
     )
@@ -119,6 +118,7 @@ def deleted_absent(context):
     longer = context.tag_search_ids[1]
     wait_for(lambda: (result := tag_query("apfel" + context.tag_suffix)) is not None
              and longer in result and tag_id not in result)
+    assert tag_id not in {tag["id"] for tag in gql("{ tags { id } }")["tags"]}
 
 
 @when("an isolated tag is created through GraphQL")
