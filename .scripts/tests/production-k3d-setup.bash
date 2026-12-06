@@ -1137,10 +1137,26 @@ printf 'kubectl %s\n' "$*" >> "$MOCK_LOG"
         handled=true ;;
       *" get --raw /api/v1/namespaces/recipe-db/pods?watch=true&resourceVersion="*)
         touch "$MOCK_LOG.watch-started"
-        while true; do
-          if [[ -f $MOCK_LOG.events ]]; then cat "$MOCK_LOG.events"; fi
-          sleep 0.1
-        done ;;
+        exec python3 -u - "$MOCK_LOG.events" << 'PY'
+import pathlib
+import sys
+import time
+
+path = pathlib.Path(sys.argv[1])
+while not path.exists():
+    time.sleep(0.1)
+with path.open("rb") as events:
+    while True:
+        position = events.tell()
+        line = events.readline()
+        if line.endswith(b"\n"):
+            sys.stdout.buffer.write(line)
+            sys.stdout.buffer.flush()
+        else:
+            events.seek(position)
+            time.sleep(0.1)
+PY
+        ;;
       *" get deployments -o json"*)
         transition_deployments | jq --arg drift "${MOCK_RECOVERY_DRIFT:-false}" --arg cleaned "$([[ -e $MOCK_LOG.cleaned ]] && echo true || echo false)" '
           if $drift == "true" and $cleaned == "true" then
