@@ -185,8 +185,12 @@ suite "backend HTTP publication contract":
       check problem["type"].getStr == "about:blank"
       check problem["status"].getInt == 400
       check problem["code"].getStr == code
+      check not problem.hasKey("field")
       if field.len > 0:
-        check problem["field"].getStr == field
+        check problem["errors"][0]["queryParameter"].getStr == field
+        check problem["errors"][0]["detail"] == problem["detail"]
+      else:
+        check not problem.hasKey("errors")
       check parseJson(client.getContent(base & "/images/crop/meta")) == %*[saved]
     for (bytes, mime, code) in [
         ("not an image", "image/png", "unsupported-content-type"),
@@ -511,7 +515,9 @@ suite "backend HTTP publication contract":
         check response.code == Http400
         let problem = parseJson(response.body)
         check problem["code"].getStr == "invalid-input"
-        check problem["field"].getStr == "recipeId"
+        check not problem.hasKey("field")
+        check not problem.hasKey("errors")
+        check problem["detail"].getStr.len > 0
       for contentType in ["application/octet-stream", "text/plain; charset=iso-8859-1"]:
         let response = client.request(base & path, httpMethod = HttpPost,
             body = "recipe-a", headers = newHttpHeaders({"Content-Type": contentType}))
@@ -635,7 +641,8 @@ suite "backend HTTP publication contract":
           httpMethod = HttpDelete)
       check malformedId.code == Http400
       check parseJson(malformedId.body)["code"].getStr == "invalid-image-id"
-      check parseJson(malformedId.body)["field"].getStr == "imageId"
+      check not parseJson(malformedId.body).hasKey("errors")
+      check not parseJson(malformedId.body).hasKey("field")
     let invalidRecipeDelete = client.request(
         base & "/images/invalid..id/" & a["id"].getStr, httpMethod = HttpDelete)
     check invalidRecipeDelete.code == Http404
@@ -789,6 +796,11 @@ suite "backend HTTP publication contract":
     let manifestAfterAdd = readFile(store.manifestPath("reorder"))
     let staleAfterAdd = reorder("reorder", staleOrder)
     check staleAfterAdd.code == Http400
+    let orderProblem = parseJson(staleAfterAdd.body)
+    check orderProblem["code"].getStr == "invalid-image-order"
+    check orderProblem["errors"][0]["pointer"].getStr == ""
+    check orderProblem["errors"][0]["detail"] == orderProblem["detail"]
+    check not orderProblem.hasKey("field")
     check readFile(store.manifestPath("reorder")) == manifestAfterAdd
 
     let removed = client.request(base & "/images/reorder/" & imageD["id"].getStr,

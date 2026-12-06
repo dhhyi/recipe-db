@@ -78,15 +78,15 @@
                              (assoc form :ingredients [model/blank-ingredient])))))))
 
 (deftest schema-validation-feedback
-  (let [name-entry {:pointer "/name" :detail "Must not be empty."}
-        amount-entry {:pointer "/ingredients/0/amount" :detail "Expected a string."}
-        method-entry {:pointer "/method" :detail "Expected a string or null."}
+  (let [name-entry {:argumentName "value" :pointer "/name" :detail "Must not be empty."}
+        amount-entry {:argumentName "value" :pointer "/ingredients/0/amount" :detail "Expected a string."}
+        method-entry {:argumentName "value" :pointer "/method" :detail "Expected a string or null."}
         error {:message "Recipe validation failed."
                :extensions {:code "schema-validation-failed"
                             :errors [name-entry amount-entry method-entry]}}]
     (is (model/name-validation-error? error))
     (is (not (model/name-validation-error?
-              {:extensions {:code "other" :errors [name-entry]}})))
+              {:extensions {:errors [(assoc name-entry :argumentName nil)]}})))
     (is (nil? (model/other-validation-message
                [(assoc-in error [:extensions :errors] [name-entry])])))
     (is (= "/ingredients/0/amount: Expected a string.; /method: Expected a string or null.; Other failure"
@@ -104,18 +104,34 @@
   (let [rows ["" "https://" " " "http://bad" ""]
         errors [{:message "Invalid"
                  :extensions {:code "invalid-url"
-                              :errors [{:pointer "/inspirations/0" :detail "First"}
-                                       {:pointer "/inspirations/1" :detail "Second"}
-                                       {:pointer "/inspirations/9" :detail "Unknown row"}
-                                       {:pointer "/inspirations/01" :detail "Bad pointer"}
-                                       {:pointer "/name" :detail "Name"}
-                                       {:pointer "/method" :detail "Method"}]}}]]
+                              :errors [{:argumentName "value" :pointer "/inspirations/0" :detail "First"}
+                                       {:argumentName "value" :pointer "/inspirations/1" :detail "Second"}
+                                       {:argumentName "value" :pointer "/inspirations/9" :detail "Unknown row"}
+                                       {:argumentName "value" :pointer "/inspirations/01" :detail "Bad pointer"}
+                                       {:argumentName "value" :pointer "/name" :detail "Name"}
+                                       {:argumentName "value" :pointer "/method" :detail "Method"}]}}]]
     (is (= ["https://" "http://bad"]
            (:inspirations (model/form->input (assoc (model/blank-form) :inspirations rows)))))
     (is (= {1 ["First"] 3 ["Second"]}
            (model/inspiration-validation-errors errors rows)))
     (is (= "/inspirations/9: Unknown row; /inspirations/01: Bad pointer; /method: Method"
            (model/remaining-validation-message errors rows)))))
+
+(deftest unmapped-and-other-argument-locations-remain-visible
+  (let [errors [{:message "Invalid"
+                 :extensions {:code "other"
+                              :errors [{:argumentName nil :pointer "/name" :detail "Unmapped name"}
+                                       {:argumentName "other" :pointer "/inspirations/0" :detail "Other argument"}
+                                       {:argumentName nil :formParameter "rating" :detail "Bad rating"}
+                                       {:argumentName nil :queryParameter "cropWidth" :detail "Bad width"}
+                                       {:argumentName "imageIds" :detail "Bad order"}
+                                       {:pointer "/name" :detail "Missing argument name"}]}}]
+        feedback (model/ingredient-validation-feedback errors [] [] ["https://bad"])]
+    (is (not (model/name-validation-error? (first errors))))
+    (is (= {} (model/inspiration-validation-errors errors ["https://bad"])))
+    (is (= {} (:ingredient-errors feedback)))
+    (is (= "/name: Unmapped name; /inspirations/0: Other argument; rating: Bad rating; cropWidth: Bad width; imageIds: Bad order; /name: Missing argument name"
+           (:message feedback)))))
 
 (deftest dirty-compares-forms
   (testing "identical forms are not dirty"

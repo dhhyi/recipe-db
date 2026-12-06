@@ -257,7 +257,7 @@ async def test_null_tag_lists_preserve_authorization_precedence(field, accounts,
             raw_denied(result, code)
             if headers == owner:
                 text = result["content"][0]["text"]
-                assert f"(field: {field})" in text
+                assert f'"argumentName":"{field}"' in text
                 assert "(status: 400)" in text
         recipe = raw_payload(await call(client, "get_recipe", {"recipeId": recipe_id}, owner))
         assert recipe["tags"] == []

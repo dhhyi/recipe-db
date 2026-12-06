@@ -144,7 +144,11 @@ class RecipesTest {
         .statusCode(400)
         .contentType(startsWith("application/problem+json"))
         .body("status", equalTo(400))
-        .body("code", equalTo("invalid-json-object"));
+        .body("code", equalTo("invalid-json-object"))
+        .body("$", not(hasKey("field")))
+        .body("errors", hasSize(1))
+        .body("errors[0].pointer", equalTo(""))
+        .body("errors[0].detail", equalTo("Expected a JSON object"));
 
     for (String body : new String[]{"{}", "{\"name\":null}", "{\"name\":\"\"}", "{\"name\":\"  \"}",
         "{\"name\":42}"}) {

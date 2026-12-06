@@ -1,4 +1,4 @@
-use async_graphql::{Error, ErrorExtensions};
+use async_graphql::{Error, ErrorExtensions, Name, Value};
 use reqwest::{Client, Method, StatusCode};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::error::Error as _;
@@ -13,13 +13,104 @@ pub struct RestClient {
 }
 
 /// RFC 9457 Problem Details body, the error shape every backend is expected to send on non-2xx
-/// responses. `code`/`field` are our own extension members on top of the RFC's core fields.
+/// responses. `code` and `errors` are extensions to the RFC's core fields.
 #[derive(Deserialize)]
 pub struct ProblemDetails {
     pub detail: String,
     pub code: String,
-    pub field: Option<String>,
     pub errors: Option<serde_json::Value>,
+}
+
+/// A backend locator and its corresponding GraphQL argument location.
+pub enum LocationMapping {
+    Pointer {
+        prefix: &'static str,
+        argument: &'static str,
+        target: &'static str,
+    },
+    ArrayPointer {
+        argument: &'static str,
+        target: &'static str,
+    },
+    Parameter {
+        kind: &'static str,
+        name: &'static str,
+        argument: &'static str,
+        pointer: &'static str,
+    },
+}
+
+pub fn map_error_locations(error: Error, mappings: &[LocationMapping]) -> Error {
+    let Some(Value::List(mut entries)) = error
+        .extensions
+        .as_ref()
+        .and_then(|extensions| extensions.get("errors").cloned())
+    else {
+        return error;
+    };
+    for entry in &mut entries {
+        let Value::Object(object) = entry else {
+            continue;
+        };
+        let mapped = mappings.iter().find_map(|mapping| match mapping {
+            LocationMapping::ArrayPointer { argument, target } => {
+                let Some(Value::String(pointer)) = object.get("pointer") else {
+                    return None;
+                };
+                if !pointer.is_empty() {
+                    let index = pointer.strip_prefix('/')?.split('/').next()?;
+                    if index.is_empty() || !index.bytes().all(|byte| byte.is_ascii_digit()) {
+                        return None;
+                    }
+                }
+                Some(("pointer", *argument, format!("{target}{pointer}")))
+            }
+            LocationMapping::Pointer {
+                prefix,
+                argument,
+                target,
+            } => {
+                let Some(Value::String(pointer)) = object.get("pointer") else {
+                    return None;
+                };
+                let suffix = pointer.strip_prefix(prefix)?;
+                if !suffix.is_empty() && !suffix.starts_with('/') {
+                    return None;
+                }
+                Some(("pointer", *argument, format!("{target}{suffix}")))
+            }
+            LocationMapping::Parameter {
+                kind,
+                name,
+                argument,
+                pointer,
+            } => (object.get(*kind) == Some(&Value::from(*name)))
+                .then(|| (*kind, *argument, (*pointer).to_owned())),
+        });
+        if let Some((kind, argument, pointer)) = mapped {
+            object.shift_remove(kind);
+            object.insert(Name::new("argumentName"), Value::from(argument));
+            if !pointer.is_empty() {
+                object.insert(Name::new("pointer"), Value::from(pointer));
+            }
+        } else {
+            object.insert(Name::new("argumentName"), Value::Null);
+        }
+    }
+    error.extend_with(|_, extensions| extensions.set("errors", Value::List(entries)))
+}
+
+pub fn argument_error(detail: &str, code: &str, argument: &str, status: u16) -> Error {
+    Error::new(detail).extend_with(|_, extensions| {
+        extensions.set("code", code);
+        extensions.set("status", status);
+        extensions.set(
+            "errors",
+            async_graphql::value!([{
+                "detail": detail, "argumentName": argument
+            }]),
+        );
+    })
 }
 
 /// Carries the upstream status code so callers can pattern-match on it (e.g. treat 404 as `None`).
@@ -86,8 +177,12 @@ impl RestError {
     }
 
     /// Converts to a GraphQL error, forwarding a backend's Problem Details as structured
-    /// `extensions` (`code`, `status`, `field`, and `errors`) instead of just a flat message.
+    /// `extensions` instead of just a flat message.
     pub fn into_error(self) -> Error {
+        self.into_error_with_locations(&[])
+    }
+
+    pub fn into_error_with_locations(self, mappings: &[LocationMapping]) -> Error {
         eprintln!(
             "downstream request to {} returned {}: {}",
             self.service, self.status, self.body
@@ -111,12 +206,9 @@ impl RestError {
             } else {
                 problem.detail
             };
-            return Error::new(detail).extend_with(|_, e| {
+            let error = Error::new(detail).extend_with(|_, e| {
                 e.set("code", problem.code);
                 e.set("status", status);
-                if let Some(field) = problem.field {
-                    e.set("field", field);
-                }
                 if let Some(errors @ serde_json::Value::Array(_)) = problem.errors {
                     if let Ok(errors) = async_graphql::Value::from_json(errors) {
                         e.set("errors", errors);
@@ -126,6 +218,7 @@ impl RestError {
                     e.set("outcome", "unknown");
                 }
             });
+            return map_error_locations(error, mappings);
         }
         Error::new(if self.status.is_success() {
             "Downstream service returned an invalid response"
@@ -487,7 +580,7 @@ impl RestClient {
 
 #[cfg(test)]
 mod tests {
-    use super::{RestClient, RestError};
+    use super::{LocationMapping, RestClient, RestError};
     use async_graphql::Value;
     use axum::{
         routing::{get, post},
@@ -500,6 +593,110 @@ mod tests {
 
     fn extension<'a>(error: &'a async_graphql::Error, key: &str) -> Option<&'a Value> {
         error.extensions.as_ref()?.get(key)
+    }
+
+    #[test]
+    fn location_mapper_preserves_entries_metadata_and_unmapped_locators() {
+        let error = RestError::response(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            r#"{"detail":"Invalid input","code":"invalid-field","errors":[
+                {"detail":"Nested","pointer":"/addTagIds/0/a~1b~0c","extra":true},
+                {"detail":"Unknown tag","pointer":"/removeTagIds/1"},
+                {"detail":"Root","pointer":"/removeTagIds"},
+                {"detail":"Other","pointer":"/addTagIdsOther"},
+                {"detail":"Form","formParameter":"rating"},
+                {"detail":"Crop","queryParameter":"cropWidth"},
+                {"detail":"Private","formParameter":"userId"},
+                {"detail":"No location"}
+            ]}"#
+            .into(),
+            "tags",
+            true,
+        )
+        .into_error_with_locations(&[
+            LocationMapping::Pointer {
+                prefix: "/addTagIds",
+                argument: "addTagIds",
+                target: "",
+            },
+            LocationMapping::Pointer {
+                prefix: "/removeTagIds",
+                argument: "removeTagIds",
+                target: "",
+            },
+            LocationMapping::Parameter {
+                kind: "formParameter",
+                name: "rating",
+                argument: "rating",
+                pointer: "",
+            },
+            LocationMapping::Parameter {
+                kind: "queryParameter",
+                name: "cropWidth",
+                argument: "crop",
+                pointer: "/width",
+            },
+        ]);
+        assert_eq!(
+            extension(&error, "code"),
+            Some(&Value::from("invalid-field"))
+        );
+        assert_eq!(extension(&error, "status"), Some(&Value::from(422)));
+        assert_eq!(
+            extension(&error, "errors"),
+            Some(&async_graphql::value!([
+                {"detail":"Nested", "argumentName":"addTagIds", "pointer":"/0/a~1b~0c", "extra":true},
+                {"detail":"Unknown tag", "argumentName":"removeTagIds", "pointer":"/1"},
+                {"detail":"Root", "argumentName":"removeTagIds"},
+                {"detail":"Other", "argumentName":null, "pointer":"/addTagIdsOther"},
+                {"detail":"Form", "argumentName":"rating"},
+                {"detail":"Crop", "argumentName":"crop", "pointer":"/width"},
+                {"detail":"Private", "argumentName":null, "formParameter":"userId"},
+                {"detail":"No location", "argumentName":null}
+            ]))
+        );
+    }
+
+    #[test]
+    fn root_and_array_pointer_mappings_preserve_nested_and_unmapped_entries() {
+        let body = r#"{"detail":"Invalid","code":"invalid-url","errors":[
+            {"detail":"root","pointer":""},{"detail":"entry","pointer":"/0"},
+            {"detail":"nested","pointer":"/2/a~1b"},{"detail":"unknown","pointer":"/other"}
+        ]}"#;
+        let error = RestError::response(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            body.into(),
+            "inspirations",
+            true,
+        )
+        .into_error_with_locations(&[LocationMapping::ArrayPointer {
+            argument: "value",
+            target: "/inspirations",
+        }]);
+        assert_eq!(
+            extension(&error, "errors"),
+            Some(&async_graphql::value!([
+                {"detail":"root", "argumentName":"value", "pointer":"/inspirations"},
+                {"detail":"entry", "argumentName":"value", "pointer":"/inspirations/0"},
+                {"detail":"nested", "argumentName":"value", "pointer":"/inspirations/2/a~1b"},
+                {"detail":"unknown", "argumentName":null, "pointer":"/other"}
+            ]))
+        );
+        let error = RestError::response(StatusCode::BAD_REQUEST, body.into(), "images", true)
+            .into_error_with_locations(&[LocationMapping::Pointer {
+                prefix: "",
+                argument: "imageIds",
+                target: "",
+            }]);
+        assert_eq!(
+            extension(&error, "errors"),
+            Some(&async_graphql::value!([
+                {"detail":"root", "argumentName":"imageIds"},
+                {"detail":"entry", "argumentName":"imageIds", "pointer":"/0"},
+                {"detail":"nested", "argumentName":"imageIds", "pointer":"/2/a~1b"},
+                {"detail":"unknown", "argumentName":"imageIds", "pointer":"/other"}
+            ]))
+        );
     }
 
     fn receive_request(stream: &mut std::net::TcpStream) -> String {
@@ -562,10 +759,10 @@ mod tests {
     }
 
     #[test]
-    fn non_outage_problem_details_preserve_code_status_and_field() {
+    fn non_outage_problem_details_preserve_code_and_status() {
         let error = RestError::response(
             StatusCode::BAD_REQUEST,
-            r#"{"detail":"Invalid crop rectangle","code":"invalid-crop","field":"crop"}"#.into(),
+            r#"{"detail":"Invalid crop rectangle","code":"invalid-crop"}"#.into(),
             "images",
             true,
         )
@@ -576,7 +773,6 @@ mod tests {
             Some(&Value::from("invalid-crop"))
         );
         assert_eq!(extension(&error, "status"), Some(&Value::from(400)));
-        assert_eq!(extension(&error, "field"), Some(&Value::from("crop")));
         assert_eq!(extension(&error, "outcome"), None);
         assert_eq!(extension(&error, "errors"), None);
     }
@@ -600,9 +796,9 @@ mod tests {
         assert_eq!(
             extension(&error, "errors"),
             Some(&async_graphql::value!([
-                {"detail": "Required.", "pointer": "/name"},
-                {"detail": "Expected a string or null.", "pointer": "/ingredients/0/amount", "extra": {"value": true}},
-                {"detail": "Unknown property.", "pointer": "/a~1b~0c"}
+                {"detail": "Required.", "pointer": "/name", "argumentName": null},
+                {"detail": "Expected a string or null.", "pointer": "/ingredients/0/amount", "argumentName": null, "extra": {"value": true}},
+                {"detail": "Unknown property.", "pointer": "/a~1b~0c", "argumentName": null}
             ]))
         );
     }
@@ -611,7 +807,7 @@ mod tests {
     fn malformed_errors_extension_does_not_discard_problem_details() {
         let error = RestError::response(
             StatusCode::BAD_REQUEST,
-            r#"{"detail":"Invalid crop","code":"invalid-crop","field":"crop","errors":"not an array"}"#.into(),
+            r#"{"detail":"Invalid crop","code":"invalid-crop","errors":"not an array"}"#.into(),
             "images",
             true,
         )
@@ -621,7 +817,6 @@ mod tests {
             extension(&error, "code"),
             Some(&Value::from("invalid-crop"))
         );
-        assert_eq!(extension(&error, "field"), Some(&Value::from("crop")));
         assert_eq!(extension(&error, "errors"), None);
     }
 
@@ -629,7 +824,7 @@ mod tests {
     fn server_error_write_problem_details_disclose_unknown_outcome() {
         let error = RestError::response(
             StatusCode::INTERNAL_SERVER_ERROR,
-            r#"{"detail":"internal diagnostic","code":"write-failed","field":"name"}"#.into(),
+            r#"{"detail":"internal diagnostic","code":"write-failed"}"#.into(),
             "recipes",
             true,
         )
@@ -640,7 +835,6 @@ mod tests {
             Some(&Value::from("write-failed"))
         );
         assert_eq!(extension(&error, "status"), Some(&Value::from(500)));
-        assert_eq!(extension(&error, "field"), Some(&Value::from("name")));
         assert_eq!(extension(&error, "outcome"), Some(&Value::from("unknown")));
         assert!(!error.message.contains("internal diagnostic"));
     }

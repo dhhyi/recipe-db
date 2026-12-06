@@ -165,7 +165,7 @@
     :tab-index (when (= :saving status) -1)}
    (if (= :edit (:page route)) "Zurück zum Rezept" "Zurück zur Übersicht")])
 
-(defn- recipe-form-content [{:keys [form baseline status name-error? inspiration-errors ingredient-errors ingredient-structure-version pending-save? unresolved-saved-fields inspirations-conflict? feedback inspirations-online save-failed?] :as state} remember-focus!]
+(defn- recipe-form-content [{:keys [form baseline status name-error? name-errors inspiration-errors ingredient-errors ingredient-structure-version pending-save? unresolved-saved-fields inspirations-conflict? feedback inspirations-online save-failed?] :as state} remember-focus!]
   (let [busy? (= :saving status)
         authorized? (= :allowed (:authorization state))
         dirty? (or pending-save? inspirations-conflict? (seq unresolved-saved-fields) (model/dirty? form baseline))]
@@ -187,7 +187,7 @@
                 :on-change #(rf/dispatch [::events/set-name (.. % -target -value)])}
          name-error? (assoc :aria-invalid "true" :aria-describedby "name-helper"))]
       (when name-error?
-        [:small#name-helper {:role "alert"} "Name darf nicht leer sein."])
+        [:small#name-helper {:role "alert"} "Name darf nicht leer sein. " (str/join " " name-errors)])
       [:h2 "Zutaten"]
       [ingredient-list (:ingredients form) ingredient-errors ingredient-structure-version busy?]
       [:h2 "Zubereitung"]

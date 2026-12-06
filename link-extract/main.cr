@@ -27,16 +27,18 @@ struct ProblemDetails
   property status : Int32
   property detail : String
   property code : String
+  property errors : Array(NamedTuple(detail: String, queryParameter: String))?
 
-  def initialize(@title : String, @status : Int32, @detail : String, @code : String)
+  def initialize(@title : String, @status : Int32, @detail : String, @code : String, query_parameter : String? = nil)
     @type = "about:blank"
+    @errors = query_parameter ? [{detail: @detail, queryParameter: query_parameter}] : nil
   end
 end
 
-def send_problem(response : HTTP::Server::Response, status : Int32, title : String, detail : String, code : String)
+def send_problem(response : HTTP::Server::Response, status : Int32, title : String, detail : String, code : String, query_parameter : String? = nil)
   response.status_code = status
   response.content_type = "application/problem+json"
-  ProblemDetails.new(title, status, detail, code).to_json(response)
+  ProblemDetails.new(title, status, detail, code, query_parameter).to_json(response)
 end
 
 class InvalidUrlError < Exception
@@ -197,12 +199,14 @@ server = HTTP::Server.new do |context|
   when "/link-extract"
     url_query = request.query_params["url"]?
     unless url_query
-      send_problem(response, 400, "Bad Request", "Please provide a url query parameter", "missing-query-param")
+      send_problem(response, 400, "Bad Request", "Please provide a url query parameter", "missing-query-param", "url")
       next
     end
 
+    input_validated = false
     begin
       url = validate_url(url_query)
+      input_validated = true
       puts "URL\t#{url}" if ENV["VERBOSE"]? == "true"
       meta = cache.try &.find_one(url.to_s)
       if meta
@@ -227,7 +231,7 @@ server = HTTP::Server.new do |context|
       response.content_type = "application/json"
       meta.to_json(response)
     rescue error : InvalidUrlError
-      send_problem(response, 400, "Bad Request", "Please provide a valid url query parameter", "invalid-url")
+      send_problem(response, 400, "Bad Request", "Please provide a valid url query parameter", "invalid-url", input_validated ? nil : "url")
     rescue error
       error_message = error.message || error.to_s
       puts "ERROR\t#{error_message}"

@@ -3,7 +3,7 @@ use reqwest::StatusCode;
 
 use crate::events::{EventKind, EventPublisher};
 use crate::recipe::{Recipe, RecipeInput};
-use crate::rest_client::{RestClient, RestError};
+use crate::rest_client::{LocationMapping, RestClient, RestError};
 
 pub struct RecipesApi {
     client: RestClient,
@@ -34,11 +34,13 @@ impl RecipesApi {
         value: &RecipeInput,
         publisher: &EventPublisher,
     ) -> Result<Recipe, Error> {
-        let recipe: Recipe = self
-            .client
-            .post("", &value.base())
-            .await
-            .map_err(RestError::into_error)?;
+        let recipe: Recipe = self.client.post("", &value.base()).await.map_err(|err| {
+            err.into_error_with_locations(&[LocationMapping::Pointer {
+                prefix: "",
+                argument: "value",
+                target: "",
+            }])
+        })?;
         publisher
             .notify(recipe.id.as_str(), EventKind::RecipeChanged)
             .await;
@@ -51,11 +53,13 @@ impl RecipesApi {
         value: &RecipeInput,
         publisher: &EventPublisher,
     ) -> Result<Recipe, Error> {
-        let recipe = self
-            .client
-            .patch(id, &value.base())
-            .await
-            .map_err(RestError::into_error)?;
+        let recipe = self.client.patch(id, &value.base()).await.map_err(|err| {
+            err.into_error_with_locations(&[LocationMapping::Pointer {
+                prefix: "",
+                argument: "value",
+                target: "",
+            }])
+        })?;
         publisher.notify(id, EventKind::RecipeChanged).await;
         Ok(recipe)
     }
@@ -121,30 +125,7 @@ async fn apply_inspirations(
             inspirations_api.set_inspirations(id, urls, publisher).await
         }
     };
-    result.map_err(map_inspiration_pointers)
-}
-
-fn map_inspiration_pointers(error: Error) -> Error {
-    let errors = error
-        .extensions
-        .as_ref()
-        .and_then(|extensions| extensions.get("errors").cloned());
-    let Some(async_graphql::Value::List(mut errors)) = errors else {
-        return error;
-    };
-    for entry in &mut errors {
-        if let async_graphql::Value::Object(entry) = entry {
-            if let Some(async_graphql::Value::String(pointer)) = entry.get_mut("pointer") {
-                let index = pointer.strip_prefix('/').and_then(|p| p.split('/').next());
-                if index.is_some_and(|index| {
-                    !index.is_empty() && index.bytes().all(|byte| byte.is_ascii_digit())
-                }) {
-                    *pointer = format!("/inspirations{pointer}");
-                }
-            }
-        }
-    }
-    error.extend_with(|_, extensions| extensions.set("errors", async_graphql::Value::List(errors)))
+    result
 }
 
 fn with_partial_effects(error: Error, recipe_id: &str, completed_steps: &[&str]) -> Error {

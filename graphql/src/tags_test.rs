@@ -99,7 +99,7 @@ async fn get_tag(
         Some(tag) => (StatusCode::OK, Json(tag.clone())),
         None => (
             StatusCode::NOT_FOUND,
-            Json(json!({"detail": "Tag not found", "code": "tag-not-found", "field": "tagId"})),
+            Json(json!({"detail": "Tag not found", "code": "tag-not-found"})),
         ),
     }
 }
@@ -168,7 +168,7 @@ async fn create(
         return (
             StatusCode::BAD_REQUEST,
             Json(
-                json!({"detail": "Invalid category", "code": "invalid-category", "field": "category"}),
+                json!({"detail": "Invalid category", "code": "invalid-category", "errors": [{"detail": "Invalid category", "pointer": "/category"}]}),
             ),
         );
     }
@@ -567,6 +567,14 @@ async fn category_contract_and_failures() {
         response.errors[0].extensions.as_ref().unwrap().get("code"),
         Some(&async_graphql::value!("invalid-category"))
     );
+    assert_eq!(
+        response.errors[0]
+            .extensions
+            .as_ref()
+            .unwrap()
+            .get("errors"),
+        Some(&async_graphql::value!([{"detail": "Invalid category", "argumentName": "category"}]))
+    );
 
     let response =
         execute("{ recipe(id: \"r\") { tags { id category { id name color } } } }").await;
@@ -586,6 +594,17 @@ async fn category_contract_and_failures() {
     assert_eq!(
         response.errors[0].extensions.as_ref().unwrap().get("code"),
         Some(&async_graphql::value!("invalid-tag-id-list"))
+    );
+    assert_eq!(
+        response.errors[0]
+            .extensions
+            .as_ref()
+            .unwrap()
+            .get("errors"),
+        Some(&async_graphql::value!([{
+            "detail": "Tag ID lists cannot be null; omit the list or provide an array.",
+            "argumentName": "addTagIds"
+        }]))
     );
 
     for mode in ["missing", "offline"] {

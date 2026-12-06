@@ -247,9 +247,6 @@ public class RecipeTools(
             var code = error.Extensions?.TryGetValue("code", out var codeValue) == true
                 ? $"{codeValue}: "
                 : "";
-            var field = error.Extensions?.TryGetValue("field", out var fieldValue) == true
-                ? $" (field: {fieldValue})"
-                : "";
             var status = error.Extensions?.TryGetValue("status", out var statusValue) == true
                 ? $" (status: {statusValue})"
                 : "";
@@ -265,7 +262,7 @@ public class RecipeTools(
             var effects = partialEffects.Length == 0
                 ? ""
                 : $" ({string.Join(", ", partialEffects)})";
-            return $"{code}{error.Message}{field}{status}{validationErrors}{effects}";
+            return $"{code}{error.Message}{status}{validationErrors}{effects}";
         })));
     }
 

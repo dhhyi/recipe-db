@@ -110,6 +110,43 @@ defmodule Recipes.RouterTest do
     assert {:ok, []} = Repository.all()
   end
 
+  test "locates non-object JSON at the root and leaves malformed JSON locationless" do
+    assert {:ok, created} = Repository.create(%{"name" => "Rice"})
+
+    for {method, path, content_type} <- [
+          {:post, "/recipes", "application/json"},
+          {:patch, "/recipes/#{created["id"]}", "application/merge-patch+json"}
+        ] do
+      for document <- [[], nil, "Rice", 42, true] do
+        response =
+          method
+          |> conn(path, Jason.encode!(document))
+          |> put_req_header("content-type", content_type)
+          |> Router.call(@options)
+
+        assert response.status == 400
+        body = Jason.decode!(response.resp_body)
+        assert body["code"] == "invalid-json-object"
+        assert body["errors"] == [%{"pointer" => "", "detail" => "Expected a JSON object"}]
+        refute Map.has_key?(body, "field")
+      end
+
+      malformed =
+        method
+        |> conn(path, "{")
+        |> put_req_header("content-type", content_type)
+        |> Router.call(@options)
+
+      assert malformed.status == 400
+      body = Jason.decode!(malformed.resp_body)
+      assert body["code"] == "invalid-json"
+      refute Map.has_key?(body, "field")
+      refute Map.has_key?(body, "errors")
+    end
+
+    assert {:ok, ^created} = Repository.get(created["id"])
+  end
+
   test "patch validates merged content and preserves metadata on rejection and no-op" do
     assert {:ok, created} =
              Repository.create(%{
@@ -128,7 +165,10 @@ defmodule Recipes.RouterTest do
     end
 
     assert request.(%{"id" => nil}).status == 422
-    assert request.(%{"name" => nil}).status == 422
+    removed_name = request.(%{"name" => nil})
+    assert removed_name.status == 422
+    assert [%{"pointer" => "/name", "detail" => "Required property."}] =
+             Jason.decode!(removed_name.resp_body)["errors"]
     assert request.(%{"ingredients" => [%{"name" => "Rice", "amount" => 42}]}).status == 422
     assert {:ok, ^created} = Repository.get(created["id"])
     assert Jason.decode!(request.(%{}).resp_body) == created

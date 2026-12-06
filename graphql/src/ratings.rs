@@ -2,7 +2,7 @@ use async_graphql::{ComplexObject, Context, Error, Object, SimpleObject, ID};
 use serde::Deserialize;
 
 use crate::events::{EventKind, EventPublisher};
-use crate::rest_client::{RestClient, RestError};
+use crate::rest_client::{LocationMapping, RestClient, RestError};
 
 #[derive(Clone, Debug, Deserialize, SimpleObject)]
 #[graphql(complex)]
@@ -80,7 +80,14 @@ impl RatingsApi {
             .client
             .put_form(id, &[("rating", rating.as_str()), ("userId", user_id)])
             .await
-            .map_err(RestError::into_error)?;
+            .map_err(|err| {
+                err.into_error_with_locations(&[LocationMapping::Parameter {
+                    kind: "formParameter",
+                    name: "rating",
+                    argument: "rating",
+                    pointer: "",
+                }])
+            })?;
         publisher.notify(id, EventKind::RatingChanged).await;
         Ok(Rating {
             recipe_id: ID::from(id.to_string()),

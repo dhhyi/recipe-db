@@ -7,10 +7,10 @@ const ingredient = (amount) => ({
   optional: false,
 });
 const entries = [
-  { pointer: "/ingredients/0/name", detail: "too short" },
-  { pointer: "/ingredients/1/name", detail: "too short" },
-  { pointer: "/ingredients/1/amount", detail: "bad amount" },
-  { pointer: "/ingredients/1/unit", detail: "bad unit" },
+  { argumentName: "value", pointer: "/ingredients/0/name", detail: "too short" },
+  { argumentName: "value", pointer: "/ingredients/1/name", detail: "too short" },
+  { argumentName: "value", pointer: "/ingredients/1/amount", detail: "bad amount" },
+  { argumentName: "value", pointer: "/ingredients/1/unit", detail: "bad unit" },
 ];
 test.use({
   identityHtml: '<header-component auth-role="owner"></header-component>',
@@ -109,10 +109,10 @@ for (const motion of ["no-preference", "reduce"]) {
     ).toBeDisabled();
     gate.release();
     await expect(first).toHaveAccessibleDescription(
-      "Zutat darf nicht leer sein.",
+      "Zutat darf nicht leer sein. too short",
     );
     await expect(second).toHaveAccessibleDescription(
-      "Zutat darf nicht leer sein.",
+      "Zutat darf nicht leer sein. too short",
     );
     await expect(amount).toHaveAccessibleDescription("bad amount bad unit");
     await expect(first).toBeFocused();
@@ -164,7 +164,7 @@ for (const motion of ["no-preference", "reduce"]) {
     await expect(first).toBeFocused();
     await expect(first).toHaveValue("Salt");
     await expect(second).toHaveAccessibleDescription(
-      "Zutat darf nicht leer sein.",
+      "Zutat darf nicht leer sein. too short",
     );
     await expect(amount).toHaveAccessibleDescription("bad amount bad unit");
     if (motion === "no-preference") {
@@ -197,6 +197,6 @@ for (const motion of ["no-preference", "reduce"]) {
     }
     await expect(
       page.locator("#ingredient-name-0"),
-    ).toHaveAccessibleDescription("Zutat darf nicht leer sein.");
+    ).toHaveAccessibleDescription("Zutat darf nicht leer sein. too short");
   });
 }

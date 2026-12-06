@@ -49,7 +49,7 @@ export const graphqlMocks = [
           extensions: {
             code: "schema-validation-failed",
             status: 422,
-            errors: [{ pointer: "/name", detail: "Name must not be empty." }],
+            errors: [{ argumentName: "value", pointer: "/name", detail: "Name must not be empty." }],
           },
         },
       ],
@@ -70,9 +70,9 @@ export const graphqlMocks = [
             code: "schema-validation-failed",
             status: 422,
             errors: [
-              { pointer: "/name", detail: "Name must not be empty." },
-              { pointer: "/legacy", detail: "Unknown property." },
-              { pointer: "/other", detail: "Unknown property." },
+              { argumentName: "value", pointer: "/name", detail: "Name must not be empty." },
+              { argumentName: "value", pointer: "/legacy", detail: "Unknown property." },
+              { argumentName: "value", pointer: "/other", detail: "Unknown property." },
             ],
           },
         },

@@ -141,7 +141,7 @@ public sealed class RecipeToolsTests
     public async Task ChangeRecipe_preserves_all_validation_errors_and_partial_effects()
     {
         using var validation = JsonDocument.Parse(
-            """[{"detail":"Expected a string.","pointer":"/ingredients/0/amount"},{"detail":"Unknown property.","pointer":"/a~1b~0c"}]"""
+            """[{"argumentName":"value","detail":"Expected a string.","pointer":"/ingredients/0/amount"},{"argumentName":null,"detail":"Unknown property.","pointer":"/a~1b~0c"},{"argumentName":null,"formParameter":"rating","detail":"Bad rating."},{"argumentName":"crop","pointer":"/width","detail":"Bad width."}]"""
         );
         var onlineServices = new Mock<IOnlineServicesQuery>();
         onlineServices
@@ -196,7 +196,7 @@ public sealed class RecipeToolsTests
     public async Task Inspiration_errors_and_unicode_reach_graphql_and_are_reported(bool create)
     {
         using var validation = JsonDocument.Parse(
-            """[{"pointer":"/inspirations/0","detail":"Missing host."},{"pointer":"/inspirations/2","detail":"Expected a web URL."}]"""
+            """[{"argumentName":"value","pointer":"/inspirations/0","detail":"Missing host."},{"argumentName":"value","pointer":"/inspirations/2","detail":"Expected a web URL."}]"""
         );
         var extensions = new Dictionary<string, object?>
         {

@@ -57,7 +57,7 @@ proc isUtf8TextPlain(contentType: string): bool =
   true
 
 proc problemDetails(status: HttpCode, title, detail, code: string,
-    field = ""): string =
+    locator = "", value = ""): string =
   ## RFC 9457 Problem Details body, mirroring the recipes service's error shape.
   var body = %*{
     "type": "about:blank",
@@ -66,14 +66,17 @@ proc problemDetails(status: HttpCode, title, detail, code: string,
     "detail": detail,
     "code": code,
   }
-  if field.len > 0:
-    body["field"] = %field
+  if locator.len > 0:
+    var entry = %*{"detail": detail}
+    entry[locator] = %value
+    body["errors"] = %*[entry]
   $body
 
-template respProblem(status: HttpCode, title, detail, code: string, field = "") =
+template respProblem(status: HttpCode, title, detail, code: string,
+    locator = "", value = "") =
   resp status, @[("Content-Type", "application/problem+json"),
       ("Cache-Control", "no-store")], problemDetails(status, title, detail,
-          code, field)
+          code, locator, value)
 
 router imagesRouter:
   get "/health":
@@ -137,7 +140,8 @@ router imagesRouter:
       let crop = parseCrop(request.query)
       cropped = orientedSource(body, maxPixels).selectedSource(crop)
     except CropError as error:
-      respProblem(Http400, "Bad Request", error.msg, error.code, error.field)
+      respProblem(Http400, "Bad Request", error.msg, error.code,
+          (if error.field.len > 0: "queryParameter" else: ""), error.field)
     except PixieError:
       error "Upload of '", recipeId, "' failed: ", getCurrentExceptionMsg()
       respProblem(Http400, "Bad Request", getCurrentExceptionMsg(), "invalid-image")
@@ -210,7 +214,7 @@ router imagesRouter:
           ("Cache-Control", "no-store")], $metadata
     except ImageOrderInvalid as invalid:
       respProblem(Http400, "Bad Request", invalid.msg, "invalid-image-order",
-          "order")
+          "pointer", "")
     except CatchableError:
       error "Reorder of '", recipeId, "' failed: ", getCurrentExceptionMsg()
       respProblem(Http500, "Internal Server Error",
@@ -228,7 +232,7 @@ router imagesRouter:
       respProblem(Http404, "Not Found", "Image not found", "image-not-found")
     if not validImageId(imageId):
       respProblem(Http400, "Bad Request", "Invalid image id",
-          "invalid-image-id", "imageId")
+          "invalid-image-id")
     try:
       if not store.deleteImage(recipeId, imageId):
         respProblem(Http404, "Not Found", "Image not found", "image-not-found")
@@ -294,7 +298,7 @@ router imagesRouter:
     let recipeId = request.body
     if validateUtf8(recipeId) != -1 or not validRecipeId(recipeId):
       respProblem(Http400, "Bad Request", "Invalid recipe id",
-          "invalid-input", "recipeId")
+          "invalid-input")
     try:
       store.purgeRecipeData(recipeId)
     except CatchableError:
@@ -312,7 +316,7 @@ router imagesRouter:
     let recipeId = request.body
     if validateUtf8(recipeId) != -1 or not validRecipeId(recipeId):
       respProblem(Http400, "Bad Request", "Invalid recipe id",
-          "invalid-input", "recipeId")
+          "invalid-input")
     try:
       store.compactRecipe(recipeId)
     except ImageStateInvalid:

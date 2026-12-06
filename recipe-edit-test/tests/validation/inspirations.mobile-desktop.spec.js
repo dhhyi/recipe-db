@@ -229,7 +229,7 @@ test("partial creation retains inputs and retries the existing recipe", async ({
   await page.getByRole("button", { name: "Erneut speichern" }).click();
   await expect(amount).toHaveValue("2 g");
   await expect(ingredient).toHaveAccessibleDescription(
-    "Zutat darf nicht leer sein.",
+    "Zutat darf nicht leer sein. Must not be empty.",
   );
   await expect(page.getByRole("alert").last()).toContainText(
     "Die Inspirationen wurden gespeichert. Die Änderungen am Rezept wurden nicht gespeichert.",
@@ -277,9 +277,9 @@ test("retry preserves unnamed ingredient values after partial update", async ({
   await amount.fill("2 g");
   await page.getByRole("button", { name: "Speichern" }).click();
   await expect(name).toHaveAttribute("aria-invalid", "true");
-  await expect(name).toHaveAccessibleDescription("Name darf nicht leer sein.");
+  await expect(name).toHaveAccessibleDescription("Name darf nicht leer sein. Name required.");
   await expect(ingredient).toHaveAccessibleDescription(
-    "Zutat darf nicht leer sein.",
+    "Zutat darf nicht leer sein. Must not be empty.",
   );
   await expect(ingredient).toBeEditable();
   await expect(method).toHaveValue("Changed method");
@@ -296,7 +296,7 @@ test("retry preserves unnamed ingredient values after partial update", async ({
   await page.getByRole("button", { name: "Erneut speichern" }).click();
   await expect(amount).toHaveValue("2 g");
   await expect(ingredient).toHaveAccessibleDescription(
-    "Zutat darf nicht leer sein.",
+    "Zutat darf nicht leer sein. Must not be empty.",
   );
   await expect(ingredient).toBeEditable();
   await ingredient.fill(" Pepper ");

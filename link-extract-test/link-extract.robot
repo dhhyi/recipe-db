@@ -17,6 +17,9 @@ Missing Url Is Rejected
     ${body}=    Set Variable    ${response.json()}
     Dictionary Should Contain Item    ${body}    detail    Please provide a url query parameter
     Dictionary Should Contain Item    ${body}    code    missing-query-param
+    Should Be Equal    ${body}[errors][0][queryParameter]    url
+    Should Be Equal    ${body}[errors][0][detail]    ${body}[detail]
+    Length Should Be    ${body}[errors]    1
 
 Invalid Url Is Rejected
     &{params}=    Create Dictionary    url=not-a-url
@@ -25,6 +28,9 @@ Invalid Url Is Rejected
     ${body}=    Set Variable    ${response.json()}
     Dictionary Should Contain Item    ${body}    detail    Please provide a valid url query parameter
     Dictionary Should Contain Item    ${body}    code    invalid-url
+    Should Be Equal    ${body}[errors][0][queryParameter]    url
+    Should Be Equal    ${body}[errors][0][detail]    ${body}[detail]
+    Length Should Be    ${body}[errors]    1
 
 Html Metadata Is Extracted
     &{params}=    Create Dictionary    url=%{FIXTURE_API}/page
@@ -69,6 +75,7 @@ Non Html Response Fails
     ${body}=    Set Variable    ${response.json()}
     Dictionary Should Contain Item    ${body}    detail    Response is not HTML
     Dictionary Should Contain Item    ${body}    code    fetch-error
+    Dictionary Should Not Contain Key    ${body}    errors
 
 
 *** Keywords ***

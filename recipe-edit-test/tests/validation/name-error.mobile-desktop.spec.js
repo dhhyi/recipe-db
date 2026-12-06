@@ -16,9 +16,9 @@ test("a required-name error can be corrected and saved", async ({ page }) => {
 
   await expect(name).toHaveAttribute("aria-invalid", "true");
   await expect(page.getByRole("alert")).toHaveText(
-    "Name darf nicht leer sein.",
+    "Name darf nicht leer sein. Name must not be empty.",
   );
-  await expect(name).toHaveAccessibleDescription("Name darf nicht leer sein.");
+  await expect(name).toHaveAccessibleDescription("Name darf nicht leer sein. Name must not be empty.");
   await expect(name).toHaveValue("");
   await expect(page.getByRole("status")).toHaveText(
     "Ungespeicherte Änderungen.",
@@ -45,7 +45,7 @@ test("name feedback does not hide other validation errors", async ({
   await save.click();
 
   await expect(name).toHaveAttribute("aria-invalid", "true");
-  await expect(name).toHaveAccessibleDescription("Name darf nicht leer sein.");
+  await expect(name).toHaveAccessibleDescription("Name darf nicht leer sein. Name must not be empty.");
   const errors = page.getByRole("alert");
   await expect(errors).toHaveCount(2);
   await expect(errors.nth(1)).toHaveText(

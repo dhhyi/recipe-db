@@ -234,7 +234,7 @@ async fn mock_backend(state: Arc<Mutex<BackendState>>) -> Backend {
                         Json(json!({
                             "type": "about:blank", "title": "Bad Request", "status": 400,
                             "detail": "Invalid image order", "code": "invalid-image-order",
-                            "field": "imageIds"
+                            "errors": [{"detail": "Invalid image order", "pointer": ""}]
                         })),
                     )
                 }
@@ -265,7 +265,7 @@ async fn mock_backend(state: Arc<Mutex<BackendState>>) -> Backend {
                     "invalid" => (
                         StatusCode::BAD_REQUEST,
                         Json(json!({
-                            "detail": "Invalid image", "code": "invalid-image", "field": "file"
+                            "detail": "Invalid image", "code": "invalid-image"
                         })),
                     ),
                     "malformed" => (StatusCode::CREATED, Json(json!({}))),
@@ -453,9 +453,9 @@ async fn inspiration_validation_preserves_entries_order_and_partial_effects() {
         assert_eq!(
             extensions.get("errors"),
             Some(&async_graphql::value!([
-                {"detail": "Missing host.", "pointer": "/inspirations/0"},
-                {"detail": "Expected a web URL.", "pointer": "/inspirations/2", "extra": true},
-                {"detail": "Unmapped.", "pointer": "/other"}
+                {"detail": "Missing host.", "argumentName": "value", "pointer": "/inspirations/0"},
+                {"detail": "Expected a web URL.", "argumentName": "value", "pointer": "/inspirations/2", "extra": true},
+                {"detail": "Unmapped.", "argumentName": null, "pointer": "/other"}
             ]))
         );
         assert_eq!(
@@ -688,8 +688,8 @@ async fn partial_writes_report_confirmed_steps_and_publish_only_confirmed_events
             assert_eq!(
                 extensions.get("errors"),
                 Some(&async_graphql::value!([
-                    {"detail": "Name is required.", "pointer": "/name"},
-                    {"detail": "Expected a string.", "pointer": "/ingredients/0/amount"}
+                    {"detail": "Name is required.", "argumentName": "value", "pointer": "/name"},
+                    {"detail": "Expected a string.", "argumentName": "value", "pointer": "/ingredients/0/amount"}
                 ]))
             );
         }

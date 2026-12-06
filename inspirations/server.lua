@@ -98,23 +98,23 @@ end
 local function check_input(array)
     if type(array) ~= "table" or not getmetatable(array) or
         getmetatable(array).__jsontype ~= "array" or #array == 0 then
-        return false
+        return false, ""
     end
 
     local count = 0
     for k, v in pairs(array) do
         if type(k) ~= "number" or k < 1 or k % 1 ~= 0 or type(v) ~= "string" then
-            return false
+            return false, type(k) == "number" and "/" .. (k - 1) or ""
         end
         count = count + 1
     end
-    if count ~= #array then return false end
+    if count ~= #array then return false, "" end
 
     return true
 end
 
 -- RFC 9457 Problem Details body, mirroring the recipes service's error shape.
-local function problem_details(status, title, detail, code, field, errors)
+local function problem_details(status, title, detail, code, errors)
     local problem = {
         type = "about:blank",
         title = title,
@@ -122,7 +122,6 @@ local function problem_details(status, title, detail, code, field, errors)
         detail = detail,
         code = code
     }
-    if field then problem.field = field end
     if errors then problem.errors = errors end
     local body = json.encode(problem)
     return body, {
@@ -182,7 +181,7 @@ local function purge_recipe(_captures, _query, headers, body)
     if type(body) ~= "string" or body == "" or not utf8.len(body) then
         return problem_details(400, "Bad Request",
                                "Expected a non-empty UTF-8 recipeId",
-                               "invalid-input", "recipeId")
+                               "invalid-input")
     end
 
     local updated_data = {}
@@ -258,10 +257,16 @@ app.add_handler("PUT", "/inspirations/...", function(captures, _q, _h, body)
         decoded, next_position, decode_error = json.decode(body, 1, json.null)
     end
 
-    if decode_error or not next_position or not check_input(decoded) then
+    if decode_error or not next_position then
         return problem_details(400, "Bad Request",
                                "Input must be a JSON array of strings.",
                                "invalid-input")
+    end
+    local valid_input, pointer = check_input(decoded)
+    if not valid_input then
+        local detail = "Input must be a JSON array of strings."
+        return problem_details(400, "Bad Request", detail, "invalid-input",
+                               {{pointer = pointer, detail = detail}})
     end
 
     local normalized, errors = {}, {}
@@ -280,7 +285,7 @@ app.add_handler("PUT", "/inspirations/...", function(captures, _q, _h, body)
     if #errors > 0 then
         return problem_details(422, "Unprocessable Content",
                                "Inspiration URL validation failed.",
-                               "invalid-url", nil, errors)
+                               "invalid-url", errors)
     end
 
     local updated_data = {}

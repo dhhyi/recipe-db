@@ -167,7 +167,7 @@ async fn image_collections_ids_deletion_and_authorization() {
                                     "status": 400,
                                     "detail": "Invalid image order",
                                     "code": "invalid-image-order",
-                                    "field": "imageIds"
+                                    "errors": [{"detail": "Invalid image order", "pointer": ""}]
                                 })),
                             )
                                 .into_response();
@@ -211,8 +211,7 @@ async fn image_collections_ids_deletion_and_authorization() {
                                 "title": "Bad Request",
                                 "status": 400,
                                 "detail": "Invalid image ID",
-                                "code": "invalid-image-id",
-                                "field": "imageId"
+                                "code": "invalid-image-id"
                             })),
                         )
                             .into_response(),
@@ -363,10 +362,7 @@ async fn image_collections_ids_deletion_and_authorization() {
             );
             if matches!(image_id, "invalid" | "." | "..") {
                 assert_eq!(extensions.get("status"), Some(&async_graphql::value!(400)));
-                assert_eq!(
-                    extensions.get("field"),
-                    Some(&async_graphql::value!("imageId"))
-                );
+                assert_eq!(extensions.get("errors"), None);
             }
         }
     }
@@ -441,8 +437,10 @@ async fn image_collections_ids_deletion_and_authorization() {
         );
         if expected_status == 400 {
             assert_eq!(
-                extensions.get("field"),
-                Some(&async_graphql::value!("imageIds"))
+                extensions.get("errors"),
+                Some(
+                    &async_graphql::value!([{"detail": "Invalid image order", "argumentName": "imageIds"}])
+                )
             );
         }
     }
@@ -634,7 +632,7 @@ async fn image_metadata_passthrough_and_upstream_errors() {
             match id.as_str() {
                 "invalid" => (StatusCode::BAD_REQUEST, Json(json!({
                     "type": "about:blank", "title": "Bad Request", "status": 400,
-                    "detail": "Unsupported image", "code": "invalid-image", "field": "file"
+                    "detail": "Unsupported image", "code": "invalid-image"
                 }))),
                 "limit" => (StatusCode::CONFLICT, Json(json!({
                     "type": "about:blank", "title": "Conflict", "status": 409,
@@ -643,7 +641,8 @@ async fn image_metadata_passthrough_and_upstream_errors() {
                 }))),
                 "crop-invalid" | "negative-crop" => (StatusCode::BAD_REQUEST, Json(json!({
                     "type": "about:blank", "title": "Bad Request", "status": 400,
-                    "detail": "Invalid crop rectangle", "code": "invalid-crop", "field": "crop"
+                    "detail": "Invalid crop rectangle", "code": "invalid-crop",
+                    "errors": [{"detail": "Invalid crop width", "queryParameter": "cropWidth"}]
                 }))),
                 "crop-outside" => (StatusCode::UNPROCESSABLE_ENTITY, Json(json!({
                     "type": "about:blank", "title": "Unprocessable Content", "status": 422,
@@ -964,10 +963,7 @@ async fn image_metadata_passthrough_and_upstream_errors() {
                     Some(&async_graphql::value!("invalid-image"))
                 );
                 assert_eq!(extensions.get("status"), Some(&async_graphql::value!(400)));
-                assert_eq!(
-                    extensions.get("field"),
-                    Some(&async_graphql::value!("file"))
-                );
+                assert_eq!(extensions.get("errors"), None);
             }
             if id == "limit" {
                 let extensions = response.errors[0].extensions.as_ref().unwrap();
@@ -1001,11 +997,13 @@ async fn image_metadata_passthrough_and_upstream_errors() {
                     Some(&async_graphql::value!(if outside { 422 } else { 400 }))
                 );
                 assert_eq!(
-                    extensions.get("field").cloned(),
+                    extensions.get("errors").cloned(),
                     if outside {
                         None
                     } else {
-                        Some(async_graphql::value!("crop"))
+                        Some(
+                            async_graphql::value!([{"detail": "Invalid crop width", "argumentName": "crop", "pointer": "/width"}]),
+                        )
                     }
                 );
             }
