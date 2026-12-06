@@ -2108,6 +2108,16 @@ kube() {
 }
 restore_routes_apply() { cp "$1" "$work/installed-routes.json"; }
 restore_verify_installed_public_barrier() { restore_validate_public_barrier "$work/installed-routes.json"; }
+restore_forward() {
+  echo forward-start >> "$MOCK_LOG"
+  [[ ${FAIL_FORWARD:-false} == false ]] || return 1
+  echo 12345
+}
+restore_wait_public_routes() {
+  printf 'wait-active %s %s\n' "$1" "$restore_graphql_port" >> "$MOCK_LOG"
+  [[ ${FAIL_CONVERGENCE:-false} == false ]]
+}
+restore_stop_forwards() { echo forward-stop >> "$MOCK_LOG"; }
 recovery_install_barrier
 EOF
   run bash harness.sh
@@ -2115,5 +2125,14 @@ EOF
   jq -e --arg token "$(printf '%043d' 0 | tr 0 a)" \
     '.http.middlewares["graphql-ingress"].headers.customRequestHeaders["X-Internal-Ingress-Token"] == $token
       and .http.routers["restore-public-barrier"] != null' work/installed-routes.json
+  grep -q '^wait-active .*/restore-barrier-routes.json 12345$' "$MOCK_LOG"
+  grep -q '^forward-stop$' "$MOCK_LOG"
   run ! grep -Eq 'create secret|apply .*runtime|set env' "$MOCK_LOG"
+  for failure in FAIL_FORWARD FAIL_CONVERGENCE; do
+    : > "$MOCK_LOG"
+    run env "$failure=true" bash harness.sh
+    [ "$status" -ne 0 ]
+    grep -q '^forward-stop$' "$MOCK_LOG"
+    run ! grep -q 'patch service recipe-db-internal' "$MOCK_LOG"
+  done
 }

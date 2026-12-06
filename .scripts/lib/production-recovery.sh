@@ -235,7 +235,19 @@ recovery_install_barrier() {
     || production_fail "cannot construct recovery public barrier"
   restore_barrier=true
   restore_routes_apply "$work/restore-barrier-routes.json" || return 1
-  restore_verify_installed_public_barrier
+  restore_verify_installed_public_barrier || return 1
+  if ! restore_forward deployment/traefik 3000 "$work/recovery-barrier-forward.log" \
+    > "$work/recovery-barrier-port"; then
+    restore_stop_forwards
+    return 1
+  fi
+  restore_graphql_port=$(cat "$work/recovery-barrier-port")
+  if ! restore_wait_public_routes "$work/restore-barrier-routes.json"; then
+    restore_stop_forwards
+    printf 'production: recovery public barrier did not become active; isolate ingress immediately\n' >&2
+    return 1
+  fi
+  restore_stop_forwards
   kube --namespace kube-system patch service recipe-db-internal --type=strategic \
     -p '{"spec":{"ports":[{"port":80,"targetPort":3000}]}}' > /dev/null
 }
