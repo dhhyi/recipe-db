@@ -118,7 +118,7 @@
        (not= (:inspirations saved-form) (get-in db [:form :inspirations]))))
 
 (defn- editing-blocked? [db]
-  (= :saving (:status db)))
+  (contains? #{:saving :loading} (:status db)))
 
 (defn- synchronized-save [db recipe inspirations-error]
   (let [saved-form (model/recipe->form recipe)
@@ -465,7 +465,8 @@
 
        (seq errors)
        (if-let [authorization (when-not (let [{:keys [recipe-id completed-steps]} (partial-write errors)]
-                                          (or (and creating? (some #{"recipe-created"} completed-steps))
+                                          (or (unknown-write-outcome? errors)
+                                              (and creating? (some #{"recipe-created"} completed-steps))
                                               (and (= :edit (get-in db [:route :page]))
                                                    (= recipe-id (get-in db [:route :id]))
                                                    (some? recipe-id))))
@@ -549,6 +550,8 @@
                                :status :loading
                                :pending-save? false
                                :save-failed? true
+                               :authorization (or (authorization-state errors) (:authorization db))
+                               :authorization-message (when (authorization-state errors) (model/error-message errors))
                                :feedback {:kind :error
                                           :message "The save outcome is unknown. The recipe is being reloaded; review its saved state before retrying."})
                     :dispatch [::re-graph/query
@@ -560,6 +563,8 @@
                                :status :outcome-unknown
                                :pending-save? false
                                :save-failed? true
+                               :authorization (or (authorization-state errors) (:authorization db))
+                               :authorization-message (when (authorization-state errors) (model/error-message errors))
                                :feedback {:kind :error
                                           :message "The save outcome is unknown; the recipe may already exist. Do not retry until you have checked the recipe overview."})})
                  (let [name-error? (boolean (some model/name-validation-error? errors))
@@ -603,7 +608,7 @@
 (rf/reg-event-db
  ::discard
  (fn [db _]
-   (if (editing-blocked? db)
+   (if (or (editing-blocked? db) (contains? #{:loading :outcome-unknown} (:status db)))
      db
      (let [unresolved (:unresolved-saved-fields db)]
        (assoc db

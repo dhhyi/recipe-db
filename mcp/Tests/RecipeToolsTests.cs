@@ -18,6 +18,9 @@ public sealed class RecipeToolsTests
     [InlineData(504, "backend-timeout")]
     public async Task GetRecipe_returns_partial_recipe_when_images_are_unavailable(int status, string code)
     {
+        using var validation = JsonDocument.Parse(
+            """[{"argumentName":"imageIds","pointer":"/0","detail":"Bad image."},{"argumentName":null,"formParameter":"file","detail":"Bad file."}]"""
+        );
         var recipe = new GetRecipe_Recipe_Recipe(
             "recipe-id",
             "Preserved recipe",
@@ -41,6 +44,7 @@ public sealed class RecipeToolsTests
                             ["code"] = code,
                             ["status"] = status,
                             ["service"] = "images",
+                            ["errors"] = validation.RootElement.Clone(),
                         }
                     )
                 )
@@ -56,6 +60,7 @@ public sealed class RecipeToolsTests
         Assert.Equal(code, error.GetProperty("code").GetString());
         Assert.Equal(status, error.GetProperty("status").GetInt32());
         Assert.Equal("images", error.GetProperty("service").GetString());
+        Assert.Equal(validation.RootElement.GetRawText(), error.GetProperty("errors").GetRawText());
         Assert.Equal(
             new[] { "recipe", "images" },
             error.GetProperty("path").EnumerateArray().Select(value => value.GetString())

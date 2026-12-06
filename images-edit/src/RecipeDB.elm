@@ -1,4 +1,4 @@
-module RecipeDB exposing (Capabilities, CapabilitiesModel, DeleteModel, GalleryImage, RecipeData, RecipeModel, ReorderModel, ReorderResult(..), UploadModel, UploadedImage, decodeDeleteImage, decodeReorderImages, decodeUpload, makeCapabilitiesRequest, makeDeleteImageRequest, makeRecipeRequest, makeReorderImagesRequest, makeUploadRequest)
+module RecipeDB exposing (Capabilities, CapabilitiesModel, DeleteModel, GalleryImage, RecipeData, RecipeModel, ReorderModel, ReorderResult(..), UploadModel, UploadedImage, decodeDeleteImage, decodeReorderImages, decodeUpload, makeCapabilitiesRequest, makeDeleteImageRequest, makeRecipeRequest, makeReorderImagesRequest, makeUploadRequest, transportError)
 
 import Api.Object exposing (Recipe)
 import Api.Object.ImageMetadata as ImageMetadata
@@ -183,10 +183,10 @@ transportError : Http.Error -> String
 transportError error =
     case error of
         Http.NetworkError ->
-            "Keine Verbindung zum Server. Bitte die Verbindung prüfen und erneut speichern."
+            "outcome-unknown | Keine Verbindung zum Server."
 
         Http.Timeout ->
-            "Zeitüberschreitung beim Speichern. Bitte erneut versuchen."
+            "outcome-unknown | Zeitüberschreitung beim Speichern."
 
         Http.BadStatus 413 ->
             "Die Datei ist für den Server zu groß. Bitte ein kleineres Bild auswählen."
@@ -198,7 +198,7 @@ transportError error =
             "forbidden"
 
         _ ->
-            "Speichern fehlgeschlagen. Bitte später erneut versuchen."
+            "outcome-unknown | Die Serverantwort hat das Speicherergebnis nicht bestätigt."
 
 
 makeDeleteImageRequest : String -> String -> (DeleteModel -> msg) -> Cmd msg
@@ -465,6 +465,9 @@ reorderGraphQLError value =
             Ok "maintenance-mode" ->
                 rejected "Wartungsarbeiten: Änderungen sind vorübergehend nicht möglich. Lesen bleibt verfügbar."
 
+            Ok "image-order-conflict" ->
+                rejected "Die Bildreihenfolge wurde zwischenzeitlich geändert. Der aktuelle Stand wird neu geladen."
+
             Ok "invalid-image-order" ->
                 rejected "Die Bildreihenfolge wurde abgelehnt, weil sich die Bildauswahl geändert hat. Der aktuelle Stand wird neu geladen."
 
@@ -547,7 +550,7 @@ decodeUpload : String -> Result String UploadedImage
 decodeUpload body =
     case Decode.decodeString Decode.value body of
         Err _ ->
-            Err "Die Serverantwort konnte nicht gelesen werden. Bitte erneut speichern."
+            Err "outcome-unknown | Die Serverantwort konnte nicht gelesen werden."
 
         Ok value ->
             case Decode.decodeValue (field "errors" Decode.value) value of
@@ -560,7 +563,7 @@ decodeUpload body =
                             Err (uploadGraphQLErrors first rest)
 
                         Err _ ->
-                            Err "Der Server hat eine ungültige Fehlerantwort gesendet. Bitte erneut speichern."
+                            Err "outcome-unknown | Der Server hat eine ungültige Fehlerantwort gesendet."
 
                 Err _ ->
                     decodeMetadata value
@@ -581,7 +584,7 @@ decodeMetadata value =
             )
         )
         value
-        |> Result.mapError (\_ -> "Der Server hat das gespeicherte Bild nicht bestätigt. Bitte erneut speichern.")
+        |> Result.mapError (\_ -> "outcome-unknown | Der Server hat das gespeicherte Bild nicht bestätigt.")
 
 
 uploadGraphQLErrors : Decode.Value -> List Decode.Value -> String

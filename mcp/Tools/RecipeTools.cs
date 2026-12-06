@@ -148,6 +148,7 @@ public class RecipeTools(
                         code = error.Extensions?.GetValueOrDefault("code"),
                         status = error.Extensions?.GetValueOrDefault("status"),
                         service = error.Extensions?.GetValueOrDefault("service"),
+                        errors = error.Extensions?.GetValueOrDefault("errors"),
                     }),
                 },
                 JsonOptions

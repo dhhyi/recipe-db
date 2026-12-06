@@ -166,7 +166,7 @@
    (if (= :edit (:page route)) "Zurück zum Rezept" "Zurück zur Übersicht")])
 
 (defn- recipe-form-content [{:keys [form baseline status name-error? name-errors inspiration-errors ingredient-errors ingredient-structure-version pending-save? unresolved-saved-fields inspirations-conflict? feedback inspirations-online save-failed?] :as state} remember-focus!]
-  (let [busy? (= :saving status)
+  (let [busy? (contains? #{:saving :loading} status)
         authorized? (= :allowed (:authorization state))
         dirty? (or pending-save? inspirations-conflict? (seq unresolved-saved-fields) (model/dirty? form baseline))]
     [:form
@@ -259,7 +259,7 @@
        (if save-failed? "Erneut speichern" "Speichern")]
       [:button.outline.w-auto!.max-w-full
        {:type "button"
-        :disabled (or busy? (not dirty?))
+        :disabled (or busy? (contains? #{:loading :outcome-unknown} status) (not dirty?))
         :on-click #(rf/dispatch [::events/discard])}
        "Änderungen verwerfen"]]
      [:p [return-action state]]]))
@@ -292,7 +292,9 @@
              (reset! focused (when (.contains (.-currentTarget event) target) target))))])})))
 
 (defn- retain-form? [state]
-  (or (:pending-save? state) (:inspirations-conflict? state) (seq (:unresolved-saved-fields state))))
+  (or (:pending-save? state) (:inspirations-conflict? state) (seq (:unresolved-saved-fields state))
+      (= :outcome-unknown (:status state))
+      (and (:save-failed? state) (= :loading (:status state)))))
 
 (defn app []
   (let [{:keys [route status feedback] :as state} @(rf/subscribe [::subs/state])]
@@ -323,12 +325,7 @@
        [return-action state]]
       :allowed
       (case (:page route)
-        :new (if (= :outcome-unknown status)
-               [:<>
-                [:h1 "Speichern unklar"]
-                [:p.feedback.error {:role "alert"} (:message feedback)]
-                [return-action state]]
-               [:<> [:h1 "Neues Rezept"] [recipe-form state]])
+        :new [:<> [:h1 "Neues Rezept"] [recipe-form state]]
         :edit [:<>
                [:h1 "Rezept bearbeiten"]
                (case status

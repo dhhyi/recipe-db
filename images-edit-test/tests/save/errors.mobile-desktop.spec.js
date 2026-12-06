@@ -138,7 +138,7 @@ test("an unknown upload outcome keeps the crop and blocks retry", async ({
   await expect(selection).toBeVisible();
   await page.getByRole("button", { name: "Speichern", exact: true }).click();
   const alert = page.getByRole("alert");
-  await expect(alert).toContainText("Das Speicherergebnis ist ungewiss.");
+  await expect(alert).toContainText("Das Speicherergebnis ist ungewiss");
   await expect(alert).toContainText("crop/width: Width was rejected.");
   await expect(selection).toBeVisible();
   expect(await selectedCrop(selection)).toEqual(defaultCrop);
@@ -149,3 +149,31 @@ test("an unknown upload outcome keeps the crop and blocks retry", async ({
   expect(await selectedCrop(selection)).toEqual(defaultCrop);
   expect(uploads).toBe(1);
 });
+
+for (const failure of ["network", "malformed"]) {
+  test(`an unconfirmed ${failure} upload cannot be retried blindly`, async ({
+    page,
+  }) => {
+    let uploads = 0;
+    await page.route("**/graphql", async (route) => {
+      if (!isUpload(route.request())) return route.fallback();
+      uploads += 1;
+      if (failure === "network") return route.abort();
+      return route.fulfill({
+        contentType: "application/json",
+        body: '{"data":{"addImage":null}}',
+      });
+    });
+    await page.goto("/images-edit/unknown-recipe");
+    await page.getByLabel("Bild hinzufügen").setInputFiles(source);
+    await expect(page.getByTestId("crop-selection")).toBeVisible();
+    await page.getByRole("button", { name: "Speichern", exact: true }).click();
+    await expect(page.getByRole("alert")).toContainText(
+      "Das Speicherergebnis ist ungewiss",
+    );
+    await expect(
+      page.getByRole("button", { name: "Speichern", exact: true }),
+    ).toBeDisabled();
+    expect(uploads).toBe(1);
+  });
+}

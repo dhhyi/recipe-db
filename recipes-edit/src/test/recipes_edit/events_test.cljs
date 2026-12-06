@@ -908,6 +908,25 @@
     (is (re-find #"Do not retry" (get-in next-db [:feedback :message])))
     (is (= {} (event-effects next-db [::events/save])))))
 
+(deftest maintenance-with-unknown-outcome-preserves-draft-and-safety
+  (doseq [route [{:page :new} {:page :edit :id "321"}]]
+    (let [form (assoc (model/blank-form) :name "Draft")
+          db (assoc (events/initial-db route) :status :saving :authorization :allowed
+                    :form form :baseline (model/blank-form))
+          effects (event-effects db [::events/saved
+                                     {:response {:errors [{:message "Maintenance"
+                                                           :extensions {:code "maintenance-mode"
+                                                                        :status 503
+                                                                        :outcome "unknown"}}]}}])
+          next-db (:db effects)]
+      (is (= :maintenance (:authorization next-db)))
+      (is (= form (:form next-db)))
+      (is (= :error (get-in next-db [:feedback :kind])))
+      (is (= (if (= :new (:page route)) :outcome-unknown :loading) (:status next-db)))
+      (is (= (= :edit (:page route)) (some? (:dispatch effects))))
+      (is (= next-db (event-db next-db [::events/discard])))
+      (is (= {} (event-effects next-db [::events/save]))))))
+
 (deftest saved-event-unknown-update-reloads-the-current-recipe
   (let [db {:status :saving
             :route {:page :edit :id "321"}

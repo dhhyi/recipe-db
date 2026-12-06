@@ -364,7 +364,7 @@ step msg model =
                                     , error =
                                         Just
                                             (if String.startsWith "outcome-unknown | " error then
-                                                "Das Speicherergebnis ist ungewiss. Prüfe die Bildübersicht, bevor du erneut speicherst. "
+                                                "Das Speicherergebnis ist ungewiss und kann noch abgeschlossen werden. Der Zuschnitt bleibt erhalten. Prüfe die Bildübersicht, bevor du erneut speicherst. "
                                                     ++ String.dropLeft (String.length "outcome-unknown | ") error
 
                                              else if List.any (\code -> error == code || String.startsWith (code ++ " | ") error) [ "authentication-required", "forbidden", "maintenance-mode" ] then

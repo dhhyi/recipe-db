@@ -110,6 +110,18 @@
                :baseline (model/blank-form)}
         form (#'views/recipe-form-content state (fn [_]))
         submit (some #(when (and (vector? %) (= "submit" (get-in % [1 :type]))) %)
-                     (tree-seq coll? seq form))]
+                     (tree-seq coll? seq form))
+        discard (some #(when (and (vector? %) (= "Änderungen verwerfen" (last %))) %)
+                      (tree-seq coll? seq form))]
     (is (some? submit))
-    (is (true? (get-in submit [1 :disabled])))))
+    (is (true? (get-in submit [1 :disabled])))
+    (is (true? (get-in discard [1 :disabled])))
+    (is (#'views/retain-form? (assoc state :authorization :maintenance)))
+    (is (#'views/retain-form? (assoc state :authorization :maintenance :status :loading :save-failed? true)))
+    (let [previous @db/app-db]
+      (try
+        (reset! db/app-db (assoc state :route {:page :new}))
+        (is (= @#'views/recipe-form (first (nth (views/app) 2))))
+        (finally
+          (reset! db/app-db previous)
+          (rf/clear-subscription-cache!))))))

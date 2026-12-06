@@ -6,6 +6,7 @@ import Editor.Source as Source exposing (Problem(..))
 import Editor.State
 import Editor.Types as Editor exposing (Msg(..))
 import Expect
+import Http
 import Json.Decode as D
 import Json.Encode as E
 import RecipeDB
@@ -188,6 +189,22 @@ tests =
     , ( "unknown upload outcome overrides a definite validation code"
       , RecipeDB.decodeUpload """{"errors":[{"message":"Backend timeout","extensions":{"code":"invalid-crop","status":504,"outcome":"unknown","errors":[{"argumentName":"crop","pointer":"/width","detail":"Width."}]}}]}"""
             == Err "outcome-unknown | invalid-crop | Backend timeout | crop/width: Width."
+      )
+    , ( "ambiguous upload transport and response failures block retry"
+      , List.all (String.startsWith "outcome-unknown | ")
+            [ RecipeDB.transportError Http.NetworkError
+            , RecipeDB.transportError Http.Timeout
+            , RecipeDB.transportError (Http.BadStatus 502)
+            ]
+            && List.all (Result.mapError (String.startsWith "outcome-unknown | ") >> (==) (Err True))
+                [ RecipeDB.decodeUpload "not json"
+                , RecipeDB.decodeUpload """{"data":{"addImage":null}}"""
+                , RecipeDB.decodeUpload """{"errors":null}"""
+                ]
+            && RecipeDB.transportError (Http.BadStatus 403)
+            == "forbidden"
+            && RecipeDB.decodeUpload """{"errors":[{"extensions":{"code":"invalid-crop"}}]}"""
+            == Err "Der Zuschnitt wurde ungültig übertragen. Bitte den Zuschnitt anpassen und erneut speichern."
       )
     ]
         ++ sourceTests
@@ -893,6 +910,12 @@ reorderResponseTests =
     , ( "backend membership conflict remains an explicit rejection"
       , RecipeDB.decodeReorderImages [ "opaque/id" ] """{"errors":[{"message":"Invalid image order","extensions":{"code":"invalid-image-order","errors":[{"argumentName":"imageIds","detail":"Order is invalid."}]}}]}"""
             == Ok (RecipeDB.ReorderRejected "Die Bildreihenfolge wurde abgelehnt, weil sich die Bildauswahl geändert hat. Der aktuelle Stand wird neu geladen. | Invalid image order | imageIds: Order is invalid.")
+      )
+    , ( "image order conflict remains a definite rejection unless outcome is unknown"
+      , RecipeDB.decodeReorderImages [ "opaque/id" ] """{"errors":[{"message":"Conflict","extensions":{"code":"image-order-conflict"}}]}"""
+            == Ok (RecipeDB.ReorderRejected "Die Bildreihenfolge wurde zwischenzeitlich geändert. Der aktuelle Stand wird neu geladen. | Conflict")
+            && RecipeDB.decodeReorderImages [ "opaque/id" ] """{"errors":[{"message":"Conflict","extensions":{"code":"image-order-conflict","outcome":"unknown"}}]}"""
+            == Ok (RecipeDB.ReorderUnconfirmed "Die Änderung der Bildreihenfolge konnte nicht bestätigt werden. Der aktuelle Stand wird neu geladen. | Conflict")
       )
     , ( "a second unknown reorder error preserves details and prevents definite rejection"
       , RecipeDB.decodeReorderImages [ "opaque/id" ] """{"errors":[{"message":"Invalid order","extensions":{"code":"invalid-image-order","errors":[{"argumentName":"imageIds","pointer":"/0","detail":"Invalid ID."}]}},{"message":"Unknown failure","extensions":{"errors":[{"argumentName":null,"formParameter":"file","detail":"Bad file."}]}}]}"""
