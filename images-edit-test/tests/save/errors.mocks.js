@@ -49,6 +49,41 @@ export const graphqlMocks = [
     ],
   },
   {
+    query: `query {
+      recipe(id: "unknown-recipe") { name images { id thumbUrl } }
+    }`,
+    variables: {},
+    response: { data: { recipe: { name: "Testrezept", images: [existing] } } },
+  },
+  {
+    query: `mutation ($recipeId: ID!, $file: Upload!, $crop: ImageCropInput!) {
+      addImage(recipeId: $recipeId, file: $file, crop: $crop) {
+        url thumbUrl size width height
+      }
+    }`,
+    variables: {
+      recipeId: "unknown-recipe",
+      file: {
+        name: source.name,
+        type: source.mimeType,
+        size: source.buffer.length,
+      },
+      crop: defaultCrop,
+    },
+    response: {
+      errors: [{
+        message: "Backend timeout",
+        extensions: {
+          code: "invalid-crop",
+          status: 504,
+          service: "images",
+          outcome: "unknown",
+          errors: [{ argumentName: "crop", pointer: "/width", detail: "Width was rejected." }],
+        },
+      }],
+    },
+  },
+  {
     query: `mutation ($recipeId: ID!, $file: Upload!, $crop: ImageCropInput!) {
       addImage(recipeId: $recipeId, file: $file, crop: $crop) {
         url thumbUrl size width height

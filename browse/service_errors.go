@@ -80,9 +80,7 @@ func serviceUnavailableOnly(err error, allowed map[string]string) bool {
 		return false
 	}
 	for _, gqlErr := range list {
-		if gqlErr == nil || len(gqlErr.Path) == 0 ||
-			gqlErr.Extensions["code"] != "service-unavailable" ||
-			statusCode(gqlErr.Extensions["status"]) != 503 {
+		if gqlErr == nil || len(gqlErr.Path) == 0 || !serviceOutageStatus(gqlErr.Extensions["status"]) {
 			return false
 		}
 		service, ok := gqlErr.Extensions["service"].(string)
@@ -117,8 +115,8 @@ func serviceUnavailableField(err error, service, field string) bool {
 		return false
 	}
 	for _, gqlErr := range list {
-		if gqlErr == nil || gqlErr.Extensions["code"] != "service-unavailable" ||
-			statusCode(gqlErr.Extensions["status"]) != 503 || gqlErr.Extensions["service"] != service {
+		if gqlErr == nil || len(gqlErr.Path) == 0 || !serviceOutageStatus(gqlErr.Extensions["status"]) ||
+			gqlErr.Extensions["service"] != service {
 			continue
 		}
 		if isOptionalFieldPath(gqlErr.Path, field) {
@@ -126,6 +124,15 @@ func serviceUnavailableField(err error, service, field string) bool {
 		}
 	}
 	return false
+}
+
+func serviceOutageStatus(value any) bool {
+	switch statusCode(value) {
+	case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return true
+	default:
+		return false
+	}
 }
 
 func statusCode(value any) int {

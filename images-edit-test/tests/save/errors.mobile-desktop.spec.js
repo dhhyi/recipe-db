@@ -124,3 +124,24 @@ test("changing the crop clears failed save feedback and restores the save action
     page.getByRole("button", { name: "Erneut speichern", exact: true }),
   ).toHaveCount(0);
 });
+
+test("an unknown upload outcome keeps the crop and blocks retry", async ({ page }) => {
+  let uploads = 0;
+  page.on("request", (request) => {
+    if (isUpload(request)) uploads += 1;
+  });
+  await page.goto("/images-edit/unknown-recipe");
+  await page.getByLabel("Bild hinzufügen").setInputFiles(source);
+  const selection = page.getByTestId("crop-selection");
+  await expect(selection).toBeVisible();
+  await page.getByRole("button", { name: "Speichern", exact: true }).click();
+  const alert = page.getByRole("alert");
+  await expect(alert).toContainText("Das Speicherergebnis ist ungewiss.");
+  await expect(alert).toContainText("crop/width: Width was rejected.");
+  await expect(selection).toBeVisible();
+  expect(await selectedCrop(selection)).toEqual(defaultCrop);
+  await expect(page.getByRole("button", { name: "Speichern", exact: true })).toBeDisabled();
+  await mouseDrag(page, selection, 20, 20);
+  expect(await selectedCrop(selection)).toEqual(defaultCrop);
+  expect(uploads).toBe(1);
+});

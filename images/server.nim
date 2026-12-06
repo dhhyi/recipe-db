@@ -214,7 +214,7 @@ router imagesRouter:
           ("Cache-Control", "no-store")], $metadata
     except ImageOrderInvalid as invalid:
       respProblem(Http400, "Bad Request", invalid.msg, "invalid-image-order",
-          "pointer", "")
+          "pointer", invalid.pointer)
     except CatchableError:
       error "Reorder of '", recipeId, "' failed: ", getCurrentExceptionMsg()
       respProblem(Http500, "Internal Server Error",

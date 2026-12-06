@@ -12,8 +12,11 @@ namespace Mcp.Tests;
 
 public sealed class RecipeToolsTests
 {
-    [Fact]
-    public async Task GetRecipe_returns_partial_recipe_when_images_are_unavailable()
+    [Theory]
+    [InlineData(502, "storage-error")]
+    [InlineData(503, "service-unavailable")]
+    [InlineData(504, "backend-timeout")]
+    public async Task GetRecipe_returns_partial_recipe_when_images_are_unavailable(int status, string code)
     {
         var recipe = new GetRecipe_Recipe_Recipe(
             "recipe-id",
@@ -35,8 +38,8 @@ public sealed class RecipeToolsTests
                         ["recipe", "images"],
                         new Dictionary<string, object?>
                         {
-                            ["code"] = "service-unavailable",
-                            ["status"] = 503,
+                            ["code"] = code,
+                            ["status"] = status,
                             ["service"] = "images",
                         }
                     )
@@ -50,13 +53,38 @@ public sealed class RecipeToolsTests
         Assert.Equal("Preserved recipe", result.RootElement.GetProperty("recipe").GetProperty("name").GetString());
         Assert.Equal(JsonValueKind.Null, result.RootElement.GetProperty("recipe").GetProperty("images").ValueKind);
         var error = Assert.Single(result.RootElement.GetProperty("errors").EnumerateArray());
-        Assert.Equal("service-unavailable", error.GetProperty("code").GetString());
-        Assert.Equal(503, error.GetProperty("status").GetInt32());
+        Assert.Equal(code, error.GetProperty("code").GetString());
+        Assert.Equal(status, error.GetProperty("status").GetInt32());
         Assert.Equal("images", error.GetProperty("service").GetString());
         Assert.Equal(
             new[] { "recipe", "images" },
             error.GetProperty("path").EnumerateArray().Select(value => value.GetString())
         );
+    }
+
+    [Theory]
+    [InlineData(500, "images", "images")]
+    [InlineData(503, "ratings", "images")]
+    [InlineData(503, "images", "name")]
+    public async Task GetRecipe_does_not_hide_unrelated_errors(int status, string service, string field)
+    {
+        var recipe = new GetRecipe_Recipe_Recipe("recipe-id", "Recipe", null, null, null, null, null, null);
+        var query = new Mock<IGetRecipeQuery>();
+        query.Setup(operation => operation.ExecuteAsync("recipe-id", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(OperationResult<IGetRecipeResult>(
+                new GetRecipeResult(recipe),
+                GraphQLError(["recipe", field], new Dictionary<string, object?>
+                {
+                    ["code"] = "storage-error",
+                    ["status"] = status,
+                    ["service"] = service,
+                })
+            ));
+        var client = new Mock<IMcpClient>();
+        client.SetupGet(value => value.GetRecipe).Returns(query.Object);
+
+        var error = await Assert.ThrowsAsync<McpException>(() => CreateTools(client.Object).GetRecipe("recipe-id"));
+        Assert.Contains("storage-error", error.Message);
     }
 
     [Fact]

@@ -14,6 +14,7 @@ type Phase
     | Editing
     | Saving
     | SaveFailed
+    | SaveUnconfirmed
 
 
 type alias Session =

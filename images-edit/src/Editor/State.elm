@@ -355,10 +355,19 @@ step msg model =
 
                             RemoteData.Failure error ->
                                 ( { model
-                                    | phase = SaveFailed
+                                    | phase =
+                                        if String.startsWith "outcome-unknown | " error then
+                                            SaveUnconfirmed
+
+                                        else
+                                            SaveFailed
                                     , error =
                                         Just
-                                            (if error == "authentication-required" || error == "forbidden" || error == "maintenance-mode" then
+                                            (if String.startsWith "outcome-unknown | " error then
+                                                "Das Speicherergebnis ist ungewiss. Prüfe die Bildübersicht, bevor du erneut speicherst. "
+                                                    ++ String.dropLeft (String.length "outcome-unknown | ") error
+
+                                             else if List.any (\code -> error == code || String.startsWith (code ++ " | ") error) [ "authentication-required", "forbidden", "maintenance-mode" ] then
                                                 error
 
                                              else
@@ -707,7 +716,7 @@ handleEvent event model =
         Pointer eventName handle displayPoint display ->
             case model.session of
                 Just session ->
-                    if model.phase == Saving || model.phase == Loading || not session.previewReady then
+                    if model.phase == Saving || model.phase == Loading || model.phase == SaveUnconfirmed || not session.previewReady then
                         ( model, Cmd.none )
 
                     else if eventName == "start" then

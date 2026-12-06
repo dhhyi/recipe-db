@@ -55,8 +55,7 @@
 (defn- optional-inspirations-errors? [errors]
   (and (seq errors)
        (every? (fn [{:keys [extensions path]}]
-                 (and (= "service-unavailable" (:code extensions))
-                      (= 503 (:status extensions))
+                 (and (contains? #{502 503 504} (:status extensions))
                       (= "inspirations" (:service extensions))
                       (= ["recipe" "inspirations"] path)))
                errors)))

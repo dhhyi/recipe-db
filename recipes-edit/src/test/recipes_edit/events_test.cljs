@@ -134,6 +134,24 @@
     (is (empty? (:unresolved-saved-fields next-db)))
     (is (= (:form next-db) (:baseline next-db)))))
 
+(deftest recipe-loaded-recognizes-structured-upstream-outages
+  (doseq [status [502 503 504]]
+    (let [db {:status :loading :route {:page :edit :id "123"}}
+          error {:message "Backend failed"
+                 :path ["recipe" "inspirations"]
+                 :extensions {:code "storage-error" :status status :service "inspirations"}}
+          response {:data {:recipe {:id "123" :name "Soup" :ingredients [] :inspirations nil}
+                           :inspirationsOnline true}
+                    :errors [error]}
+          loaded (event-db db [::events/recipe-loaded {:response response}])]
+      (is (= :idle (:status loaded)))
+      (is (false? (:inspirations-online loaded)))
+      (doseq [invalid [(assoc-in error [:extensions :service] "images")
+                       (assoc error :path ["recipe" "name"])
+                       (assoc-in error [:extensions :status] 500)]]
+        (is (= :error (:status (event-db db [::events/recipe-loaded
+                                             {:response (assoc response :errors [invalid])}]))))))))
+
 (deftest unknown-save-outcome-with-inspirations-outage-preserves-draft-and-blocks-retry
   (let [form (assoc (model/blank-form) :name "Edited" :inspirations ["https://draft.example" ""])
         baseline (assoc (model/blank-form) :name "Soup" :inspirations ["https://old.example" ""])

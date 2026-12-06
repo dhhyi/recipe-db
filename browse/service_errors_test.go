@@ -145,3 +145,34 @@ func TestOptionalServiceErrorsRejectsNonOutageAndAvailabilityErrors(t *testing.T
 		}
 	}
 }
+
+func TestStructuredBackendOutagesRequireMatchingServiceAndPath(t *testing.T) {
+	for _, status := range []int{502, 503, 504} {
+		err := gqlerror.List{{
+			Message: "backend unavailable",
+			Extensions: map[string]interface{}{
+				"code": "storage-error", "status": status, "service": "images",
+			},
+			Path: ast.Path{ast.PathName("recipe"), ast.PathName("images")},
+		}}
+		if !optionalServiceErrors(err) || !serviceUnavailableField(err, "images", "images") {
+			t.Fatalf("structured %d outage not recognized", status)
+		}
+		err[0].Extensions["service"] = "ratings"
+		if optionalServiceErrors(err) || serviceUnavailableField(err, "images", "images") {
+			t.Fatalf("mismatched service accepted for %d", status)
+		}
+		err[0].Extensions["service"] = "images"
+		err[0].Path = ast.Path{ast.PathName("recipe"), ast.PathName("name")}
+		if optionalServiceErrors(err) || serviceUnavailableField(err, "images", "images") {
+			t.Fatalf("core field accepted for %d", status)
+		}
+	}
+	for _, status := range []int{400, 500} {
+		err := gqlerror.List{{Path: ast.Path{ast.PathName("recipe"), ast.PathName("images")},
+			Extensions: map[string]interface{}{"code": "storage-error", "status": status, "service": "images"}}}
+		if optionalServiceErrors(err) {
+			t.Fatalf("status %d should not be classified as outage", status)
+		}
+	}
+}

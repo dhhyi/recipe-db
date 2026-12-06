@@ -159,8 +159,7 @@ public class RecipeTools(
     {
         var extensions = error.Extensions;
         if (
-            extensions?.GetValueOrDefault("code")?.ToString() != "service-unavailable"
-            || extensions.GetValueOrDefault("status")?.ToString() != "503"
+            extensions?.GetValueOrDefault("status")?.ToString() is not ("502" or "503" or "504")
             || error.Path is not { Count: >= 2 } path
             || !string.Equals(path[0]?.ToString(), "recipe", StringComparison.Ordinal)
         )

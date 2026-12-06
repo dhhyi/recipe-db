@@ -64,8 +64,14 @@ export const graphqlMocks = [
       {
         errors: [
           {
-            message: "Image collection changed",
-            extensions: { code: "image-order-conflict" },
+            message: "Invalid image order",
+            extensions: {
+              code: "invalid-image-order",
+              status: 400,
+              errors: [
+                { argumentName: "imageIds", detail: "Image order must contain all images." },
+              ],
+            },
           },
         ],
       },

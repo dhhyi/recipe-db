@@ -140,16 +140,7 @@ async fn image_collections_ids_deletion_and_authorization() {
                                 .into_response();
                         }
                         if id == "offline" {
-                            return (
-                                StatusCode::SERVICE_UNAVAILABLE,
-                                Json(json!({
-                                    "type": "about:blank",
-                                    "title": "Service Unavailable",
-                                    "status": 503,
-                                    "detail": "Images unavailable",
-                                    "code": "unavailable"
-                                })),
-                            )
+                            return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({})))
                                 .into_response();
                         }
                         let first_id = metadata()["id"].as_str().unwrap().to_string();

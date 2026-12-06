@@ -117,18 +117,35 @@ editorView model =
 
 errorMessage : String -> Html Msg
 errorMessage error =
-    case error of
+    let
+        parts =
+            String.split " | " error
+
+        code =
+            List.head parts |> Maybe.withDefault ""
+
+        details =
+            List.drop 1 parts |> String.join " | "
+
+        withDetails message =
+            if String.isEmpty details then
+                message
+
+            else
+                message ++ " " ++ details
+    in
+    case code of
         "maintenance-mode" ->
             div [ attribute "role" "alert", class "feedback warning" ]
-                [ p [] [ text "Wartungsarbeiten: Änderungen sind vorübergehend nicht möglich. Lesen bleibt verfügbar." ] ]
+                [ p [] [ text (withDetails "Wartungsarbeiten: Änderungen sind vorübergehend nicht möglich. Lesen bleibt verfügbar.") ] ]
 
         "authentication-required" ->
             div [ attribute "role" "alert", class "feedback error" ]
-                [ p [] [ text "Anmeldung erforderlich oder abgelaufen." ] ]
+                [ p [] [ text (withDetails "Anmeldung erforderlich oder abgelaufen.") ] ]
 
         "forbidden" ->
             div [ attribute "role" "alert", class "feedback error" ]
-                [ p [] [ text "Keine Berechtigung zum Verwalten dieses Bildes." ] ]
+                [ p [] [ text (withDetails "Keine Berechtigung zum Verwalten dieses Bildes.") ] ]
 
         _ ->
             p [ attribute "role" "alert", class "feedback error" ] [ text error ]
@@ -531,7 +548,7 @@ sourceView model session =
                 [ class "crop-stage"
                 , attribute "data-width" (String.fromInt session.size.width)
                 , attribute "data-height" (String.fromInt session.size.height)
-                , attribute "data-editable" (boolString (session.previewReady && model.phase /= Saving && model.phase /= Loading))
+                , attribute "data-editable" (boolString (session.previewReady && model.phase /= Saving && model.phase /= Loading && model.phase /= SaveUnconfirmed))
                 , attribute "aria-label" "Bild mit verschiebbarem 4:3-Zuschnitt"
                 ]
                 [ img [ src session.url, alt "Originalbild für den Zuschnitt", attribute "draggable" "false", attribute "data-testid" "crop-source", on "load" (D.succeed (PreviewReady session.token)), on "error" (D.succeed (PreviewFailed session.token)) ] []

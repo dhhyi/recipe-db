@@ -754,18 +754,27 @@ suite "backend HTTP publication contract":
           .mapIt((extractFilename(it.path), readFile(it.path)))
     let currentOrder = %*[imageB["id"], imageA["id"]]
     let savedManifest = readFile(store.manifestPath("reorder"))
-    for invalid in [
-        newJArray(),
-        %*[imageB["id"]],
-        %*[imageB["id"], imageB["id"]],
-        %*[imageB["id"], %("f".repeat(64))],
-        %*[imageB["id"], imageC["id"]],
+    for (invalid, pointer) in [
+        (%*{}, ""),
+        (newJArray(), ""),
+        (%*[imageB["id"]], ""),
+        (%*[%1, imageA["id"]], "/0"),
+        (%*[imageB["id"], %1], "/1"),
+        (%*[imageB["id"], imageB["id"]], "/1"),
+        (%*[%("f".repeat(64)), imageA["id"]], "/0"),
+        (%*[imageB["id"], %("f".repeat(64))], "/1"),
+        (%*[imageB["id"], imageC["id"]], "/1"),
     ]:
       let rejected = reorder("reorder", invalid)
       check rejected.code == Http400
       check rejected.headers["Content-Type"] == "application/problem+json"
       check rejected.headers["Cache-Control"] == "no-store"
-      check parseJson(rejected.body)["code"].getStr == "invalid-image-order"
+      let problem = parseJson(rejected.body)
+      check problem["status"].getInt == 400
+      check problem["code"].getStr == "invalid-image-order"
+      check problem["errors"][0]["pointer"].getStr == pointer
+      check problem["errors"][0]["detail"] == problem["detail"]
+      check not problem.hasKey("field")
       check readFile(store.manifestPath("reorder")) == savedManifest
 
     let changedOrder = %*[imageA["id"], imageB["id"]]

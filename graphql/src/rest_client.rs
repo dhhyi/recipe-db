@@ -187,7 +187,8 @@ impl RestError {
             "downstream request to {} returned {}: {}",
             self.service, self.status, self.body
         );
-        if self.unavailable {
+        let is_backend_problem = self.unavailable && is_complete_problem(&self.body, self.status);
+        if self.unavailable && !is_backend_problem {
             return Error::new(format!("{} service is unavailable", self.service)).extend_with(
                 |_, extensions| {
                     extensions.set("code", "service-unavailable");
@@ -209,6 +210,9 @@ impl RestError {
             let error = Error::new(detail).extend_with(|_, e| {
                 e.set("code", problem.code);
                 e.set("status", status);
+                if self.unavailable {
+                    e.set("service", self.service);
+                }
                 if let Some(errors @ serde_json::Value::Array(_)) = problem.errors {
                     if let Ok(errors) = async_graphql::Value::from_json(errors) {
                         e.set("errors", errors);
@@ -234,6 +238,20 @@ impl RestError {
             }
         })
     }
+}
+
+fn is_complete_problem(body: &str, status: StatusCode) -> bool {
+    let Ok(serde_json::Value::Object(problem)) = serde_json::from_str(body) else {
+        return false;
+    };
+    problem.get("type").and_then(|v| v.as_str()) == Some("about:blank")
+        && problem.get("status").and_then(|v| v.as_u64()) == Some(u64::from(status.as_u16()))
+        && ["title", "detail", "code"].iter().all(|key| {
+            problem
+                .get(*key)
+                .and_then(|v| v.as_str())
+                .is_some_and(|value| !value.is_empty())
+        })
 }
 
 fn is_in_flight_connection_failure(error: &reqwest::Error) -> bool {
@@ -756,6 +774,73 @@ mod tests {
         let error = RestError::response(StatusCode::GATEWAY_TIMEOUT, String::new(), "images", true)
             .into_error();
         assert_eq!(extension(&error, "outcome"), Some(&Value::from("unknown")));
+    }
+
+    #[test]
+    fn complete_backend_problems_preserve_gateway_status_codes_and_locations() {
+        for status in [
+            StatusCode::BAD_GATEWAY,
+            StatusCode::SERVICE_UNAVAILABLE,
+            StatusCode::GATEWAY_TIMEOUT,
+        ] {
+            for is_write in [false, true] {
+                let body = json!({
+                    "type": "about:blank", "title": "Unavailable", "status": status.as_u16(),
+                    "detail": "Backend diagnostic", "code": "backend-maintenance",
+                    "errors": [
+                        {"detail": "Invalid width", "queryParameter": "cropWidth"},
+                        {"detail": "Unmapped", "queryParameter": "internal"}
+                    ]
+                });
+                let error = RestError::response(status, body.to_string(), "images", is_write)
+                    .into_error_with_locations(&[LocationMapping::Parameter {
+                        kind: "queryParameter",
+                        name: "cropWidth",
+                        argument: "crop",
+                        pointer: "/width",
+                    }]);
+                assert_eq!(error.message, "Downstream service request failed");
+                assert_eq!(
+                    extension(&error, "code"),
+                    Some(&Value::from("backend-maintenance"))
+                );
+                assert_eq!(
+                    extension(&error, "status"),
+                    Some(&Value::from(status.as_u16()))
+                );
+                assert_eq!(
+                    extension(&error, "outcome"),
+                    is_write.then_some(&Value::from("unknown"))
+                );
+                assert_eq!(extension(&error, "service"), Some(&Value::from("images")));
+                assert_eq!(
+                    extension(&error, "errors"),
+                    Some(&async_graphql::value!([
+                        {"detail": "Invalid width", "argumentName": "crop", "pointer": "/width"},
+                        {"detail": "Unmapped", "argumentName": null, "queryParameter": "internal"}
+                    ]))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn malformed_gateway_problems_keep_unavailable_semantics() {
+        for body in [
+            r#"{"type":"about:blank","title":"Bad Gateway","status":503,"detail":"failure","code":"backend"}"#,
+            r#"{"type":"about:blank","title":"Bad Gateway","status":502,"detail":"failure"}"#,
+            r#"{"type":"other","title":"Bad Gateway","status":502,"detail":"failure","code":"backend"}"#,
+        ] {
+            let error = RestError::response(StatusCode::BAD_GATEWAY, body.into(), "images", true)
+                .into_error();
+            assert_eq!(
+                extension(&error, "code"),
+                Some(&Value::from("service-unavailable"))
+            );
+            assert_eq!(extension(&error, "status"), Some(&Value::from(503)));
+            assert_eq!(extension(&error, "service"), Some(&Value::from("images")));
+            assert_eq!(extension(&error, "outcome"), Some(&Value::from("unknown")));
+        }
     }
 
     #[test]
