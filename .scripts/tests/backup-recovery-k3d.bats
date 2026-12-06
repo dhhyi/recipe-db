@@ -31,6 +31,38 @@ setup() {
   [ "$status" -eq 1 ]
 }
 
+@test "preserved PVC inventory permits only journaled verifier additions and pins their identities" {
+  sed -n '/^validate_preserved_pvcs() {/,/^}/p' .scripts/backup-recovery-k3d.sh > validate-pvcs.sh
+  # shellcheck source=/dev/null
+  source ./validate-pvcs.sh
+  local run_id=0123456789abcdef01234567
+  local verifier=smoke-aaaaaaaaaaaaaaaaaaaaaaaa-manifest
+  printf '[{"name":"recipes","uid":"original","volume":"pv-original"}]\n' > previous.json
+  printf 'pvc\t%s\n' "$verifier" > journal.tsv
+  jq -n --arg run "$run_id" --arg name "$verifier" '{items:[
+    {metadata:{name:"recipes",uid:"original"},spec:{volumeName:"pv-original"}},
+    {metadata:{name:$name,uid:"verifier-uid",labels:{"app.kubernetes.io/part-of":"recipe-db",
+      "recipe-db/smoke-run":$run}},spec:{volumeName:"pv-verifier"}}]}' > live.json
+  run validate_preserved_pvcs live.json previous.json journal.tsv "$run_id"
+  [ "$status" -eq 0 ]
+  jq '[.items[] | {name:.metadata.name,uid:.metadata.uid,volume:.spec.volumeName}]' live.json > observed.json
+  for mutation in missing replaced rebound unknown wrong-run unjournaled verifier-replaced; do
+    jq --arg mutation "$mutation" '
+      if $mutation == "missing" then .items |= map(select(.metadata.name != "recipes"))
+      elif $mutation == "replaced" then .items[0].metadata.uid="other"
+      elif $mutation == "rebound" then .items[0].spec.volumeName="other"
+      elif $mutation == "unknown" then .items += [{metadata:{name:"unexpected",uid:"uid"},
+        spec:{volumeName:"pv"}}]
+      elif $mutation == "wrong-run" then .items[1].metadata.labels["recipe-db/smoke-run"]="other"
+      elif $mutation == "unjournaled" then .items[1].metadata.name="smoke-bbbbbbbbbbbbbbbbbbbbbbbb-manifest"
+      else .items[1].metadata.uid="replacement" end' live.json > changed.json
+    local prior=previous.json
+    [[ $mutation != verifier-replaced ]] || prior=observed.json
+    run validate_preserved_pvcs changed.json "$prior" journal.tsv "$run_id"
+    [ "$status" -ne 0 ]
+  done
+}
+
 @test "restore handoff checks status and requires a separate explicit reopening" {
   mkdir -p "$result_directory/logs" "$result_directory/state"
   local state="$result_directory/state/restore" calls="$result_directory/calls" driver=driver.sh
@@ -1055,17 +1087,22 @@ SH
 @test "preservation checks reject changed application PVC and PV identities before sentinel verification" {
   use_mise_tools
   mkdir -p "$result_directory"
-  export target_values=target.json driver=driver.sh
-  sed -n '/^verify_preserved_storage() {/,/^}/p' .scripts/backup-recovery-k3d.sh > preserved-function.sh
+  export target_values=target.json driver=driver.sh smoke_verifier_run_id=0123456789abcdef01234567
+  sed -n '/^validate_preserved_pvcs() {/,/^}/p; /^verify_preserved_storage() {/,/^}/p' \
+    .scripts/backup-recovery-k3d.sh > preserved-function.sh
   # shellcheck source=/dev/null
   source ./preserved-function.sh
   printf '[{"name":"recipes","uid":"original","volume":"pv-original"}]\n' \
     > "$result_directory/recovery-before-pvcs.json"
+  : > "$result_directory/smoke-target-resources.tsv"
   bash() {
     jq -nc --arg uid "${PVC_UID:-original}" --arg volume "${PV_NAME:-pv-original}" \
       '{items:[{metadata:{name:"recipes",uid:$uid},spec:{volumeName:$volume}}]}'
   }
-  sentinel_volume() { printf '%s\n' "$*" >> "$result_directory/sentinel-calls"; }
+  sentinel_volume() {
+    printf '%s\n' "$*" >> "$result_directory/sentinel-calls"
+    [[ ${FAIL_SENTINEL:-} != "$2" ]]
+  }
   run verify_preserved_storage unchanged
   [ "$status" -eq 0 ]
   [ "$(cat "$result_directory/sentinel-calls")" = $'recipe-db rehearsal-unrelated verify\nkube-system recipe-db-acme verify' ]
@@ -1074,6 +1111,10 @@ SH
   PV_NAME=other-volume run verify_preserved_storage rebound
   [ "$status" -ne 0 ]
   [ "$(wc -l < "$result_directory/sentinel-calls")" -eq 2 ]
+  FAIL_SENTINEL=rehearsal-unrelated run verify_preserved_storage failed-app-sentinel
+  [ "$status" -ne 0 ]
+  FAIL_SENTINEL=recipe-db-acme run verify_preserved_storage failed-acme-sentinel
+  [ "$status" -ne 0 ]
 }
 
 @test "recovery isolation requires retained holder, stopped workers and every public barrier route" {

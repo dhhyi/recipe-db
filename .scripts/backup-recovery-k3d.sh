@@ -594,14 +594,38 @@ sentinel_volume() {
   fi
 }
 
+validate_preserved_pvcs() {
+  local live=$1 previous=$2 journal=$3 run_id=$4
+  jq -e --slurpfile previous "$previous" --rawfile journal "$journal" --arg run "$run_id" '
+    ($journal | split("\n") | map(select(startswith("pvc\t")) | ltrimstr("pvc\t"))) as $owned |
+    .items as $live |
+    ($live | type == "array") and
+    ([$live[].metadata.name] | length) == ([$live[].metadata.name] | unique | length) and
+    all($live[]; (.metadata.uid | type == "string" and length > 0) and
+      (.spec.volumeName | type == "string" and length > 0)) and
+    all($previous[0][]; . as $old |
+      any($live[]; .metadata.name == $old.name and .metadata.uid == $old.uid and
+        .spec.volumeName == $old.volume)) and
+    all($live[]; . as $pvc |
+      any($previous[0][]; .name == $pvc.metadata.name) or
+      (($owned | index($pvc.metadata.name)) != null and
+        ($pvc.metadata.name | test("^smoke-[a-f0-9]{24}-manifest$")) and
+        $pvc.metadata.labels["app.kubernetes.io/part-of"] == "recipe-db" and
+        $pvc.metadata.labels["recipe-db/smoke-run"] == $run))
+  ' "$live" > /dev/null
+}
+
 verify_preserved_storage() {
-  local label=$1
-  bash "$driver" kubectl "$target_values" get pvc -o json \
-    | jq -Sc '[.items[] | {name:.metadata.name,uid:.metadata.uid,volume:.spec.volumeName}] | sort_by(.name)' \
-      > "$result_directory/$label-pvcs.json"
-  cmp "$result_directory/recovery-before-pvcs.json" "$result_directory/$label-pvcs.json" || return 1
-  sentinel_volume recipe-db rehearsal-unrelated verify
-  sentinel_volume kube-system recipe-db-acme verify
+  local label=$1 previous="$result_directory/recovery-observed-pvcs.json"
+  [[ -f $previous ]] || previous="$result_directory/recovery-before-pvcs.json"
+  bash "$driver" kubectl "$target_values" get pvc -o json > "$result_directory/$label-pvcs-live.json" || return 1
+  validate_preserved_pvcs "$result_directory/$label-pvcs-live.json" "$previous" \
+    "$result_directory/smoke-target-resources.tsv" "$smoke_verifier_run_id" || return 1
+  jq -Sc '[.items[] | {name:.metadata.name,uid:.metadata.uid,volume:.spec.volumeName}] | sort_by(.name)' \
+    "$result_directory/$label-pvcs-live.json" > "$result_directory/$label-pvcs.json" || return 1
+  sentinel_volume recipe-db rehearsal-unrelated verify || return 1
+  sentinel_volume kube-system recipe-db-acme verify || return 1
+  cp "$result_directory/$label-pvcs.json" "$result_directory/recovery-observed-pvcs.json"
 }
 
 verify_recovery_isolation() {
