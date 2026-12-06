@@ -570,7 +570,9 @@ jq -n --arg artifact "$artifact" '[{kind:"Deployment",
   metadata:{name:"recipes",namespace:"recipe-db",
     labels:{"app.kubernetes.io/part-of":"recipe-db","app.kubernetes.io/name":"recipes",
       "recipe-db.io/startup-group":"backend"}},
-  spec:{template:{metadata:{annotations:{"recipe-db/release":$artifact}}}}}]' \
+  spec:{template:{metadata:{annotations:{"recipe-db/release":$artifact}},
+    spec:{containers:[{name:"recipes",image:"selected-image",command:["server"]}],
+      initContainers:[{name:"gate",image:"selected-gate"}]}}}}]' \
   > "$work/reset-startup-rendered.json"
 jq -n '{status:"reset-planned",phase:"discard-preview",reset:{}}' \
   > "$restore_state/restore-state.json"
@@ -586,17 +588,49 @@ recovery_prepare_live_inventory "$restore_state"
 [[ $recovery_inventory_source == selected ]]
 recovery_validate_live_deployments
 cp live.json original.json
-for mutation in release missing extra uid; do
+for mutation in release missing extra uid image command gate; do
   jq --arg mutation "$mutation" '
     if $mutation == "release" then .items[0].spec.template.metadata.annotations["recipe-db/release"]="other"
     elif $mutation == "missing" then .items=[]
     elif $mutation == "extra" then .items += [.items[0] | .metadata.name="extra"]
+    elif $mutation == "image" then .items[0].spec.template.spec.containers[0].image="other"
+    elif $mutation == "command" then .items[0].spec.template.spec.containers[0].command=["other"]
+    elif $mutation == "gate" then .items[0].spec.template.spec.initContainers[0].image="other"
     else .items[0].metadata.uid="replacement" end' original.json > live.json
   if recovery_validate_live_deployments; then exit 1; fi
 done
 EOF
   run bash harness.sh
   [ "$status" -eq 0 ]
+}
+
+@test "idle reset refuses a drifted image before acquiring a Lease or clearing storage" {
+  state_machine_fixture
+  cat >> harness.sh << 'EOF'
+recovery_summary() { :; }
+recovery_preflight_restore_workloads() {
+  jq -n --arg artifact "$artifact" '[{metadata:{name:"recipes",namespace:"recipe-db",
+    labels:{"app.kubernetes.io/part-of":"recipe-db","app.kubernetes.io/name":"recipes"}},
+    spec:{template:{metadata:{annotations:{"recipe-db/release":$artifact}},
+      spec:{containers:[{name:"recipes",image:"selected-image"}]}}}}]' \
+    > "$work/reset-startup-rendered.json"
+}
+recovery_prepare_live_inventory() { real_recovery_prepare_live_inventory "$@"; }
+recovery_validate_live_deployments() { real_recovery_validate_live_deployments "$@"; }
+kube() {
+  jq '{items:[.[] | .metadata.uid="uid" | .metadata.resourceVersion="1" |
+    .spec.template.spec.containers[0].image="drifted-image"]}' \
+    "$work/reset-startup-rendered.json"
+}
+recovery_plan "$MANIFEST" "$ARCHIVE" "$BACKUP_ID" "$RECOVERY_STATE"
+recovery_reset "$MANIFEST" "$ARCHIVE" "$BACKUP_ID" "$RECOVERY_STATE" "RESET-$BACKUP_ID"
+EOF
+  run bash harness.sh
+  [ "$status" -ne 0 ]
+  [[ $output == *"cannot validate live deployments"* ]]
+  [ ! -e lease.json ]
+  run grep -q '^wipe$' "$MOCK_LOG"
+  [ "$status" -ne 0 ]
 }
 
 @test "unavailable pending restore can rebuild its selected live inventory" {

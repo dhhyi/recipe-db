@@ -1069,6 +1069,11 @@ recovery_validate_live_deployments() {
       and ($item.metadata.resourceVersion | type == "string" and length > 0)
       and ($item.metadata.ownerReferences // [] | length) == 0
       and $item.metadata.deletionTimestamp == null
+      and (if $source == "selected" then
+        all(["containers", "initContainers"][]; . as $kind |
+          ([$item.spec.template.spec[$kind][]? | {name,image,command,args}] | sort_by(.name)) ==
+          ([$matches[0].spec.template.spec[$kind][]? | {name,image,command,args}] | sort_by(.name)))
+        else true end)
       and (if $initial[0] == null then true else
         any($initial[0][]; .name == $item.metadata.name and .uid == $item.metadata.uid) end)
       and (if $saved == null then true else
