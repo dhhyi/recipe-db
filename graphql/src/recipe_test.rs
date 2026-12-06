@@ -168,7 +168,7 @@ async fn outage_preserves_unaffected_recipe_fields() {
                     "/ratings/42" => json!({"rating": 4.0, "count": 1}),
                     "/images/42/meta/0" => image,
                     "/images/42/meta" => json!([image]),
-                    "/tags/recipes/42" => {
+                    "/tags/recipes/42" | "/tags" => {
                         json!([{"id": "tag-1", "name": "Tag", "category": "other"}])
                     }
                     "/tags/categories" => {

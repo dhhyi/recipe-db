@@ -165,6 +165,16 @@ async fn start(fixture: Arc<Mutex<Fixture>>) -> Server {
         .route("/recipes/{id}", get(recipe))
         .route("/tags/recipes/{id}", get(tags))
         .route(
+            "/tags",
+            get(|| async {
+                Json(json!([
+                    {"id": "tag-one", "category": "cuisine", "name": "First"},
+                    {"id": "tag-two", "category": "course", "name": "Second"},
+                    {"id": "*", "category": "cuisine", "name": "Bad"}
+                ]))
+            }),
+        )
+        .route(
             "/tags/categories",
             get(|| async {
                 Json(json!([

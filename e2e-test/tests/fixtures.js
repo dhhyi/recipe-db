@@ -39,6 +39,8 @@ async function resetApplicationData(request) {
   for (const service of ["ratings", "images", "inspirations", "tags"]) {
     await resetRestService(request, service);
   }
+  const reset = await request.delete("http://graphql:4001/graphql");
+  expect(reset.status(), "Reset GraphQL tag inventory").toBe(204);
   await expect
     .poll(
       async () => {

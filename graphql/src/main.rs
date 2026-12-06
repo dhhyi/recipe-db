@@ -464,6 +464,20 @@ fn projection_router(
         .with_state(state)
 }
 
+fn testing_reset_router(mode: mode::RuntimeMode, tags: tags::TagsApi) -> Router {
+    if mode != mode::RuntimeMode::Testing {
+        return Router::new();
+    }
+    Router::new()
+        .route("/graphql", axum::routing::delete(reset_tag_inventory))
+        .with_state(tags)
+}
+
+async fn reset_tag_inventory(State(tags): State<tags::TagsApi>) -> StatusCode {
+    tags.reset_for_testing().await;
+    StatusCode::NO_CONTENT
+}
+
 fn mutation_request_error(
     headers: &HeaderMap,
     method: Method,
@@ -643,7 +657,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     if let Err(error) = publisher.connect().await {
         eprintln!("message bus unavailable at startup; mutations remain available: {error}");
     }
-    let schema = schema::build_schema(runtime_mode, Some(publisher.clone()));
+    let tags = tags::TagsApi::new();
+    let schema =
+        schema::build_schema_with_tags(runtime_mode, Some(publisher.clone()), tags.clone());
     let graphql_state = GraphQLState {
         schema,
         auth_policy,
@@ -680,15 +696,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 
     println!("async-graphql started");
     let listener = tokio::net::TcpListener::bind("0.0.0.0:4000").await.unwrap();
-    if runtime_mode == mode::RuntimeMode::Backup {
-        let projection_listener = tokio::net::TcpListener::bind("0.0.0.0:4001").await?;
+    if matches!(
+        runtime_mode,
+        mode::RuntimeMode::Backup | mode::RuntimeMode::Testing
+    ) {
+        let private_listener = tokio::net::TcpListener::bind("0.0.0.0:4001").await?;
+        let private_app = if runtime_mode == mode::RuntimeMode::Backup {
+            projection_app.expect("backup requires trusted ingress")
+        } else {
+            testing_reset_router(runtime_mode, tags)
+        };
         tokio::try_join!(
             serve_until_shutdown(listener, app, shutdown_signal()),
-            serve_until_shutdown(
-                projection_listener,
-                projection_app.expect("backup requires trusted ingress"),
-                shutdown_signal(),
-            )
+            serve_until_shutdown(private_listener, private_app, shutdown_signal())
         )?;
     } else {
         serve_until_shutdown(listener, app, shutdown_signal()).await?;

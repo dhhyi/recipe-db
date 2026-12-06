@@ -2,7 +2,10 @@ use async_graphql::{Context, Error, ErrorExtensions, Object, SimpleObject, ID};
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
-use tokio::sync::OnceCell;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::Mutex;
+use tokio::time::Instant;
 
 use crate::events::{EventKind, EventPublisher};
 use crate::rest_client::{RestClient, RestError};
@@ -46,46 +49,128 @@ struct ChangeTags<'a> {
 #[derive(Clone)]
 pub struct TagsApi {
     client: RestClient,
+    inventory: Arc<InventoryCache>,
 }
 
 #[derive(Default)]
-pub struct CategorySnapshot(OnceCell<Result<Vec<TagCategory>, Error>>);
+struct InventoryCache {
+    state: Mutex<InventoryState>,
+    loader: Mutex<()>,
+}
+
+#[derive(Default)]
+struct InventoryState {
+    generation: u64,
+    value: Option<Arc<Inventory>>,
+    failure: Option<(Instant, Error)>,
+    failures: u32,
+}
+
+struct Inventory {
+    categories: Vec<TagCategory>,
+    tags: Vec<Tag>,
+}
+
+fn retry_delay(failures: u32) -> Duration {
+    Duration::from_secs(1u64 << failures.saturating_sub(1).min(5))
+}
 
 impl TagsApi {
     pub fn new() -> Self {
         Self {
             client: RestClient::new("tags"),
+            inventory: Arc::new(InventoryCache::default()),
         }
     }
 
-    pub async fn list_categories(
-        &self,
-        snapshot: &CategorySnapshot,
-    ) -> Result<Vec<TagCategory>, Error> {
-        snapshot
-            .0
-            .get_or_init(|| async {
+    async fn invalidate(&self) -> Option<Arc<Inventory>> {
+        let mut state = self.inventory.state.lock().await;
+        state.generation = state.generation.wrapping_add(1);
+        state.failure = None;
+        state.failures = 0;
+        state.value.take()
+    }
+
+    pub async fn reset_for_testing(&self) {
+        self.invalidate().await;
+    }
+
+    async fn inventory(&self) -> Result<Arc<Inventory>, Error> {
+        loop {
+            {
+                let state = self.inventory.state.lock().await;
+                if let Some(value) = &state.value {
+                    return Ok(value.clone());
+                }
+                if let Some((retry_at, error)) = &state.failure {
+                    if Instant::now() < *retry_at {
+                        return Err(error.clone());
+                    }
+                }
+            }
+            let _loader = self.inventory.loader.lock().await;
+            let generation = {
+                let state = self.inventory.state.lock().await;
+                if let Some(value) = &state.value {
+                    return Ok(value.clone());
+                }
+                if let Some((retry_at, error)) = &state.failure {
+                    if Instant::now() < *retry_at {
+                        return Err(error.clone());
+                    }
+                }
+                state.generation
+            };
+            let result = self.load_inventory().await;
+            let mut state = self.inventory.state.lock().await;
+            if generation != state.generation {
+                continue;
+            }
+            match result {
+                Ok(value) => {
+                    let value = Arc::new(value);
+                    state.value = Some(value.clone());
+                    state.failure = None;
+                    state.failures = 0;
+                    return Ok(value);
+                }
+                Err(error) => {
+                    state.failures = state.failures.saturating_add(1);
+                    state.failure =
+                        Some((Instant::now() + retry_delay(state.failures), error.clone()));
+                    return Err(error);
+                }
+            }
+        }
+    }
+
+    async fn load_inventory(&self) -> Result<Inventory, Error> {
+        let (categories, tags) = tokio::try_join!(
+            async {
                 self.client
-                    .get("categories")
+                    .get::<Vec<TagCategory>>("categories")
                     .await
                     .map_err(RestError::into_error)
-            })
-            .await
-            .clone()
+            },
+            async {
+                self.client
+                    .get::<Vec<RestTag>>("")
+                    .await
+                    .map_err(RestError::into_error)
+            },
+        )?;
+        let tags = Self::resolve_tags(tags, &categories)?;
+        Ok(Inventory { categories, tags })
     }
 
-    async fn resolve_tags(
-        &self,
-        tags: Vec<RestTag>,
-        snapshot: &CategorySnapshot,
-    ) -> Result<Vec<Tag>, Error> {
-        if tags.is_empty() {
-            return Ok(Vec::new());
-        }
-        let categories: HashMap<_, _> = self
-            .list_categories(snapshot)
-            .await?
-            .into_iter()
+    pub async fn list_categories(&self) -> Result<Vec<TagCategory>, Error> {
+        Ok(self.inventory().await?.categories.clone())
+    }
+
+    fn resolve_tags(tags: Vec<RestTag>, categories: &[TagCategory]) -> Result<Vec<Tag>, Error> {
+        let categories: HashMap<_, _> = categories
+            .iter()
+            .cloned()
             .map(|category| (category.id.to_string(), category))
             .collect();
         tags.into_iter()
@@ -102,37 +187,37 @@ impl TagsApi {
             .collect()
     }
 
-    pub async fn list_tags(
-        &self,
-        category: Option<&str>,
-        snapshot: &CategorySnapshot,
-    ) -> Result<Vec<Tag>, Error> {
-        let tags: Vec<RestTag> = match category {
-            Some(category) => {
-                self.client
-                    .get_with_query("", &[("category", category)])
-                    .await
-            }
-            None => self.client.get("").await,
+    pub async fn list_tags(&self, category: Option<&str>) -> Result<Vec<Tag>, Error> {
+        let inventory = self.inventory().await?;
+        if category.is_some_and(|id| {
+            !inventory
+                .categories
+                .iter()
+                .any(|category| category.id.as_str() == id)
+        }) {
+            return Err(problem_error(
+                "The category does not exist.",
+                "invalid-category",
+                "category",
+                StatusCode::UNPROCESSABLE_ENTITY,
+            ));
         }
-        .map_err(RestError::into_error)?;
-        self.resolve_tags(tags, snapshot).await
+        Ok(inventory
+            .tags
+            .iter()
+            .filter(|tag| category.is_none_or(|category| tag.category.id.as_str() == category))
+            .cloned()
+            .collect())
     }
 
-    pub async fn get_tag(
-        &self,
-        id: &str,
-        snapshot: &CategorySnapshot,
-    ) -> Result<Option<Tag>, Error> {
-        let path = RestClient::encode_path_segment(id);
-        let tag: RestTag = match self.client.get(&path).await {
-            Ok(tag) => tag,
-            Err(error) if error.confirms_absence("tag-not-found") => return Ok(None),
-            Err(error) => return Err(error.into_error()),
-        };
-        Ok(Some(
-            self.resolve_tags(vec![tag], snapshot).await?.remove(0),
-        ))
+    pub async fn get_tag(&self, id: &str) -> Result<Option<Tag>, Error> {
+        Ok(self
+            .inventory()
+            .await?
+            .tags
+            .iter()
+            .find(|tag| tag.id.as_str() == id)
+            .cloned())
     }
 
     pub async fn ranked_tags(
@@ -140,47 +225,63 @@ impl TagsApi {
         ids: Vec<String>,
         excluded: &HashSet<&str>,
         require_complete: bool,
-        snapshot: &CategorySnapshot,
     ) -> Result<Option<Vec<Tag>>, Error> {
-        let tags: Vec<RestTag> = self.client.get("").await.map_err(RestError::into_error)?;
-        let mut by_id: HashMap<_, _> = tags.into_iter().map(|tag| (tag.id.clone(), tag)).collect();
+        let inventory = self.inventory().await?;
+        let mut by_id: HashMap<_, _> = inventory
+            .tags
+            .iter()
+            .cloned()
+            .map(|tag| (tag.id.to_string(), tag))
+            .collect();
         let ranked = ids.into_iter().filter_map(|id| by_id.remove(&id)).collect();
         if require_complete && by_id.keys().any(|id| !excluded.contains(id.as_str())) {
             return Ok(None);
         }
-        Ok(Some(self.resolve_tags(ranked, snapshot).await?))
+        Ok(Some(ranked))
     }
 
-    pub async fn recipe_tags(
-        &self,
-        recipe_id: &str,
-        snapshot: &CategorySnapshot,
-    ) -> Result<Vec<Tag>, Error> {
+    pub async fn recipe_tags(&self, recipe_id: &str) -> Result<Vec<Tag>, Error> {
         let path = format!("recipes/{}", RestClient::encode_path_segment(recipe_id));
         let tags: Vec<RestTag> = self
             .client
             .get(&path)
             .await
             .map_err(RestError::into_error)?;
-        self.resolve_tags(tags, snapshot).await
+        if tags.is_empty() {
+            return Ok(Vec::new());
+        }
+        let inventory = self.inventory().await?;
+        Self::resolve_tags(tags, &inventory.categories)
     }
 
     pub async fn create_tag(
         &self,
         category: &str,
         name: &str,
-        snapshot: &CategorySnapshot,
         search: &crate::search::SearchApi,
     ) -> Result<Tag, Error> {
-        let tag: RestTag = self
-            .client
-            .post("", &CreateTag { category, name })
-            .await
-            .map_err(RestError::into_error)?;
+        let tag: RestTag = match self.client.post("", &CreateTag { category, name }).await {
+            Ok(tag) => tag,
+            Err(error) => {
+                if error.outcome_unknown() {
+                    self.invalidate().await;
+                    search.notify_tag_reindex().await;
+                }
+                return Err(error.into_error());
+            }
+        };
+        let previous = self.invalidate().await;
         search.notify_tag_reindex().await;
-        Ok(self
-            .resolve_tags(vec![tag], snapshot)
-            .await
+        let categories = match previous {
+            Some(inventory) => inventory.categories.clone(),
+            None => self
+                .inventory()
+                .await
+                .map_err(committed_write_error)?
+                .categories
+                .clone(),
+        };
+        Ok(Self::resolve_tags(vec![tag], &categories)
             .map_err(committed_write_error)?
             .remove(0))
     }
@@ -191,10 +292,14 @@ impl TagsApi {
         search: &crate::search::SearchApi,
     ) -> Result<bool, Error> {
         let path = RestClient::encode_path_segment(id);
-        self.client
-            .delete(&path)
-            .await
-            .map_err(RestError::into_error)?;
+        if let Err(error) = self.client.delete(&path).await {
+            if error.outcome_unknown() {
+                self.invalidate().await;
+                search.notify_tag_reindex().await;
+            }
+            return Err(error.into_error());
+        }
+        self.invalidate().await;
         search.notify_tag_reindex().await;
         Ok(true)
     }
@@ -252,7 +357,6 @@ impl TagsApi {
         add_tag_ids: &[String],
         remove_tag_ids: &[String],
         publisher: &EventPublisher,
-        snapshot: &CategorySnapshot,
     ) -> Result<Vec<Tag>, Error> {
         let path = format!("recipes/{}", RestClient::encode_path_segment(recipe_id));
         let tags: Vec<RestTag> = self
@@ -267,9 +371,11 @@ impl TagsApi {
             .await
             .map_err(RestError::into_error)?;
         publisher.notify(recipe_id, EventKind::TagsChanged).await;
-        self.resolve_tags(tags, snapshot)
-            .await
-            .map_err(committed_write_error)
+        if tags.is_empty() {
+            return Ok(Vec::new());
+        }
+        let inventory = self.inventory().await.map_err(committed_write_error)?;
+        Self::resolve_tags(tags, &inventory.categories).map_err(committed_write_error)
     }
 }
 
@@ -326,17 +432,54 @@ impl TagsQuery {
         if let Err(error) = request.require(crate::auth::Capability::ReadPublic) {
             return Some(Err(error.into_graphql_error()));
         }
+        Some(async { ctx.data::<TagsApi>()?.get_tag(id.as_str()).await }.await)
+    }
+
+    async fn search_tags(
+        &self,
+        ctx: &Context<'_>,
+        query: String,
+        excluded_tag_ids: Vec<ID>,
+    ) -> Option<Result<Vec<Tag>, Error>> {
+        Some(self.search_tags_inner(ctx, query, excluded_tag_ids).await)
+    }
+
+    async fn tag_categories(&self, ctx: &Context<'_>) -> Option<Result<Vec<TagCategory>, Error>> {
+        let request = match ctx.data::<crate::auth::RequestContext>() {
+            Ok(request) => request,
+            Err(error) => return Some(Err(error)),
+        };
+        if let Err(error) = request.require(crate::auth::Capability::ReadPublic) {
+            return Some(Err(error.into_graphql_error()));
+        }
+        Some(async { ctx.data::<TagsApi>()?.list_categories().await }.await)
+    }
+
+    async fn tags(
+        &self,
+        ctx: &Context<'_>,
+        category: Option<ID>,
+    ) -> Option<Result<Vec<Tag>, Error>> {
+        let request = match ctx.data::<crate::auth::RequestContext>() {
+            Ok(request) => request,
+            Err(error) => return Some(Err(error)),
+        };
+        if let Err(error) = request.require(crate::auth::Capability::ReadPublic) {
+            return Some(Err(error.into_graphql_error()));
+        }
         Some(
             async {
                 ctx.data::<TagsApi>()?
-                    .get_tag(id.as_str(), ctx.data::<CategorySnapshot>()?)
+                    .list_tags(category.as_ref().map(|id| id.as_str()))
                     .await
             }
             .await,
         )
     }
+}
 
-    async fn search_tags(
+impl TagsQuery {
+    async fn search_tags_inner(
         &self,
         ctx: &Context<'_>,
         query: String,
@@ -346,7 +489,6 @@ impl TagsQuery {
             .require(crate::auth::Capability::ReadPublic)
             .map_err(crate::auth::AuthorizationError::into_graphql_error)?;
         let tags = ctx.data::<TagsApi>()?;
-        let snapshot = ctx.data::<CategorySnapshot>()?;
         let excluded: HashSet<&str> = excluded_tag_ids.iter().map(|id| id.as_str()).collect();
         let search = ctx.data::<crate::search::SearchApi>()?;
         let empty_query = query.trim().is_empty();
@@ -369,10 +511,7 @@ impl TagsQuery {
                 .filter(|id| !excluded.contains(id.as_str()))
                 .collect();
         }
-        match tags
-            .ranked_tags(ids, &excluded, empty_query, snapshot)
-            .await?
-        {
+        match tags.ranked_tags(ids, &excluded, empty_query).await? {
             Some(tags) => Ok(tags),
             None => {
                 search.notify_tag_reindex().await;
@@ -387,49 +526,6 @@ impl TagsQuery {
                 )
             }
         }
-    }
-
-    async fn tag_categories(&self, ctx: &Context<'_>) -> Option<Result<Vec<TagCategory>, Error>> {
-        let request = match ctx.data::<crate::auth::RequestContext>() {
-            Ok(request) => request,
-            Err(error) => return Some(Err(error)),
-        };
-        if let Err(error) = request.require(crate::auth::Capability::ReadPublic) {
-            return Some(Err(error.into_graphql_error()));
-        }
-        Some(
-            async {
-                ctx.data::<TagsApi>()?
-                    .list_categories(ctx.data::<CategorySnapshot>()?)
-                    .await
-            }
-            .await,
-        )
-    }
-
-    async fn tags(
-        &self,
-        ctx: &Context<'_>,
-        category: Option<ID>,
-    ) -> Option<Result<Vec<Tag>, Error>> {
-        let request = match ctx.data::<crate::auth::RequestContext>() {
-            Ok(request) => request,
-            Err(error) => return Some(Err(error)),
-        };
-        if let Err(error) = request.require(crate::auth::Capability::ReadPublic) {
-            return Some(Err(error.into_graphql_error()));
-        }
-        Some(
-            async {
-                ctx.data::<TagsApi>()?
-                    .list_tags(
-                        category.as_ref().map(|id| id.as_str()),
-                        ctx.data::<CategorySnapshot>()?,
-                    )
-                    .await
-            }
-            .await,
-        )
     }
 }
 
@@ -457,7 +553,6 @@ impl TagsMutation {
                     .create_tag(
                         category.as_str(),
                         &name,
-                        ctx.data::<CategorySnapshot>()?,
                         ctx.data::<crate::search::SearchApi>()?,
                     )
                     .await
@@ -571,7 +666,6 @@ impl TagsMutation {
                         &add_tag_ids,
                         &remove_tag_ids,
                         ctx.data::<EventPublisher>()?,
-                        ctx.data::<CategorySnapshot>()?,
                     )
                     .await
             }

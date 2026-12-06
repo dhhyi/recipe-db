@@ -85,6 +85,10 @@ impl RestError {
                 .is_ok_and(|problem| problem.code == code)
     }
 
+    pub fn outcome_unknown(&self) -> bool {
+        self.unknown_outcome
+    }
+
     /// Converts to a GraphQL error, forwarding a backend's Problem Details as structured
     /// `extensions` (`code`, `status`, `field`, and `errors`) instead of just a flat message.
     pub fn into_error(self) -> Error {
