@@ -111,6 +111,15 @@ load production-k3d-transition-setup
   printf '{"name":"future-storage","pvc":"recipes"}\n' > "$TRANSITION_WORK/backup-pvcs.jsonl"
   run_transition
   [ "$status" -eq 0 ]
+  awk -F '\t' '$1 == "future-storage" {print $2}' "$MOCK_LOG.transition-patches" \
+    | jq -s -e '
+      length == 1 and
+      ([.[0].spec.template.spec.containers[] | select(.name == "future-storage") |
+        .env[] | select(.name == "MODE") | .value] == ["backup"]) and
+      ([.[0].spec.template.spec.initContainers[] | select(.name == "storage-version") |
+        .env[] | select(.name == "MODE") | .value] == ["backup"]) and
+      ([.[0].spec.template.spec.initContainers[] | select(.name == "storage-version-gate")] == [])
+    '
 }
 
 @test "transition rejects an unclean native sidecar that started after the initial list" {
