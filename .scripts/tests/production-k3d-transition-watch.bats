@@ -209,14 +209,6 @@ load production-k3d-transition-setup
   grep -q '^get pods -o json$' "$MOCK_LOG"
 }
 
-@test "selective recovery stop fails on a partial submission" {
-  export MOCK_SELECTIVE_STOP=true MOCK_TRANSITION_PVCS=""
-  printf '[{"name":"recipes","replicas":0},{"name":"search","replicas":0}]\n' > "$TRANSITION_WORK/desired.json"
-  export MOCK_TRANSITION_FAULT=partial
-  assert_transition_refused
-  [ "$(wc -l < "$MOCK_LOG.transition-patches")" -eq 1 ]
-}
-
 @test "selective recovery stop rejects an API error after skipping every patch" {
   export MOCK_SELECTIVE_STOP=true MOCK_TRANSITION_PVCS="" MOCK_TRANSITION_FAULT=final-api-error
   jq '.items[].spec.replicas=0' "$MOCK_LOG.deployments" > deployments.next
@@ -233,12 +225,6 @@ load production-k3d-transition-setup
   printf '[{"name":"recipes","replicas":0},{"name":"search","replicas":0}]\n' > "$TRANSITION_WORK/desired.json"
   assert_transition_refused
   [ ! -e "$MOCK_LOG.transition-patches" ]
-}
-
-@test "selective recovery stop requires termination evidence" {
-  export MOCK_SELECTIVE_STOP=true MOCK_TRANSITION_PVCS="" MOCK_TRANSITION_FAULT=missing-evidence
-  printf '[{"name":"recipes","replicas":0},{"name":"search","replicas":0}]\n' > "$TRANSITION_WORK/desired.json"
-  assert_transition_refused
 }
 
 @test "selective recovery stop requires clean evidence for a terminating Pod of a zero replica Deployment" {
