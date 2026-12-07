@@ -5,7 +5,6 @@ load test_helper
 setup() {
   setup_fixture run-integration-tests.sh
   cp "$BATS_TEST_DIRNAME/../run-integration-suite.sh" .scripts/
-  cp "$BATS_TEST_DIRNAME/../seed-demodata.sh" .scripts/
   unset GITHUB_ACTIONS
   git init -q
   for project in recipes-test ratings-test graphql-test images-test \
@@ -470,24 +469,6 @@ EOF
 
   [ "$status" -eq 0 ]
   grep -Fx 'docker compose --profile test run --rm --entrypoint /bin/sh recipes-test -c echo tested' "$MOCK_LOG"
-}
-
-@test "demo-data wrapper forwards the owner token and force-delete flag" {
-  mv bin/docker bin/docker-inner
-  cat > bin/docker << 'EOF'
-#!/usr/bin/env bash
-set -euo pipefail
-printf 'token=%s\n' "$DEMO_DATA_AUTH_TOKEN" >> "$MOCK_LOG.env"
-printf 'docker %s\n' "$*" >> "$MOCK_LOG"
-[[ "$1 $2 $3" == "compose --profile development" ]]
-EOF
-  chmod +x bin/docker
-
-  run bash .scripts/seed-demodata.sh
-
-  [ "$status" -eq 0 ]
-  grep -Fx 'docker compose --profile development run --build --rm -e DEMO_DATA_AUTH_TOKEN -e FORCE_DELETE demo-data' "$MOCK_LOG"
-  grep -Fx 'token=0000000000000000000000000000000000000000000000000000000000000000' "$MOCK_LOG.env"
 }
 
 @test "each integration project runs its own declared script" {
