@@ -1905,6 +1905,8 @@ backup_resume_workloads() {
         [$prior[0][] | select(.name == $name)] as $saved |
         [$projects[] | select(.name == $name)] as $project |
         if ($saved | length) != 1 or ($project | length) != 1 then error("invalid recovery inventory")
+        elif (["frontend","api","backend"] | index($project[0].category)) == null then
+          error("invalid recovery category")
         elif $saved[0].replicas == 0 then {name:$name,replicas:0}
         elif $project[0].category == "frontend" then
           {name:$name,replicas:$saved[0].replicas,mode:($saved[0].mode // "production"),storageMode:"production"}

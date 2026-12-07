@@ -880,6 +880,12 @@ EOF
   export FAIL_TRANSITION=true
   run bash "$test_work/harness.sh"
   [ "$status" -ne 0 ]
+  unset FAIL_TRANSITION
+  jq 'if .name == "offline" then .category="unknown" else . end' \
+    "$test_work/projects.jsonl" > "$test_work/invalid.jsonl"
+  mv "$test_work/invalid.jsonl" "$test_work/projects.jsonl"
+  run bash "$test_work/harness.sh"
+  [ "$status" -ne 0 ]
 }
 
 @test "projection failure retains the barrier Lease and recovery state" {
