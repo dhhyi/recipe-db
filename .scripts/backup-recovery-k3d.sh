@@ -30,7 +30,7 @@ die() {
 parent=$(dirname "$result_directory")
 [[ -d $parent && $(realpath -e "$parent") == "$parent" ]] \
   || die 'result directory parent must exist without symlink traversal'
-for tool in curl docker jq k3d kubectl mkfifo openssl oras python3 setsid sha256sum yq; do
+for tool in curl docker jq k3d kubectl mise mkfifo openssl oras python3 setsid sha256sum yq; do
   command -v "$tool" > /dev/null || die "required tool not found: $tool"
 done
 
@@ -469,6 +469,8 @@ source_snapshot="$result_directory/snapshots/source"
 run_logged "$result_directory/logs/source-backup.log" \
   release_lifecycle backup-run "$source_values" "$release" "$source_snapshot"
 if $manifest_seeded; then
+  run_logged "$result_directory/logs/source-backup-route.log" \
+    graphql_at "$source_values" 'query { maintenance }'
   run_logged "$result_directory/logs/source-backup-read-only.log" \
     run_release_verifier "$source_inventory" "$release" read-only "$preservation_manifest" source-backup
 fi
@@ -553,15 +555,15 @@ mark
 
 sentinel_volume() {
   local namespace=$1 name=$2 action=$3 image manifest="$result_directory/sentinel.json"
-  image=$(yq -r '.infrastructure.maintenance' "$target_values")
+  image=$(yq -r '.infrastructure.maintenance' "$target_values") || return 1
   if [[ $action == create ]]; then
     jq -n --arg ns "$namespace" --arg name "$name" '{
       apiVersion:"v1",kind:"PersistentVolumeClaim",
       metadata:{namespace:$ns,name:$name,labels:{"recipe-db/rehearsal-sentinel":"true"}},
       spec:{accessModes:["ReadWriteOnce"],storageClassName:"local-path",
-        resources:{requests:{storage:"16Mi"}}}}' > "$manifest"
+        resources:{requests:{storage:"16Mi"}}}}' > "$manifest" || return 1
     bash "$driver" kubectl "$target_values" --namespace "$namespace" create -f "$manifest" \
-      > "$result_directory/logs/$name-create.log" 2>&1
+      > "$result_directory/logs/$name-create.log" 2>&1 || return 1
   fi
   local command='cat /data/rehearsal-marker'
   if [[ $action == create ]]; then
@@ -572,34 +574,80 @@ sentinel_volume() {
     spec:{restartPolicy:"Never",automountServiceAccountToken:false,
       activeDeadlineSeconds:120,containers:[{name:"sentinel",image:$image,
         command:["sh","-ec",$command],volumeMounts:[{name:"data",mountPath:"/data"}]}],
-      volumes:[{name:"data",persistentVolumeClaim:{claimName:$name}}]}}' > "$manifest"
+      volumes:[{name:"data",persistentVolumeClaim:{claimName:$name}}]}}' > "$manifest" || return 1
   bash "$driver" kubectl "$target_values" --namespace "$namespace" create -f "$manifest" \
-    > "$result_directory/logs/$name-pod-create.log" 2>&1
+    > "$result_directory/logs/$name-pod-create.log" 2>&1 || return 1
   bash "$driver" kubectl "$target_values" --namespace "$namespace" wait \
     --for=jsonpath='{.status.phase}'=Succeeded "pod/$name" --timeout=180s \
-    > "$result_directory/logs/$name-pod-wait.log" 2>&1
+    > "$result_directory/logs/$name-pod-wait.log" 2>&1 || return 1
   if [[ $action != create ]]; then
     bash "$driver" kubectl "$target_values" --namespace "$namespace" logs "$name" \
-      > "$result_directory/$name-content"
+      > "$result_directory/$name-content" || return 1
     [[ $(cat "$result_directory/$name-content") == unrelated-storage-must-survive ]] || return 1
   fi
   bash "$driver" kubectl "$target_values" --namespace "$namespace" delete pod "$name" \
-    --wait=true --timeout=180s > "$result_directory/logs/$name-pod-delete.log" 2>&1
+    --wait=true --timeout=180s > "$result_directory/logs/$name-pod-delete.log" 2>&1 || return 1
   bash "$driver" kubectl "$target_values" --namespace "$namespace" get pvc "$name" -o json \
-    | jq -er '.metadata.uid' > "$result_directory/$name-$action.uid"
+    | jq -er '.metadata.uid' > "$result_directory/$name-$action.uid" || return 1
   if [[ $action != create ]]; then
     cmp "$result_directory/$name-create.uid" "$result_directory/$name-$action.uid" || return 1
   fi
 }
 
+validate_preserved_pvcs() {
+  local live=$1 previous=$2 journal=$3 run_id=$4
+  jq -e --slurpfile previous "$previous" --rawfile journal "$journal" --arg run "$run_id" '
+    ($journal | split("\n") | map(select(startswith("pvc\t")) | ltrimstr("pvc\t"))) as $owned |
+    .items as $live |
+    ($live | type == "array") and
+    ([$live[].metadata.name] | length) == ([$live[].metadata.name] | unique | length) and
+    all($live[]; (.metadata.uid | type == "string" and length > 0) and
+      (.spec.volumeName | type == "string" and length > 0)) and
+    all($previous[0][]; . as $old |
+      any($live[]; .metadata.name == $old.name and .metadata.uid == $old.uid and
+        .spec.volumeName == $old.volume)) and
+    all($owned[]; . as $name |
+      any($live[]; .metadata.name == $name and
+        .metadata.labels["app.kubernetes.io/part-of"] == "recipe-db" and
+        .metadata.labels["recipe-db/smoke-run"] == $run)) and
+    all($live[]; . as $pvc |
+      any($previous[0][]; .name == $pvc.metadata.name) or
+      (($owned | index($pvc.metadata.name)) != null and
+        ($pvc.metadata.name | test("^smoke-[a-f0-9]{24}-manifest$")) and
+        $pvc.metadata.labels["app.kubernetes.io/part-of"] == "recipe-db" and
+        $pvc.metadata.labels["recipe-db/smoke-run"] == $run))
+  ' "$live" > /dev/null
+}
+
 verify_preserved_storage() {
-  local label=$1
-  bash "$driver" kubectl "$target_values" get pvc -o json \
-    | jq -Sc '[.items[] | {name:.metadata.name,uid:.metadata.uid,volume:.spec.volumeName}] | sort_by(.name)' \
-      > "$result_directory/$label-pvcs.json"
-  cmp "$result_directory/recovery-before-pvcs.json" "$result_directory/$label-pvcs.json" || return 1
-  sentinel_volume recipe-db rehearsal-unrelated verify
-  sentinel_volume kube-system recipe-db-acme verify
+  local label=$1 previous="$result_directory/recovery-observed-pvcs.json"
+  [[ -f $previous ]] || previous="$result_directory/recovery-before-pvcs.json"
+  bash "$driver" kubectl "$target_values" get pvc -o json > "$result_directory/$label-pvcs-live.json" || return 1
+  validate_preserved_pvcs "$result_directory/$label-pvcs-live.json" "$previous" \
+    "$result_directory/smoke-target-resources.tsv" "$smoke_verifier_run_id" || return 1
+  jq -Sc '[.items[] | {name:.metadata.name,uid:.metadata.uid,volume:.spec.volumeName}] | sort_by(.name)' \
+    "$result_directory/$label-pvcs-live.json" > "$result_directory/$label-pvcs.json" || return 1
+  sentinel_volume recipe-db rehearsal-unrelated verify || return 1
+  sentinel_volume kube-system recipe-db-acme verify || return 1
+  cp "$result_directory/$label-pvcs.json" "$result_directory/recovery-observed-pvcs.json"
+}
+
+smoke_verifier_cleanup_retained_workloads() {
+  local resources_file=${smoke_verifier_resources_file:-} retained_pvcs filtered rc
+  [[ -n $resources_file && -f $resources_file ]] || return 1
+  retained_pvcs=$(awk -F '\t' '$1 == "pvc" {print}' "$resources_file") || return 1
+  filtered="$resources_file.workloads"
+  awk -F '\t' '$1 != "pvc" {print}' "$resources_file" > "$filtered" || return 1
+  mv "$filtered" "$resources_file" || return 1
+  if smoke_verifier_cleanup_retained; then
+    rc=0
+  else
+    rc=$?
+  fi
+  if [[ -n $retained_pvcs ]]; then
+    printf '%s\n' "$retained_pvcs" >> "$resources_file" || return 1
+  fi
+  return "$rc"
 }
 
 verify_recovery_isolation() {
@@ -611,11 +659,11 @@ verify_recovery_isolation() {
     > "$result_directory/recovery-lease.json"
   jq -e --arg holder "$holder" '.spec.holderIdentity == $holder' \
     "$result_directory/recovery-lease.json" > /dev/null || return 1
-  verify_recovery_barrier
+  verify_recovery_barrier "$state"
 }
 
 verify_recovery_barrier() {
-  local origin status
+  local state=$1 origin status
   bash "$driver" kubectl "$target_values" get pods -o json \
     > "$result_directory/recovery-pods.json"
   jq -e 'all(.items[];
@@ -623,13 +671,26 @@ verify_recovery_barrier() {
     (.metadata.labels["app.kubernetes.io/part-of"] != "recipe-db"
       and all(.spec.volumes[]?; .persistentVolumeClaim == null)))' \
     "$result_directory/recovery-pods.json" > /dev/null || return 1
+  release_lifecycle restore-status "$target_values" "$state" \
+    > "$result_directory/recovery-barrier-status.json" \
+    2> "$result_directory/logs/recovery-barrier-status.log" || return 1
+  jq -e '.observed.publicRoutes.barrierValidated == true
+    and .observed.publicRoutes.activeRoutesMatchConfiguration == true' \
+    "$result_directory/recovery-barrier-status.json" > /dev/null || return 1
   origin=$(yq -r '.origin' "$target_values")
   local path
   for path in / /graphql /public/rehearsal-missing.png; do
     status=$(curl --silent --show-error --connect-timeout 5 --max-time 30 \
       --output /dev/null --write-out '%{http_code}' "$origin$path")
-    [[ $status == 503 ]] || {
+    [[ $status == 404 || $status == 503 ]] || {
       die "recovery barrier did not block $path"
+      # shellcheck disable=SC2317
+      return 1
+    }
+    status=$(curl --silent --show-error --connect-timeout 5 --max-time 40 \
+      --header 'Accept: text/html' --output /dev/null --write-out '%{http_code}' "$origin$path")
+    [[ $status == 502 || $status == 503 || $status == 504 ]] || {
+      die "recovery HTML barrier did not block $path"
       # shellcheck disable=SC2317
       return 1
     }
@@ -703,7 +764,8 @@ run_faulted_recovery() (
         $arguments == *"-exec rm -rf"*) ||
         ($REHEARSAL_FAULT_OPERATION == restore && $arguments == *" tar -xpkf "* &&
         $arguments == *" -C /data "*) ||
-        ($REHEARSAL_FAULT_OPERATION == backup && $arguments == *" -- tar -C /data -cf - . "*) ]]; then
+        ($REHEARSAL_FAULT_OPERATION == backup &&
+        $arguments == *" -- tar -C /data/"* && $arguments == *" -cf - . "*) ]]; then
         printf '%s\n' "$REHEARSAL_FAULT_ACTION" > "$REHEARSAL_FAULT_MARKER"
         if [[ $REHEARSAL_FAULT_ACTION == term ]]; then
           kill -TERM "$$"
@@ -814,8 +876,10 @@ run_logged "$result_directory/logs/release-enter.log" \
 release_holder=$(jq -er .backupId "$release_state/backup-state.json")
 run_logged "$result_directory/logs/release-capture.log" \
   release_lifecycle backup-capture "$target_values" "$release_state"
-printf '#!/bin/bash\nset -eu\n[[ $# == 2 && $1 == maintenance-restore ]] || exit 2\ncd %q\nexec %q exec -- bash %q --release-sources-from-git maintenance-restore %q "$2"\n' \
-  "$root" "$(command -v mise)" "$driver" "$target_values" > "$capture_command"
+mise_command=$(command -v mise)
+printf '#!/bin/bash\nset -eu\n[[ $# == 2 && $1 == maintenance-restore ]] || exit 2\nexport HOME=%q\nexport PATH=%q:"$PATH"\ncd %q\nexec %q exec -- bash %q --release-sources-from-git maintenance-restore %q "$2"\n' \
+  "$HOME" "$(dirname "$mise_command")" "$root" "$mise_command" "$driver" "$target_values" \
+  > "$capture_command"
 # Reuse the isolated uploader and fake remote to actually verify this release's
 # pre-upgrade backup, rather than asserting a remote status that never happened.
 run_logged "$result_directory/logs/release-upload.log" \
@@ -842,9 +906,28 @@ while ! jq -e '.migrationResult.outcome == "migration-succeeded"
 done
 run_logged "$result_directory/logs/release-start.log" \
   release_lifecycle release-start "$target_values" "$release_state" "$candidate_release"
-run_logged "$result_directory/logs/candidate-read-only.log" \
+configure_smoke_verifier_cluster "$target_values" target
+if ! run_logged "$result_directory/logs/candidate-read-only.log" \
   run_release_verifier "$candidate_inventory" "$candidate_release" read-only \
-  "$(preservation_manifest_argument)" retained-candidate-read-only
+  "$(preservation_manifest_argument)" retained-candidate-read-only; then
+  grep -Fxq 'smoke-test failed: GraphQL request returned errors: search service is unavailable' \
+    "$result_directory/logs/candidate-read-only.log" \
+    || die 'candidate smoke verifier failed for a non-retryable reason'
+  candidate_read_only_job=$(sed -nE \
+    's/^smoke verifier: Job (smoke-[a-f0-9]{24}); failure resources will be retained$/\1/p' \
+    "$result_directory/logs/candidate-read-only.log")
+  [[ $candidate_read_only_job =~ ^smoke-[a-f0-9]{24}$ ]] \
+    || die 'candidate smoke retry has no verifiable failed Job identity'
+  printf 'job\t%s\n' "$candidate_read_only_job" >> "$smoke_verifier_resources_file"
+  if grep -Fxq "configmap/$candidate_read_only_job-input created" \
+    "$result_directory/logs/candidate-read-only.log"; then
+    printf 'configmap\t%s-input\n' "$candidate_read_only_job" >> "$smoke_verifier_resources_file"
+  fi
+  sleep 30
+  run_logged "$result_directory/logs/candidate-read-only-retry.log" \
+    run_release_verifier "$candidate_inventory" "$candidate_release" read-only \
+    "$(preservation_manifest_argument)" retained-candidate-read-only
+fi
 candidate_read_only_status=$verifier_last_status
 [[ $candidate_read_only_status == passed || $candidate_read_only_status == unavailable ]] \
   || die 'candidate smoke verifier returned an invalid read-only result'
@@ -862,6 +945,7 @@ run_logged "$result_directory/logs/release-reopen.log" \
 run_logged "$result_directory/logs/candidate-read-write.log" \
   run_release_verifier "$candidate_inventory" "$candidate_release" read-write \
   "$result_directory/verifier-manifests/candidate-reopened.json" retained-candidate-read-write
+verify_preserved_storage candidate-reopened
 candidate_read_write_status=$verifier_last_status
 [[ $candidate_read_write_status == passed || $candidate_read_write_status == unavailable ]] \
   || die 'candidate smoke verifier returned an invalid read-write result'
@@ -898,6 +982,9 @@ run_logged "$result_directory/logs/failed-candidate-read-only.log" \
 mark
 
 phase=retained-failed-release-closeout
+configure_smoke_verifier_cluster "$target_values" target
+run_logged "$result_directory/logs/pre-closeout-verifier-cleanup.log" \
+  smoke_verifier_cleanup_retained_workloads
 run_logged "$result_directory/logs/release-closeout.log" \
   release_lifecycle release-closeout "$target_values" "$release_state" "$release_holder" "CLOSEOUT-$release_holder"
 jq -e --arg uid "$release_lease_uid" --arg holder "$release_holder" '
@@ -906,7 +993,7 @@ jq -e --arg uid "$release_lease_uid" --arg holder "$release_holder" '
   and .recoveryCloseout.leaseUid == $uid and .recoveryCloseout.holder == $holder' \
   "$release_state/backup-state.json" > /dev/null
 verify_retained_recovery_lease closeout recovery-ready
-verify_recovery_barrier
+verify_recovery_barrier "$reset_state"
 verify_preserved_storage release-closed
 verify_recovery_refusals after-closeout
 verify_retained_recovery_lease after-closeout-refusals recovery-ready

@@ -235,7 +235,12 @@ recovery_install_barrier() {
     || production_fail "cannot construct recovery public barrier"
   restore_barrier=true
   restore_routes_apply "$work/restore-barrier-routes.json" || return 1
-  restore_verify_installed_public_barrier
+  restore_verify_installed_public_barrier || return 1
+  if ! restore_reload_public_routes "$work/restore-barrier-routes.json"; then
+    printf 'production: recovery public barrier did not become active; isolate ingress immediately\n' >&2
+    return 1
+  fi
+  restore_stop_forwards
   kube --namespace kube-system patch service recipe-db-internal --type=strategic \
     -p '{"spec":{"ports":[{"port":80,"targetPort":3000}]}}' > /dev/null
 }
@@ -268,9 +273,13 @@ recovery_stop_workers() {
               [$verified[0].items[] | select(.metadata.name == $name)] as $expected |
               if ($found | length) == 1 and ($expected | length) == 1
                 and $found[0].metadata.uid == $expected[0].metadata.uid
+                and ($found[0].spec.replicas // 1) == 0 then "already-stopped"
+              elif ($found | length) == 1 and ($expected | length) == 1
+                and $found[0].metadata.uid == $expected[0].metadata.uid
                 and $found[0].metadata.resourceVersion == $expected[0].metadata.resourceVersion
               then $found[0].metadata.resourceVersion else error("deployment changed") end' \
               "$work/reset-workers.json") || return 1
+            [[ $rv != already-stopped ]] || continue
             kube scale "$resource/$name" --replicas=0 "--resource-version=$rv" > /dev/null || return 1
           else
             kube scale "$resource/$name" --replicas=0 > /dev/null || return 1
@@ -857,13 +866,51 @@ recovery_preflight_restore_workloads() {
     || production_fail "selected release startup inventory or modes cannot be validated; storage has not been cleared"
 }
 
+recovery_render_handoff_inventory() {
+  local selected_work=$work expected_artifact=$1 expected_revision=${2:-}
+  local artifact=${artifact-} revision=${revision-} release_root=${release_root-}
+  local work="$selected_work/reset-previous-release"
+  mkdir -p "$work" || return 1
+  cp "$selected_work/config.json" "$work/config.json" || return 1
+  pull_release "$expected_artifact" || return 1
+  [[ -z $expected_revision || $revision == "$expected_revision" ]] || return 1
+  render || return 1
+  printf '%s\n' "$artifact" > "$work/handoff-artifact"
+  printf '%s\n' "$revision" > "$work/handoff-revision"
+  recovery_handoff_inventory_artifact=$(cat "$selected_work/reset-previous-release/handoff-artifact") \
+    || return 1
+  recovery_handoff_inventory_revision=$(cat "$selected_work/reset-previous-release/handoff-revision") \
+    || return 1
+  [[ $recovery_handoff_inventory_artifact == "$expected_artifact" &&
+    -n $recovery_handoff_inventory_revision &&
+    (-z $expected_revision || $recovery_handoff_inventory_revision == "$expected_revision") ]]
+}
+
 recovery_prepare_live_inventory() {
-  local state=$1 phase selected_phase=false
+  local state=$1 phase selected_phase=false current handoff_artifact
+  recovery_handoff_inventory_artifact=
+  recovery_handoff_inventory_revision=
   recovery_new_inventory_generation=false
   phase=$(jq -er .phase "$state/restore-state.json") || return 1
+  if jq -e '.reset.liveInventory.source == "handoff"' \
+    "$state/restore-state.json" > /dev/null; then
+    handoff_artifact=$(jq -er .reset.liveInventory.artifact "$state/restore-state.json") || return 1
+    recovery_render_handoff_inventory "$handoff_artifact" \
+      "$(jq -er .reset.liveInventory.revision "$state/restore-state.json")" || return 1
+  elif [[ $phase == discard-preview ]] && declare -F cluster_operation_lock_status > /dev/null; then
+    current=$(cluster_operation_lock_status) || return 1
+    if [[ -n $current ]] && jq -e '
+      .metadata.annotations["recipe-db/operation"] == "restore"
+      and .metadata.annotations["recipe-db/phase"] == "recovery-ready"
+    ' <<< "$current" > /dev/null; then
+      recovery_read_handoff "$current" || return 1
+      handoff_artifact=$(jq -er .targetArtifact "$work/recovery-handoff.json") || return 1
+      recovery_render_handoff_inventory "$handoff_artifact" || return 1
+    fi
+  fi
   jq -e 'all((.reset.liveInventory, .reset.pendingRestoreState.reset.liveInventory,
     .reset.previousRestore.reset.liveInventory) |
-    select(. != null and .source == "selected");
+    select(. != null and (.source == "selected" or .source == "handoff"));
     (.artifact | type == "string" and length > 0) and
     (.revision | type == "string" and length > 0))' "$state/restore-state.json" > /dev/null || {
     printf 'production: legacy selected inventory lacks release identity; preserve recovery evidence and investigate\n' >&2
@@ -874,6 +921,9 @@ recovery_prepare_live_inventory() {
     if $prior.reset.liveInventory.source == "selected" then
       $prior.reset.liveInventory.artifact == $prior.artifact and
       $prior.reset.liveInventory.revision == $prior.revision
+    elif $prior.reset.liveInventory.source == "handoff" then
+      ($prior.reset.liveInventory.artifact | type == "string" and length > 0) and
+      ($prior.reset.liveInventory.revision | type == "string" and length > 0)
     else true end)' "$state/restore-state.json" > /dev/null || return 1
   if [[ $phase == import-* || $phase == rebuilding || $phase == verifying-reads ||
     $phase == pending-signoff ]]; then
@@ -918,12 +968,15 @@ recovery_prepare_live_inventory() {
   if [[ $selected_phase == true ]] \
     && jq -e '.reset.liveInventory != null' "$state/restore-state.json" > /dev/null; then
     printf '[]\n' > "$work/reset-completed-previous.json"
-    if jq -e '.reset.liveInventory.source == "previous"' "$state/restore-state.json" > /dev/null; then
+    if jq -e '.reset.liveInventory.source == "previous" or
+      .reset.liveInventory.source == "handoff"' "$state/restore-state.json" > /dev/null; then
       [[ -f $work/reset-previous-release/rendered.yml ]] || return 1
       yq -o=json -I=0 'select(.kind == "Deployment")' \
         "$work/reset-previous-release/rendered.yml" | jq -s '.' > "$work/reset-completed-previous.json" || return 1
     fi
     jq -e --arg artifact "$artifact" --arg revision "$revision" \
+      --arg handoffArtifact "$recovery_handoff_inventory_artifact" \
+      --arg handoffRevision "$recovery_handoff_inventory_revision" \
       --slurpfile previous "$work/reset-completed-previous.json" \
       --slurpfile selected "$work/reset-startup-rendered.json" '
       .reset.liveInventory as $saved |
@@ -940,6 +993,11 @@ recovery_prepare_live_inventory() {
         ([$saved.entries[].name] | sort) == ([$previous[0][].metadata.name] | sort)
         and ($saved.removed | sort) == ([$previous[0][] | .metadata.name as $name |
           select(any($selected[0][]; .metadata.name == $name) | not) | $name] | sort)
+      elif $saved.source == "handoff" then
+        $saved.artifact == $handoffArtifact and $saved.revision == $handoffRevision
+        and ([$saved.entries[].name] | sort) == ([$previous[0][].metadata.name] | sort)
+        and ($saved.removed | sort) == ([$previous[0][] | .metadata.name as $name |
+          select(any($selected[0][]; .metadata.name == $name) | not) | $name] | sort)
       else false end)' "$state/restore-state.json" > /dev/null || return 1
   fi
   recovery_inventory_source=empty
@@ -953,11 +1011,20 @@ recovery_prepare_live_inventory() {
   elif [[ $phase == reset-prepared || $phase == reset-stopping-workers ||
     $phase == reset-clearing-application-data || $phase == clearing-application-data ||
     $phase == empty-target ]] \
+    && jq -e '.reset.liveInventory.source == "handoff"' "$state/restore-state.json" > /dev/null; then
+    [[ -f $work/reset-previous-release/rendered.yml ]] || return 1
+    yq -o=json -I=0 'select(.kind == "Deployment")' \
+      "$work/reset-previous-release/rendered.yml" | jq -s '.' > "$work/reset-expected-live.json" || return 1
+    jq '.reset.liveInventory // null' "$state/restore-state.json" \
+      > "$work/reset-prior-uid-journal.json" || return 1
+    recovery_inventory_source=handoff
+  elif [[ $phase == reset-prepared || $phase == reset-stopping-workers ||
+    $phase == reset-clearing-application-data || $phase == clearing-application-data ||
+    $phase == empty-target ]] \
     && jq -e --arg artifact "$artifact" --arg revision "$revision" '
       .reset.liveInventory.source == "selected"
       and .reset.liveInventory.artifact == $artifact
-      and .reset.liveInventory.revision == $revision
-      and has("priorWorkloads")' "$state/restore-state.json" > /dev/null; then
+      and .reset.liveInventory.revision == $revision' "$state/restore-state.json" > /dev/null; then
     cp "$work/reset-startup-rendered.json" "$work/reset-expected-live.json" || return 1
     recovery_inventory_source=selected
   elif jq -e '.reset.pendingRestore == true' "$state/restore-state.json" > /dev/null \
@@ -976,6 +1043,18 @@ recovery_prepare_live_inventory() {
       and .reset.liveInventory == null and (has("priorWorkloads") | not)
       and (.reset.adoptedStandaloneRestore // false) == false
       and .restoreMode == null' "$state/restore-state.json" > /dev/null || return 1
+    kube get deployments -o json > "$work/reset-preview-live.json" || return 1
+    jq -e '.items | type == "array"' "$work/reset-preview-live.json" > /dev/null || return 1
+    if jq -e '.items | length > 0' "$work/reset-preview-live.json" > /dev/null; then
+      if [[ -n $recovery_handoff_inventory_artifact ]]; then
+        yq -o=json -I=0 'select(.kind == "Deployment")' \
+          "$work/reset-previous-release/rendered.yml" | jq -s '.' > "$work/reset-expected-live.json" || return 1
+        recovery_inventory_source=handoff
+      else
+        cp "$work/reset-startup-rendered.json" "$work/reset-expected-live.json" || return 1
+        recovery_inventory_source=selected
+      fi
+    fi
   elif [[ $phase == reset-prepared || $phase == reset-stopping-workers ||
     $phase == reset-clearing-application-data || $phase == clearing-application-data ||
     $phase == empty-target ]]; then
@@ -995,6 +1074,8 @@ recovery_validate_live_deployments() {
   kube get deployments -o json > "$work/reset-live-deployments.json" || return 1
   jq -e --arg ns "$namespace" --arg stage "$stage" \
     --arg source "$recovery_inventory_source" \
+    --arg handoffArtifact "${recovery_handoff_inventory_artifact:-}" \
+    --arg handoffRevision "${recovery_handoff_inventory_revision:-}" \
     --argjson newGeneration "${recovery_new_inventory_generation:-false}" \
     --slurpfile expected "$work/reset-expected-live.json" \
     --slurpfile selected "$work/reset-startup-rendered.json" \
@@ -1009,7 +1090,8 @@ recovery_validate_live_deployments() {
     and ([$live[].metadata.name] | length) == ([$live[].metadata.name] | unique | length)
     and (if $inherited[0] == null then true else
       $inherited[0] as $prior |
-      ($prior.source == "empty" or $prior.source == "previous" or $prior.source == "selected")
+      ($prior.source == "empty" or $prior.source == "previous" or $prior.source == "selected"
+        or $prior.source == "handoff")
       and ($prior.entries | type == "array") and ($prior.removed | type == "array")
       and $prior.pending == null
       and ([$prior.entries[].name] | unique | length) == ($prior.entries | length)
@@ -1036,8 +1118,11 @@ recovery_validate_live_deployments() {
       and ($saved.entries | type == "array")
       and ($removed | type == "array" and length == (unique | length))
       and ([$saved.entries[].name] | sort) == ([$expected[0][].metadata.name] | sort)
+      and (if $source == "handoff" then
+        $saved.artifact == $handoffArtifact and $saved.revision == $handoffRevision
+        else true end)
       and all(($removed[], $pending | select(. != null)); . as $n |
-        $source == "previous"
+        ($source == "previous" or $source == "handoff")
         and any($saved.entries[]; .name == $n)
         and (any($selected[0][]; .metadata.name == $n) | not))
       and ($pending == null or ($removed | index($pending)) == null)
@@ -1063,6 +1148,11 @@ recovery_validate_live_deployments() {
       and ($item.metadata.resourceVersion | type == "string" and length > 0)
       and ($item.metadata.ownerReferences // [] | length) == 0
       and $item.metadata.deletionTimestamp == null
+      and (if $source == "selected" or $source == "handoff" then
+        all(["containers", "initContainers"][]; . as $kind |
+          ([$item.spec.template.spec[$kind][]? | {name,image,command,args}] | sort_by(.name)) ==
+          ([$matches[0].spec.template.spec[$kind][]? | {name,image,command,args}] | sort_by(.name)))
+        else true end)
       and (if $initial[0] == null then true else
         any($initial[0][]; .name == $item.metadata.name and .uid == $item.metadata.uid) end)
       and (if $saved == null then true else
@@ -1083,7 +1173,7 @@ recovery_validate_live_deployments() {
 
 recovery_delete_old_deployments() {
   local name entry
-  [[ $recovery_inventory_source == previous ]] || return 0
+  [[ $recovery_inventory_source == previous || $recovery_inventory_source == handoff ]] || return 0
   jq -r --slurpfile selected "$work/reset-startup-rendered.json" \
     --slurpfile state "$restore_state/restore-state.json" '
     [.[] | .metadata.name as $name |
@@ -1195,7 +1285,7 @@ recovery_validate_cross_release_replicas() {
 # shellcheck disable=SC2031
 recovery_reset() {
   local manifest=$1 archive=$2 expected=$3 state=$4 confirmation=$5 current lease_uid
-  local current_phase lease_replaced=false
+  local current_phase lease_replaced=false live_inventory_artifact live_inventory_revision
   [[ $confirmation == "RESET-$expected" ]] \
     || production_fail "destructive reset requires RESET-<backup-id> confirmation"
   recovery_private_state "$state"
@@ -1365,9 +1455,15 @@ recovery_reset() {
     || production_fail "live deployments changed while acquiring recovery ownership"
   if [[ ${recovery_new_inventory_generation:-false} == true ]] \
     || ! jq -e '.reset.liveInventory != null' "$state/restore-state.json" > /dev/null; then
+    live_inventory_artifact=$artifact
+    live_inventory_revision=$revision
+    if [[ $recovery_inventory_source == handoff ]]; then
+      live_inventory_artifact=$recovery_handoff_inventory_artifact
+      live_inventory_revision=$recovery_handoff_inventory_revision
+    fi
     # shellcheck disable=SC2016
     restore_state_update --arg source "$recovery_inventory_source" \
-      --arg artifact "$artifact" --arg revision "$revision" \
+      --arg artifact "$live_inventory_artifact" --arg revision "$live_inventory_revision" \
       --argjson entries "$(jq -c '[.items[] | {name:.metadata.name,uid:.metadata.uid}]' \
         "$work/reset-live-deployments.json")" \
       '(if .reset.liveInventory == null then . else

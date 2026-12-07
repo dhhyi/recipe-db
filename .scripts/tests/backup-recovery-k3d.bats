@@ -31,6 +31,40 @@ setup() {
   [ "$status" -eq 1 ]
 }
 
+@test "preserved PVC inventory permits only journaled verifier additions and pins their identities" {
+  sed -n '/^validate_preserved_pvcs() {/,/^}/p' .scripts/backup-recovery-k3d.sh > validate-pvcs.sh
+  # shellcheck source=/dev/null
+  source ./validate-pvcs.sh
+  local run_id=0123456789abcdef01234567
+  local verifier=smoke-aaaaaaaaaaaaaaaaaaaaaaaa-manifest
+  printf '[{"name":"recipes","uid":"original","volume":"pv-original"}]\n' > previous.json
+  printf 'pvc\t%s\n' "$verifier" > journal.tsv
+  jq -n --arg run "$run_id" --arg name "$verifier" '{items:[
+    {metadata:{name:"recipes",uid:"original"},spec:{volumeName:"pv-original"}},
+    {metadata:{name:$name,uid:"verifier-uid",labels:{"app.kubernetes.io/part-of":"recipe-db",
+      "recipe-db/smoke-run":$run}},spec:{volumeName:"pv-verifier"}}]}' > live.json
+  run validate_preserved_pvcs live.json previous.json journal.tsv "$run_id"
+  [ "$status" -eq 0 ]
+  jq '[.items[] | {name:.metadata.name,uid:.metadata.uid,volume:.spec.volumeName}]' live.json > observed.json
+  for mutation in missing missing-verifier replaced rebound unknown wrong-run wrong-owner unjournaled verifier-replaced; do
+    jq --arg mutation "$mutation" '
+      if $mutation == "missing" then .items |= map(select(.metadata.name != "recipes"))
+      elif $mutation == "missing-verifier" then .items |= map(select(.metadata.name == "recipes"))
+      elif $mutation == "replaced" then .items[0].metadata.uid="other"
+      elif $mutation == "rebound" then .items[0].spec.volumeName="other"
+      elif $mutation == "unknown" then .items += [{metadata:{name:"unexpected",uid:"uid"},
+        spec:{volumeName:"pv"}}]
+      elif $mutation == "wrong-run" then .items[1].metadata.labels["recipe-db/smoke-run"]="other"
+      elif $mutation == "wrong-owner" then .items[1].metadata.labels["app.kubernetes.io/part-of"]="other"
+      elif $mutation == "unjournaled" then .items[1].metadata.name="smoke-bbbbbbbbbbbbbbbbbbbbbbbb-manifest"
+      else .items[1].metadata.uid="replacement" end' live.json > changed.json
+    local prior=previous.json
+    [[ $mutation != verifier-replaced ]] || prior=observed.json
+    run validate_preserved_pvcs changed.json "$prior" journal.tsv "$run_id"
+    [ "$status" -ne 0 ]
+  done
+}
+
 @test "restore handoff checks status and requires a separate explicit reopening" {
   mkdir -p "$result_directory/logs" "$result_directory/state"
   local state="$result_directory/state/restore" calls="$result_directory/calls" driver=driver.sh
@@ -441,12 +475,13 @@ SH
     verifier_last_status=passed
   }
   release_lifecycle() { printf 'backup %s\n' "$1" >> "$result_directory/calls"; }
+  graphql_at() { printf 'route %s\n' "$1" >> "$result_directory/calls"; }
   mark() { printf 'mark\n' >> "$result_directory/calls"; }
   # shellcheck source=/dev/null
   source ./source-seed-steps.sh
   [ "$manifest_seeded" = true ]
   [ "$(cat "$result_directory/calls")" = \
-    $'configure source-values\nverify seed source-seed\nverify read-only source-seed-read-only\nmark\nbackup backup-run\nverify read-only source-backup\nmark' ]
+    $'configure source-values\nverify seed source-seed\nverify read-only source-seed-read-only\nmark\nbackup backup-run\nroute source-values\nverify read-only source-backup\nmark' ]
   cmp "$preservation_manifest" <(printf '{"manifest":"same"}\n')
 
   rm "$preservation_manifest"
@@ -1003,8 +1038,8 @@ SH
 #!/usr/bin/env bash
 set -e
 [[ $1 == --release-sources-from-git ]]
-kubectl --context k3d-disposable-target exec backup-volume-recipes -- sh -ec 'set -o pipefail; tar -C /data -cf - . | wc -c'
-kubectl --context k3d-disposable-target exec backup-volume-recipes -- tar -C /data -cf - .
+kubectl --context k3d-disposable-target exec backup-volume-recipes -- sh -ec 'set -o pipefail; tar -C /data/recipes -cf - . | wc -c'
+kubectl --context k3d-disposable-target exec backup-volume-recipes -- tar -C /data/recipes -cf - .
 printf 'unexpectedly reached\n' > "$result_directory/after-fault"
 SH
   phase=failed-post-release-capture
@@ -1028,6 +1063,11 @@ SH
     case " $* " in
       *" create -f "*)
         local manifest=${!#}
+        if [[ $(jq -r '.kind' "$manifest") == PersistentVolumeClaim ]]; then
+          [[ ${FAIL_STEP:-} != pvc-create ]] || return 1
+        else
+          [[ ${FAIL_STEP:-} != pod-create ]] || return 1
+        fi
         jq -e 'if .kind == "PersistentVolumeClaim" then
             .spec.storageClassName == "local-path"
             and .metadata.labels["app.kubernetes.io/part-of"] == null
@@ -1035,8 +1075,16 @@ SH
             and .spec.volumes[0].persistentVolumeClaim.claimName == .metadata.name
           end' "$manifest" > /dev/null
         ;;
-      *" logs "*) printf '%s\n' "${SENTINEL_CONTENT:-unrelated-storage-must-survive}" ;;
-      *" get pvc "*) printf '{"metadata":{"uid":"%s"}}\n' "${SENTINEL_UID:-original-uid}" ;;
+      *" wait "*) [[ ${FAIL_STEP:-} != wait ]] ;;
+      *" logs "*)
+        [[ ${FAIL_STEP:-} != logs ]] || return 1
+        printf '%s\n' "${SENTINEL_CONTENT:-unrelated-storage-must-survive}"
+        ;;
+      *" delete pod "*) [[ ${FAIL_STEP:-} != delete ]] ;;
+      *" get pvc "*)
+        [[ ${FAIL_STEP:-} != get ]] || return 1
+        printf '{"metadata":{"uid":"%s"}}\n' "${SENTINEL_UID:-original-uid}"
+        ;;
     esac
   }
   sentinel_volume recipe-db rehearsal-unrelated create
@@ -1049,22 +1097,39 @@ SH
   [ "$status" -ne 0 ]
   SENTINEL_CONTENT=overwritten run sentinel_volume recipe-db rehearsal-unrelated verify
   [ "$status" -ne 0 ]
+  local step
+  for step in pod-create wait logs delete get; do
+    FAIL_STEP=$step run sentinel_volume recipe-db rehearsal-unrelated verify
+    [ "$status" -ne 0 ]
+  done
+  FAIL_STEP=pvc-create run sentinel_volume recipe-db rehearsal-unrelated create
+  [ "$status" -ne 0 ]
 }
 
 @test "preservation checks reject changed application PVC and PV identities before sentinel verification" {
   use_mise_tools
   mkdir -p "$result_directory"
-  export target_values=target.json driver=driver.sh
-  sed -n '/^verify_preserved_storage() {/,/^}/p' .scripts/backup-recovery-k3d.sh > preserved-function.sh
+  export target_values=target.json driver=driver.sh smoke_verifier_run_id=0123456789abcdef01234567
+  sed -n '/^validate_preserved_pvcs() {/,/^}/p; /^verify_preserved_storage() {/,/^}/p' \
+    .scripts/backup-recovery-k3d.sh > preserved-function.sh
   # shellcheck source=/dev/null
   source ./preserved-function.sh
   printf '[{"name":"recipes","uid":"original","volume":"pv-original"}]\n' \
     > "$result_directory/recovery-before-pvcs.json"
+  : > "$result_directory/smoke-target-resources.tsv"
   bash() {
     jq -nc --arg uid "${PVC_UID:-original}" --arg volume "${PV_NAME:-pv-original}" \
-      '{items:[{metadata:{name:"recipes",uid:$uid},spec:{volumeName:$volume}}]}'
+      --arg run "$smoke_verifier_run_id" --argjson count "${EXTRA_PVCS:-0}" '
+      {items:([{metadata:{name:"recipes",uid:$uid},spec:{volumeName:$volume}}] +
+        ([range(0;$count) | {
+          metadata:{name:("smoke-" + (if . == 0 then "aaaaaaaaaaaaaaaaaaaaaaaa" else "bbbbbbbbbbbbbbbbbbbbbbbb" end) + "-manifest"),
+            uid:("verifier-" + tostring),labels:{"app.kubernetes.io/part-of":"recipe-db","recipe-db/smoke-run":$run}},
+          spec:{volumeName:("verifier-pv-" + tostring)}}]))}'
   }
-  sentinel_volume() { printf '%s\n' "$*" >> "$result_directory/sentinel-calls"; }
+  sentinel_volume() {
+    printf '%s\n' "$*" >> "$result_directory/sentinel-calls"
+    [[ ${FAIL_SENTINEL:-} != "$2" ]]
+  }
   run verify_preserved_storage unchanged
   [ "$status" -eq 0 ]
   [ "$(cat "$result_directory/sentinel-calls")" = $'recipe-db rehearsal-unrelated verify\nkube-system recipe-db-acme verify' ]
@@ -1073,11 +1138,25 @@ SH
   PV_NAME=other-volume run verify_preserved_storage rebound
   [ "$status" -ne 0 ]
   [ "$(wc -l < "$result_directory/sentinel-calls")" -eq 2 ]
+  FAIL_SENTINEL=rehearsal-unrelated run verify_preserved_storage failed-app-sentinel
+  [ "$status" -ne 0 ]
+  FAIL_SENTINEL=recipe-db-acme run verify_preserved_storage failed-acme-sentinel
+  [ "$status" -ne 0 ]
+  printf 'pvc\tsmoke-aaaaaaaaaaaaaaaaaaaaaaaa-manifest\n' > "$result_directory/smoke-target-resources.tsv"
+  EXTRA_PVCS=1 run verify_preserved_storage verifier-added
+  [ "$status" -eq 0 ]
+  cp "$result_directory/recovery-observed-pvcs.json" before-failure.json
+  EXTRA_PVCS=0 run verify_preserved_storage verifier-missing
+  [ "$status" -ne 0 ]
+  printf 'pvc\tsmoke-bbbbbbbbbbbbbbbbbbbbbbbb-manifest\n' >> "$result_directory/smoke-target-resources.tsv"
+  EXTRA_PVCS=2 FAIL_SENTINEL=recipe-db-acme run verify_preserved_storage verifier-failed-sentinel
+  [ "$status" -ne 0 ]
+  cmp before-failure.json "$result_directory/recovery-observed-pvcs.json"
 }
 
 @test "recovery isolation requires retained holder, stopped workers and every public barrier route" {
   use_mise_tools
-  mkdir -p "$result_directory/state"
+  mkdir -p "$result_directory/state" "$result_directory/logs"
   export target_values="$FIXTURE_ROOT/target.json" driver=driver.sh
   printf '{"origin":"http://127.0.0.1:22000"}\n' > "$target_values"
   printf '{"status":"recovery-required","holder":"original"}\n' \
@@ -1097,20 +1176,42 @@ SH
       *" get pods "*) cat "$result_directory/pods.json" ;;
     esac
   }
+  release_lifecycle() {
+    [[ $# == 3 && $1 == restore-status && $2 == "$target_values" && $3 == "$result_directory/state" ]] \
+      || return 1
+    printf '{"observed":{"publicRoutes":{"barrierValidated":%s,"activeRoutesMatchConfiguration":%s}}}\n' \
+      "${BARRIER_VALID:-true}" "${ACTIVE_ROUTES_MATCH:-true}"
+  }
   curl() {
-    if [[ ${BARRIER_FAIL:-false} == true && ${!#} == */graphql ]]; then
+    local accept=default
+    [[ " $* " != *' Accept: text/html '* ]] || accept=html
+    printf '%s %s\n' "$accept" "${!#}" >> "$result_directory/probes"
+    if [[ $accept == "${BARRIER_FAIL_ACCEPT:-}" && ${!#} == *"${BARRIER_FAIL_PATH:-}" ]]; then
       printf 200
+    elif [[ $accept == html ]]; then
+      printf '%s' "${HTML_BARRIER_STATUS:-502}"
     else
-      printf 503
+      printf '%s' "${BARRIER_STATUS:-404}"
     fi
   }
   run verify_recovery_isolation "$result_directory/state"
   [ "$status" -eq 0 ]
+  [ "$(cat "$result_directory/probes")" = $'default http://127.0.0.1:22000/\nhtml http://127.0.0.1:22000/\ndefault http://127.0.0.1:22000/graphql\nhtml http://127.0.0.1:22000/graphql\ndefault http://127.0.0.1:22000/public/rehearsal-missing.png\nhtml http://127.0.0.1:22000/public/rehearsal-missing.png' ]
+  BARRIER_STATUS=503 run verify_recovery_isolation "$result_directory/state"
+  [ "$status" -eq 0 ]
+  for accept in default html; do
+    for path in / /graphql /public/rehearsal-missing.png; do
+      BARRIER_FAIL_ACCEPT=$accept BARRIER_FAIL_PATH=$path run verify_recovery_isolation "$result_directory/state"
+      [ "$status" -ne 0 ]
+      [[ $output == *"did not block $path"* ]]
+    done
+  done
+  BARRIER_VALID=false run verify_recovery_isolation "$result_directory/state"
+  [ "$status" -ne 0 ]
+  ACTIVE_ROUTES_MATCH=false run verify_recovery_isolation "$result_directory/state"
+  [ "$status" -ne 0 ]
   LEASE_HOLDER=another-holder run verify_recovery_isolation "$result_directory/state"
   [ "$status" -ne 0 ]
-  BARRIER_FAIL=true run verify_recovery_isolation "$result_directory/state"
-  [ "$status" -ne 0 ]
-  [[ $output == *"did not block /graphql"* ]]
   printf '{"items":[{"metadata":{"labels":{"app.kubernetes.io/part-of":"recipe-db"}},"status":{"phase":"Running"},"spec":{"volumes":[]}}]}\n' \
     > "$result_directory/pods.json"
   run verify_recovery_isolation "$result_directory/state"
@@ -1159,7 +1260,17 @@ preservation_manifest_argument() {
 }
 upload=upload.py
 root=$PWD driver=driver.sh capture_command="$result_directory/capture-command"
-run_logged() { shift; "$@"; }
+smoke_verifier_resources_file="$result_directory/target-verifier-resources.tsv"
+smoke_verifier_run_id=0123456789abcdef01234567
+run_logged() {
+  local log=$1
+  shift
+  "$@" > "$log" 2>&1
+}
+configure_smoke_verifier_cluster() {
+  [[ $1 == "$target_values" && $2 == target ]]
+  : > "$smoke_verifier_resources_file"
+}
 die() { printf '%s\n' "$*" >&2; exit 1; }
 mark() { :; }
 sleep() { :; }
@@ -1216,14 +1327,28 @@ run_release_verifier() {
       [[ -z $4 ]]
     fi
   fi
+  if [[ ${TRANSIENT_READ_FAIL:-false} == true && $3 == read-only &&
+    $5 == retained-candidate-read-only && ! -e $result_directory/transient-read-attempt ]]; then
+    : > "$result_directory/transient-read-attempt"
+    printf 'smoke verifier: Job smoke-aaaaaaaaaaaaaaaaaaaaaaaa; failure resources will be retained\n'
+    printf 'configmap/smoke-aaaaaaaaaaaaaaaaaaaaaaaa-input created\n'
+    printf 'smoke-test failed: GraphQL request returned errors: search service is unavailable\n'
+    return 1
+  fi
   [[ ${FAIL_READ:-false} != true ]] || return 1
   verifier_last_status=${VERIFIER_STATUS:-passed}
 }
+verify_preserved_storage() { printf 'preserve %s\n' "$1" >> "$result_directory/operations"; }
 source ./retained-release-steps.sh
 SH
   run bash retained-release-test.sh
   [ "$status" -eq 0 ]
-  [ "$(cat "$result_directory/operations")" = $'maintenance-enter\nbackup-capture\nrelease-stage\nrelease-migration-plan\nrelease-start\nverifier read-only retained-candidate-read-only\nrelease-readonly-result\nrelease-reopen\nverifier read-write retained-candidate-read-write\nrelease-website-result' ]
+  [ "$(cat "$result_directory/operations")" = $'maintenance-enter\nbackup-capture\nrelease-stage\nrelease-migration-plan\nrelease-start\nverifier read-only retained-candidate-read-only\nrelease-readonly-result\nrelease-reopen\nverifier read-write retained-candidate-read-write\npreserve candidate-reopened\nrelease-website-result' ]
+  printf -v expected_capture_home 'export HOME=%q' "$HOME"
+  grep -Fxq "$expected_capture_home" "$result_directory/capture-command"
+  printf -v expected_capture_path 'export PATH=%q:' "$(dirname "$(command -v mise)")"
+  expected_capture_path+="\"\$PATH\""
+  grep -Fxq "$expected_capture_path" "$result_directory/capture-command"
 
   rm -rf "$result_directory/state/maintenance"
   : > "$result_directory/operations"
@@ -1233,7 +1358,18 @@ SH
     cat "$result_directory/operations" >&2
   fi
   [ "$status" -eq 0 ]
-  [ "$(cat "$result_directory/operations")" = $'maintenance-enter\nbackup-capture\nrelease-stage\nrelease-migration-plan\nrelease-start\nverifier read-only retained-candidate-read-only\nrelease-readonly-result\nrelease-reopen\nverifier read-write retained-candidate-read-write\nrelease-website-result' ]
+  [ "$(cat "$result_directory/operations")" = $'maintenance-enter\nbackup-capture\nrelease-stage\nrelease-migration-plan\nrelease-start\nverifier read-only retained-candidate-read-only\nrelease-readonly-result\nrelease-reopen\nverifier read-write retained-candidate-read-write\npreserve candidate-reopened\nrelease-website-result' ]
+
+  rm -rf "$result_directory/state/maintenance"
+  : > "$result_directory/operations"
+  run env TRANSIENT_READ_FAIL=true bash retained-release-test.sh
+  [ "$status" -eq 0 ]
+  [ "$(cat "$result_directory/operations")" = $'maintenance-enter\nbackup-capture\nrelease-stage\nrelease-migration-plan\nrelease-start\nverifier read-only retained-candidate-read-only\nverifier read-only retained-candidate-read-only\nrelease-readonly-result\nrelease-reopen\nverifier read-write retained-candidate-read-write\npreserve candidate-reopened\nrelease-website-result' ]
+  grep -Fxq 'smoke-test failed: GraphQL request returned errors: search service is unavailable' \
+    "$result_directory/logs/candidate-read-only.log"
+  [ ! -s "$result_directory/logs/candidate-read-only-retry.log" ]
+  [ "$(cat "$result_directory/target-verifier-resources.tsv")" = \
+    $'job\tsmoke-aaaaaaaaaaaaaaaaaaaaaaaa\nconfigmap\tsmoke-aaaaaaaaaaaaaaaaaaaaaaaa-input' ]
 
   rm -rf "$result_directory/state/maintenance"
   : > "$result_directory/operations"
@@ -1245,7 +1381,63 @@ SH
   : > "$result_directory/operations"
   run env VERIFIER_STATUS=unavailable bash retained-release-test.sh
   [ "$status" -eq 0 ]
-  [ "$(cat "$result_directory/operations")" = $'maintenance-enter\nbackup-capture\nrelease-stage\nrelease-migration-plan\nrelease-start\nverifier read-only retained-candidate-read-only\nrelease-readonly-result\nrelease-reopen\nverifier read-write retained-candidate-read-write\nrelease-website-result\nrelease-disposition' ]
+  [ "$(cat "$result_directory/operations")" = $'maintenance-enter\nbackup-capture\nrelease-stage\nrelease-migration-plan\nrelease-start\nverifier read-only retained-candidate-read-only\nrelease-readonly-result\nrelease-reopen\nverifier read-write retained-candidate-read-write\npreserve candidate-reopened\nrelease-website-result\nrelease-disposition' ]
+}
+
+@test "retained verifier Jobs are cleaned before release closeout requires no Pods" {
+  mkdir -p "$result_directory/logs" "$result_directory/state/maintenance"
+  local driver=driver.sh target_values=target.yaml
+  local release_state="$result_directory/state/maintenance" release_holder=backup-holder
+  local release_lease_uid=lease-uid reset_state=reset-state
+  local smoke_verifier_resources_file="$result_directory/target-verifier-resources.tsv"
+  jq -n '{status:"recovery-required",phase:"post-release-backup-failed"}' \
+    > "$release_state/backup-state.json"
+  printf 'job\tsmoke-aaaaaaaaaaaaaaaaaaaaaaaa\nconfigmap\tsmoke-aaaaaaaaaaaaaaaaaaaaaaaa-input\npvc\tsmoke-bbbbbbbbbbbbbbbbbbbbbbbb-manifest\n' \
+    > "$smoke_verifier_resources_file"
+  sed -n '/^phase=retained-failed-release-closeout$/,/^phase=after-closeout-reset$/p' \
+    .scripts/backup-recovery-k3d.sh | sed '$d' > closeout-steps.sh
+  sed -n '/^smoke_verifier_cleanup_retained_workloads() {/,/^}/p' \
+    .scripts/backup-recovery-k3d.sh > cleanup-workloads-function.sh
+  run_logged() {
+    local log=$1
+    shift
+    "$@" > "$log" 2>&1
+  }
+  configure_smoke_verifier_cluster() {
+    [[ $1 == "$target_values" && $2 == target ]]
+    printf 'configured\n' >> "$result_directory/closeout-order"
+  }
+  smoke_verifier_cleanup_retained() {
+    [ "$(cat "$smoke_verifier_resources_file")" = \
+      $'job\tsmoke-aaaaaaaaaaaaaaaaaaaaaaaa\nconfigmap\tsmoke-aaaaaaaaaaaaaaaaaaaaaaaa-input' ]
+    : > "$smoke_verifier_resources_file"
+    printf 'cleaned\n' >> "$result_directory/closeout-order"
+  }
+  release_lifecycle() {
+    [[ $1 == release-closeout && $2 == "$target_values" && $3 == "$release_state" ]]
+    printf 'closed\n' >> "$result_directory/closeout-order"
+    jq -n --arg uid "$release_lease_uid" --arg holder "$release_holder" '{
+      status:"recovery-closed",phase:"recovery-closed",
+      recoveryCloseout:{ownershipRetained:true,ownershipReleased:false,leaseUid:$uid,holder:$holder}
+    }' > "$release_state/backup-state.json"
+  }
+  bash() {
+    [[ $1 == "$driver" && $2 == kubectl ]]
+    jq -n --arg uid "$release_lease_uid" --arg holder "$release_holder" \
+      '{metadata:{uid:$uid},spec:{holderIdentity:$holder}}'
+  }
+  verify_retained_recovery_lease() { :; }
+  verify_recovery_barrier() { :; }
+  verify_preserved_storage() { :; }
+  verify_recovery_refusals() { :; }
+  mark() { :; }
+  # shellcheck disable=SC1091
+  source ./cleanup-workloads-function.sh
+  # shellcheck disable=SC1091
+  source ./closeout-steps.sh
+  [ "$(cat "$result_directory/closeout-order")" = $'configured\ncleaned\nclosed' ]
+  [ "$(cat "$smoke_verifier_resources_file")" = \
+    $'pvc\tsmoke-bbbbbbbbbbbbbbbbbbbbbbbb-manifest' ]
 }
 
 @test "closeout recovery ownership checks require the exact retained UID holder operation and phase" {

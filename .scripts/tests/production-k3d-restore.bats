@@ -100,7 +100,6 @@ load production-k3d-restore-setup
   export MOCK_RETAINED_CLASS_MISSING=true
   export MOCK_SERVICE_TYPE=ClusterIP
   pi_https_restore_values
-  set_value '.timeoutSeconds=1'
   run_restore 12884901888
   printf '%s\n' "$output"
   [ "$status" -ne 0 ]
@@ -132,7 +131,6 @@ load production-k3d-restore-setup
 @test "Pi HTTPS restore rejects private application HTTP Service exposure" {
   restore_fixture
   pi_https_restore_values
-  set_value '.timeoutSeconds=1'
   export MOCK_PRIVATE_HTTP=true
   run_restore
   [ "$status" -ne 0 ]
@@ -145,7 +143,6 @@ load production-k3d-restore-setup
 @test "Pi HTTPS restore rejects a private target port" {
   restore_fixture
   pi_https_restore_values
-  set_value '.timeoutSeconds=1'
   export MOCK_TARGET_DRIFT=true
   run_restore
   [ "$status" -ne 0 ]
@@ -158,7 +155,6 @@ load production-k3d-restore-setup
 @test "Pi HTTPS restore rejects a non-TCP Service port" {
   restore_fixture
   pi_https_restore_values
-  set_value '.timeoutSeconds=1'
   export MOCK_PROTOCOL_DRIFT=true
   run_restore
   [ "$status" -ne 0 ]

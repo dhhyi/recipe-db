@@ -740,7 +740,13 @@ backup_establish_barrier() {
   cluster_operation_lock_update barrier
   printf 'barrier\n' >> "$MOCK_LOG.pipeline"
 }
-backup_start_modes() { printf 'backup-modes\n' >> "$MOCK_LOG.pipeline"; }
+backup_start_modes() {
+  printf 'backup-modes\n' >> "$MOCK_LOG.pipeline"
+  if [[ ${TRANSITION_FAIL:-false} == true ]]; then
+    printf 'injected shared transition failure\n' >&2
+    return 1
+  fi
+}
 backup_state_write() { printf 'backup-state:%s:%s\n' "$1" "$2" >> "$MOCK_LOG.pipeline"; }
 backup_cleanup_job() {
   cluster_operation_lock_update cleanup
@@ -890,6 +896,21 @@ EOF
     "$FIXTURE_ROOT/capture-work/restore-captures/backup-20261101120000-1/restore-capture-state.json"
   jq -e '.metadata.annotations["recipe-db/phase"] == "restore-backup-capture-failed"' \
     "$FIXTURE_ROOT/lease.json"
+
+  : > "$MOCK_LOG.pipeline"
+  run env FIXTURE_ROOT="$FIXTURE_ROOT" MOCK_LOG="$MOCK_LOG" TRANSITION_FAIL=true \
+    bash capture-pipeline.sh
+  [ "$status" -ne 0 ]
+  [[ $output == *"injected shared transition failure"* ]]
+  grep -Fxq 'backup-modes' "$MOCK_LOG.pipeline"
+  run grep -Eq '^cleanup$|^capture:|^manifest$|^publish:|^completion$' "$MOCK_LOG.pipeline"
+  [ "$status" -eq 1 ]
+  [ ! -e "$FIXTURE_ROOT/capture-work/restore-captures/backup-20261101120000-1/snapshot/manifest.json" ]
+  jq -e '.status == "capture-failed" and .phase == "capture"' \
+    "$FIXTURE_ROOT/capture-work/restore-captures/backup-20261101120000-1/restore-capture-state.json"
+  jq -e '.metadata.uid == "lease-uid-1" and .spec.holderIdentity == "restore-holder"
+    and .metadata.annotations["recipe-db/operation"] == "restore"
+    and .metadata.annotations["recipe-db/phase"] == "restore-backup-capture-failed"' "$FIXTURE_ROOT/lease.json"
 }
 
 @test "restore backup failure advances progress and exact Lease phase" {

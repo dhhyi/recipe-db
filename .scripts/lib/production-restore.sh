@@ -320,6 +320,10 @@ restore_cleanup() {
     kill "$pid" 2> /dev/null || true
     wait "$pid" 2> /dev/null || true
   done
+  restore_forward_pid=
+  restore_browse_pid=
+  restore_graphql_port=
+  restore_browse_port=
   [[ (${command:-} == restore || ${command:-} == cutover-restore || ${command:-} == recovery-restore ||
     ${command:-} == restore-recheck || ${command:-} == restore-reopen ||
     ${command:-} == release-migration-recover) &&
@@ -348,10 +352,12 @@ restore_cleanup() {
       }
     fi
     if [[ ${restore_barrier:-false} == true ]]; then
-      restore_routes_apply "$work/restore-barrier-routes.json" || {
+      { restore_routes_apply "$work/restore-barrier-routes.json" \
+        && restore_reload_public_routes "$work/restore-barrier-routes.json"; } || {
         printf 'production: could not reassert recovery public barrier; isolate ingress immediately\n' >&2
         retry_safe=false
       }
+      restore_stop_forwards
     fi
     release_recovery_state_write recovery-required migration-recovery-failed \
       "$(jq -cn --arg phase "${restore_current_phase:-interrupted}" --argjson safeToRetry "$retry_safe" \
@@ -372,8 +378,10 @@ restore_cleanup() {
     return 0
   fi
   if [[ ${restore_barrier:-false} == true ]]; then
-    restore_routes_apply "$work/restore-barrier-routes.json" \
+    { restore_routes_apply "$work/restore-barrier-routes.json" \
+      && restore_reload_public_routes "$work/restore-barrier-routes.json"; } \
       || printf 'production: could not reassert public restore barrier; isolate ingress immediately\n' >&2
+    restore_stop_forwards
     if [[ ${restore_application_installed:-false} == true ]]; then
       if [[ ${command:-} == restore-reopen || ${command:-} == restore-recheck ||
         ${restore_current_phase:-} == verifying-reads ]]; then
@@ -2070,7 +2078,7 @@ restore_forward() {
   [[ $resource != deployment/traefik ]] || forward_namespace=kube-system
   : > "$file" || return 1
   # Launch the executable, not the kube shell function, so the saved PID owns the tunnel.
-  kubectl --kubeconfig "$work/kubeconfig" --context "$context" --namespace "$forward_namespace" \
+  command kubectl --kubeconfig "$work/kubeconfig" --context "$context" --namespace "$forward_namespace" \
     --request-timeout="${timeout}s" port-forward --address=127.0.0.1 "$resource" ":$port" \
     > "$file" 2>&1 &
   pid=$!
@@ -2179,6 +2187,23 @@ restore_wait_public_routes() {
   done
 }
 
+restore_reload_public_routes() {
+  local expected=$1
+  restore_stop_forwards
+  kube --namespace kube-system rollout restart deployment/traefik > /dev/null || return 1
+  kube --namespace kube-system rollout status deployment/traefik --timeout="${timeout}s" > /dev/null || return 1
+  if ! restore_forward deployment/traefik 3000 "$work/restore-reload-forward.log" \
+    > "$work/restore-reload-port"; then
+    restore_stop_forwards
+    return 1
+  fi
+  restore_graphql_port=$(cat "$work/restore-reload-port")
+  if ! restore_wait_public_routes "$expected"; then
+    restore_stop_forwards
+    return 1
+  fi
+}
+
 restore_verify_configured_routes() {
   local expected=$1 secret=$2 actual=$3
   kube --namespace kube-system get secret recipe-db-routes -o json > "$secret" \
@@ -2207,17 +2232,25 @@ restore_routes_sha256() {
   restore_routes_canonical "$1" | sha256sum | cut -d ' ' -f 1
 }
 
+# This compares active router references, not middleware definitions or service
+# targets. In a live test with initially stale definitions, the Traefik reload
+# restored the barrier and stripped a forged identity header. This does not
+# prove every projection race safe; the private API excludes middleware definitions.
 restore_public_routers_match() {
   local expected=$1 observed=$2
   jq -S '[.http.routers | to_entries[] |
     (.value.entrypoints // ["web"]) as $entrypoints |
     select(any($entrypoints[]; . == "web" or . == "websecure")) |
     {name:(.key + "@file"),status:"enabled",rule:.value.rule,
-      service:.value.service,entryPoints:($entrypoints | sort)}] | sort_by(.name)' \
+      service:.value.service,entryPoints:($entrypoints | sort),
+      priority:(.value.priority // (.value.rule | utf8bytelength)),
+      middlewares:(["identity-strip@file"] +
+        [(.value.middlewares // [])[] | if contains("@") then . else . + "@file" end])}] | sort_by(.name)' \
     "$expected" > "$work/restore-expected-public-routers.json" || return 1
   jq -S 'if type != "array" then error("router response is not an array") else
     [.[] | select(any(.entryPoints[]?; . == "web" or . == "websecure")) |
-      {name,status,rule,service,entryPoints:(.entryPoints // [] | sort)}] |
+      {name,status,rule,service,entryPoints:(.entryPoints // [] | sort),
+        priority,middlewares:(.middlewares // [])}] |
       sort_by(.name) end' \
     "$observed" > "$work/restore-actual-public-routers.json" || return 1
   cmp -s "$work/restore-expected-public-routers.json" \
@@ -2229,11 +2262,11 @@ restore_expose_readonly_routes() {
   kube --namespace kube-system patch service recipe-db-internal --type=strategic \
     -p '{"spec":{"ports":[{"port":80,"targetPort":8000}]}}' > /dev/null || return 1
   restore_routes_apply "$work/restore-final-routes.json" || return 1
-  restore_wait_public_routes
+  restore_reload_public_routes "$work/restore-final-routes.json"
 }
 
 restore_load_saved_operation() {
-  local state=$1 current lease_uid saved_cluster_state
+  local state=$1 current lease_uid
   recovery_private_state "$state"
   restore_state=$state
   restore_cluster_state=true
@@ -2262,10 +2295,11 @@ restore_load_saved_operation() {
     and (.data["restore-state.json"] | type == "string")' \
     "$work/restore-saved-configmap.json" > /dev/null \
     || production_fail "durable restore state is missing or not application-owned; preserve the state and Lease"
-  saved_cluster_state=$(jq -er '.data["restore-state.json"] | fromjson' \
-    "$work/restore-saved-configmap.json") \
+  jq -er '.data["restore-state.json"] | fromjson' \
+    "$work/restore-saved-configmap.json" \
+    > "$work/restore-saved-cluster-state.json" \
     || production_fail "durable restore state is malformed; preserve the state and Lease"
-  jq -e --argjson cluster "$saved_cluster_state" '. == $cluster' \
+  jq -e --slurpfile cluster "$work/restore-saved-cluster-state.json" '. == $cluster[0]' \
     "$restore_state/restore-state.json" > /dev/null \
     || production_fail "local and durable restore state differ; inspect status and Lease before any action"
   backup_id=$(jq -er .backupId "$restore_state/restore-state.json")
@@ -2360,7 +2394,7 @@ restore_assert_saved_public_routes() {
 
 restore_status() {
   local state=$1 graphql_mode=unknown maintenance_query=null route_config=null routers=null
-  local lease=null observed_deployments target_matches=false configmap=null current
+  local lease=null observed_deployments target_matches=false current
   local routes_match_saved=false active_routes_match=false barrier_routes_validated=false routes_verified=false route_sha256
   recovery_private_state "$state"
   [[ -f $state/restore-state.json ]] \
@@ -2426,14 +2460,16 @@ restore_status() {
   if [[ $graphql_mode == maintenance && $maintenance_query == true ]]; then target_matches=true; fi
   kube get configmap recipe-db-restore --ignore-not-found -o json \
     > "$work/restore-status-configmap.json" 2> /dev/null || true
+  printf 'null\n' > "$work/restore-status-configmap-state.json" || return 1
   if jq -e '.metadata.labels["app.kubernetes.io/part-of"] == "recipe-db"
     and (.data["restore-state.json"] | type == "string")' \
     "$work/restore-status-configmap.json" > /dev/null 2>&1; then
-    configmap=$(jq -er '.data["restore-state.json"] | fromjson' \
-      "$work/restore-status-configmap.json")
+    jq -er '.data["restore-state.json"] | fromjson' \
+      "$work/restore-status-configmap.json" \
+      > "$work/restore-status-configmap-state.json" || return 1
   fi
   jq -n --slurpfile state "$state/restore-state.json" \
-    --argjson lease "${lease:-null}" --argjson configmap "$configmap" \
+    --argjson lease "${lease:-null}" --slurpfile configmap "$work/restore-status-configmap-state.json" \
     --arg graphqlMode "$graphql_mode" --argjson maintenanceQuery "$maintenance_query" \
     --argjson routes "$route_config" --argjson routers "$routers" \
     --argjson maintenanceVerified "$target_matches" \
@@ -2443,6 +2479,7 @@ restore_status() {
     --argjson activeRoutesMatch "$active_routes_match" '
     ($state[0]) as $saved |
     ($lease // null) as $currentLease |
+    ($configmap[0] // null) as $configmapState |
     ($currentLease != null
       and $currentLease.metadata.labels["app.kubernetes.io/part-of"] == "recipe-db"
       and $currentLease.spec.holderIdentity == $saved.holder
@@ -2471,16 +2508,16 @@ restore_status() {
             and $routers != null and
             any($routers[]; .name == "graphql@file" and .status == "enabled"))}},
       writesMayHaveOpened:(($saved.writesMayHaveOpened // false)
-        or ($configmap.writesMayHaveOpened // false)
+        or ($configmapState.writesMayHaveOpened // false)
         or $graphqlMode != "maintenance" or $maintenanceQuery != true
         or ($routesVerified | not) or ($activeRoutesMatch | not)
-        or $configmap != $saved),
-      savedStateMatchesCluster:($configmap != null and $configmap == $saved),
+        or $configmapState != $saved),
+      savedStateMatchesCluster:($configmapState != null and $configmapState == $saved),
       nextAction:(if ($saved.writesMayHaveOpened // false)
-        or ($configmap.writesMayHaveOpened // false)
+        or ($configmapState.writesMayHaveOpened // false)
         or $graphqlMode != "maintenance" or $maintenanceQuery != true
         or ($routesVerified | not) or ($activeRoutesMatch | not)
-        or $configmap == null or $configmap != $saved
+        or $configmapState == null or $configmapState != $saved
         then "Inspect this status and recent application writes; explicitly close access or reconcile the transition. Do not retry restore or assume no writes occurred."
         elif $saved.status == "awaiting-signoff" and $maintenanceVerified
           and $saved.phase == "pending-signoff" and $leaseOwnedByRestore
@@ -2490,7 +2527,7 @@ restore_status() {
           and $graphqlMode == "maintenance"
           then "Investigate the read failure; request restore-recheck or use the separately approved recovery-plan/reset path."
         else "Inspect saved progress, actual access mode/routes, and Lease; choose the next action explicitly." end),
-      savedClusterState:($configmap | if . == null then null else
+      savedClusterState:($configmapState | if . == null then null else
         {status:.status,phase:.phase,updatedAt:.updatedAt} end)
     }'
 }
@@ -2516,6 +2553,9 @@ restore_recheck() {
   restore_verify_installed_public_barrier
   restore_routes_apply "$work/restore-barrier-routes.json" \
     || production_fail "private application routes could not be restored behind the public barrier"
+  restore_reload_public_routes "$work/restore-barrier-routes.json" \
+    || production_fail "public recovery barrier did not become active; isolate ingress immediately"
+  restore_stop_forwards
   restore_verify_graphql_mode maintenance \
     || production_fail "GraphQL is not ready in maintenance mode; preserve the barrier and investigate"
   backup_verify_recovered_workloads "$(jq -c '[.[].name]' "$work/prior-workloads.json")" maintenance \
@@ -2997,6 +3037,9 @@ restore_run() {
   apply_acme_contact
   kube --namespace kube-system apply -f "$work/infrastructure.yml" > /dev/null
   wait_traefik
+  restore_reload_public_routes "$work/restore-barrier-routes.json" \
+    || production_fail "restore public barrier did not become active; isolate ingress immediately"
+  restore_stop_forwards
   restore_remove_ingress_nodeports
   guard_ingress_service
   if [[ $mode != migration-recovery ]]; then

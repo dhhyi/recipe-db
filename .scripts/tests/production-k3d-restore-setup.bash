@@ -55,23 +55,29 @@ PY
   cat > bin/curl << 'EOF'
 #!/usr/bin/env bash
 printf 'curl %s\n' "$*" >> "$MOCK_LOG"
-if [[ ${MOCK_RESTORE_HTTP_FAIL:-false} == true ]]; then exit 1; fi
 if [[ $* == *"api/http/routers"* ]]; then
-  if [[ ${MOCK_RESTORE_ROUTE_STALE:-false} == true ]]; then
+  if [[ ${MOCK_RESTORE_ROUTE_STALE:-false} == true && -f $MOCK_LOG.restore-routes ]] \
+    && jq -e '.http.routers["restore-public-barrier"] == null' "$MOCK_LOG.restore-routes" > /dev/null; then
     echo '[{"name":"restore-public-barrier@file","status":"enabled"}]'
   elif [[ -f $MOCK_LOG.restore-routes ]]; then
     jq '[.http.routers | to_entries[] |
       (.value.entrypoints // ["web"]) as $entrypoints |
       select(any($entrypoints[]; . == "web" or . == "websecure")) |
       {name:(.key + "@file"),status:"enabled",rule:.value.rule,
-        service:.value.service,entryPoints:$entrypoints}]' "$MOCK_LOG.restore-routes" |
+        service:.value.service,entryPoints:$entrypoints,
+        priority:(.value.priority // (.value.rule | utf8bytelength)),
+        middlewares:(["identity-strip@file"] +
+          [(.value.middlewares // [])[] | if contains("@") then . else . + "@file" end])}]' "$MOCK_LOG.restore-routes" |
       if [[ ${MOCK_RESTORE_ROUTE_UNEXPECTED:-false} == true ]]; then
         jq '. + [{name:"unexpected@file",status:"enabled",rule:"Host(`public.example.test`)",
           service:"unexpected",entryPoints:["web"]}]'
+      elif [[ ${MOCK_RESTORE_ROUTE_MIDDLEWARE_DRIFT:-false} == true ]]; then
+        jq 'map(if .name == "graphql@file" then .middlewares += ["spoof@file"] else . end)'
       else cat; fi
   else echo '[]'; fi
   exit
 fi
+if [[ ${MOCK_RESTORE_HTTP_FAIL:-false} == true ]]; then exit 1; fi
 if [[ $* == *"/public/"* ]]; then
   url="${*: -1}"; name="${url##*/}"
   previous=

@@ -24,6 +24,22 @@ load production-k3d-restore-setup
     and .writesMayHaveOpened == false' <<< "$output"
 }
 
+@test "restore status compares durable state larger than a command argument" {
+  restore_fixture
+  run_restore
+  [ "$status" -eq 0 ]
+  jq '.restoreStatusRegressionPayload=("x"*140000)' \
+    "$RESTORE_STATE/restore-state.json" > "$RESTORE_STATE/restore-state.next"
+  mv "$RESTORE_STATE/restore-state.next" "$RESTORE_STATE/restore-state.json"
+  jq '.data["restore-state.json"] |=
+    (fromjson | .restoreStatusRegressionPayload=("x"*140000) | tojson)' \
+    "$MOCK_LOG.cluster-restore-state" > "$MOCK_LOG.cluster-restore-state.next"
+  mv "$MOCK_LOG.cluster-restore-state.next" "$MOCK_LOG.cluster-restore-state"
+  run bash .scripts/production-k3d.sh restore-status "$VALUES" "$RESTORE_STATE"
+  [ "$status" -eq 0 ]
+  jq -e '.savedStateMatchesCluster and (.writesMayHaveOpened | not)' <<< "$output"
+}
+
 @test "restore status withholds reopening recommendation for a mismatched Lease" {
   restore_fixture
   run_restore
@@ -131,6 +147,28 @@ load production-k3d-restore-setup
   [ "$status" -ne 0 ]
   [[ $output == *"active public routers do not match"* ||
     $output == *"configured public routes differ"* ]]
+  jq -e '.status == "awaiting-signoff" and .writesMayHaveOpened == false' \
+    "$RESTORE_STATE/restore-state.json"
+  [ -e "$MOCK_LOG.lease" ]
+  [ ! -e "$MOCK_LOG.reopening" ]
+}
+
+@test "restore refuses reopening when an active public router has unexpected middleware" {
+  restore_fixture
+  run_restore
+  [ "$status" -eq 0 ]
+  export MOCK_RESTORE_ROUTE_MIDDLEWARE_DRIFT=true
+  run bash .scripts/production-k3d.sh restore-status "$VALUES" "$RESTORE_STATE"
+  [ "$status" -eq 0 ]
+  jq -e '(.observed.publicRoutes.activeRoutesMatchConfiguration | not)
+    and (.observed.publicRoutes.normalRoutesObserved | not)
+    and .writesMayHaveOpened' <<< "$output"
+  local holder
+  holder=$(jq -r .holder "$RESTORE_STATE/restore-state.json")
+  run bash .scripts/production-k3d.sh restore-reopen "$VALUES" "$RESTORE_STATE" \
+    "OPEN-RESTORE-$RESTORE_ID-$holder"
+  [ "$status" -ne 0 ]
+  [[ $output == *"active public routers do not match"* ]]
   jq -e '.status == "awaiting-signoff" and .writesMayHaveOpened == false' \
     "$RESTORE_STATE/restore-state.json"
   [ -e "$MOCK_LOG.lease" ]

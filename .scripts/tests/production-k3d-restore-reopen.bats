@@ -63,6 +63,27 @@ EOF
   [ -e "$MOCK_LOG.lease" ]
 }
 
+@test "restore reopening compares durable state larger than a command argument" {
+  restore_fixture
+  run_restore
+  [ "$status" -eq 0 ]
+  jq '.restoreStatusRegressionPayload=("x"*140000)' \
+    "$RESTORE_STATE/restore-state.json" > "$RESTORE_STATE/restore-state.next"
+  mv "$RESTORE_STATE/restore-state.next" "$RESTORE_STATE/restore-state.json"
+  jq '.data["restore-state.json"] |=
+    (fromjson | .restoreStatusRegressionPayload=("x"*140000) | tojson)' \
+    "$MOCK_LOG.cluster-restore-state" > "$MOCK_LOG.cluster-restore-state.next"
+  mv "$MOCK_LOG.cluster-restore-state.next" "$MOCK_LOG.cluster-restore-state"
+  local holder
+  holder=$(jq -r .holder "$RESTORE_STATE/restore-state.json")
+  run bash .scripts/production-k3d.sh restore-reopen "$VALUES" "$RESTORE_STATE" \
+    "OPEN-RESTORE-$RESTORE_ID-$holder"
+  [ "$status" -eq 0 ]
+  [[ $output == *"writes may now be open by explicit operator approval"* ]]
+  jq -e '.status == "succeeded" and .phase == "operator-reopened"' \
+    "$RESTORE_STATE/restore-state.json"
+}
+
 @test "restore reopening refuses a surviving shutdown guard" {
   restore_fixture
   run_restore

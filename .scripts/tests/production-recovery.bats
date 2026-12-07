@@ -263,7 +263,7 @@ restore_guard_start() { echo guard-start >> "$MOCK_LOG"; }
 restore_guard_check() { echo guard-check >> "$MOCK_LOG"; }
 restore_guard_stop() { echo guard-stop >> "$MOCK_LOG"; }
 restore_verify_installed_public_barrier() { echo barrier-verified >> "$MOCK_LOG"; }
-recovery_install_barrier() { echo barrier >> "$MOCK_LOG"; }
+recovery_install_barrier() { echo barrier >> "$MOCK_LOG"; [[ ${FAIL_BARRIER:-false} == false ]]; }
 recovery_stop_workers() { echo workers-stopped >> "$MOCK_LOG"; }
 restore_clear_migration_target() {
   echo wipe >> "$MOCK_LOG"
@@ -561,6 +561,114 @@ EOF
   [ "$status" -eq 0 ]
 }
 
+@test "idle reset validates live deployments against the selected release or an empty target" {
+  cat >> harness.sh << 'EOF'
+restore_state=$FIXTURE_ROOT/state
+artifact=selected-release
+revision=selected-revision
+jq -n --arg artifact "$artifact" '[{kind:"Deployment",
+  metadata:{name:"recipes",namespace:"recipe-db",
+    labels:{"app.kubernetes.io/part-of":"recipe-db","app.kubernetes.io/name":"recipes",
+      "recipe-db.io/startup-group":"backend"}},
+  spec:{template:{metadata:{annotations:{"recipe-db/release":$artifact}},
+    spec:{containers:[{name:"recipes",image:"selected-image",command:["server"]}],
+      initContainers:[{name:"gate",image:"selected-gate"}]}}}}]' \
+  > "$work/reset-startup-rendered.json"
+jq -n '{status:"reset-planned",phase:"discard-preview",reset:{}}' \
+  > "$restore_state/restore-state.json"
+kube() { cat live.json; }
+printf '{"items":[]}\n' > live.json
+recovery_prepare_live_inventory "$restore_state"
+[[ $recovery_inventory_source == empty ]]
+recovery_validate_live_deployments
+rm "$work/reset-initial-live.json"
+jq '{items:[.[] | .metadata.uid="uid" | .metadata.resourceVersion="1"]}' \
+  "$work/reset-startup-rendered.json" > live.json
+recovery_prepare_live_inventory "$restore_state"
+[[ $recovery_inventory_source == selected ]]
+recovery_validate_live_deployments
+cp live.json original.json
+for mutation in release missing extra uid image command gate; do
+  jq --arg mutation "$mutation" '
+    if $mutation == "release" then .items[0].spec.template.metadata.annotations["recipe-db/release"]="other"
+    elif $mutation == "missing" then .items=[]
+    elif $mutation == "extra" then .items += [.items[0] | .metadata.name="extra"]
+    elif $mutation == "image" then .items[0].spec.template.spec.containers[0].image="other"
+    elif $mutation == "command" then .items[0].spec.template.spec.containers[0].command=["other"]
+    elif $mutation == "gate" then .items[0].spec.template.spec.initContainers[0].image="other"
+    else .items[0].metadata.uid="replacement" end' original.json > live.json
+  if recovery_validate_live_deployments; then exit 1; fi
+done
+EOF
+  run bash harness.sh
+  [ "$status" -eq 0 ]
+}
+
+@test "idle reset refuses a drifted image before acquiring a Lease or clearing storage" {
+  state_machine_fixture
+  cat >> harness.sh << 'EOF'
+recovery_summary() { :; }
+recovery_preflight_restore_workloads() {
+  jq -n --arg artifact "$artifact" '[{metadata:{name:"recipes",namespace:"recipe-db",
+    labels:{"app.kubernetes.io/part-of":"recipe-db","app.kubernetes.io/name":"recipes"}},
+    spec:{template:{metadata:{annotations:{"recipe-db/release":$artifact}},
+      spec:{containers:[{name:"recipes",image:"selected-image"}]}}}}]' \
+    > "$work/reset-startup-rendered.json"
+}
+recovery_prepare_live_inventory() { real_recovery_prepare_live_inventory "$@"; }
+recovery_validate_live_deployments() { real_recovery_validate_live_deployments "$@"; }
+kube() {
+  jq '{items:[.[] | .metadata.uid="uid" | .metadata.resourceVersion="1" |
+    .spec.template.spec.containers[0].image="drifted-image"]}' \
+    "$work/reset-startup-rendered.json"
+}
+recovery_plan "$MANIFEST" "$ARCHIVE" "$BACKUP_ID" "$RECOVERY_STATE"
+recovery_reset "$MANIFEST" "$ARCHIVE" "$BACKUP_ID" "$RECOVERY_STATE" "RESET-$BACKUP_ID"
+EOF
+  run bash harness.sh
+  [ "$status" -ne 0 ]
+  [[ $output == *"cannot validate live deployments"* ]]
+  [ ! -e lease.json ]
+  run grep -q '^wipe$' "$MOCK_LOG"
+  [ "$status" -ne 0 ]
+}
+
+@test "interrupted idle reset reuses the synchronized selected inventory without prior workloads" {
+  cat >> harness.sh << 'EOF'
+restore_state=$FIXTURE_ROOT/state
+artifact=selected-release
+revision=selected-revision
+jq -n --arg artifact "$artifact" '[{metadata:{name:"recipes",namespace:"recipe-db",
+  labels:{"app.kubernetes.io/part-of":"recipe-db","app.kubernetes.io/name":"recipes"}},
+  spec:{template:{metadata:{annotations:{"recipe-db/release":$artifact}},
+    spec:{containers:[{name:"recipes",image:"selected-image"}]}}}}]' \
+  > "$work/reset-startup-rendered.json"
+jq -n --arg artifact "$artifact" --arg revision "$revision" '
+  {backupId:"backup",artifact:$artifact,revision:$revision,holder:"holder",leaseUid:"lease",
+    status:"recovery-required",phase:"clearing-application-data",
+    reset:{liveInventory:{source:"selected",artifact:$artifact,revision:$revision,
+      entries:[{name:"recipes",uid:"original"}],removed:[],pending:null}}}' \
+  > "$restore_state/restore-state.json"
+jq -n --arg ns "$namespace" --rawfile state "$restore_state/restore-state.json" \
+  '{metadata:{namespace:$ns,labels:{"app.kubernetes.io/part-of":"recipe-db"}},
+    data:{"restore-state.json":$state}}' > cluster-state.json
+jq '{items:[.[] | .metadata.uid="original" | .metadata.resourceVersion="1"]}' \
+  "$work/reset-startup-rendered.json" > live.json
+kube() {
+  if [[ $* == 'get configmap recipe-db-restore -o json' ]]; then cat cluster-state.json
+  else cat live.json; fi
+}
+recovery_prepare_live_inventory "$restore_state"
+[[ $recovery_inventory_source == selected ]]
+recovery_validate_live_deployments
+jq '.items[0].metadata.uid="replacement"' live.json > changed.json
+mv changed.json live.json
+if recovery_validate_live_deployments; then exit 1; fi
+EOF
+  run bash harness.sh
+  [ "$status" -eq 0 ]
+}
+
 @test "unavailable pending restore can rebuild its selected live inventory" {
   cat >> harness.sh << 'EOF'
 restore_state=$FIXTURE_ROOT/state
@@ -727,6 +835,84 @@ EOF
     run env CASE="$case" bash harness.sh
     [ "$status" -eq 0 ]
   done
+}
+
+@test "reset validates a closed-release handoff against its exact live release" {
+  cat >> harness.sh << 'EOF'
+RECOVERY_STATE=$FIXTURE_ROOT/state
+restore_state=$RECOVERY_STATE
+jq -n '{status:"reset-planned",phase:"discard-preview",
+  reset:{liveInventory:null,pendingRestore:false,previousRestore:null,
+    adoptedStandaloneRestore:false},restoreMode:null}' \
+  > "$RECOVERY_STATE/restore-state.json"
+jq -n '[{metadata:{name:"api"}}]' > "$work/reset-startup-rendered.json"
+cat > lease.json <<'LEASE'
+{"metadata":{"uid":"lease-1","labels":{"app.kubernetes.io/part-of":"recipe-db"},
+  "annotations":{"recipe-db/operation":"restore","recipe-db/phase":"recovery-ready",
+    "recipe-db/release":"source-release"}},"spec":{"holderIdentity":"reset-holder"}}
+LEASE
+cat > live.json <<'LIVE'
+{"items":[{"metadata":{"name":"api","namespace":"recipe-db","uid":"api-uid",
+  "resourceVersion":"1","labels":{"app.kubernetes.io/part-of":"recipe-db",
+  "app.kubernetes.io/name":"api","recipe-db.io/startup-group":"backend"}},
+  "spec":{"replicas":0,"template":{"metadata":{"labels":{"app.kubernetes.io/name":"api",
+  "recipe-db.io/startup-group":"backend"},"annotations":{"recipe-db/release":"candidate-release"}},
+  "spec":{"containers":[{"name":"api","image":"candidate-image","command":["run"]}]}}},
+  "status":{"replicas":0,"readyReplicas":0}}]}
+LIVE
+cluster_operation_lock_status() { cat lease.json; }
+recovery_read_handoff() {
+  jq -e '.metadata.annotations["recipe-db/phase"] == "recovery-ready"' <<< "$1" > /dev/null
+  jq -n '{targetArtifact:"candidate-release"}' > "$work/recovery-handoff.json"
+}
+pull_release() {
+  [[ $1 == candidate-release ]] || return 1
+  artifact=$1
+  revision=candidate-revision
+}
+render() {
+  cat > "$work/rendered.yml" <<'YAML'
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+  namespace: recipe-db
+  labels:
+    app.kubernetes.io/part-of: recipe-db
+    app.kubernetes.io/name: api
+    recipe-db.io/startup-group: backend
+spec:
+  replicas: 1
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: api
+        recipe-db.io/startup-group: backend
+      annotations:
+        recipe-db/release: candidate-release
+    spec:
+      containers:
+        - name: api
+          image: candidate-image
+          command: [run]
+YAML
+}
+kube() {
+  [[ $* == 'get deployments -o json' ]] || return 1
+  cat live.json
+}
+recovery_prepare_live_inventory "$RECOVERY_STATE"
+[[ $recovery_inventory_source == handoff ]]
+[[ $recovery_handoff_inventory_artifact == candidate-release ]]
+[[ $recovery_handoff_inventory_revision == candidate-revision ]]
+recovery_validate_live_deployments stopped
+jq '.items[0].spec.template.metadata.annotations["recipe-db/release"]="source-release"' \
+  live.json > live.next
+mv live.next live.json
+if recovery_validate_live_deployments stopped; then exit 1; fi
+EOF
+  run bash harness.sh
+  [ "$status" -eq 0 ]
 }
 
 @test "cleanup retry reconciles pending old-only deletion before other names" {
@@ -1380,6 +1566,34 @@ EOF
   run ! grep -q unrelated "$MOCK_LOG"
 }
 
+@test "shutdown retry skips already-stopped deployments with the same UID" {
+  jq -n '{items:[
+    {kind:"Deployment",metadata:{name:"first",uid:"uid-1",resourceVersion:"2",labels:{"app.kubernetes.io/part-of":"recipe-db"}},spec:{replicas:0}},
+    {kind:"Deployment",metadata:{name:"second",uid:"uid-2",resourceVersion:"10",labels:{"app.kubernetes.io/part-of":"recipe-db"}},spec:{replicas:1}}]}' > workers.json
+  jq '{items:(.items | map(if .metadata.name == "first" then .metadata.resourceVersion="1" else . end))}' \
+    workers.json > work/reset-live-deployments.json
+  cat >> harness.sh << 'EOF'
+command=recovery-reset
+kube() {
+  if [[ $* == *horizontalpodautoscalers,pods* ]]; then cat "$FIXTURE_ROOT/workers.json"
+  elif [[ $* == get\ deployments,* ]]; then jq '.items |= map(.spec.replicas=0)' "$FIXTURE_ROOT/workers.json"
+  elif [[ $* == 'get pods -o json' ]]; then echo '{"items":[]}'
+  else echo "$*" >> "$MOCK_LOG"; fi
+}
+recovery_stop_workers
+EOF
+  run bash harness.sh
+  [ "$status" -eq 0 ]
+  run ! grep -q 'scale deployment/first' "$MOCK_LOG"
+  grep -q '^scale deployment/second --replicas=0 --resource-version=10$' "$MOCK_LOG"
+  jq '.items[0].metadata.uid="replacement"' workers.json > workers.next
+  mv workers.next workers.json
+  : > "$MOCK_LOG"
+  run bash harness.sh
+  [ "$status" -ne 0 ]
+  run ! grep -q '^scale deployment/' "$MOCK_LOG"
+}
+
 @test "handoff refuses replacement Lease UID or different holder" {
   cat > state/restore-state.json << 'EOF'
 {"holder":"reset-exact","artifact":"exact-release","reset":{"leaseUid":"lease-1"}}
@@ -1446,6 +1660,22 @@ EOF
   run bash harness.sh
   [ "$status" -eq 0 ]
   jq -e '.status == "reset-ready"' "$RECOVERY_STATE/restore-state.json"
+}
+
+@test "initializing cleanup stops workers if barrier activation fails" {
+  state_machine_fixture
+  cat >> harness.sh << 'EOF'
+cluster_operation_lock_update() { return 1; }
+recovery_plan "$MANIFEST" "$ARCHIVE" "$BACKUP_ID" "$RECOVERY_STATE"
+recovery_reset "$MANIFEST" "$ARCHIVE" "$BACKUP_ID" "$RECOVERY_STATE" "RESET-$BACKUP_ID"
+EOF
+  FAIL_BARRIER=true run bash harness.sh
+  [ "$status" -ne 0 ]
+  [[ $output == *"isolate ingress immediately"* ]]
+  [ "$(grep -c '^barrier$' "$MOCK_LOG")" -eq 1 ]
+  [ "$(grep -c '^workers-stopped$' "$MOCK_LOG")" -eq 1 ]
+  run ! grep -q '^wipe$' "$MOCK_LOG"
+  jq -e '.metadata.uid == "lease-1" and .metadata.annotations["recipe-db/phase"] == "acquired"' lease.json
 }
 
 @test "reset reconciles a crash after acquisition before UID persistence" {
@@ -1826,6 +2056,21 @@ EOF
   [ "$(grep -c '^wipe$' "$MOCK_LOG")" -eq 1 ]
 }
 
+@test "barrier activation failure still stops workers without clearing data" {
+  state_machine_fixture
+  cat >> harness.sh << 'EOF'
+recovery_plan "$MANIFEST" "$ARCHIVE" "$BACKUP_ID" "$RECOVERY_STATE"
+recovery_reset "$MANIFEST" "$ARCHIVE" "$BACKUP_ID" "$RECOVERY_STATE" "RESET-$BACKUP_ID"
+EOF
+  FAIL_BARRIER=true run bash harness.sh
+  [ "$status" -ne 0 ]
+  [[ $output == *"isolate ingress immediately"* ]]
+  [ "$(grep -c '^barrier$' "$MOCK_LOG")" -eq 2 ]
+  [ "$(grep -c '^workers-stopped$' "$MOCK_LOG")" -eq 1 ]
+  run ! grep -q '^wipe$' "$MOCK_LOG"
+  jq -e '.metadata.uid == "lease-1" and .metadata.annotations["recipe-db/phase"] == "recovery-required"' lease.json
+}
+
 @test "reset-ready retry failure uses active recovery cleanup rather than initialization cleanup" {
   state_machine_fixture
   cat >> harness.sh << 'EOF'
@@ -1981,6 +2226,18 @@ EOF
   run ! grep -q '^exact-lease-deleted$' "$MOCK_LOG"
 }
 
+@test "closeout barrier activation failure still stops workers and retains the Lease" {
+  closeout_fixture
+  echo 'recovery_release_closeout "$snapshot" "$BACKUP_ID" "CLOSEOUT-$BACKUP_ID"' >> harness.sh
+  FAIL_BARRIER=true run bash harness.sh
+  [ "$status" -ne 0 ]
+  [[ $output == *"isolate ingress"* ]]
+  [ "$(grep -c '^barrier$' "$MOCK_LOG")" -eq 2 ]
+  [ "$(grep -c '^workers-stopped$' "$MOCK_LOG")" -eq 1 ]
+  [ -f lease.json ]
+  jq -e '.status == "recovery-required" and .phase == "recovery-closeout-pending"' state/backup-state.json
+}
+
 @test "barrier renders real routes with existing runtime ingress credential without rotating secrets" {
   sed -n '/^routes() {/,/^}/p' "$BATS_TEST_DIRNAME/../production-k3d.sh" >> harness.sh
   printf '{"name":"images","devcontainer":{"ports":[8082]}}\n' > work/projects.jsonl
@@ -1990,8 +2247,12 @@ release_root=$root
 ytt() {
   printf '{"http":{"routers":{"graphql":{"entrypoints":["web"],"rule":"PathPrefix(`/graphql`)","service":"graphql"}},"services":{},"middlewares":{}}}\n'
 }
+
 kube() {
   printf '%s\n' "$*" >> "$MOCK_LOG"
+  if [[ $* == *'rollout restart deployment/traefik'* && ${FAIL_RESTART:-false} == true ]]; then
+    return 1
+  fi
   if [[ $* == 'get secret recipe-db-runtime -o json' ]]; then
     jq -n --arg token "$(printf '%043d' 0 | tr 0 a | base64 -w0)" \
       '{metadata:{namespace:"recipe-db",labels:{"app.kubernetes.io/part-of":"recipe-db"}},
@@ -2000,6 +2261,16 @@ kube() {
 }
 restore_routes_apply() { cp "$1" "$work/installed-routes.json"; }
 restore_verify_installed_public_barrier() { restore_validate_public_barrier "$work/installed-routes.json"; }
+restore_forward() {
+  echo forward-start >> "$MOCK_LOG"
+  [[ ${FAIL_FORWARD:-false} == false ]] || return 1
+  echo 12345
+}
+restore_wait_public_routes() {
+  printf 'wait-active %s %s\n' "$1" "$restore_graphql_port" >> "$MOCK_LOG"
+  [[ ${FAIL_CONVERGENCE:-false} == false ]]
+}
+restore_stop_forwards() { echo forward-stop >> "$MOCK_LOG"; }
 recovery_install_barrier
 EOF
   run bash harness.sh
@@ -2007,5 +2278,41 @@ EOF
   jq -e --arg token "$(printf '%043d' 0 | tr 0 a)" \
     '.http.middlewares["graphql-ingress"].headers.customRequestHeaders["X-Internal-Ingress-Token"] == $token
       and .http.routers["restore-public-barrier"] != null' work/installed-routes.json
+  grep -q '^wait-active .*/restore-barrier-routes.json 12345$' "$MOCK_LOG"
+  grep -q '^forward-stop$' "$MOCK_LOG"
+  awk '/^forward-stop$/ {if (!firstStop) firstStop=NR; stop=NR}
+    /rollout restart deployment\/traefik/ {restart=NR}
+    /rollout status deployment\/traefik/ {ready=NR}
+    /^forward-start$/ {start=NR} /^wait-active / {active=NR}
+    /patch service recipe-db-internal/ {patch=NR}
+    END {exit !(firstStop && firstStop < restart && restart < ready && ready < start &&
+      start < active && active < stop && stop < patch)}' "$MOCK_LOG"
   run ! grep -Eq 'create secret|apply .*runtime|set env' "$MOCK_LOG"
+  for failure in FAIL_RESTART FAIL_FORWARD FAIL_CONVERGENCE; do
+    : > "$MOCK_LOG"
+    run env "$failure=true" bash harness.sh
+    [ "$status" -ne 0 ]
+    grep -q '^forward-stop$' "$MOCK_LOG"
+    run ! grep -q 'patch service recipe-db-internal' "$MOCK_LOG"
+  done
+}
+
+@test "restore cleanup clears forward handles before recovery cleanup" {
+  cat >> harness.sh << 'EOF'
+sleep 60 &
+restore_forward_pid=$!
+sleep 60 &
+restore_browse_pid=$!
+graphql_pid=$restore_forward_pid
+browse_pid=$restore_browse_pid
+restore_graphql_port=12345
+restore_browse_port=12346
+restore_cleanup 0
+[[ -z $restore_forward_pid && -z $restore_browse_pid &&
+  -z $restore_graphql_port && -z $restore_browse_port ]]
+! kill -0 "$graphql_pid" 2>/dev/null
+! kill -0 "$browse_pid" 2>/dev/null
+EOF
+  run bash harness.sh
+  [ "$status" -eq 0 ]
 }

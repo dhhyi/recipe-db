@@ -164,7 +164,7 @@ load production-k3d-backup-helpers
   [ "$status" -ne 0 ]
   [[ $output == *"container images do not match"* ]]
   [ ! -e "$MOCK_LOG.lease" ]
-  run ! grep -Eq 'scale deployment/|set env deployment/' "$MOCK_LOG"
+  run ! grep -Eq 'scale deployment/|set env deployment/|patch deployment/' "$MOCK_LOG"
 }
 
 @test "backup refuses modified release metadata before connecting or acquiring a Lease" {
