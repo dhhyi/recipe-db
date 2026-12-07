@@ -105,6 +105,10 @@ transition_patch() {
     return 1
   fi
   printf '%s\t%s\n' "$service" "$patch" >> "$MOCK_LOG.transition-patches"
+  if [[ ${MOCK_RESUME_PATCH_FAIL:-} == "$service" && $patch == *'"value":"production"'* ]]; then
+    touch "$MOCK_LOG.resume-patch-failed"
+    return 1
+  fi
   if [[ ${MOCK_TRANSITION_PATCH_FAIL:-} == "$service" &&
     ! -e $MOCK_LOG.transition-patch-failed ]]; then
     touch "$MOCK_LOG.transition-patch-failed"
