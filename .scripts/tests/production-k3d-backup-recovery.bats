@@ -342,7 +342,7 @@ assert_backup_preopen_drift_blocks() {
   [ -e "$MOCK_LOG.resume-patch-failed" ]
   [ "$(sha256sum "$snapshot/manifest.json")" = "$manifest_hash" ]
   [ -e "$MOCK_LOG.lease" ]
-  jq -e '.status == "recovery-required"' "$snapshot/backup-state.json"
+  jq -e '.status == "backup-mode" and .phase == "restoration-pending"' "$snapshot/backup-state.json"
   run ! awk -v before="$before" 'NR > before && /set env deployment\/graphql MODE=(production|maintenance)/ {found=1}
     END {exit !found}' "$MOCK_LOG"
   jq -e '.items[] | select(.metadata.name == "graphql") |
