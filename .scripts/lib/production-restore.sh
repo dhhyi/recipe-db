@@ -2233,8 +2233,9 @@ restore_routes_sha256() {
 }
 
 # This compares active router references, not middleware definitions or service
-# targets. Same-name drift was investigated but not tested on a live cluster;
-# the private Traefik API excludes middleware definitions to protect credentials.
+# targets. In a live test with initially stale definitions, the Traefik reload
+# restored the barrier and stripped a forged identity header. This does not
+# prove every projection race safe; the private API excludes middleware definitions.
 restore_public_routers_match() {
   local expected=$1 observed=$2
   jq -S '[.http.routers | to_entries[] |
