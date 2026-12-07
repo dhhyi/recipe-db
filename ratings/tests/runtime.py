@@ -327,6 +327,22 @@ class RatingsRuntimeTest(unittest.TestCase):
             self.assertEqual(record.read_text(), contents)
             self.stop(self.server)
 
+    def test_health_cache_expires_and_exposes_failed_refresh(self):
+        self.seed("recipe", {"one": 5})
+        self.start()
+        self.assertEqual(self.request("GET", "/health")[0], 204)
+        record = self.data / "726563697065.rating"
+        record.write_text("invalid\n")
+        for _ in range(10):
+            self.assertEqual(self.request("GET", "/health")[0], 204)
+        time.sleep(61)
+        status, body, content_type = self.request("GET", "/health")
+        self.assertEqual((status, content_type), (500, "application/problem+json"))
+        self.assertEqual(json.loads(body)["code"], "storage-error")
+        self.assertEqual(self.request("GET", "/health")[0], 500)
+        self.seed("recipe", {"one": 5})
+        self.assertEqual(self.request("GET", "/health")[0], 204)
+
     def test_reads_migrated_empty_identifiers_and_rounded_average(self):
         self.seed("", {"": 3})
         self.seed("thirds", {"": 1, "control\n\t\x00": 2, "unicode🚀": 5})

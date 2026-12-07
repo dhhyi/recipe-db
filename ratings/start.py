@@ -30,6 +30,10 @@ def main():
     root = Path(__file__).resolve().parent
     with tempfile.TemporaryDirectory(prefix="ratings-apache-") as directory:
         os.chmod(directory, 0o755)
+        cache = Path(directory) / "cache"
+        cache.mkdir()
+        if os.getuid() == 0:
+            os.chown(cache, uid, gid)
         environment = dict(
             os.environ, MODE=mode, DATA_LOCATION=str(data), RATINGS_ROOT=str(root),
             RATINGS_RUN=directory, LISTEN=os.environ.get("LISTEN", "0.0.0.0:8456"),
