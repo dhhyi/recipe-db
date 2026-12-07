@@ -1,4 +1,5 @@
 local json = require "dkjson"
+local signal = require "posix.signal"
 local root, location
 
 local function exists(path)
@@ -28,7 +29,15 @@ local function start(mode, options)
     if selected_location:sub(-5) ~= ".json" then
         selected_location = selected_location .. "/db.json"
     end
-    local handlers, started, messages = {}, false, {}
+    local handlers, started, messages, shutdown = {}, false, {}, nil
+    package.loaded["posix.signal"] = {
+        SIGTERM = signal.SIGTERM,
+        signal = function(signum, handler)
+            assert.are.equal(signal.SIGTERM, signum)
+            shutdown = handler
+            return true
+        end
+    }
     package.loaded.milua = {
         add_handler = function(method, path, handler)
             handlers[method .. " " .. path] = handler
@@ -48,7 +57,9 @@ local function start(mode, options)
         end
         return nil
     end
-    environment.os.exit = function(code) error({exit_code = code}) end
+    environment.os.exit = function(code, close_state)
+        error({exit_code = code, close_state = close_state})
+    end
     environment.io.stderr = {
         write = function(_, ...)
             table.insert(messages, table.concat({...}))
@@ -69,7 +80,7 @@ local function start(mode, options)
                tostring(failure))
     end
     assert(started == ok)
-    return ok, handlers, table.concat(messages)
+    return ok, handlers, table.concat(messages), shutdown
 end
 
 local function status(handlers, route, expected, ...)
@@ -78,12 +89,13 @@ local function status(handlers, route, expected, ...)
 end
 
 describe("inspirations storage and modes", function()
-    local original_milua, original_milua_log
+    local original_milua, original_milua_log, original_signal
 
     before_each(function()
         root, location = nil, nil
         original_milua, original_milua_log = package.loaded.milua,
                                              package.loaded.milua_log
+        original_signal = package.loaded["posix.signal"]
         local temporary = assert(io.popen("mktemp -d"))
         root = assert(temporary:read("*l"))
         assert(temporary:close())
@@ -93,6 +105,7 @@ describe("inspirations storage and modes", function()
     after_each(function()
         package.loaded.milua, package.loaded.milua_log = original_milua,
                                                          original_milua_log
+        package.loaded["posix.signal"] = original_signal
         if not root then return end
         for _, path in ipairs({
             root .. "/db.json.tmp", root .. "/db.json",
@@ -142,6 +155,18 @@ describe("inspirations storage and modes", function()
 
     local populated =
         '{"recipe":["https://example.com"],"second":["https://second.example.com"]}'
+
+    it("handles SIGTERM with runtime cleanup without changing stored data", function()
+        write_data(populated)
+        for _, mode in ipairs({"production", "testing", "backup"}) do
+            local loaded, _, _, shutdown = start(mode)
+            assert(loaded)
+            local ok, stopped = pcall(shutdown)
+            assert.is_false(ok)
+            assert.are.same({exit_code = 0, close_state = true}, stopped)
+            assert.are.equal(populated, read_data())
+        end
+    end)
 
     it("defaults to production mode", function()
         write_data(populated)

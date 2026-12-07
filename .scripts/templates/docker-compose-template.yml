@@ -76,7 +76,7 @@
 #@       if not label.startswith("traefik.http.routers.graphql-cookie.")
 #@       and not label.startswith("traefik.http.middlewares.oauth2-forward-auth.")]
 #@   end
-#@   graphql["networks"] = ["auth-ingress"]
+#@   graphql["networks"] = ["auth-ingress", "intranet"]
 #@   graphql.setdefault("environment", {}).update({
 #@     "NATS_URL": "nats://nats:4222",
 #@     "AUTH_TRUSTED_ISSUER": "https://accounts.google.com",

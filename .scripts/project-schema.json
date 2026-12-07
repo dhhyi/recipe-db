@@ -136,10 +136,6 @@
       "type": "string",
       "minLength": 1
     },
-    "dockerContext": {
-      "type": "string",
-      "minLength": 1
-    },
     "docker": {
       "type": "object",
       "additionalProperties": false,

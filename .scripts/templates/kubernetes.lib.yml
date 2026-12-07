@@ -217,6 +217,13 @@
 #@   mounts = [config_mount("design-config", "/etc/nginx/conf.d")] if name == "design" else []
 #@   volumes = [config_volume("design-config")] if name == "design" else []
 #@   result = deployment(name, inventory["images"][name], port, env, durable, secrets=secrets, init=init, mounts=mounts, volumes=volumes)
+#@   container = result["spec"]["template"]["spec"]["containers"][0]
+#@   container["startupProbe"] = probe(port)
+#@   container["startupProbe"]["periodSeconds"] = 10
+#@   container["readinessProbe"]["periodSeconds"] = 10
+#@   container["readinessProbe"]["failureThreshold"] = 3
+#@   container["livenessProbe"]["periodSeconds"] = 60
+#@   container["livenessProbe"]["failureThreshold"] = 3
 #@   if "startupGroup" in p:
 #@     result["metadata"]["labels"]["recipe-db.io/startup-group"] = p["startupGroup"]
 #@   end

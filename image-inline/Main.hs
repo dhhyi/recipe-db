@@ -62,17 +62,17 @@ fetchAndEncode manager url = do
     else throwIO (HttpExceptionRequest req (StatusCodeException (fmap (const ()) resp) mempty))
 
 -- RFC 9457 Problem Details body, mirroring the previous Perl implementation's error shape.
-problem :: Status -> TL.Text -> TL.Text -> TL.Text -> ActionM ()
-problem st title detail code = do
+problem :: Status -> TL.Text -> TL.Text -> TL.Text -> Maybe TL.Text -> ActionM ()
+problem st title detail code queryParameter = do
   status st
   raw . encode $
-    object
+    object $
       [ "type" .= ("about:blank" :: TL.Text),
         "title" .= title,
         "status" .= statusCode st,
         "detail" .= detail,
         "code" .= code
-      ]
+      ] ++ maybe [] (\name -> ["errors" .= [object ["detail" .= detail, "queryParameter" .= name]]]) queryParameter
   setHeader "Content-Type" "application/problem+json"
 
 app :: Bool -> Bool -> FilePath -> Manager -> ScottyM ()
@@ -86,7 +86,7 @@ app cacheEnabled testingMode db manager = do
   get "/image-inline/" $ do
     maybeUrl <- queryParamMaybe "url"
     case maybeUrl of
-      Nothing -> problem status400 "Bad Request" "Missing url parameter" "missing-query-param"
+      Nothing -> problem status400 "Bad Request" "Missing url parameter" "missing-query-param" (Just "url")
       Just url -> do
         let urlStr = TL.unpack url
             cacheFile = db </> md5Hex urlStr
@@ -100,7 +100,7 @@ app cacheEnabled testingMode db manager = do
             result <- liftIO (try (fetchAndEncode manager urlStr) :: IO (Either SomeException String))
             case result of
               Left err ->
-                problem status500 "Internal Server Error" (TL.pack (displayException err)) "fetch-error"
+                problem status500 "Internal Server Error" (TL.pack (displayException err)) "fetch-error" Nothing
               Right dataUri -> do
                 if cacheEnabled then liftIO $ writeFile cacheFile dataUri else return ()
                 setHeader "Content-Type" "text/plain"

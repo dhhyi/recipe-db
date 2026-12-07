@@ -3,7 +3,7 @@ use reqwest::StatusCode;
 
 use crate::events::{EventKind, EventPublisher};
 use crate::recipe::{Recipe, RecipeInput};
-use crate::rest_client::{RestClient, RestError};
+use crate::rest_client::{LocationMapping, RestClient, RestError};
 
 pub struct RecipesApi {
     client: RestClient,
@@ -34,11 +34,13 @@ impl RecipesApi {
         value: &RecipeInput,
         publisher: &EventPublisher,
     ) -> Result<Recipe, Error> {
-        let recipe: Recipe = self
-            .client
-            .post("", &value.base())
-            .await
-            .map_err(RestError::into_error)?;
+        let recipe: Recipe = self.client.post("", &value.base()).await.map_err(|err| {
+            err.into_error_with_locations(&[LocationMapping::Pointer {
+                prefix: "",
+                argument: "value",
+                target: "",
+            }])
+        })?;
         publisher
             .notify(recipe.id.as_str(), EventKind::RecipeChanged)
             .await;
@@ -51,11 +53,13 @@ impl RecipesApi {
         value: &RecipeInput,
         publisher: &EventPublisher,
     ) -> Result<Recipe, Error> {
-        let recipe = self
-            .client
-            .patch(id, &value.base())
-            .await
-            .map_err(RestError::into_error)?;
+        let recipe = self.client.patch(id, &value.base()).await.map_err(|err| {
+            err.into_error_with_locations(&[LocationMapping::Pointer {
+                prefix: "",
+                argument: "value",
+                target: "",
+            }])
+        })?;
         publisher.notify(id, EventKind::RecipeChanged).await;
         Ok(recipe)
     }
@@ -112,7 +116,7 @@ async fn apply_inspirations(
 ) -> Result<bool, Error> {
     let inspirations_api = ctx.data::<crate::inspirations::InspirationsApi>()?;
     let publisher = ctx.data::<EventPublisher>()?;
-    match inspirations {
+    let result = match inspirations {
         async_graphql::MaybeUndefined::Undefined => Ok(false),
         async_graphql::MaybeUndefined::Null => {
             inspirations_api.set_inspirations(id, &[], publisher).await
@@ -120,7 +124,8 @@ async fn apply_inspirations(
         async_graphql::MaybeUndefined::Value(urls) => {
             inspirations_api.set_inspirations(id, urls, publisher).await
         }
-    }
+    };
+    result
 }
 
 fn with_partial_effects(error: Error, recipe_id: &str, completed_steps: &[&str]) -> Error {

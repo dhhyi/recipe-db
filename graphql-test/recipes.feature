@@ -177,12 +177,26 @@ Feature: recipes
     * match response.errors[0].extensions.status == 422
     * match response.errors[0].extensions.field == '#notpresent'
     * match response.errors[0].extensions.errors[*].pointer contains '/name'
+    * match each response.errors[0].extensions.errors[*].argumentName == 'value'
 
     Examples:
       | name |
       | ''   |
       | '  ' |
       | null |
+
+  Scenario: ingredient validation errors retain every pointer
+    * request { query: '#(read("graphql/create-recipe.graphql"))', variables: { value: { name: 'test', ingredients: [{ name: '' }, { name: '  ', amount: '2' }] } } }
+    * method post
+    * status 200
+    * match response.data.createRecipe == null
+    * match response.errors[0].extensions.code == 'schema-validation-failed'
+    * match response.errors[0].extensions.status == 422
+    * match response.errors[0].extensions.field == '#notpresent'
+    * match response.errors[0].extensions.errors == '#[2]'
+    * match response.errors[0].extensions.errors[*].pointer contains only ['/ingredients/0/name', '/ingredients/1/name']
+    * match each response.errors[0].extensions.errors[*].argumentName == 'value'
+    * match each response.errors[0].extensions.errors[*].detail == '#string'
 
   Scenario Outline: should not be able to change the name of recipe to <name>
     * request { query: '#(read("graphql/create-recipe.graphql"))', variables: { value: { name: 'test' } } }
@@ -200,6 +214,7 @@ Feature: recipes
     * match response.errors[0].extensions.status == 422
     * match response.errors[0].extensions.field == '#notpresent'
     * match response.errors[0].extensions.errors[*].pointer contains '/name'
+    * match each response.errors[0].extensions.errors[*].argumentName == 'value'
 
     Examples:
       | name |

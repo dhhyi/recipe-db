@@ -8,6 +8,45 @@
       content='{"disableSelector":"[hx-disable], [data-hx-disable], header-component a"}'
     />
     <link rel="stylesheet" href="/design/styles.css" />
+    <style>
+      .inspiration-error {
+        display: grid;
+        grid-template-rows: 0fr;
+        transition: grid-template-rows 200ms ease-out;
+      }
+      .inspiration-error[data-visible="true"] {
+        grid-template-rows: 1fr;
+      }
+      .inspiration-error > div {
+        overflow: hidden;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .inspiration-error {
+          transition: none;
+        }
+      }
+      .ingredient-control {
+        flex: 1 1 0;
+        min-width: 0;
+      }
+      .ingredient-error {
+        display: grid;
+        grid-template-rows: 0fr;
+        transition: grid-template-rows 200ms ease-out;
+      }
+      .ingredient-error.visible {
+        grid-template-rows: 1fr;
+      }
+      .ingredient-error > div {
+        min-height: 0;
+        overflow: hidden;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .ingredient-error {
+          transition: none;
+        }
+      }
+    </style>
     <script type="module" src="/design/components.js"></script>
     <script src="/design/htmx.min.js"></script>
     <title>Rezept bearbeiten | RezeptDB</title>

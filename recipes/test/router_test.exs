@@ -110,11 +110,48 @@ defmodule Recipes.RouterTest do
     assert {:ok, []} = Repository.all()
   end
 
+  test "locates non-object JSON at the root and leaves malformed JSON locationless" do
+    assert {:ok, created} = Repository.create(%{"name" => "Rice"})
+
+    for {method, path, content_type} <- [
+          {:post, "/recipes", "application/json"},
+          {:patch, "/recipes/#{created["id"]}", "application/merge-patch+json"}
+        ] do
+      for document <- [[], nil, "Rice", 42, true] do
+        response =
+          method
+          |> conn(path, Jason.encode!(document))
+          |> put_req_header("content-type", content_type)
+          |> Router.call(@options)
+
+        assert response.status == 400
+        body = Jason.decode!(response.resp_body)
+        assert body["code"] == "invalid-json-object"
+        assert body["errors"] == [%{"pointer" => "", "detail" => "Expected a JSON object"}]
+        refute Map.has_key?(body, "field")
+      end
+
+      malformed =
+        method
+        |> conn(path, "{")
+        |> put_req_header("content-type", content_type)
+        |> Router.call(@options)
+
+      assert malformed.status == 400
+      body = Jason.decode!(malformed.resp_body)
+      assert body["code"] == "invalid-json"
+      refute Map.has_key?(body, "field")
+      refute Map.has_key?(body, "errors")
+    end
+
+    assert {:ok, ^created} = Repository.get(created["id"])
+  end
+
   test "patch validates merged content and preserves metadata on rejection and no-op" do
     assert {:ok, created} =
              Repository.create(%{
                "name" => " Rice ",
-               "ingredients" => [%{"name" => "", "amount" => nil, "optional" => false}],
+               "ingredients" => [%{"name" => " Rice ", "amount" => nil, "optional" => false}],
                "method" => "Cook"
              })
 
@@ -128,19 +165,118 @@ defmodule Recipes.RouterTest do
     end
 
     assert request.(%{"id" => nil}).status == 422
-    assert request.(%{"name" => nil}).status == 422
+    removed_name = request.(%{"name" => nil})
+    assert removed_name.status == 422
+
+    assert [%{"pointer" => "/name", "detail" => "Required property."}] =
+             Jason.decode!(removed_name.resp_body)["errors"]
+
     assert request.(%{"ingredients" => [%{"name" => "Rice", "amount" => 42}]}).status == 422
     assert {:ok, ^created} = Repository.get(created["id"])
     assert Jason.decode!(request.(%{}).resp_body) == created
 
-    updated = request.(%{"method" => nil, "ingredients" => [%{"name" => "  ", "unit" => nil}]})
+    updated =
+      request.(%{"method" => nil, "ingredients" => [%{"name" => " Salt ", "unit" => nil}]})
+
     assert updated.status == 200
     document = Jason.decode!(updated.resp_body)
     assert document["id"] == created["id"]
     assert document["createdAt"] == created["createdAt"]
     assert document["updatedAt"] != created["updatedAt"]
     refute Map.has_key?(document, "method")
-    assert document["ingredients"] == [%{"name" => "  ", "unit" => nil}]
+    assert document["ingredients"] == [%{"name" => "Salt", "unit" => nil}]
+  end
+
+  test "ingredient strings are normalized on writes while other values and method are preserved" do
+    method = "  First line\n    Second line  \n"
+
+    ingredients = [
+      %{"name" => " Rice ", "amount" => " 2 ", "unit" => " cups ", "optional" => false},
+      %{"name" => "\tSalt\n", "amount" => "  ", "unit" => nil},
+      %{"name" => " Pepper ", "unit" => "\t"}
+    ]
+
+    response =
+      :post
+      |> conn(
+        "/recipes",
+        Jason.encode!(%{"name" => " Meal ", "method" => method, "ingredients" => ingredients})
+      )
+      |> put_req_header("content-type", "application/json")
+      |> Router.call(@options)
+
+    assert response.status == 201
+    created = Jason.decode!(response.resp_body)
+    assert created["name"] == "Meal"
+    assert created["method"] == method
+
+    assert created["ingredients"] == [
+             %{"name" => "Rice", "amount" => "2", "unit" => "cups", "optional" => false},
+             %{"name" => "Salt", "amount" => "", "unit" => nil},
+             %{"name" => "Pepper", "unit" => ""}
+           ]
+
+    patch =
+      :patch
+      |> conn(
+        "/recipes/#{created["id"]}",
+        Jason.encode!(%{
+          "ingredients" => [%{"name" => " Beans ", "amount" => " 1 ", "unit" => "  "}]
+        })
+      )
+      |> put_req_header("content-type", "application/merge-patch+json")
+      |> Router.call(@options)
+
+    assert patch.status == 200
+    updated = Jason.decode!(patch.resp_body)
+    assert updated["ingredients"] == [%{"name" => "Beans", "amount" => "1", "unit" => ""}]
+    assert updated["method"] == method
+    assert updated["name"] == "Meal"
+    assert updated["createdAt"] == created["createdAt"]
+  end
+
+  test "rejects all invalid ingredient names and types without writing" do
+    assert {:ok, created} =
+             Repository.create(%{"name" => "Meal", "ingredients" => [%{"name" => "Rice"}]})
+
+    invalid = [
+      %{"name" => ""},
+      %{"name" => " \t "},
+      %{"amount" => 1, "unit" => false},
+      %{"name" => nil},
+      %{"name" => 42}
+    ]
+
+    for {method, path, content_type, document} <- [
+          {:post, "/recipes", "application/json", %{"name" => "New", "ingredients" => invalid}},
+          {:patch, "/recipes/#{created["id"]}", "application/merge-patch+json",
+           %{"ingredients" => invalid}}
+        ] do
+      response =
+        method
+        |> conn(path, Jason.encode!(document))
+        |> put_req_header("content-type", content_type)
+        |> Router.call(@options)
+
+      assert response.status == 422
+      body = Jason.decode!(response.resp_body)
+      assert body["code"] == "schema-validation-failed"
+      refute Map.has_key?(body, "field")
+
+      assert Enum.sort(Enum.map(body["errors"], & &1["pointer"])) == [
+               "/ingredients/0/name",
+               "/ingredients/1/name",
+               "/ingredients/2/amount",
+               "/ingredients/2/name",
+               "/ingredients/2/unit",
+               "/ingredients/3/name",
+               "/ingredients/4/name"
+             ]
+
+      assert Enum.all?(body["errors"], &(is_binary(&1["detail"]) and &1["detail"] != ""))
+      assert {:ok, ^created} = Repository.get(created["id"])
+      assert {:ok, [^created]} = Repository.all()
+    end
   end
 
   test "backup mode exposes read-only maintenance inventory and rejects application writes" do

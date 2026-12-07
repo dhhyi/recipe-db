@@ -161,6 +161,8 @@ setup_graphql() {
   cat > graphql/.project.yaml << 'EOF'
 devcontainer:
   ports: [4000]
+  environment:
+    MODE: testing
 traefik:
   labels:
     http:
@@ -446,7 +448,9 @@ assert_compose() {
   # jq variables in the expression must remain literal for jq.
   # shellcheck disable=SC2016
   assert_compose '
-    .services.graphql.networks == ["auth-ingress"]
+    .services.graphql.networks == ["auth-ingress", "intranet"]
+    and .services.graphql.environment.MODE == "testing"
+    and (.services.graphql | has("ports") | not)
     and .services.graphql.secrets == ["auth-accounts.json"]
     and .services.graphql.environment.NATS_URL == "nats://nats:4222"
     and .services.browse.environment.GOOGLE_OAUTH_CLIENT_ID == "test.apps.googleusercontent.com"
@@ -539,20 +543,25 @@ EOF
       print "      VERSION: 7"
       next
     }
-    /^category: backend$/ {
-      print
-      print "dockerContext: ."
-      next
-    }
     { print }
   ' backend/.project.yaml > backend/.project.yaml.tmp
   mv backend/.project.yaml.tmp backend/.project.yaml
+  mkdir design
+  cat > design/.project.yaml << 'EOF'
+devcontainer:
+  ports: [80]
+traefik: {}
+---
+category: frontend
+EOF
 
   run sh .scripts/generate-docker-compose.sh
   [ "$status" -eq 0 ]
   assert_compose '
-    .services.backend.build.context == "."
-    and .services.backend.build.dockerfile == "backend/Dockerfile"
+    .services.backend.build.context == "backend"
+    and (.services.backend.build | has("dockerfile") | not)
+    and .services.design.build.context == "."
+    and .services.design.build.dockerfile == "design/Dockerfile"
     and .services.backend.build.args.VERSION == "7"
     and .services.browse.depends_on["nats-init"].condition == "service_completed_successfully"
     and .services["browse-maintenance"].read_only == true

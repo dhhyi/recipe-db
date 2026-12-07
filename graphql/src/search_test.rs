@@ -16,6 +16,66 @@ struct Fixture {
     requests: Vec<Value>,
     recipe_reads: usize,
     tag_reads: usize,
+    inventory_reads: usize,
+    schema_reads: usize,
+}
+
+async fn search_schema(State(fixture): State<Arc<Mutex<Fixture>>>) -> (StatusCode, Json<Value>) {
+    let mut fixture = fixture.lock().unwrap();
+    fixture.schema_reads += 1;
+    if fixture.mode == "schema-offline" {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"detail": "Search unavailable", "code": "search-unavailable"})),
+        );
+    }
+    if fixture.mode == "schema-error" {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"detail": "Schema request failed", "code": "schema-error"})),
+        );
+    }
+    (
+        StatusCode::OK,
+        Json(json!({
+            "name": "recipes",
+            "fields": [{"name": fixture.mode, "type": "string", "facet": true}],
+            "num_documents": fixture.count,
+            "nested": {"optional": null, "ratio": 0.5}
+        })),
+    )
+}
+
+fn hit(id: &str) -> Value {
+    json!({
+        "id": id, "name": format!("Indexed {id}"), "ratingAverage": 4.5,
+        "ratingCount": 2, "tagIds": ["tag-two", "deleted", "tag-one"],
+        "thumbnailUrl": if id == "match-0001" { None } else { Some("/image.jpg") }
+    })
+}
+
+async fn inventory_tags(State(fixture): State<Arc<Mutex<Fixture>>>) -> (StatusCode, Json<Value>) {
+    let mut fixture = fixture.lock().unwrap();
+    fixture.inventory_reads += 1;
+    if fixture.mode == "inventory-offline" {
+        return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({})));
+    }
+    (
+        StatusCode::OK,
+        Json(json!([
+            {"id": "tag-one", "category": "cuisine", "name": "First"},
+            {"id": "tag-two", "category": "course", "name": "Second"},
+            {"id": "*", "category": "cuisine", "name": "Bad"}
+        ])),
+    )
+}
+
+async fn inventory_categories(State(fixture): State<Arc<Mutex<Fixture>>>) -> Json<Value> {
+    fixture.lock().unwrap().inventory_reads += 1;
+    Json(json!([
+        {"id": "cuisine", "name": "Küche", "color": "#93c5fd"},
+        {"id": "course", "name": "Gang", "color": "#d8b4fe"}
+    ]))
 }
 
 async fn recipe(
@@ -107,7 +167,7 @@ async fn search(
         ids = (0..100).map(|index| format!("match-{index:04}")).collect();
     }
     let mut result = json!({
-        "recipeIds": ids, "found": fixture.count, "page": page,
+        "hits": ids.iter().map(|id| hit(id)).collect::<Vec<_>>(), "found": fixture.count, "page": page,
         "perPage": 100, "facetCounts": [], "searchCutoff": false
     });
     match fixture.mode.as_str() {
@@ -121,8 +181,8 @@ async fn search(
         "bad-page" => result["page"] = json!(0),
         "bad-per-page" => result["perPage"] = json!(10),
         "negative-found" => result["found"] = json!(-1),
-        "short-page" => result["recipeIds"] = json!(["only-one"]),
-        "empty-page" => result["recipeIds"] = json!([]),
+        "short-page" => result["hits"] = json!([hit("only-one")]),
+        "empty-page" => result["hits"] = json!([]),
         "excess-hits" => result["found"] = json!(0),
         "changed-found" if page == 2 => result["found"] = json!(fixture.count + 1),
         "cutoff" => {
@@ -138,8 +198,8 @@ async fn search(
         "missing-metadata" => {
             result.as_object_mut().unwrap().remove("found");
         }
-        "source-in-results" => result["recipeIds"][0] = json!("source"),
-        "empty-id" => result["recipeIds"][0] = json!(""),
+        "source-in-results" => result["hits"][0]["id"] = json!("source"),
+        "empty-id" => result["hits"][0]["id"] = json!(""),
         _ => {}
     }
     (StatusCode::OK, Json(result))
@@ -164,16 +224,10 @@ async fn start(fixture: Arc<Mutex<Fixture>>) -> Server {
     let app = Router::new()
         .route("/recipes/{id}", get(recipe))
         .route("/tags/recipes/{id}", get(tags))
-        .route(
-            "/tags/categories",
-            get(|| async {
-                Json(json!([
-                    {"id": "cuisine", "name": "Küche", "color": "#93c5fd"},
-                    {"id": "course", "name": "Gang", "color": "#d8b4fe"}
-                ]))
-            }),
-        )
+        .route("/tags", get(inventory_tags))
+        .route("/tags/categories", get(inventory_categories))
         .route("/search", post(search))
+        .route("/search/schema", get(search_schema))
         .with_state(fixture);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
@@ -195,9 +249,88 @@ fn request(id: &str) -> Request {
 #[test]
 fn similarity_schema_is_nullable_and_id_only() {
     let schema = crate::schema::build_schema(crate::mode::RuntimeMode::Testing, None);
-    assert!(schema
-        .sdl()
-        .contains("similarRecipeIds(recipeId: ID!): [ID!]\n"));
+    let sdl = schema.sdl();
+    for field in [
+        "similarRecipeIds(recipeId: ID!): [ID!]\n",
+        "searchSchema: JSON\n",
+        "hits: [RecipeSearchHit!]!",
+        "rating: Rating",
+        "thumbnailUrl: String",
+        "tags: [Tag!]",
+        "recipes: [Recipe]!",
+    ] {
+        assert!(sdl.contains(field), "schema is missing {field}");
+    }
+}
+
+#[tokio::test]
+async fn search_schema_is_live_public_and_reports_dependency_errors() {
+    let _lock = crate::REST_ENDPOINT_TEST_MUTEX.lock().await;
+    let fixture = Arc::new(Mutex::new(Fixture::default()));
+    let _server = start(fixture.clone()).await;
+    let schema = crate::schema::build_schema(crate::mode::RuntimeMode::Testing, None);
+    for (role, field) in [
+        ("anonymous", "first"),
+        ("member", "second"),
+        ("owner", "third"),
+    ] {
+        fixture.lock().unwrap().mode = field.into();
+        let response = schema
+            .execute(Request::new("{ searchSchema }").data(crate::test_context(role)))
+            .await;
+        assert!(response.errors.is_empty(), "{:?}", response.errors);
+        assert_eq!(
+            response.data.into_json().unwrap(),
+            json!({"searchSchema": {
+                "name": "recipes",
+                "fields": [{"name": field, "type": "string", "facet": true}],
+                "num_documents": 0,
+                "nested": {"optional": null, "ratio": 0.5}
+            }})
+        );
+    }
+    assert_eq!(fixture.lock().unwrap().schema_reads, 3);
+    let response = schema.execute("{ searchSchema }").await;
+    assert_eq!(response.errors.len(), 1);
+    assert_eq!(fixture.lock().unwrap().schema_reads, 3);
+
+    fixture.lock().unwrap().mode = "schema-offline".into();
+    let response = schema
+        .execute(
+            Request::new("{ myCapabilities { role } searchSchema }")
+                .data(crate::test_context("anonymous")),
+        )
+        .await;
+    assert_eq!(
+        response.data.into_json().unwrap(),
+        json!({"myCapabilities": {"role": "anonymous"}, "searchSchema": null})
+    );
+    assert_eq!(response.errors.len(), 1);
+    assert_eq!(
+        response.errors[0].path,
+        vec![async_graphql::PathSegment::Field("searchSchema".into())]
+    );
+    let extensions = response.errors[0].extensions.as_ref().unwrap();
+    assert_eq!(extensions.get("code"), Some(&"service-unavailable".into()));
+    assert_eq!(extensions.get("status"), Some(&503.into()));
+    assert_eq!(extensions.get("service"), Some(&"search".into()));
+    fixture.lock().unwrap().mode = "schema-error".into();
+    let response = schema
+        .execute(Request::new("{ searchSchema }").data(crate::test_context("anonymous")))
+        .await;
+    assert_eq!(
+        response.data.into_json().unwrap(),
+        json!({"searchSchema": null})
+    );
+    assert_eq!(response.errors.len(), 1);
+    let extensions = response.errors[0].extensions.as_ref().unwrap();
+    assert_eq!(extensions.get("code"), Some(&"schema-error".into()));
+    assert_eq!(extensions.get("status"), Some(&400.into()));
+    let fixture = fixture.lock().unwrap();
+    assert_eq!(fixture.schema_reads, 5);
+    assert_eq!(fixture.recipe_reads, 0);
+    assert_eq!(fixture.inventory_reads, 0);
+    assert!(fixture.requests.is_empty());
 }
 
 #[test]
@@ -474,7 +607,12 @@ async fn similarity_source_and_tags_failures_are_distinct_from_empty_success() {
         if id == "missing" {
             let extensions = response.errors[0].extensions.as_ref().unwrap();
             assert_eq!(extensions.get("code"), Some(&"recipe-not-found".into()));
-            assert_eq!(extensions.get("field"), Some(&"recipeId".into()));
+            assert_eq!(
+                extensions.get("errors"),
+                Some(&async_graphql::value!([
+                    {"detail": "Recipe does not exist.", "argumentName": "recipeId"}
+                ]))
+            );
             assert_eq!(extensions.get("status"), Some(&404.into()));
         }
         if id == "tags-offline" {
@@ -537,4 +675,165 @@ async fn ordinary_search_preserves_caller_options_and_hydrates_recipes() {
     assert_eq!(fixture.requests, vec![options]);
     assert_eq!(fixture.recipe_reads, 1);
     assert_eq!(fixture.tag_reads, 0);
+}
+
+#[tokio::test]
+async fn indexed_hits_are_ordered_lazy_and_enriched_from_inventory() {
+    let _lock = crate::REST_ENDPOINT_TEST_MUTEX.lock().await;
+    let fixture = Arc::new(Mutex::new(Fixture {
+        count: 2,
+        ..Default::default()
+    }));
+    let _server = start(fixture.clone()).await;
+    let schema = crate::schema::build_schema(crate::mode::RuntimeMode::Testing, None);
+    let query = |fields: &str| {
+        let fragment = if fields.contains("...RatingFields") {
+            "fragment RatingFields on Rating { recipeId average count }"
+        } else {
+            ""
+        };
+        Request::new(format!(
+                        "query($options: JSON!) {{ searchRecipes(options: $options) {{ hits {{ {fields} }} }} }} {fragment}"
+                    ))
+                    .variables(Variables::from_json(json!({"options": {"page": 1}})))
+                    .data(crate::test_context("anonymous"))
+    };
+
+    let response = schema.execute(query("id name")).await;
+    assert!(response.errors.is_empty(), "{:?}", response.errors);
+    assert_eq!(
+        response.data.into_json().unwrap(),
+        json!({"searchRecipes": {"hits": [
+            {"id": "match-0000", "name": "Indexed match-0000"},
+            {"id": "match-0001", "name": "Indexed match-0001"}
+        ]}})
+    );
+    {
+        let fixture = fixture.lock().unwrap();
+        assert_eq!(
+            (
+                fixture.recipe_reads,
+                fixture.tag_reads,
+                fixture.inventory_reads
+            ),
+            (0, 0, 0)
+        );
+    }
+
+    let response = schema.execute(query("id name rating { ...RatingFields } thumbnailUrl tags { id name category { id name color } }")).await;
+    assert!(response.errors.is_empty(), "{:?}", response.errors);
+    let hits = response.data.into_json().unwrap()["searchRecipes"]["hits"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(
+        hits[0],
+        json!({
+            "id": "match-0000", "name": "Indexed match-0000",
+            "rating": {"recipeId": "match-0000", "average": 4.5, "count": 2}, "thumbnailUrl": "/image.jpg",
+            "tags": [
+                {"id": "tag-two", "name": "Second", "category": {"id": "course", "name": "Gang", "color": "#d8b4fe"}},
+                {"id": "tag-one", "name": "First", "category": {"id": "cuisine", "name": "Küche", "color": "#93c5fd"}}
+            ]
+        })
+    );
+    assert_eq!(hits[1]["thumbnailUrl"], Value::Null);
+    let fixture = fixture.lock().unwrap();
+    assert_eq!(
+        (
+            fixture.recipe_reads,
+            fixture.tag_reads,
+            fixture.inventory_reads
+        ),
+        (0, 0, 2)
+    );
+}
+
+#[tokio::test]
+async fn indexed_tag_inventory_failure_is_nullable_and_explicit() {
+    let _lock = crate::REST_ENDPOINT_TEST_MUTEX.lock().await;
+    let fixture = Arc::new(Mutex::new(Fixture {
+        count: 1,
+        mode: "inventory-offline".into(),
+        ..Default::default()
+    }));
+    let _server = start(fixture.clone()).await;
+    let schema = crate::schema::build_schema(crate::mode::RuntimeMode::Testing, None);
+    let response = schema.execute(
+                    Request::new("query($options: JSON!) { searchRecipes(options: $options) { hits { id tags { id } } } }")
+                        .variables(Variables::from_json(json!({"options": {"page": 1}})))
+                        .data(crate::test_context("anonymous")),
+                ).await;
+    assert_eq!(
+        response.data.into_json().unwrap(),
+        json!({"searchRecipes": {"hits": [{"id": "match-0000", "tags": null}]}})
+    );
+    assert_eq!(response.errors.len(), 1);
+    assert_eq!(
+        response.errors[0].path,
+        vec![
+            async_graphql::PathSegment::Field("searchRecipes".into()),
+            async_graphql::PathSegment::Field("hits".into()),
+            async_graphql::PathSegment::Index(0),
+            async_graphql::PathSegment::Field("tags".into()),
+        ]
+    );
+    let extensions = response.errors[0].extensions.as_ref().unwrap();
+    assert_eq!(extensions.get("code"), Some(&"service-unavailable".into()));
+    assert_eq!(extensions.get("service"), Some(&"tags".into()));
+    assert_eq!(fixture.lock().unwrap().recipe_reads, 0);
+}
+
+#[tokio::test]
+async fn indexed_search_requires_request_context() {
+    let _lock = crate::REST_ENDPOINT_TEST_MUTEX.lock().await;
+    let fixture = Arc::new(Mutex::new(Fixture::default()));
+    let _server = start(fixture.clone()).await;
+    let schema = crate::schema::build_schema(crate::mode::RuntimeMode::Testing, None);
+    let response = schema.execute(
+                    Request::new("query($options: JSON!) { searchRecipes(options: $options) { hits { id rating { average count } tags { id } } } }")
+                        .variables(Variables::from_json(json!({"options": {"page": 1}}))),
+                ).await;
+    assert_eq!(
+        response.data.into_json().unwrap(),
+        json!({"searchRecipes": null})
+    );
+    assert_eq!(response.errors.len(), 1);
+    assert!(fixture.lock().unwrap().requests.is_empty());
+}
+
+#[tokio::test]
+async fn indexed_rating_fields_enforce_request_context() {
+    struct HitQuery;
+    #[async_graphql::Object]
+    impl HitQuery {
+        async fn hit(&self) -> super::RecipeSearchHit {
+            serde_json::from_value(hit("match-0000")).unwrap()
+        }
+    }
+
+    let schema = async_graphql::Schema::build(
+        HitQuery,
+        async_graphql::EmptyMutation,
+        async_graphql::EmptySubscription,
+    )
+    .finish();
+    let query = "{ hit { id rating { recipeId average count } } }";
+    let response = schema.execute(query).await;
+    assert_eq!(
+        response.data.into_json().unwrap(),
+        json!({"hit": {"id": "match-0000", "rating": null}})
+    );
+    assert_eq!(response.errors.len(), 1);
+
+    for role in ["anonymous", "member", "owner"] {
+        let response = schema
+            .execute(Request::new(query).data(crate::test_context(role)))
+            .await;
+        assert!(response.errors.is_empty(), "{role}: {:?}", response.errors);
+        assert_eq!(
+            response.data.into_json().unwrap(),
+            json!({"hit": {"id": "match-0000", "rating": {"recipeId": "match-0000", "average": 4.5, "count": 2}}})
+        );
+    }
 }

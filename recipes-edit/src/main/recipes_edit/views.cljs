@@ -1,5 +1,6 @@
 (ns recipes-edit.views
-  (:require [re-frame.core :as rf]
+  (:require [clojure.string :as str]
+            [re-frame.core :as rf]
             [reagent.core :as r]
             [recipes-edit.events :as events]
             [recipes-edit.model :as model]
@@ -43,8 +44,9 @@
         (doseq [[source target] (map vector
                                      (array-seq (.querySelectorAll row "input"))
                                      (array-seq (.querySelectorAll ghost "input")))]
-          (set! (.-value target) (.-value source))
-          (.removeAttribute target "id"))
+          (set! (.-value target) (.-value source)))
+        (doseq [node (array-seq (.querySelectorAll ghost "[id]"))]
+          (.removeAttribute node "id"))
         (.setAttribute ghost "aria-hidden" "true")
         (.setAttribute ghost "inert" "")
         (set! (.-cssText (.-style ghost))
@@ -58,26 +60,46 @@
           (set! (.-oncancel animation) cleanup)))))
   (rf/dispatch [::events/remove-ingredient index]))
 
-(defn- ingredient-row [index ingredient on-remove]
-  [:div.flex.flex-row.gap-1.items-center {:key index}
-   [:input.min-w-0
-    {:type "text"
-     :id (str "ingredient-amount-unit-" index)
-     :placeholder "Menge/Einheit"
-     :aria-label "Menge/Einheit"
-     :value (model/format-amount-unit ingredient)
-     :on-change #(rf/dispatch [::events/set-ingredient-amount-unit index (.. % -target -value)])}]
-   [:input.min-w-0
-    {:type "text"
-     :id (str "ingredient-name-" index)
-     :placeholder "Zutat"
-     :aria-label "Zutat"
-     :value (:name ingredient)
-     :on-change #(rf/dispatch [::events/set-ingredient-name index (.. % -target -value)])}]
+(defn- ingredient-control [_index _control _value _messages version _saving?]
+  (let [last-messages (atom nil)
+        last-version (atom version)]
+    (fn [index control value messages version saving?]
+      (when (not= version @last-version)
+        (reset! last-messages nil)
+        (reset! last-version version))
+      (when (seq messages) (reset! last-messages messages))
+      (let [name? (= control :name)
+            id (str "ingredient-" (if name? "name-" "amount-unit-") index)
+            helper-id (str id "-helper")
+            label (if name? "Zutat" "Menge/Einheit")]
+        [:div.ingredient-control
+         [:input.min-w-0
+          (cond-> {:type "text"
+                   :id id
+                   :placeholder label
+                   :aria-label label
+                   :read-only saving?
+                   :value value
+                   :on-change #(rf/dispatch [(if name? ::events/set-ingredient-name
+                                                 ::events/set-ingredient-amount-unit)
+                                             index (.. % -target -value)])}
+            (seq messages) (assoc :aria-invalid "true" :aria-describedby helper-id))]
+         [:div.ingredient-error {:class (when (seq messages) "visible")
+                                 :aria-hidden (when-not (seq messages) "true")}
+          [:div
+           (when @last-messages
+             [:small {:id helper-id :role (when (seq messages) "alert")}
+              (str/join " " @last-messages)])]]]))))
+
+(defn- ingredient-row [index ingredient errors version saving? on-remove]
+  [:div.flex.flex-row.gap-1.items-start {:key index}
+   [ingredient-control index :amount-unit (model/format-amount-unit ingredient) (:amount-unit errors) version saving?]
+   [ingredient-control index :name (:name ingredient) (:name errors) version saving?]
    [:button.outline
     {:type "button"
      :aria-label "Zutat entfernen"
      :title "Zutat entfernen"
+     :disabled saving?
      :on-click #(on-remove % index ingredient)}
     "-"]])
 
@@ -115,12 +137,12 @@
       :component-will-unmount
       (fn [_] (when @observer (.disconnect @observer)))
       :reagent-render
-      (fn [ingredients]
+      (fn [ingredients errors version saving?]
         [:div {:ref #(reset! container %)}
          (doall
           (map-indexed
            (fn [index ingredient]
-             (ingredient-row index ingredient
+             (ingredient-row index ingredient (get errors index) version saving?
                              (fn [event index ingredient]
                                (when-not (model/blank-ingredient? ingredient)
                                  (reset! removing
@@ -143,32 +165,37 @@
     :tab-index (when (= :saving status) -1)}
    (if (= :edit (:page route)) "Zurück zum Rezept" "Zurück zur Übersicht")])
 
-(defn- recipe-form [{:keys [form baseline status name-error? feedback inspirations-online save-failed?] :as state}]
-  (let [saving? (= :saving status)
-        dirty? (model/dirty? form baseline)]
+(defn- recipe-form-content [{:keys [form baseline status name-error? name-errors inspiration-errors ingredient-errors ingredient-structure-version pending-save? unresolved-saved-fields inspirations-conflict? feedback inspirations-online save-failed?] :as state} remember-focus!]
+  (let [busy? (= :saving status)
+        authorized? (= :allowed (:authorization state))
+        dirty? (or pending-save? inspirations-conflict? (seq unresolved-saved-fields) (model/dirty? form baseline))]
     [:form
-     {:on-submit (fn [event]
+     {:no-validate true
+      :on-submit (fn [event]
                    (.preventDefault event)
+                   (remember-focus! event)
                    (rf/dispatch [::events/save]))}
-     [:fieldset {:disabled saving?}
+     [:fieldset
       [:input.min-w-0
        (cond-> {:type "text"
                 :id "name"
                 :name "name"
                 :placeholder "Name"
                 :aria-label "Name"
+                :read-only busy?
                 :value (:name form)
                 :on-change #(rf/dispatch [::events/set-name (.. % -target -value)])}
          name-error? (assoc :aria-invalid "true" :aria-describedby "name-helper"))]
       (when name-error?
-        [:small#name-helper {:role "alert"} "Name darf nicht leer sein."])
+        [:small#name-helper {:role "alert"} "Name darf nicht leer sein. " (str/join " " name-errors)])
       [:h2 "Zutaten"]
-      [ingredient-list (:ingredients form)]
+      [ingredient-list (:ingredients form) ingredient-errors ingredient-structure-version busy?]
       [:h2 "Zubereitung"]
       [auto-sizing-textarea
        {:id "method"
         :name "method"
         :aria-label "Zubereitung"
+        :read-only busy?
         :rows 4
         :value (:method form)
         :style {:scrollbar-width "none"}
@@ -181,17 +208,44 @@
          (doall
           (map-indexed
            (fn [index inspiration]
-             [:div {:key index}
-              [:input.min-w-0
-               {:type "url"
-                :id (str "inspiration-" index)
-                :placeholder "Link"
-                :aria-label "Link"
-                :value inspiration
-                :on-change #(rf/dispatch [::events/set-inspiration index (.. % -target -value)])}]])
-           (:inspirations form)))])]
+             (let [errors (get inspiration-errors index)
+                   helper-id (str "inspiration-helper-" index)]
+               [:div {:key index}
+                [:input.min-w-0
+                 (cond-> {:type "url"
+                          :id (str "inspiration-" index)
+                          :placeholder "Link"
+                          :aria-label "Link"
+                          :read-only busy?
+                          :value inspiration
+                          :on-change #(rf/dispatch [::events/set-inspiration index (.. % -target -value)])}
+                   (seq errors) (assoc :aria-invalid "true" :aria-describedby helper-id))]
+                [:div.inspiration-error {:data-visible (boolean (seq errors))
+                                         :aria-hidden (not (seq errors))}
+                 [:div
+                  [:small (cond-> {:id helper-id}
+                            (seq errors) (assoc :role "alert"))
+                   "Bitte eine gültige HTTP- oder HTTPS-URL eingeben. "
+                   (str/join " " errors)]]]]))
+           (:inspirations form)))
+         (when inspirations-conflict?
+           [:section {:aria-labelledby "inspirations-conflict-title"}
+            [:h3#inspirations-conflict-title "Gespeicherte Inspirationen gefunden"]
+            [:p "Deine Eingaben unterscheiden sich von den gespeicherten Inspirationen. Wähle, welche Liste du behalten möchtest, bevor du speicherst."]
+            (if-let [urls (seq (remove str/blank? (:inspirations baseline)))]
+              [:ul (doall (map-indexed (fn [index url] ^{:key index} [:li url]) urls))]
+              [:p "Es sind keine Inspirationen gespeichert."])
+            [:button.outline {:type "button"
+                              :on-click #(rf/dispatch [::events/resolve-inspirations-conflict :saved])}
+             "Gespeicherte Inspirationen übernehmen"]
+            [:button.outline {:type "button"
+                              :on-click #(rf/dispatch [::events/resolve-inspirations-conflict :draft])}
+             "Eigene Inspirationen verwenden und gespeicherte ersetzen"]])])]
      (when (= :error (:kind feedback))
        [:p.feedback.error {:role "alert"} (:message feedback)])
+     (when (seq unresolved-saved-fields)
+       [:p.feedback.warning {:role "status" :aria-live "polite"}
+        "Gespeicherte Werte konnten nicht geladen werden. Diese Eingaben bleiben beim Verwerfen erhalten."])
      (when dirty?
        [:p.feedback.warning {:role "status" :aria-live "polite"}
         "Ungespeicherte Änderungen."])
@@ -200,15 +254,45 @@
         (:message feedback)])
      [:div.flex.flex-wrap.gap-2
       [:button.w-auto!.max-w-full
-       (cond-> {:type "submit" :disabled (or saving? (not dirty?))}
-         saving? (assoc :aria-busy "true"))
+       (cond-> {:type "submit" :disabled (or busy? (= :outcome-unknown status) inspirations-conflict? (not authorized?) (not dirty?))}
+         busy? (assoc :aria-busy "true"))
        (if save-failed? "Erneut speichern" "Speichern")]
       [:button.outline.w-auto!.max-w-full
        {:type "button"
-        :disabled (or saving? (not dirty?))
+        :disabled (or busy? (not dirty?))
         :on-click #(rf/dispatch [::events/discard])}
        "Änderungen verwerfen"]]
      [:p [return-action state]]]))
+
+(defn- recipe-form []
+  (let [focused (atom nil)]
+    (r/create-class
+     {:component-did-update
+      (fn [this old-argv]
+        (let [previous (second old-argv)
+              current (second (r/argv this))
+              target @focused
+              active (.-activeElement js/document)]
+          (when (and (= :saving (:status previous))
+                     (= :idle (:status current))
+                     (:save-failed? current)
+                     target
+                     (.-isConnected target)
+                     (not (.-disabled target))
+                     (or (nil? active) (= active (.-body js/document))))
+            (.focus target #js {:preventScroll true}))
+          (when (and (= :saving (:status previous))
+                     (not= :saving (:status current)))
+            (reset! focused nil))))
+      :reagent-render
+      (fn [state]
+        [recipe-form-content state
+         (fn [event]
+           (let [target (.-activeElement js/document)]
+             (reset! focused (when (.contains (.-currentTarget event) target) target))))])})))
+
+(defn- retain-form? [state]
+  (or (:pending-save? state) (:inspirations-conflict? state) (seq (:unresolved-saved-fields state))))
 
 (defn app []
   (let [{:keys [route status feedback] :as state} @(rf/subscribe [::subs/state])]
@@ -218,17 +302,20 @@
       [:<>
        [:h1 "Anmeldung erforderlich"]
        [:p.feedback.error {:role "alert"} "Zum Bearbeiten von Rezepten ist eine Anmeldung erforderlich."]
-       [return-action state]]
+       (if (retain-form? state)
+         [recipe-form state] [return-action state])]
       :maintenance
       [:<>
        [:h1 "Wartungsarbeiten"]
        [:p.feedback.warning {:role "status"} "Während der Wartungsarbeiten ist das Bearbeiten vorübergehend deaktiviert. Lesen bleibt verfügbar; es kann zu Unterbrechungen kommen."]
-       [return-action state]]
+       (if (retain-form? state)
+         [recipe-form state] [return-action state])]
       :forbidden
       [:<>
        [:h1 "Keine Berechtigung"]
        [:p.feedback.error {:role "alert"} "Dein Konto darf Rezepte nicht bearbeiten."]
-       [return-action state]]
+       (if (retain-form? state)
+         [recipe-form state] [return-action state])]
       :error
       [:<>
        [:h1 "Zugriff nicht verfügbar"]

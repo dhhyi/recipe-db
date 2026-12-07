@@ -39,8 +39,18 @@ test("ranked search excludes assigned tags, reports failures and retries", async
 
   const failure = searchTags("fehler", [], [assigned]);
   failure.response = {
-    data: null,
-    errors: [{ message: "search unavailable" }],
+    data: { searchTags: null },
+    errors: [
+      {
+        message: "search unavailable",
+        path: ["searchTags"],
+        extensions: {
+          code: "service-unavailable",
+          status: 503,
+          service: "search",
+        },
+      },
+    ],
   };
   await graphqlMocks.add([assignments(id, [assigned]), failure]);
   await search.fill("fehler");
@@ -83,8 +93,18 @@ test("empty search retries an unavailable index and preserves returned order", a
   await setupTagRecipe(page, graphqlMocks, id);
   const failure = searchTags("", []);
   failure.response = {
-    data: null,
-    errors: [{ message: "search unavailable" }],
+    data: { searchTags: null },
+    errors: [
+      {
+        message: "search unavailable",
+        path: ["searchTags"],
+        extensions: {
+          code: "service-unavailable",
+          status: 503,
+          service: "search",
+        },
+      },
+    ],
   };
   await graphqlMocks.add([assignments(id), assignments(id), failure]);
   const dialog = await openTagDialog(page);

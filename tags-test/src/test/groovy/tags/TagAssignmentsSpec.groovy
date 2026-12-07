@@ -67,7 +67,8 @@ class TagAssignmentsSpec extends TagsApiSpec {
 		empty.jsonPath().getList('').isEmpty()
 		missing.statusCode() == 404
 		missing.jsonPath().getString('code') == 'tag-not-found'
-		missing.jsonPath().getString('field') == 'tagId'
+		missing.jsonPath().get('errors') == null
+		missing.jsonPath().get('field') == null
 	}
 
 	def 'OTHER tags can be assigned and returned for recipes'() {
@@ -116,7 +117,7 @@ class TagAssignmentsSpec extends TagsApiSpec {
 		then:
 		failed.statusCode() == 422
 		failed.jsonPath().getString('code') == 'unknown-tag'
-		failed.jsonPath().getString('field') == 'addTagIds'
+		failed.jsonPath().getString('errors[0].pointer') == '/addTagIds/0'
 		http('GET', path).jsonPath().getList('id').toSet() == [one.id, two.id] as Set
 
 		when:

@@ -14,6 +14,10 @@ devcontainer:
       - cmake
       - m4
       - libssl-dev
+      - libcurl4-openssl-dev
+      - libidn2-dev
+      - libunistring-dev
+      - liburiparser-dev
     files:
       - type: file
         path: $HOME/.config/fish/conf.d/lua_modules.fish
@@ -88,4 +92,4 @@ check: |
   luarocks make --tree lua_modules
   lua -v
   luacheck *.lua
-test: luarocks make --tree lua_modules && luarocks install busted 2.3.0-1 --tree lua_modules && busted tests/storage.lua
+test: luarocks make --tree lua_modules && luarocks install busted 2.3.0-1 --tree lua_modules && busted tests/storage.lua tests/urls.lua

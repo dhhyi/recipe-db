@@ -69,7 +69,8 @@ class TagInventorySpec extends TagsApiSpec {
 		invalidFilter.statusCode() == 422
 		invalidFilter.contentType().startsWith('application/problem+json')
 		invalidFilter.jsonPath().getString('code') == 'invalid-category'
-		invalidFilter.jsonPath().getString('field') == 'category'
+		invalidFilter.jsonPath().getString('errors[0].queryParameter') == 'category'
+		invalidFilter.jsonPath().get('field') == null
 	}
 
 	@Unroll
@@ -85,7 +86,7 @@ class TagInventorySpec extends TagsApiSpec {
 		rejected.statusCode() == 409
 		rejected.contentType().startsWith('application/problem+json')
 		rejected.jsonPath().getString('code') == 'tag-collision'
-		rejected.jsonPath().getString('field') == 'name'
+		rejected.jsonPath().getString('errors[0].pointer') == '/name'
 		stored.size() == 1
 		stored[0].name == existing
 		stored[0].id == "dietary-style-${key}"
@@ -125,7 +126,7 @@ class TagInventorySpec extends TagsApiSpec {
 		response.statusCode() == 422
 		response.contentType().startsWith('application/problem+json')
 		response.jsonPath().getString('code') == 'invalid-tag-name'
-		response.jsonPath().getString('field') == 'name'
+		response.jsonPath().getString('errors[0].pointer') == '/name'
 		http('GET', "${api}/tags").jsonPath().getList('').isEmpty()
 
 		where:
@@ -172,7 +173,8 @@ class TagInventorySpec extends TagsApiSpec {
 		then:
 		inUse.statusCode() == 409
 		inUse.jsonPath().getString('code') == 'tag-in-use'
-		inUse.jsonPath().getString('field') == 'tagId'
+		inUse.jsonPath().get('errors') == null
+		inUse.jsonPath().get('field') == null
 		missing.statusCode() == 404
 		missing.jsonPath().getString('code') == 'tag-not-found'
 		http('DELETE', "${api}/tags/recipes/r/assignments/${tag.id}").statusCode() == 204

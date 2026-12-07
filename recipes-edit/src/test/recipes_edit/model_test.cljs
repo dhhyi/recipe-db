@@ -23,7 +23,11 @@
           [model/blank-ingredient
            {:amount "2" :unit "EL" :name "Öl" :optional false}])))
   (is (= ["https://example.com" ""]
-         (model/normalize-inspirations ["" "https://example.com" ""]))))
+         (model/normalize-inspirations ["" "https://example.com" ""])))
+  (is (= ["" "https://example.com" ""]
+         (model/edit-inspiration ["https://other.example" "https://example.com" ""] 0 "")))
+  (is (= ["https://example.com" ""]
+         (model/edit-inspiration ["https://example.com" "https://other.example" ""] 1 ""))))
 
 (deftest builds-graphql-input
   (testing "includes inspirations when online or default"
@@ -49,7 +53,7 @@
                            model/blank-ingredient]}
             {:inspirations-online false})))))
 
-(deftest omits-unnamed-ingredients-from-input
+(deftest submits-partially-filled-ingredients
   (let [form {:name "Soup"
               :method ""
               :inspirations []
@@ -61,23 +65,28 @@
                             {:name "Pepper" :amount "" :unit "" :optional false}
                             model/blank-ingredient]}
         input (model/form->input form)]
-    (is (= [{:name "Salt" :amount "1" :unit "tl" :optional true}
+    (is (= [{:name "" :amount "2" :optional false}
+            {:name "" :unit "g" :optional false}
+            {:name "" :optional true}
+            {:name " \t " :amount "3" :unit "ml" :optional true}
+            {:name "Salt" :amount "1" :unit "tl" :optional true}
             {:name "Pepper" :optional false}]
            (:ingredients input)))
+    (is (= [0 1 2 3 4 5] (model/submitted-ingredient-indexes (:ingredients form))))
     (is (= [] (:ingredients (model/form->input (assoc form :ingredients [])))))
     (is (= [] (:ingredients (model/form->input
-                             (assoc form :ingredients (take 4 (:ingredients form)))))))))
+                             (assoc form :ingredients [model/blank-ingredient])))))))
 
 (deftest schema-validation-feedback
-  (let [name-entry {:pointer "/name" :detail "Must not be empty."}
-        amount-entry {:pointer "/ingredients/0/amount" :detail "Expected a string."}
-        method-entry {:pointer "/method" :detail "Expected a string or null."}
+  (let [name-entry {:argumentName "value" :pointer "/name" :detail "Must not be empty."}
+        amount-entry {:argumentName "value" :pointer "/ingredients/0/amount" :detail "Expected a string."}
+        method-entry {:argumentName "value" :pointer "/method" :detail "Expected a string or null."}
         error {:message "Recipe validation failed."
                :extensions {:code "schema-validation-failed"
                             :errors [name-entry amount-entry method-entry]}}]
     (is (model/name-validation-error? error))
     (is (not (model/name-validation-error?
-              {:extensions {:code "other" :errors [name-entry]}})))
+              {:extensions {:errors [(assoc name-entry :argumentName nil)]}})))
     (is (nil? (model/other-validation-message
                [(assoc-in error [:extensions :errors] [name-entry])])))
     (is (= "/ingredients/0/amount: Expected a string.; /method: Expected a string or null.; Other failure"
@@ -90,6 +99,39 @@
     (is (= "Recipe validation failed."
            (model/other-validation-message
             [(assoc-in error [:extensions :errors] [])])))))
+
+(deftest inspiration-validation-maps-filtered-rows
+  (let [rows ["" "https://" " " "http://bad" ""]
+        errors [{:message "Invalid"
+                 :extensions {:code "invalid-url"
+                              :errors [{:argumentName "value" :pointer "/inspirations/0" :detail "First"}
+                                       {:argumentName "value" :pointer "/inspirations/1" :detail "Second"}
+                                       {:argumentName "value" :pointer "/inspirations/9" :detail "Unknown row"}
+                                       {:argumentName "value" :pointer "/inspirations/01" :detail "Bad pointer"}
+                                       {:argumentName "value" :pointer "/name" :detail "Name"}
+                                       {:argumentName "value" :pointer "/method" :detail "Method"}]}}]]
+    (is (= ["https://" "http://bad"]
+           (:inspirations (model/form->input (assoc (model/blank-form) :inspirations rows)))))
+    (is (= {1 ["First"] 3 ["Second"]}
+           (model/inspiration-validation-errors errors rows)))
+    (is (= "/inspirations/9: Unknown row; /inspirations/01: Bad pointer; /method: Method"
+           (model/remaining-validation-message errors rows)))))
+
+(deftest unmapped-and-other-argument-locations-remain-visible
+  (let [errors [{:message "Invalid"
+                 :extensions {:code "other"
+                              :errors [{:argumentName nil :pointer "/name" :detail "Unmapped name"}
+                                       {:argumentName "other" :pointer "/inspirations/0" :detail "Other argument"}
+                                       {:argumentName nil :formParameter "rating" :detail "Bad rating"}
+                                       {:argumentName nil :queryParameter "cropWidth" :detail "Bad width"}
+                                       {:argumentName "imageIds" :detail "Bad order"}
+                                       {:pointer "/name" :detail "Missing argument name"}]}}]
+        feedback (model/ingredient-validation-feedback errors [] [] ["https://bad"])]
+    (is (not (model/name-validation-error? (first errors))))
+    (is (= {} (model/inspiration-validation-errors errors ["https://bad"])))
+    (is (= {} (:ingredient-errors feedback)))
+    (is (= "/name: Unmapped name; /inspirations/0: Other argument; rating: Bad rating; cropWidth: Bad width; imageIds: Bad order; /name: Missing argument name"
+           (:message feedback)))))
 
 (deftest dirty-compares-forms
   (testing "identical forms are not dirty"

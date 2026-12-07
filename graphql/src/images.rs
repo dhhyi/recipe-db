@@ -2,7 +2,7 @@ use async_graphql::{Context, Error, InputObject, Object, SimpleObject, Upload, I
 use serde::{Deserialize, Serialize};
 
 use crate::events::{EventKind, EventPublisher};
-use crate::rest_client::{RestClient, RestError};
+use crate::rest_client::{LocationMapping, RestClient, RestError};
 
 #[cfg(test)]
 #[path = "images_test.rs"]
@@ -76,7 +76,34 @@ impl ImagesApi {
             .client
             .post_bytes::<ImageMetadata>(&recipe_id_path, mimetype, content, crop.as_ref())
             .await
-            .map_err(RestError::into_error)?;
+            .map_err(|err| {
+                err.into_error_with_locations(&[
+                    LocationMapping::Parameter {
+                        kind: "queryParameter",
+                        name: "cropX",
+                        argument: "crop",
+                        pointer: "/x",
+                    },
+                    LocationMapping::Parameter {
+                        kind: "queryParameter",
+                        name: "cropY",
+                        argument: "crop",
+                        pointer: "/y",
+                    },
+                    LocationMapping::Parameter {
+                        kind: "queryParameter",
+                        name: "cropWidth",
+                        argument: "crop",
+                        pointer: "/width",
+                    },
+                    LocationMapping::Parameter {
+                        kind: "queryParameter",
+                        name: "cropHeight",
+                        argument: "crop",
+                        pointer: "/height",
+                    },
+                ])
+            })?;
         publisher.notify(recipe_id, EventKind::ImageChanged).await;
         Ok(metadata)
     }
@@ -114,7 +141,13 @@ impl ImagesApi {
             .client
             .put::<_, Vec<ImageMetadata>>(&format!("{recipe_id_path}/order"), &image_ids)
             .await
-            .map_err(RestError::into_error)?;
+            .map_err(|err| {
+                err.into_error_with_locations(&[LocationMapping::Pointer {
+                    prefix: "",
+                    argument: "imageIds",
+                    target: "",
+                }])
+            })?;
         publisher.notify(recipe_id, EventKind::ImageChanged).await;
         Ok(images)
     }

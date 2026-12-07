@@ -17,6 +17,9 @@ Missing Url Is Rejected
     ${body}=    Set Variable    ${response.json()}
     Dictionary Should Contain Item    ${body}    detail    Please provide a url query parameter
     Dictionary Should Contain Item    ${body}    code    missing-query-param
+    Should Be Equal    ${body}[errors][0][queryParameter]    url
+    Should Be Equal    ${body}[errors][0][detail]    ${body}[detail]
+    Length Should Be    ${body}[errors]    1
 
 Invalid Url Is Rejected
     &{params}=    Create Dictionary    url=not-a-url
@@ -25,6 +28,9 @@ Invalid Url Is Rejected
     ${body}=    Set Variable    ${response.json()}
     Dictionary Should Contain Item    ${body}    detail    Please provide a valid url query parameter
     Dictionary Should Contain Item    ${body}    code    invalid-url
+    Should Be Equal    ${body}[errors][0][queryParameter]    url
+    Should Be Equal    ${body}[errors][0][detail]    ${body}[detail]
+    Length Should Be    ${body}[errors]    1
 
 Html Metadata Is Extracted
     &{params}=    Create Dictionary    url=%{FIXTURE_API}/page
@@ -36,6 +42,23 @@ Html Metadata Is Extracted
     Dictionary Should Contain Item    ${body}    title    Link Extract Fixture
     Dictionary Should Contain Item    ${body}    description    Fixture page for link extraction
     Dictionary Should Contain Item    ${body}    canonical    %{FIXTURE_API}/canonical
+
+Encoded Url Is Preserved
+    ${url}=    Set Variable    %{FIXTURE_API}%2Fpage?q=a+b&encoded=%252F&space=%20
+    &{params}=    Create Dictionary    url=${url}
+    ${response}=    GET On Session    link_extract    /link-extract    params=${params}    expected_status=200
+    ${body}=    Set Variable    ${response.json()}
+    Dictionary Should Contain Item    ${body}    url    ${url}
+    Dictionary Should Contain Item    ${body}    title    Link Extract Fixture
+
+Uppercase Scheme And Unicode Query Are Accepted
+    ${url}=    Set Variable    %{FIXTURE_API}/page?q=日本
+    ${uppercase_url}=    Evaluate    $url.replace('http://', 'HTTP://', 1)
+    &{params}=    Create Dictionary    url=${uppercase_url}
+    ${response}=    GET On Session    link_extract    /link-extract    params=${params}    expected_status=200
+    ${body}=    Set Variable    ${response.json()}
+    Dictionary Should Contain Item    ${body}    url    ${url}
+    Dictionary Should Contain Item    ${body}    title    Link Extract Fixture
 
 Redirect And Relative Favicon Are Resolved
     &{params}=    Create Dictionary    url=%{FIXTURE_API}/redirect
@@ -52,6 +75,7 @@ Non Html Response Fails
     ${body}=    Set Variable    ${response.json()}
     Dictionary Should Contain Item    ${body}    detail    Response is not HTML
     Dictionary Should Contain Item    ${body}    code    fetch-error
+    Dictionary Should Not Contain Key    ${body}    errors
 
 
 *** Keywords ***

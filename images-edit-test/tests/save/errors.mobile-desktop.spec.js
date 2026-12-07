@@ -33,7 +33,7 @@ const selectedCrop = (selection) =>
     };
   });
 
-test("a save that could not reach the server keeps the adjusted crop and retries with it", async ({
+test("a rejected save keeps the adjusted crop and retries with it", async ({
   page,
 }) => {
   let uploads = 0;
@@ -124,3 +124,77 @@ test("changing the crop clears failed save feedback and restores the save action
     page.getByRole("button", { name: "Erneut speichern", exact: true }),
   ).toHaveCount(0);
 });
+
+test("an unknown upload outcome keeps the crop and allows retry", async ({
+  page,
+}) => {
+  let uploads = 0;
+  page.on("request", (request) => {
+    if (isUpload(request)) uploads += 1;
+  });
+  await page.goto("/images-edit/unknown-recipe");
+  await page.getByLabel("Bild hinzufügen").setInputFiles(source);
+  const selection = page.getByTestId("crop-selection");
+  await expect(selection).toBeVisible();
+  await page.getByRole("button", { name: "Speichern", exact: true }).click();
+  const alert = page.getByRole("alert");
+  await expect(alert).toContainText("Der Zuschnitt wurde ungültig übertragen");
+  await expect(selection).toBeVisible();
+  expect(await selectedCrop(selection)).toEqual(defaultCrop);
+  const retry = page.getByRole("button", {
+    name: "Erneut speichern",
+    exact: true,
+  });
+  await expect(retry).toBeEnabled();
+  await retry.click();
+  await expect(selection).toHaveCount(0);
+  expect(uploads).toBe(2);
+});
+
+for (const failure of ["network", "malformed", "malformed-error"]) {
+  test(`a ${failure} upload failure can be retried`, async ({ page }) => {
+    let uploads = 0;
+    await page.route("**/graphql", async (route) => {
+      if (!isUpload(route.request())) return route.fallback();
+      uploads += 1;
+      if (failure === "network" && uploads === 1) return route.abort();
+      if (uploads > 1) {
+        return route.fulfill({
+          contentType: "application/json",
+          body: JSON.stringify({
+            data: {
+              addImage: {
+                url: "/images/saved.png",
+                thumbUrl: images.saved.thumbUrl,
+                size: 1234,
+                width: 648,
+                height: 486,
+              },
+            },
+          }),
+        });
+      }
+      return route.fulfill({
+        contentType: "application/json",
+        body:
+          failure === "malformed-error"
+            ? '{"errors":[null]}'
+            : '{"data":{"addImage":null}}',
+      });
+    });
+    await page.goto("/images-edit/unknown-recipe");
+    await page.getByLabel("Bild hinzufügen").setInputFiles(source);
+    await expect(page.getByTestId("crop-selection")).toBeVisible();
+    await page.getByRole("button", { name: "Speichern", exact: true }).click();
+    await expect(page.getByRole("alert")).toBeVisible();
+    const retry = page.getByRole("button", {
+      name: "Erneut speichern",
+      exact: true,
+    });
+    await expect(retry).toBeEnabled();
+    expect(uploads).toBe(1);
+    await retry.click();
+    await expect(page.getByTestId("crop-selection")).toHaveCount(0);
+    expect(uploads).toBe(2);
+  });
+}

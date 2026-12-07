@@ -43,6 +43,37 @@ func tagErrorsOnly(err error) bool {
 	return serviceUnavailableOnly(err, map[string]string{"tags": "tags,tagCategories"})
 }
 
+func browseTagEnrichmentErrorsOnly(err error, includeTag bool) bool {
+	var list gqlerror.List
+	if !errors.As(err, &list) || len(list) == 0 {
+		return false
+	}
+	for _, gqlErr := range list {
+		if gqlErr == nil {
+			return false
+		}
+		status := statusCode(gqlErr.Extensions["status"])
+		if status == http.StatusUnauthorized || status == http.StatusForbidden ||
+			gqlErr.Extensions["code"] == "authentication-required" ||
+			gqlErr.Extensions["code"] == "forbidden" ||
+			gqlErr.Extensions["code"] == "invalid-credentials" {
+			return false
+		}
+		if includeTag && len(gqlErr.Path) == 1 && gqlErr.Path[0] == ast.PathName("tag") {
+			continue
+		}
+		if len(gqlErr.Path) != 4 || gqlErr.Path[0] != ast.PathName("searchRecipes") ||
+			gqlErr.Path[1] != ast.PathName("hits") ||
+			gqlErr.Path[3] != ast.PathName("tags") {
+			return false
+		}
+		if _, ok := gqlErr.Path[2].(ast.PathIndex); !ok {
+			return false
+		}
+	}
+	return true
+}
+
 func invalidSearchOptions(err error) bool {
 	if err == nil {
 		return false
@@ -80,9 +111,7 @@ func serviceUnavailableOnly(err error, allowed map[string]string) bool {
 		return false
 	}
 	for _, gqlErr := range list {
-		if gqlErr == nil || len(gqlErr.Path) == 0 ||
-			gqlErr.Extensions["code"] != "service-unavailable" ||
-			statusCode(gqlErr.Extensions["status"]) != 503 {
+		if gqlErr == nil || len(gqlErr.Path) == 0 || !serviceOutageStatus(gqlErr.Extensions["status"]) {
 			return false
 		}
 		service, ok := gqlErr.Extensions["service"].(string)
@@ -117,8 +146,8 @@ func serviceUnavailableField(err error, service, field string) bool {
 		return false
 	}
 	for _, gqlErr := range list {
-		if gqlErr == nil || gqlErr.Extensions["code"] != "service-unavailable" ||
-			statusCode(gqlErr.Extensions["status"]) != 503 || gqlErr.Extensions["service"] != service {
+		if gqlErr == nil || len(gqlErr.Path) == 0 || !serviceOutageStatus(gqlErr.Extensions["status"]) ||
+			gqlErr.Extensions["service"] != service {
 			continue
 		}
 		if isOptionalFieldPath(gqlErr.Path, field) {
@@ -126,6 +155,15 @@ func serviceUnavailableField(err error, service, field string) bool {
 		}
 	}
 	return false
+}
+
+func serviceOutageStatus(value any) bool {
+	switch statusCode(value) {
+	case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return true
+	default:
+		return false
+	}
 }
 
 func statusCode(value any) int {

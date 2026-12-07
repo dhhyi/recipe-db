@@ -1176,33 +1176,23 @@ backup_start_modes() {
 }
 
 backup_copy_pvc() {
-  local name=$1 pvc=$2 role=$3 pod archive size sha files storage
-  local helper_command="trap 'exit 0' TERM QUIT; while :; do sleep 1; done"
+  local name=$1 pvc=$2 role=$3 pod=$4 archive size sha files storage existing_bytes state_bytes
   storage=$(jq -ce --arg name "$name" 'select(.name == $name) | .storage' \
     "$work/backup-pvcs.jsonl") || return 1
-  pod="backup-copy-${name}-${backup_id##*-}"
   archive="$snapshot/$name.tar"
-  jq -n --arg name "$pod" --arg namespace "$namespace" --arg image "$copy_image" \
-    --arg pvc "$pvc" --arg id "$backup_id" --arg command "$helper_command" \
-    --argjson resources "$(jq -c .resources "$work/config.json")" '
-    {apiVersion:"v1",kind:"Pod",metadata:{name:$name,namespace:$namespace,
-      labels:{"app.kubernetes.io/part-of":"recipe-db","app.kubernetes.io/name":"backup-copy",
-        "recipe-db/backup-id":$id}},
-     spec:{restartPolicy:"Never",automountServiceAccountToken:false,
-       containers:[{name:"copy",image:$image,command:["sh","-ec",$command],
-         resources:$resources,volumeMounts:[{name:"data",mountPath:"/data",readOnly:true}]}],
-       volumes:[{name:"data",persistentVolumeClaim:{claimName:$pvc,readOnly:true}}]}}
-  ' > "$work/copy-pod.json" || return 1
-  kube create -f "$work/copy-pod.json" > /dev/null || return 1
-  if ! kube wait --for=condition=Ready "pod/$pod" --timeout="${timeout}s" > /dev/null \
-    || ! backup_check_archive_capacity "$pod" \
-    || ! kube exec "$pod" -- tar -C /data -cf - . > "$archive"; then
-    kube delete pod "$pod" --wait=true --timeout="${timeout}s" > /dev/null || return 1
-    backup_wait_pod_gone "$pod" || return 1
+  existing_bytes=$(find "$snapshot" -maxdepth 1 -type f -name '*.tar' -printf '%s\n' \
+    | awk '{sum += $1} END {printf "%.0f", sum}') || return 1
+  state_bytes=0
+  [[ ! -f $snapshot/backup-state.json ]] \
+    || state_bytes=$(stat -c '%s' "$snapshot/backup-state.json") || return 1
+  if [[ -n ${RECIPE_DB_BACKUP_MAX_SNAPSHOT_BYTES:-} ]] \
+    && ((existing_bytes + state_bytes + 67108864 >= RECIPE_DB_BACKUP_MAX_SNAPSHOT_BYTES)); then
+    printf 'production: snapshot exceeds configured staging limit\n' >&2
     return 1
   fi
-  kube delete pod "$pod" --wait=true --timeout="${timeout}s" > /dev/null || return 1
-  backup_wait_pod_gone "$pod" || return 1
+  kube exec "$pod" -- tar -C "/data/$name" -cf - . \
+    | python3 "$root/.scripts/write-backup-archive.py" "$archive" \
+      "$((existing_bytes + state_bytes))" "${RECIPE_DB_BACKUP_MAX_SNAPSHOT_BYTES:-}" || return 1
   [[ -s $archive ]] || return 1
   if $require_storage_versions; then
     python3 "$root/.scripts/validate-backup-snapshot.py" \
@@ -1225,31 +1215,6 @@ backup_copy_pvc() {
       storage:$storage}'
 }
 
-backup_check_archive_capacity() {
-  local pod=$1 bytes free_kib existing_bytes state_bytes
-  bytes=$(kube exec "$pod" -- sh -ec 'set -o pipefail; tar -C /data -cf - . | wc -c | tr -d "[:space:]"') || {
-    printf 'production: could not measure authoritative PVC archive size\n' >&2
-    return 1
-  }
-  free_kib=$(df -Pk "$snapshot" | awk 'NR == 2 {print $4}') || return 1
-  [[ $bytes =~ ^[0-9]+$ && $free_kib =~ ^[0-9]+$ &&
-    $bytes -le $((free_kib * 1024 - 67108864)) ]] || {
-    printf 'production: snapshot filesystem lacks measured archive capacity plus 64 MiB headroom\n' >&2
-    return 1
-  }
-  if [[ -n ${RECIPE_DB_BACKUP_MAX_SNAPSHOT_BYTES:-} ]]; then
-    existing_bytes=$(find "$snapshot" -maxdepth 1 -type f -name '*.tar' -printf '%s\n' \
-      | awk '{sum += $1} END {printf "%.0f", sum}') || return 1
-    state_bytes=0
-    [[ ! -f $snapshot/backup-state.json ]] \
-      || state_bytes=$(stat -c '%s' "$snapshot/backup-state.json") || return 1
-    [[ $((existing_bytes + state_bytes + bytes + 67108864)) -le $RECIPE_DB_BACKUP_MAX_SNAPSHOT_BYTES ]] || {
-      printf 'production: snapshot exceeds configured staging limit\n' >&2
-      return 1
-    }
-  fi
-}
-
 backup_check_capacity() {
   local destination=$1 requested free_kib
   requested=$(jq -er --slurpfile pvcs "$work/backup-pvcs.jsonl" '
@@ -1263,8 +1228,8 @@ backup_check_capacity() {
     || production_fail "snapshot filesystem needs selected PVC capacity plus 64 MiB staging headroom"
 }
 
-backup_capture() {
-  local entry name role pvc final_status=${1:-captured}
+backup_capture_archives() {
+  local pod=$1 entry name role pvc
   local inventory="$work/archive-inventory.jsonl"
   : > "$inventory" || return 1
   while IFS= read -r entry; do
@@ -1272,8 +1237,33 @@ backup_capture() {
     role=$(jq -r .role <<< "$entry")
     pvc=$(jq -r .pvc <<< "$entry")
     cluster_operation_lock_update "copy-$name" || return 1
-    backup_copy_pvc "$name" "$pvc" "$role" >> "$inventory" || return 1
+    backup_copy_pvc "$name" "$pvc" "$role" "$pod" >> "$inventory" || return 1
   done < "$work/backup-pvcs.jsonl"
+}
+
+backup_capture() {
+  local final_status=${1:-captured} pod="backup-copy-${backup_id##*-}" failed=false
+  local helper_command="trap 'exit 0' TERM QUIT; while :; do sleep 1; done"
+  jq -n --arg name "$pod" --arg namespace "$namespace" --arg image "$copy_image" \
+    --arg id "$backup_id" --arg command "$helper_command" \
+    --argjson resources "$(jq -c .resources "$work/config.json")" \
+    --slurpfile pvcs "$work/backup-pvcs.jsonl" '
+    {apiVersion:"v1",kind:"Pod",metadata:{name:$name,namespace:$namespace,
+      labels:{"app.kubernetes.io/part-of":"recipe-db","app.kubernetes.io/name":"backup-copy",
+        "recipe-db/backup-id":$id}},
+     spec:{restartPolicy:"Never",automountServiceAccountToken:false,
+       containers:[{name:"copy",image:$image,command:["sh","-ec",$command],
+         resources:$resources,volumeMounts:[$pvcs[] |
+           {name:.name,mountPath:("/data/" + .name),readOnly:true}]}],
+       volumes:[$pvcs[] | {name:.name,persistentVolumeClaim:{claimName:.pvc,readOnly:true}}]}}
+  ' > "$work/copy-pod.json" || return 1
+  kube create -f "$work/copy-pod.json" > /dev/null || return 1
+  kube wait --for=condition=Ready "pod/$pod" --timeout=60s > /dev/null \
+    && backup_capture_archives "$pod" || failed=true
+  kube delete pod "$pod" --wait=true --timeout="${timeout}s" > /dev/null || return 1
+  backup_wait_pod_gone "$pod" || return 1
+  $failed && return 1
+  local inventory="$work/archive-inventory.jsonl"
   jq -s '.' "$inventory" > "$work/archive-inventory.json" || return 1
   jq -e '[.[].fileCount] | add <= 100000' "$work/archive-inventory.json" > /dev/null || {
     printf 'production: too many snapshot files\n' >&2

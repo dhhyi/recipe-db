@@ -10,6 +10,17 @@ dependencies = {
 build = {
     type = "builtin",
     modules = {
-        inspirations_server = "server.lua"
+        inspirations_server = "server.lua",
+        inspirations_url = {
+            sources = {
+                "url.c"
+            },
+            libraries = {
+                "uriparser",
+                "idn2",
+                "unistring",
+                "curl"
+            }
+        }
     }
 }

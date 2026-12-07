@@ -38,7 +38,7 @@ The `anonymous` role permits public reads and aggregate ratings. `member` additi
 
 | GraphQL field or route | Required capability | Anonymous | Member | Owner |
 | --- | --- | --- | --- | --- |
-| `recipe`, `recipes`, `searchRecipes`, nested recipe ingredients/method/image/inspirations/link metadata | `ReadPublic` | Allow | Allow | Allow |
+| `recipe`, `recipes`, `searchRecipes`, `searchSchema`, nested recipe ingredients/method/image/inspirations/link metadata | `ReadPublic` | Allow | Allow | Allow |
 | `rating` and nested aggregate average/count | `ReadAggregateRatings` | Allow | Allow | Allow |
 | `Rating.myRating` | `ReadIndividualRatings` | Deny | Own vote only | Own vote only |
 | `rate` | `WriteRatings` | Deny | Allow | Allow |

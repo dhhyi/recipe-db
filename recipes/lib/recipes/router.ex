@@ -57,6 +57,9 @@ defmodule Recipes.Router do
          {:ok, recipe} <- Repository.create(document) do
       json(conn, 201, recipe)
     else
+      {:error, conn, status, title, detail, code, errors} ->
+        Problem.send(conn, status, title, detail, code, errors)
+
       {:error, conn, status, title, detail, code} ->
         Problem.send(conn, status, title, detail, code)
 
@@ -93,6 +96,9 @@ defmodule Recipes.Router do
          {:ok, recipe} <- Repository.patch(id, patch) do
       json(conn, 200, recipe)
     else
+      {:error, conn, status, title, detail, code, errors} ->
+        Problem.send(conn, status, title, detail, code, errors)
+
       {:error, conn, status, title, detail, code} ->
         Problem.send(conn, status, title, detail, code)
 
@@ -201,7 +207,10 @@ defmodule Recipes.Router do
       {:ok, document, conn}
     else
       false ->
-        {:error, conn, 400, "Bad Request", "Expected a JSON object", "invalid-json-object"}
+        detail = "Expected a JSON object"
+
+        {:error, conn, 400, "Bad Request", detail, "invalid-json-object",
+         [%{"pointer" => "", "detail" => detail}]}
 
       {:error, %Jason.DecodeError{}} ->
         {:error, conn, 400, "Bad Request", "Invalid JSON", "invalid-json"}

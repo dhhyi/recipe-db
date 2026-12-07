@@ -144,7 +144,11 @@ class RecipesTest {
         .statusCode(400)
         .contentType(startsWith("application/problem+json"))
         .body("status", equalTo(400))
-        .body("code", equalTo("invalid-json-object"));
+        .body("code", equalTo("invalid-json-object"))
+        .body("$", not(hasKey("field")))
+        .body("errors", hasSize(1))
+        .body("errors[0].pointer", equalTo(""))
+        .body("errors[0].detail", equalTo("Expected a JSON object"));
 
     for (String body : new String[]{"{}", "{\"name\":null}", "{\"name\":\"\"}", "{\"name\":\"  \"}",
         "{\"name\":42}"}) {
@@ -372,6 +376,113 @@ class RecipesTest {
   }
 
   @Test
+  void normalizesIngredientStringsOnCreateAndPatch() {
+    String id = createRecipe("""
+        {
+          "name": "  Soup  ",
+          "method": "  First line\\n    Second line  ",
+          "ingredients": [
+            {"name": "  Rice  ", "amount": "  2  ", "unit": "  cups  "},
+            {"name": "  Salt  ", "amount": "  ", "unit": null, "optional": false},
+            {"name": "Water"}
+          ]
+        }
+        """);
+    var before = given().header("Connection", "close")
+        .get("/recipes/{id}", id)
+        .then().statusCode(200)
+        .body("name", equalTo("Soup"))
+        .body("method", equalTo("  First line\n    Second line  "))
+        .body("ingredients[0].name", equalTo("Rice"))
+        .body("ingredients[0].amount", equalTo("2"))
+        .body("ingredients[0].unit", equalTo("cups"))
+        .body("ingredients[1].name", equalTo("Salt"))
+        .body("ingredients[1].amount", equalTo(""))
+        .body("ingredients[1].unit", org.hamcrest.Matchers.nullValue())
+        .body("ingredients[1].optional", equalTo(false))
+        .body("ingredients[2]", not(hasKey("amount")))
+        .body("ingredients[2]", not(hasKey("unit")))
+        .extract().jsonPath().getMap("$");
+
+    given().header("Connection", "close")
+        .contentType(MERGE_PATCH)
+        .body("""
+            {
+              "ingredients": [
+                {"name": " Rice ", "amount": " 2 ", "unit": " cups "},
+                {"name": " Salt ", "amount": " ", "unit": null, "optional": false},
+                {"name": " Water "}
+              ]
+            }
+            """)
+        .patch("/recipes/{id}", id)
+        .then().statusCode(200)
+        .body("updatedAt", equalTo(before.get("updatedAt")));
+    assertEquals(before, given().header("Connection", "close")
+        .get("/recipes/{id}", id)
+        .then().statusCode(200).extract().jsonPath().getMap("$"));
+
+    given().header("Connection", "close")
+        .contentType(MERGE_PATCH)
+        .body("""
+            {"ingredients":[{"name":"  Milk  ","amount":null,"unit":"  ml  "}]}
+            """)
+        .patch("/recipes/{id}", id)
+        .then().statusCode(200)
+        .body("name", equalTo("Soup"))
+        .body("method", equalTo("  First line\n    Second line  "))
+        .body("createdAt", equalTo(before.get("createdAt")))
+        .body("ingredients", hasSize(1))
+        .body("ingredients[0].name", equalTo("Milk"))
+        .body("ingredients[0].amount", org.hamcrest.Matchers.nullValue())
+        .body("ingredients[0].unit", equalTo("ml"))
+        .body("ingredients[0]", not(hasKey("optional")));
+  }
+
+  @Test
+  void rejectsMultipleInvalidIngredientNamesOnCreateAndPatchWithoutWriting() {
+    String invalidIngredients = """
+        [
+          {"name": ""},
+          {"name": "   "},
+          {"name": null},
+          {},
+          {"name": 42},
+          {"name": "Valid", "amount": 1, "unit": true}
+        ]
+        """;
+    assertValidationErrors(given().header("Connection", "close")
+        .contentType(ContentType.JSON)
+        .body("{\"name\":\"Invalid\",\"ingredients\":" + invalidIngredients + "}")
+        .post("/recipes")
+        .then().body("errors", hasSize(7)),
+        "/ingredients/0/name", "/ingredients/1/name", "/ingredients/2/name",
+        "/ingredients/3/name", "/ingredients/4/name", "/ingredients/5/amount",
+        "/ingredients/5/unit");
+    given().header("Connection", "close")
+        .get("/recipes")
+        .then().statusCode(200).body("", hasSize(0));
+
+    String id = createRecipe("""
+        {"name":"Original","method":"Keep","ingredients":[{"name":"Rice"}]}
+        """);
+    var before = given().header("Connection", "close")
+        .get("/recipes/{id}", id)
+        .then().statusCode(200).extract().jsonPath().getMap("$");
+    assertValidationErrors(given().header("Connection", "close")
+        .contentType(MERGE_PATCH)
+        .body("{\"method\":\"Changed\",\"ingredients\":" + invalidIngredients + "}")
+        .patch("/recipes/{id}", id)
+        .then().body("errors", hasSize(7)),
+        "/ingredients/0/name", "/ingredients/1/name", "/ingredients/2/name",
+        "/ingredients/3/name", "/ingredients/4/name", "/ingredients/5/amount",
+        "/ingredients/5/unit");
+    assertEquals(before, given().header("Connection", "close")
+        .get("/recipes/{id}", id)
+        .then().statusCode(200).extract().jsonPath().getMap("$"));
+  }
+
+  @Test
   void appliesMergePatchAndValidatesPatchRequests() {
     String recipeId = createRecipe("""
         {
@@ -476,7 +587,7 @@ class RecipesTest {
 
     String id = createRecipe("""
         {"name":"  Valid  ","method":null,
-         "ingredients":[{"name":"","amount":null,"unit":null,"optional":null},
+         "ingredients":[{"name":"Rice","amount":null,"unit":null,"optional":null},
                         {"name":"  untrimmed  ","amount":"","unit":"","optional":false}]}
         """);
     given().header("Connection", "close")
@@ -484,11 +595,11 @@ class RecipesTest {
         .then()
         .statusCode(200)
         .body("name", equalTo("Valid"))
-        .body("ingredients[0].name", equalTo(""))
+        .body("ingredients[0].name", equalTo("Rice"))
         .body("ingredients[0].amount", org.hamcrest.Matchers.nullValue())
         .body("ingredients[0].unit", org.hamcrest.Matchers.nullValue())
         .body("ingredients[0].optional", org.hamcrest.Matchers.nullValue())
-        .body("ingredients[1].name", equalTo("  untrimmed  "))
+        .body("ingredients[1].name", equalTo("untrimmed"))
         .body("ingredients[1].amount", equalTo(""))
         .body("ingredients[1].unit", equalTo(""))
         .body("ingredients[1].optional", equalTo(false));

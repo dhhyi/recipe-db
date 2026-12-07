@@ -231,6 +231,64 @@ render() {
   ' manifests.json
 }
 
+@test "application probes have independent startup, readiness and liveness timing" {
+  render values.json
+  jq -e --slurpfile projects projects.jsonl '
+    [.items[] | select(.kind == "Deployment")] as $deployments |
+    all($projects[];
+      . as $project |
+      ($deployments | map(select(.metadata.name == $project.name))) as $matching |
+      ($matching | length) == 1
+      and ($matching[0].spec.template.spec.containers[0] |
+        .name == $project.name
+        and .startupProbe == {httpGet:{port:$project.devcontainer.ports[0],path:"/health"},periodSeconds:10,timeoutSeconds:3,failureThreshold:6}
+        and .readinessProbe == {httpGet:{port:$project.devcontainer.ports[0],path:"/health"},periodSeconds:10,timeoutSeconds:3,failureThreshold:3}
+        and .livenessProbe == {httpGet:{port:$project.devcontainer.ports[0],path:"/health"},periodSeconds:60,timeoutSeconds:3,failureThreshold:3}))
+  ' manifests.json
+}
+
+@test "infrastructure and special sidecar probes retain their existing timing" {
+  jq '.config.runtime.googleOAuthClientId="client" |
+    .config.infrastructure.oauth2Proxy="oauth" |
+    .config.infrastructure.redis="redis"' values.json > probes-values.json
+  render probes-values.json
+  jq -e '
+    def http($port; $path; $period; $failures):
+      {httpGet:{port:$port,path:$path},periodSeconds:$period,timeoutSeconds:3,failureThreshold:$failures};
+    [.items[] | select(.kind == "Deployment")] as $deployments |
+    def container($name): ($deployments[] | select(.metadata.name == $name) | .spec.template.spec.containers[0]);
+    (container("typesense") |
+      .readinessProbe == http(8108;"/health";5;6) and .livenessProbe == http(8108;"/health";5;6)
+      and .startupProbe == http(8108;"/health";5;120))
+    and (container("nats") |
+      .readinessProbe == http(8222;"/healthz?js-enabled-only=true";5;6) and .livenessProbe == http(8222;"/healthz";5;6)
+      and .startupProbe == http(8222;"/healthz";5;120))
+    and (container("oauth2-proxy") |
+      .readinessProbe == http(4180;"/ready";5;6) and .livenessProbe == http(4180;"/ping";5;6)
+      and .startupProbe == http(4180;"/ping";5;120))
+    and (container("redis") |
+      .readinessProbe == {exec:{command:["redis-cli","ping"]},periodSeconds:5,timeoutSeconds:2,failureThreshold:6}
+      and .livenessProbe == .readinessProbe
+      and .startupProbe == (.livenessProbe | .failureThreshold = 120))
+    and (container("browse-maintenance") |
+      .readinessProbe == {tcpSocket:{port:80},periodSeconds:5}
+      and .livenessProbe == {tcpSocket:{port:80},periodSeconds:10}
+      and .startupProbe == {tcpSocket:{port:80},periodSeconds:10,failureThreshold:120})
+    and ([ $deployments[].spec.template.spec.containers[] | select(.name == "storage-version") ] |
+      length > 0 and all(.[];
+        .readinessProbe.periodSeconds == 1 and .readinessProbe.timeoutSeconds == 3
+        and .readinessProbe.failureThreshold == 1
+        and (.readinessProbe.exec.command[2] | contains("storage-version-ready"))
+        and (has("startupProbe") | not) and (has("livenessProbe") | not)))
+    and ([ $deployments[].spec.template.spec.containers[] | select(.name == "index-readiness") ] |
+      length == 1 and all(.[];
+        .readinessProbe.periodSeconds == 5 and .readinessProbe.timeoutSeconds == 3
+        and .readinessProbe.failureThreshold == 1
+        and (.readinessProbe.exec.command[2] | contains("ready"))
+        and (has("startupProbe") | not) and (has("livenessProbe") | not)))
+  ' manifests.json
+}
+
 @test "application and infrastructure Deployment labels declare startup groups" {
   jq '.config.runtime.googleOAuthClientId="client" |
     .config.infrastructure.oauth2Proxy="oauth" |

@@ -36,7 +36,9 @@ jsonpath "$.title" isString
 jsonpath "$.status" == 400
 jsonpath "$.detail" isString
 jsonpath "$.code" == "invalid-crop"
-jsonpath "$.field" == "cropY"
+jsonpath "$.field" not exists
+jsonpath "$.errors[0].queryParameter" == "cropY"
+jsonpath "$.errors[0].detail" isString
 
 GET {{REST_API}}/images/cropped/meta
 HTTP 200

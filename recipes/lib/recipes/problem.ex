@@ -5,9 +5,9 @@ defmodule Recipes.Problem do
 
   import Plug.Conn
 
-  @spec send(Plug.Conn.t(), pos_integer(), String.t(), String.t(), String.t(), String.t() | nil) ::
+  @spec send(Plug.Conn.t(), pos_integer(), String.t(), String.t(), String.t(), list() | nil) ::
           Plug.Conn.t()
-  def send(conn, status, title, detail, code, field \\ nil) do
+  def send(conn, status, title, detail, code, errors \\ nil) do
     body = %{
       "type" => "about:blank",
       "title" => title,
@@ -16,7 +16,7 @@ defmodule Recipes.Problem do
       "code" => code
     }
 
-    body = if field, do: Map.put(body, "field", field), else: body
+    body = if errors, do: Map.put(body, "errors", errors), else: body
 
     conn
     |> put_resp_content_type("application/problem+json")

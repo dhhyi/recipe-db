@@ -87,7 +87,9 @@ Feature: images
     * match response.data == null
     * match response.errors == '#[1]'
     * match response.errors[0].message == '#string'
-    * match response.errors[0].extensions == { code: 'invalid-crop', status: 400, field: 'cropX' }
+    * match response.errors[0].extensions contains { code: 'invalid-crop', status: 400 }
+    * match response.errors[0].extensions.field == '#notpresent'
+    * match response.errors[0].extensions.errors == [{ argumentName: 'crop', pointer: '/x', detail: '#string' }]
 
   Scenario: reorder and delete images through the real provider
     * request { query: '#(read("graphql/create-recipe.graphql"))', variables: { value: { name: 'image collection' } } }

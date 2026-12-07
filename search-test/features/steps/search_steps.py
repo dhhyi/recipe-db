@@ -4,7 +4,7 @@ import uuid
 
 from behave import given, then, when
 
-from search_support import REST, gql, publish, request, wait_for
+from search_support import REST, gql, hit_ids, publish, request, wait_for
 
 
 def recipe_ids(context, recipes):
@@ -19,7 +19,7 @@ def search(context, **options):
 def eventually(context, predicate):
     def matches():
         context.result = context.client.search(**context.options)
-        return predicate(context.result["recipeIds"])
+        return predicate(hit_ids(context.result))
 
     try:
         wait_for(matches)
@@ -43,7 +43,7 @@ def create_recipes(context):
 @given("all scoped recipes have been indexed")
 @when("all scoped recipes have been indexed")
 def recipes_indexed(context):
-    wait_for(lambda: set(context.client.search()["recipeIds"]) == set(context.client.ids))
+    wait_for(lambda: set(hit_ids(context.client.search())) == set(context.client.ids))
 
 
 @then("the search index contains only the scoped recipes")
@@ -52,7 +52,7 @@ def index_contains_only_scoped_recipes(context):
     assert status == 200, (status, raw)
     result = json.loads(raw)
     assert result["found"] == len(context.client.ids), result
-    assert set(result["recipeIds"]) == set(context.client.ids), result
+    assert set(hit_ids(result)) == set(context.client.ids), result
 
 
 @when('I search for "{query}"')
@@ -108,31 +108,21 @@ def search_all(context):
     search(context)
 
 
-@when("I search for scoped recipes with images")
-def search_with_images(context):
-    search(context, filter_by=context.client.filter + " && has_image:=true")
-
-
-@when("I search for scoped recipes without images")
-def search_without_images(context):
-    search(context, filter_by=context.client.filter + " && has_image:=false")
-
-
 @then('the results are exactly "{recipes}"')
 def results_exactly(context, recipes):
     expected = recipe_ids(context, recipes)
-    assert context.result["recipeIds"] == expected, (context.result, expected)
+    assert hit_ids(context.result) == expected, (context.result, expected)
 
 
 @then("the results are empty")
 def results_empty(context):
-    assert context.result["recipeIds"] == [], context.result
+    assert context.result["hits"] == [], context.result
 
 
 @then('the results contain exactly "{recipes}" in any order')
 def results_unordered(context, recipes):
     expected = recipe_ids(context, recipes)
-    actual = context.result["recipeIds"]
+    actual = hit_ids(context.result)
     assert sorted(actual) == sorted(expected), (context.result, expected)
 
 
@@ -187,6 +177,37 @@ def ingredient_facet(context, ingredient, count):
 @then("the response contains no highlights")
 def no_highlights(context):
     assert "highlights" not in json.dumps(context.result), context.result
+
+
+@then("the ordered hits contain the indexed card fields")
+def indexed_card_fields(context):
+    expected = [
+        {"id": context.recipes["soup"], "name": "Kartoffelsuppe",
+         "ratingAverage": 5, "ratingCount": 1, "tagIds": [], "thumbnailUrl": None},
+        {"id": context.recipes["cake"], "name": "Apfelkuchen",
+         "ratingAverage": 4, "ratingCount": 1, "tagIds": [], "thumbnailUrl": None},
+        {"id": context.recipes["salad"], "name": "Kartoffelsalat",
+         "ratingAverage": 3, "ratingCount": 1, "tagIds": [], "thumbnailUrl": None},
+    ]
+    assert context.result["hits"] == expected, context.result
+
+
+@then('eventually the hit for "{recipe}" has that tag')
+def hit_has_tag(context, recipe):
+    recipe_id = context.recipes[recipe]
+    wait_for(lambda: any(
+        hit["id"] == recipe_id and hit["tagIds"] == [context.tag_id]
+        for hit in context.client.search()["hits"]
+    ))
+
+
+@then('eventually the hit for "{recipe}" has no tags')
+def hit_has_no_tags(context, recipe):
+    recipe_id = context.recipes[recipe]
+    wait_for(lambda: any(
+        hit["id"] == recipe_id and hit["tagIds"] == []
+        for hit in context.client.search()["hits"]
+    ))
 
 
 @when('I update "{recipe}" through GraphQL:')
@@ -256,9 +277,9 @@ def overlapping_tags(context):
             context.add_cleanup(context.client.tag, context.recipes[recipe], tag_id, add=False)
     for tag_id, recipes in zip(context.native_filter_tags, ("soup, salad", "soup, cake")):
         expected = set(recipe_ids(context, recipes))
-        wait_for(lambda: set(context.client.search(
+        wait_for(lambda: set(hit_ids(context.client.search(
             filter_by=context.client.filter + f" && tag_ids:={json.dumps(tag_id)}"
-        )["recipeIds"]) == expected)
+        ))) == expected)
 
 
 @when('I search scoped recipes with "{operator}" between those exact tag IDs')
@@ -310,6 +331,52 @@ def upload_image(context, recipe):
     context.client.upload_image(context.recipes[recipe])
 
 
+@when('I upload two distinct images to "{recipe}" through GraphQL')
+def upload_distinct_images(context, recipe):
+    recipe_id = context.recipes[recipe]
+    context.images = [
+        context.client.upload_image(recipe_id, {"x": x, "y": 0, "width": 400, "height": 300})
+        for x in (0, 400)
+    ]
+    assert context.images[0]["id"] != context.images[1]["id"]
+    assert context.images[0]["thumbUrl"] != context.images[1]["thumbUrl"]
+
+
+@when('I reorder those images on "{recipe}" with the first image as default')
+def reorder_images(context, recipe):
+    images = gql(
+        "mutation($id: ID!, $images: [ID!]!) { reorderImages(recipeId: $id, imageIds: $images) { id } }",
+        {"id": context.recipes[recipe], "images": [image["id"] for image in context.images]}
+    )["reorderImages"]
+    assert [image["id"] for image in images] == [image["id"] for image in context.images]
+
+
+@when('I delete image {number:d} from "{recipe}" through GraphQL')
+def delete_image(context, number, recipe):
+    assert gql(
+        "mutation($id: ID!, $image: ID!) { deleteImage(recipeId: $id, imageId: $image) }",
+        {"id": context.recipes[recipe], "image": context.images[number - 1]["id"]}
+    )["deleteImage"]
+
+
+@then('eventually the hit for "{recipe}" has the thumbnail for image {number:d}')
+def image_thumbnail(context, recipe, number):
+    wait_for_thumbnail(context, recipe, context.images[number - 1]["thumbUrl"])
+
+
+@then('eventually the hit for "{recipe}" has no thumbnail')
+def no_thumbnail(context, recipe):
+    wait_for_thumbnail(context, recipe, None)
+
+
+def wait_for_thumbnail(context, recipe, expected):
+    recipe_id = context.recipes[recipe]
+    wait_for(lambda: any(
+        hit["id"] == recipe_id and hit["thumbnailUrl"] == expected
+        for hit in context.client.search()["hits"]
+    ))
+
+
 @when('I update "{recipe}" directly through REST:')
 def rest_update(context, recipe):
     status, raw, _ = request(REST + "/recipes/" + context.recipes[recipe], "PATCH",
@@ -354,6 +421,23 @@ def invalid_search(context):
     context.status, raw, context.headers = request(
         REST + "/search", "POST", json.loads(context.text))
     context.result = json.loads(raw)
+
+
+@when("I send a tag search request with invalid options:")
+def invalid_tag_search(context):
+    context.status, raw, context.headers = request(
+        REST + "/search/tags", "POST", json.loads(context.text))
+    context.result = json.loads(raw)
+
+
+@then('the response identifies JSON pointer "{pointer}"')
+def response_pointer(context, pointer):
+    pointer = "" if pointer == "ROOT" else pointer
+    assert context.result["code"] == "invalid-search-options", context.result
+    assert context.result["errors"] == [
+        {"detail": context.result["detail"], "pointer": pointer}
+    ], context.result
+    assert "field" not in context.result, context.result
 
 
 @then('the response is HTTP {status:d} with content type "{content_type}"')
