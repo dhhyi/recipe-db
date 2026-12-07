@@ -124,6 +124,17 @@ transition_patch() {
     touch "$MOCK_LOG.transition-patch-failed"
     return 1
   fi
+  if [[ ${MOCK_CAPTURE_PATCH_FAIL:-} == "$service" && -e $MOCK_LOG.cleaned &&
+    $(jq -r '.spec.replicas' <<< "$patch") == 0 && ! -e $MOCK_LOG.capture-patch-failed ]]; then
+    touch "$MOCK_LOG.capture-patch-failed"
+    return 1
+  fi
+  if [[ ${MOCK_CAPTURE_MISSING_EVIDENCE:-false} == true && $service == recipes &&
+    -e $MOCK_LOG.cleaned && $(jq -r '.spec.replicas' <<< "$patch") == 0 &&
+    ! -e $MOCK_LOG.capture-evidence-missing ]]; then
+    original_fault=missing
+    touch "$MOCK_LOG.capture-evidence-missing"
+  fi
   if [[ $service == recipes && $patch == *'"value":"backup"'* &&
     -n ${MOCK_TRANSITION_ORIGINAL_FAULT:-} && ! -e $MOCK_LOG.original-fault ]]; then
     original_fault=$MOCK_TRANSITION_ORIGINAL_FAULT

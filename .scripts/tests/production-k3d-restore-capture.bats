@@ -752,7 +752,10 @@ backup_cleanup_job() {
   cluster_operation_lock_update cleanup
   printf 'cleanup\n' >> "$MOCK_LOG.pipeline"
 }
-backup_scale_zero() { printf 'scale-zero\n' >> "$MOCK_LOG.pipeline"; }
+backup_scale_zero() {
+  printf 'scale-zero\n' >> "$MOCK_LOG.pipeline"
+  [[ ${STOP_FAIL:-false} != true ]]
+}
 backup_capture() {
   local name
   for name in recipes images tags; do cluster_operation_lock_update "copy-$name"; done
@@ -896,6 +899,25 @@ EOF
     "$FIXTURE_ROOT/capture-work/restore-captures/backup-20261101120000-1/restore-capture-state.json"
   jq -e '.metadata.annotations["recipe-db/phase"] == "restore-backup-capture-failed"' \
     "$FIXTURE_ROOT/lease.json"
+
+  : > "$MOCK_LOG.pipeline"
+  run env FIXTURE_ROOT="$FIXTURE_ROOT" MOCK_LOG="$MOCK_LOG" STOP_FAIL=true \
+    bash capture-pipeline.sh
+  [ "$status" -ne 0 ]
+  [[ $output == *"backup workloads could not be stopped"* ]]
+  grep -Fxq 'cleanup' "$MOCK_LOG.pipeline"
+  grep -Fxq 'scale-zero' "$MOCK_LOG.pipeline"
+  run grep -Eq '^capture:|^manifest$|^publish:|^restore-maintenance$|^completion$|^lease:awaiting-signoff$' \
+    "$MOCK_LOG.pipeline"
+  [ "$status" -eq 1 ]
+  [ ! -e "$FIXTURE_ROOT/capture-work/restore-captures/backup-20261101120000-1/snapshot/manifest.json" ]
+  jq -e '.status == "capture-failed" and .phase == "capture"' \
+    "$FIXTURE_ROOT/capture-work/restore-captures/backup-20261101120000-1/restore-capture-state.json"
+  jq -e '.metadata.uid == "lease-uid-1" and .spec.holderIdentity == "restore-holder"
+    and .metadata.annotations["recipe-db/phase"] == "restore-backup-capture-failed"' "$FIXTURE_ROOT/lease.json"
+  jq -e '.items[] | select(.metadata.name == "graphql") |
+    any(.spec.template.spec.containers[].env[]?; .name == "MODE" and .value == "backup")' \
+    "$FIXTURE_ROOT/deployments.json"
 
   : > "$MOCK_LOG.pipeline"
   run env FIXTURE_ROOT="$FIXTURE_ROOT" MOCK_LOG="$MOCK_LOG" TRANSITION_FAIL=true \
