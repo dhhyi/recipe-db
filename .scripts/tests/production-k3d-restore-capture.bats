@@ -907,7 +907,8 @@ EOF
   [[ $output == *"backup workloads could not be stopped"* ]]
   grep -Fxq 'cleanup' "$MOCK_LOG.pipeline"
   grep -Fxq 'scale-zero' "$MOCK_LOG.pipeline"
-  run grep -Eq '^capture:|^manifest$|^publish:|^completion$' "$MOCK_LOG.pipeline"
+  run grep -Eq '^capture:|^manifest$|^publish:|^restore-maintenance$|^completion$|^lease:awaiting-signoff$' \
+    "$MOCK_LOG.pipeline"
   [ "$status" -eq 1 ]
   [ ! -e "$FIXTURE_ROOT/capture-work/restore-captures/backup-20261101120000-1/snapshot/manifest.json" ]
   jq -e '.status == "capture-failed" and .phase == "capture"' \
