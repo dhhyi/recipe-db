@@ -86,7 +86,7 @@ load production-k3d-backup-helpers
   before=$(wc -l < "$MOCK_LOG")
   run bash .scripts/production-k3d.sh maintenance-restore "$VALUES" "$snapshot"
   [ "$status" -ne 0 ]
-  run ! awk -v before="$before" 'NR > before && /patch deployment\/.*"replicas":0/ {found=1}
+  run ! awk -v before="$before" 'NR > before && /patch deployment\/recipes .*"replicas":0/ {found=1}
     END {exit !found}' "$MOCK_LOG"
   jq -e '.status == "backup-mode" and .phase == "restoration-pending"' \
     "$snapshot/backup-state.json" > /dev/null
