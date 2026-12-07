@@ -70,32 +70,41 @@ async function resetApplicationData(request) {
     .toBe(0);
 }
 
-export async function waitForRecipeIndexed(request, id) {
+export async function waitForRecipeIndexed(
+  request,
+  id,
+  { requireThumbnail = false } = {},
+) {
   await expect
     .poll(
       async () => {
         const response = await request.post("/graphql", {
           data: {
             query:
-              "query($options: JSON!) { searchRecipes(options: $options) { recipes { id } } }",
+              "query($options: JSON!) { searchRecipes(options: $options) { hits { id thumbnailUrl } } }",
             variables: {
               options: { q: "*", filter_by: `id:=${id}`, per_page: 1 },
             },
           },
         });
-        if (!response.ok()) return [];
+        if (!response.ok()) return false;
         const result = await response.json();
-        if (result.errors) return [];
+        if (result.errors) return false;
         return (
-          result.data?.searchRecipes?.recipes?.map((recipe) => recipe.id) ?? []
+          result.data?.searchRecipes?.hits?.some(
+            (hit) =>
+              hit.id === id && (!requireThumbnail || Boolean(hit.thumbnailUrl)),
+          ) ?? false
         );
       },
       {
-        message: `Recipe ${id} converges in search`,
+        message: requireThumbnail
+          ? `Recipe ${id} converges in search with its thumbnail`
+          : `Recipe ${id} converges in search`,
         timeout: 60_000,
       },
     )
-    .toEqual([id]);
+    .toBe(true);
 }
 
 export async function waitForRecipePageText(request, id, text) {
