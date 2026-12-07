@@ -67,7 +67,10 @@
 #@     services["tags"]["volumes"] = ["tags-data:/data"]
 #@   end
 #@   graphql = services["graphql"]
-#@   graphql.setdefault("labels", []).append("traefik.http.services.recipe-db-graphql.loadbalancer.server.port=4000")
+#@   graphql_labels = graphql.setdefault("labels", [])
+#@   if not any([label.lower().startswith("traefik.http.services.") and ".loadbalancer.server.port=" in label.lower() for label in graphql_labels]):
+#@     graphql_labels.append("traefik.http.services.recipe-db-graphql.loadbalancer.server.port=4000")
+#@   end
 #@   if not google_enabled:
 #@     graphql["labels"] = [label for label in graphql["labels"]
 #@       if not label.startswith("traefik.http.routers.graphql-cookie.")
