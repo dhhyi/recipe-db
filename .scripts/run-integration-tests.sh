@@ -10,6 +10,11 @@ if [[ ${1:-} != --development ]]; then
 fi
 shift
 
+if [[ ${GITHUB_ACTIONS:-} == true && ${INTEGRATION_BAZEL_CACHE:-} == true && ${RATINGS_RESET_URL+x} ]]; then
+  echo "RATINGS_RESET_URL is not supported with cached integration runs." >&2
+  exit 2
+fi
+
 known_projects=()
 valid_projects=()
 declare -A integration_scripts=()

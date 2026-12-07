@@ -4,7 +4,9 @@ Feature: Basic test for setting errornous ratings
   Background:
     * def backend = java.lang.System.getenv('REST_API')
     * print 'using backend: ', backend
-    * def ratingsResetUrl = java.lang.System.getenv('RATINGS_RESET_URL') || 'http://ratings:8456/ratings'
+    * def ratingsResetUrl = java.lang.System.getenv('RATINGS_RESET_URL')
+    * if (ratingsResetUrl == null) ratingsResetUrl = 'http://ratings:8456/ratings'
+    * assert ratingsResetUrl != ''
     * url ratingsResetUrl
     * method delete
     * status 204

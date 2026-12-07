@@ -2,7 +2,10 @@
 Feature: HTTP request handling
 
   Background:
-    * def ratingsResetUrl = (java.lang.System.getenv('RATINGS_RESET_URL') || 'http://ratings:8456/ratings').replace(/\/$/, '')
+    * def ratingsResetUrl = java.lang.System.getenv('RATINGS_RESET_URL')
+    * if (ratingsResetUrl == null) ratingsResetUrl = 'http://ratings:8456/ratings'
+    * assert ratingsResetUrl != ''
+    * ratingsResetUrl = ratingsResetUrl.replace(/\/$/, '')
 
   Scenario: server closes each HTTP connection
     * url ratingsResetUrl.replace(/\/ratings$/, '/health')

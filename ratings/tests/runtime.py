@@ -133,6 +133,7 @@ class RatingsRuntimeTest(unittest.TestCase):
         )
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(self.put()[0], 200)
+        before = {p.name: p.read_bytes() for p in self.data.iterdir()}
         for reset_url in (url, url + "/"):
             result = subprocess.run(
                 ["curl", "--silent", "--http2-prior-knowledge", "--request", "DELETE",
@@ -140,7 +141,7 @@ class RatingsRuntimeTest(unittest.TestCase):
                 stdout=subprocess.PIPE, check=True, text=True,
             )
             self.assertEqual(result.stdout, "403")
-            self.assertEqual(json.loads(self.request("GET", "/ratings/recipe")[1])["count"], 1)
+            self.assertEqual({p.name: p.read_bytes() for p in self.data.iterdir()}, before)
 
     def test_port_only_listeners(self):
         self.start(port_only=True)
@@ -313,11 +314,13 @@ class RatingsRuntimeTest(unittest.TestCase):
                 for path in ("/ratings", "/ratings/"):
                     if mode == "testing":
                         self.seed("recipe", {"one": 5})
+                        self.seed("another", {"two": 3})
                     self.assertEqual(self.request("DELETE", path)[0], denied)
                     if mode != "testing":
                         self.assertEqual({p.name: p.read_bytes() for p in self.data.iterdir()}, before)
                     else:
                         self.assertFalse((self.data / "726563697065.rating").exists())
+                        self.assertFalse((self.data / "616e6f74686572.rating").exists())
                 self.assertEqual(self.request("HEAD", "/ratings")[0], 204 if mode == "testing" else 405)
                 self.assertEqual(marker.read_text(), "2\n")
                 current = marker.stat()

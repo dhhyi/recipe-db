@@ -26,7 +26,7 @@ export async function graphql(
 async function resetRestService(request, service) {
   const url =
     service === "ratings"
-      ? process.env.RATINGS_RESET_URL || "http://ratings:8456/ratings"
+      ? (process.env.RATINGS_RESET_URL ?? "http://ratings:8456/ratings")
       : `${process.env.REST_API}/${service}`;
   const response = await request.delete(url);
   const body = await response.text();
@@ -34,6 +34,9 @@ async function resetRestService(request, service) {
 }
 
 async function resetApplicationData(request) {
+  if (process.env.RATINGS_RESET_URL === "") {
+    throw new Error("RATINGS_RESET_URL must not be empty");
+  }
   const { recipes } = await graphql(request, "query { recipes { id } }");
   for (const { id } of recipes) {
     await graphql(request, "mutation($id: ID!) { deleteRecipe(id: $id) }", {

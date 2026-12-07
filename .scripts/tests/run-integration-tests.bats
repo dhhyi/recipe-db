@@ -5,6 +5,7 @@ load test_helper
 setup() {
   setup_fixture run-integration-tests.sh
   cp "$BATS_TEST_DIRNAME/../run-integration-suite.sh" .scripts/
+  cp "$BATS_TEST_DIRNAME/../seed-demodata.sh" .scripts/
   unset GITHUB_ACTIONS
   git init -q
   for project in recipes-test ratings-test graphql-test images-test \
@@ -461,6 +462,53 @@ EOF
   [ "$(cat graphql-test/target/integration-tests/run.log)" = \
     "$(printf '%s\n' 'test stdout: graphql-test' 'test stderr: graphql-test')" ]
   run -1 grep -F 'docker compose --profile test build' "$MOCK_LOG"
+}
+
+@test "reset URL is forwarded when set, including when empty" {
+  mv bin/docker bin/docker-inner
+  cat > bin/docker << 'EOF'
+#!/usr/bin/env bash
+printf '%s:%s\n' "${RATINGS_RESET_URL+set}" "${RATINGS_RESET_URL-}" >> "$MOCK_LOG.env"
+if [[ "$1 $2 $3" == "compose --profile development" ]]; then
+  printf 'docker %s\n' "$*" >> "$MOCK_LOG"
+  exit 0
+fi
+exec "$(dirname "$0")/docker-inner" "$@"
+EOF
+  chmod +x bin/docker
+  : > "$MOCK_LOG.env"
+  run env -u RATINGS_RESET_URL bash .scripts/run-integration-suite.sh ratings-test
+  [ "$status" -eq 0 ]
+  grep -Fx ':' "$MOCK_LOG.env"
+  grep -Fx 'docker compose --profile test run --rm --entrypoint /bin/sh ratings-test -c echo tested' "$MOCK_LOG"
+  for value in 'http://dev-ratings:8456/ratings' ''; do
+    : > "$MOCK_LOG"
+    : > "$MOCK_LOG.env"
+    run env RATINGS_RESET_URL="$value" bash .scripts/run-integration-suite.sh ratings-test
+    [ "$status" -eq 0 ]
+    grep -Fx 'docker compose --profile test run --rm -e RATINGS_RESET_URL --entrypoint /bin/sh ratings-test -c echo tested' "$MOCK_LOG"
+
+    : > "$MOCK_LOG"
+    run env RATINGS_RESET_URL="$value" bash .scripts/run-integration-suite.sh graphql-test
+    [ "$status" -eq 0 ]
+    grep -Fx 'docker compose --profile test run --rm -e E2E_AUTH_TOKENS -e RATINGS_RESET_URL --entrypoint /bin/sh graphql-test -c echo tested' "$MOCK_LOG"
+
+    : > "$MOCK_LOG"
+    run env RATINGS_RESET_URL="$value" bash .scripts/seed-demodata.sh
+    [ "$status" -eq 0 ]
+    grep -Fx 'docker compose --profile development run --build --rm -e DEMO_DATA_AUTH_TOKEN -e FORCE_DELETE -e RATINGS_RESET_URL demo-data' "$MOCK_LOG"
+    [ "$(grep -Fxc "set:$value" "$MOCK_LOG.env")" -eq 3 ]
+  done
+}
+
+@test "cached integration rejects a reset URL before Docker" {
+  for value in 'http://dev-ratings:8456/ratings' ''; do
+    run --separate-stderr env GITHUB_ACTIONS=true INTEGRATION_BAZEL_CACHE=true \
+      RATINGS_RESET_URL="$value" bash .scripts/run-integration-tests.sh --development ratings-test
+    [ "$status" -eq 2 ]
+    [[ "$stderr" == *"RATINGS_RESET_URL is not supported with cached integration runs."* ]]
+    [ ! -s "$MOCK_LOG" ]
+  done
 }
 
 @test "runs test services with the host uid and gid for writable target mounts" {

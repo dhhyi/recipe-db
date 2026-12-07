@@ -466,6 +466,7 @@ devcontainer:
     .scripts/tests/run-integration-tests.bats:
       - .scripts/run-integration-tests.sh
       - .scripts/run-integration-suite.sh
+      - .scripts/seed-demodata.sh
       - .scripts/tests/mocks/integration-*
 formatting:
   tests:
