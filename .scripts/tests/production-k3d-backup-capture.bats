@@ -37,7 +37,8 @@ load production-k3d-backup-helpers
        /^copy-complete / { if (!copying) exit 1; copying=0 }
        END { if (copying) exit 1 }' "$MOCK_LOG"
   removed=$(grep -n 'get pod backup-copy-.*--ignore-not-found' "$MOCK_LOG" | head -1 | cut -d: -f1)
-  resumed=$(grep -n 'scale deployment/recipes --replicas=1' "$MOCK_LOG" | tail -1 | cut -d: -f1)
+  resumed=$(grep -n 'patch deployment/recipes .*"value":"production"' "$MOCK_LOG" | tail -1 | cut -d: -f1)
+  [ -n "$removed" ] && [ -n "$resumed" ]
   [ "$removed" -lt "$resumed" ]
 }
 

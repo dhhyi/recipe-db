@@ -20,14 +20,10 @@ load production-k3d-backup-helpers
   local mode container
   for mode in backup production; do
     for container in recipes storage-version storage-version-gate; do
-      if [[ $mode == backup ]]; then
-        jq -s -e --arg container "$container" 'any(.[];
+      jq -s -e --arg container "$container" --arg mode "$mode" 'any(.[];
           any((.spec.template.spec.containers[]?, .spec.template.spec.initContainers[]?);
-            .name == $container and any(.env[]; .name == "MODE" and .value == "backup")))' \
-          < <(awk -F '\t' '$1 == "recipes" {print $2}' "$MOCK_LOG.transition-patches")
-      else
-        grep -Fq "set env deployment/recipes MODE=$mode --containers=$container" "$MOCK_LOG"
-      fi
+            .name == $container and any(.env[]; .name == "MODE" and .value == $mode)))' \
+        < <(awk -F '\t' '$1 == "recipes" {print $2}' "$MOCK_LOG.transition-patches")
     done
   done
   jq -e '.items[] | select(.metadata.name == "recipes") | .spec.template.spec |
@@ -62,8 +58,7 @@ load production-k3d-backup-helpers
   [ "$backup_mode" -lt "$cleanup" ]
   [ "$cleanup" -lt "$copy" ]
   [ "$(grep -c 'create -f .*copy-pod.json' "$MOCK_LOG")" -eq 1 ]
-  [ "$(grep -c ' MODE=production ' "$MOCK_LOG")" -ge 4 ]
-  grep -q 'scale deployment/recipes --replicas=1' "$MOCK_LOG"
+  grep -q 'patch deployment/recipes .*"value":"production"' "$MOCK_LOG"
 }
 
 @test "backup refuses deployment contention before changing GraphQL or backends" {

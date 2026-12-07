@@ -153,6 +153,9 @@ application_project_metadata_to_jsonl() {
         .startupGroup = (if .name == "search" then "projection"
         elif .name == "browse" then "gateway" else "backend" end)' "$2" > "$2.next"
       printf '%s\n' '{"name":"graphql","category":"api","startupGroup":"gateway","backupRole":"derived-stateless","devcontainer":{"ports":[4000],"environment":{}}}' >> "$2.next"
+      if [[ ${MOCK_RECOVERY_GATEWAY:-false} == true ]]; then
+        printf '%s\n' '{"name":"mcp","category":"frontend","startupGroup":"gateway","devcontainer":{"ports":[5001],"environment":{}}}' >> "$2.next"
+      fi
       mv "$2.next" "$2"
     fi
     if [[ ${MOCK_BAD_RESTORE_GROUPS:-false} == true ]]; then
@@ -1165,8 +1168,9 @@ PY
         ;;
       *" get deployments -o json"*)
         transition_deployments | jq --arg drift "${MOCK_RECOVERY_DRIFT:-false}" --arg cleaned "$([[ -e $MOCK_LOG.cleaned ]] && echo true || echo false)" \
-          --arg fault "$([[ -e $MOCK_LOG.convergence-active ]] && echo "${MOCK_CONVERGENCE_FAULT:-}" || true)" '
-          if $fault == "stalled" then
+          --arg fault "$([[ -e $MOCK_LOG.convergence-active ]] && echo "${MOCK_CONVERGENCE_FAULT:-}" || true)" \
+          --arg resume "$([[ -e $MOCK_LOG.resume-stalled ]] && echo true || echo false)" '
+          if $fault == "stalled" or $resume == "true" then
             (.items[] | select(.metadata.name == "recipes").status.readyReplicas)=0
           else . end |
           if $drift == "true" and $cleaned == "true" then
@@ -1175,6 +1179,9 @@ PY
         '
         [[ ${MOCK_CONVERGENCE_FAULT:-} != stalled || ! -e $MOCK_LOG.convergence-active ]] \
           || touch "$MOCK_LOG.convergence-observed"
+        if [[ ${MOCK_RESUME_STALL:-} == delayed && -e $MOCK_LOG.resume-gateway-observed ]]; then
+          rm -f "$MOCK_LOG.resume-stalled"
+        fi
         handled=true ;;
       *" get replicasets -o json"*)
         transition_replicasets
@@ -1700,6 +1707,10 @@ EOF
     search:("ghcr.io/dhhyi/recipe-db-search@sha256:"+("b"*64)),
     browse:("ghcr.io/dhhyi/recipe-db-browse@sha256:"+("b"*64))},migrations:[]}' > "$output"
   fi
+  if [[ ${MOCK_RECOVERY_GATEWAY:-false} == true ]]; then
+    jq '.images.mcp=("ghcr.io/dhhyi/recipe-db-mcp@sha256:"+("b"*64))' "$output" > "$output.next"
+    mv "$output.next" "$output"
+  fi
   if [[ ${MOCK_RELEASE_SCHEMA_3:-false} == true ]]; then
     jq '.schemaVersion=3 | .smokeTest=("ghcr.io/dhhyi/recipe-db-smoke-test@sha256:"+("f"*64))' "$output" > "$output.next"
     mv "$output.next" "$output"
@@ -1907,14 +1918,15 @@ if jq -e 'has("config")' "$2" > /dev/null; then
           ["nats","typesense","browse-maintenance"] +
           (if .config.runtime.googleOAuthClientId then ["redis","oauth2-proxy"] else [] end)
          elif env.MOCK_STARTUP_GROUPS == "true" then
-          ["nats","typesense","browse-maintenance"] else [] end))[] as $name |
+          (["nats","typesense","browse-maintenance"] +
+            (if env.MOCK_RECOVERY_GATEWAY == "true" then ["mcp"] else [] end)) else [] end))[] as $name |
       {apiVersion:"apps/v1",kind:"Deployment",metadata:{name:$name},
         spec:{replicas:1,template:{metadata:{annotations:{"recipe-db/release":$input.artifact}}}}} |
       if env.MOCK_STARTUP_GROUPS == "true" then
         .metadata.labels["recipe-db.io/startup-group"] =
           (if (["nats","typesense","redis"] | index($name)) then "foundation"
            elif $name == "search" then "projection"
-           elif (["graphql","browse","browse-maintenance","oauth2-proxy"] | index($name)) then "gateway"
+           elif (["graphql","browse","browse-maintenance","oauth2-proxy","mcp"] | index($name)) then "gateway"
            else "backend" end)
       else . end' "$2" | while IFS= read -r doc; do printf '%s\n---\n' "$doc"; done
     printf 'apiVersion: batch/v1\nkind: Job\nmetadata:\n  name: backup-cleanup\n  namespace: recipe-db\n  labels:\n    app.kubernetes.io/part-of: recipe-db\nspec:\n  suspend: true\n'
