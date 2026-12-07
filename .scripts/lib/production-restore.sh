@@ -2262,7 +2262,7 @@ restore_expose_readonly_routes() {
 }
 
 restore_load_saved_operation() {
-  local state=$1 current lease_uid saved_cluster_state
+  local state=$1 current lease_uid
   recovery_private_state "$state"
   restore_state=$state
   restore_cluster_state=true
@@ -2291,10 +2291,11 @@ restore_load_saved_operation() {
     and (.data["restore-state.json"] | type == "string")' \
     "$work/restore-saved-configmap.json" > /dev/null \
     || production_fail "durable restore state is missing or not application-owned; preserve the state and Lease"
-  saved_cluster_state=$(jq -er '.data["restore-state.json"] | fromjson' \
-    "$work/restore-saved-configmap.json") \
+  jq -er '.data["restore-state.json"] | fromjson' \
+    "$work/restore-saved-configmap.json" \
+    > "$work/restore-saved-cluster-state.json" \
     || production_fail "durable restore state is malformed; preserve the state and Lease"
-  jq -e --argjson cluster "$saved_cluster_state" '. == $cluster' \
+  jq -e --slurpfile cluster "$work/restore-saved-cluster-state.json" '. == $cluster[0]' \
     "$restore_state/restore-state.json" > /dev/null \
     || production_fail "local and durable restore state differ; inspect status and Lease before any action"
   backup_id=$(jq -er .backupId "$restore_state/restore-state.json")
