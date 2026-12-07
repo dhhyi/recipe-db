@@ -454,8 +454,8 @@ routes() {
     --argjson webRouters "$web_routers" \
     --slurpfile config "$work/config.json" --rawfile secret "$work/graphql-ingress-secret" '
     walk(if type == "string" then
-      gsub("http://(?<host>[a-z][a-z0-9-]*)(?=[:/?#]|$)";
-        "http://\(.host).\($ns).svc.cluster.local")
+      gsub("(?<scheme>http|h2c)://(?<host>[a-z][a-z0-9-]*)(?=[:/?#]|$)";
+        "\(.scheme)://\(.host).\($ns).svc.cluster.local")
       else . end)
     | .http.routers["graphql-internal"] = {
         rule:"PathPrefix(`/graphql`)",entrypoints:["rest-internal"],

@@ -40,10 +40,15 @@ traefik:
       services:
         recipe-db-mcp:
           loadBalancer:
+            server:
+              port: 5001
+              scheme: h2c
             healthCheck:
               interval: 10s
               timeout: 1s
               path: /health
+              port: 5000
+              scheme: http
       routers:
         mcp:
           rule: PathPrefix(`/mcp`)

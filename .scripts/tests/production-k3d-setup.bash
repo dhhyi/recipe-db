@@ -1563,6 +1563,7 @@ PY
           jq '.http.routers' "$route_file" > "$MOCK_LOG.routers"
           jq -e --slurpfile config "${route_file%/*}/config.json" --rawfile ingress "${route_file%/*}/graphql-ingress-secret" \
             '.http.services.recipes.loadBalancer.servers[0].url == "http://recipes.recipe-db.svc.cluster.local:4000"
+            and .http.services["recipe-db-mcp"].loadBalancer.servers[0].url == "h2c://mcp.recipe-db.svc.cluster.local:5001"
             and (if ($config[0].runtime | has("googleOAuthClientId")) | not then
               .http.middlewares["oauth2-forward-auth"] == null and
               .http.routers["oauth2-public"] == null and
@@ -2013,6 +2014,10 @@ http:
       forwardAuth:
         address: http://oauth2-proxy/oauth2/auth
   services:
+    recipe-db-mcp:
+      loadBalancer:
+        servers:
+          - url: h2c://mcp:5001
     oauth2-proxy:
       loadBalancer:
         servers:

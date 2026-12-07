@@ -1,6 +1,6 @@
 #@ load("@ytt:data", "data")
 #@ load("@ytt:yaml", "yaml")
-#@ load("kubernetes.lib.yml", "cfg", "ns", "inventory", "metadata", "project_workload", "infrastructure", "service", "pvc", "storage_class", "config_maps", "helm_values", "wait_for_nats", "backup_cleanup_job", "migration_jobs", "https_config")
+#@ load("kubernetes.lib.yml", "cfg", "ns", "inventory", "metadata", "project_workload", "project_service", "infrastructure", "service", "pvc", "storage_class", "config_maps", "helm_values", "wait_for_nats", "backup_cleanup_job", "migration_jobs", "https_config")
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -16,7 +16,7 @@ metadata:
 #@ end
 #@ for project in data.values.projects:
 --- #@ project_workload(project)
---- #@ service(project.name, project.devcontainer.ports[0])
+--- #@ project_service(project)
 #@ end
 #@ for workload in infrastructure():
 --- #@ workload

@@ -20,8 +20,7 @@ RUN apt-get update \
 WORKDIR /app
 COPY --from=builder /app /app
 
-EXPOSE 5000
-ENV ASPNETCORE_URLS=http://+:5000
+EXPOSE 5000 5001
 
 HEALTHCHECK --start-period=60s --start-interval=10s --interval=60s --timeout=20s --retries=3 \
   CMD ["busybox", "wget", "-q", "-Y", "off", "-O", "/dev/null", "http://127.0.0.1:5000/health"]

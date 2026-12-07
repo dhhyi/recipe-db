@@ -33,8 +33,14 @@
 #@       end
 #@       service_config["loadBalancer"] = load_balancer
 #@     end
+#@     server = service_config["loadBalancer"].pop("server", {})
+#@     if type(server) == "struct":
+#@       server = struct.decode(server)
+#@     end
 #@     if "servers" not in service_config["loadBalancer"]:
-#@       service_config["loadBalancer"]["servers"] = [{"url": "http://" + project.name + ":" + str(project_data["devcontainer"]["ports"][0])}]
+#@       scheme = server.get("scheme", "http")
+#@       port = server.get("port", project_data["devcontainer"]["ports"][0])
+#@       service_config["loadBalancer"]["servers"] = [{"url": scheme + "://" + project.name + ":" + str(port)}]
 #@     end
 #@     services[service_name] = service_config
 #@     for router_name in router_configs:
