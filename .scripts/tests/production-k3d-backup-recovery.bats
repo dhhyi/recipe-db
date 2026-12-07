@@ -351,6 +351,24 @@ assert_backup_preopen_drift_blocks() {
     "$MOCK_LOG.deployments"
 }
 
+@test "resume watch failure retains the GraphQL barrier and recovery Lease" {
+  export MOCK_BACKUP=true
+  local snapshot="$FIXTURE_ROOT/backups/resume-watch" holder before
+  run bash .scripts/production-k3d.sh backup-enter "$VALUES" "$ARTIFACT" "$snapshot"
+  [ "$status" -eq 0 ]
+  holder=$(jq -r .backupId "$snapshot/backup-state.json")
+  before=$(wc -l < "$MOCK_LOG")
+  export MOCK_RESUME_WATCH_FAIL=true
+  run bash .scripts/production-k3d.sh backup-exit "$VALUES" "$snapshot" "$holder" "EXIT-$holder"
+  [ "$status" -ne 0 ]
+  [[ $output == *"backend recovery failed"* ]]
+  [ -e "$MOCK_LOG.resume-watch-fail" ]
+  [ -e "$MOCK_LOG.lease" ]
+  jq -e '.status == "recovery-required"' "$snapshot/backup-state.json"
+  run ! awk -v before="$before" 'NR > before && /set env deployment\/graphql MODE=production/ {found=1}
+    END {exit !found}' "$MOCK_LOG"
+}
+
 @test "new backup refuses zero-replica participants before acquiring a Lease or barrier" {
   export MOCK_BACKUP=true
   jq '(.items[] | select(.metadata.name == "recipes" or .metadata.name == "tags") |

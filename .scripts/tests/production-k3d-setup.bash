@@ -1140,7 +1140,7 @@ printf 'kubectl %s\n' "$*" >> "$MOCK_LOG"
         watch_rv=${*: -1}
         watch_rv=${watch_rv##*resourceVersion=}
         watch_rv=${watch_rv%%&*}
-        exec python3 -u - "$MOCK_LOG.events" "$watch_rv" << 'PY'
+        exec python3 -u - "$MOCK_LOG.events" "$watch_rv" "$MOCK_LOG.resume-watch-fail" << 'PY'
 import pathlib
 import sys
 import time
@@ -1151,6 +1151,8 @@ while not path.exists():
 with path.open("rb") as events:
     events.seek(int(sys.argv[2]) - 41)
     while True:
+        if pathlib.Path(sys.argv[3]).exists():
+            sys.exit(1)
         position = events.tell()
         line = events.readline()
         if line.endswith(b"\n"):

@@ -220,7 +220,7 @@ EOF
   sed -n '/^backup_mode_containers() {/,/^}/p' "$BATS_TEST_DIRNAME/../production-k3d.sh" \
     >> "$TRANSITION_WORK/harness.sh"
   cat >> "$TRANSITION_WORK/harness.sh" << 'EOF'
-backup_transition_run "$work/desired.json" "$work/backup-pvcs.jsonl" "${MOCK_TRANSITION_ANCHOR:-}"
+backup_transition_run "$work/desired.json" "${MOCK_TRANSITION_PVCS-$work/backup-pvcs.jsonl}" "${MOCK_TRANSITION_ANCHOR:-}"
 EOF
 }
 

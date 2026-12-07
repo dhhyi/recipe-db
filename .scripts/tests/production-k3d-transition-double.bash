@@ -109,6 +109,11 @@ transition_patch() {
     touch "$MOCK_LOG.resume-patch-failed"
     return 1
   fi
+  if [[ ${MOCK_RESUME_WATCH_FAIL:-false} == true && $service == recipes &&
+    $patch == *'"value":"production"'* ]]; then
+    touch "$MOCK_LOG.resume-watch-fail"
+    sleep 1
+  fi
   if [[ ${MOCK_TRANSITION_PATCH_FAIL:-} == "$service" &&
     ! -e $MOCK_LOG.transition-patch-failed ]]; then
     touch "$MOCK_LOG.transition-patch-failed"
