@@ -46,10 +46,15 @@ traefik:
       services:
         recipe-db-ratings:
           loadBalancer:
+            server:
+              port: 8457
+              scheme: h2c
             healthCheck:
               interval: 10s
               timeout: 1s
               path: /health
+              port: 8456
+              scheme: http
       routers:
         ratings:
           rule: PathPrefix(`/ratings`)

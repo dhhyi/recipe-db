@@ -7,6 +7,7 @@ Feature: Rating Progression
     * url backend
 
   Scenario: clearing database should succeed
+    * url backend
     * path 'ratings'
     * method delete
     * status 204
