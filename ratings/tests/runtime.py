@@ -33,15 +33,16 @@ class RatingsRuntimeTest(unittest.TestCase):
         record.write_text(content)
         record.chmod(0o600)
 
-    def start(self, mode="testing"):
+    def start(self, mode="testing", port_only=False):
         with socket.socket() as listener, socket.socket() as h2_listener:
             listener.bind(("127.0.0.1", 0))
             self.port = listener.getsockname()[1]
             h2_listener.bind(("127.0.0.1", 0))
             self.h2_port = h2_listener.getsockname()[1]
         environment = dict(
-            os.environ, DATA_LOCATION=str(self.data), LISTEN=f"127.0.0.1:{self.port}",
-            H2_LISTEN=f"127.0.0.1:{self.h2_port}",
+            os.environ, DATA_LOCATION=str(self.data),
+            LISTEN=str(self.port) if port_only else f"127.0.0.1:{self.port}",
+            H2_LISTEN=str(self.h2_port) if port_only else f"127.0.0.1:{self.h2_port}",
             TMPDIR=self.directory.name,
         )
         if mode is None:
@@ -119,7 +120,7 @@ class RatingsRuntimeTest(unittest.TestCase):
 
         url = f"http://127.0.0.1:{self.h2_port}/ratings"
         result = subprocess.run(
-            ["curl", "--silent", "--show-error", "--http2-prior-knowledge",
+            ["curl", "--silent", "--show-error", "--fail", "--http2-prior-knowledge",
              "--max-time", "15", "--write-out", "%{http_version}:%{num_connects}\n",
              "--output", "/dev/null", url, "--output", "/dev/null", url],
             stdout=subprocess.PIPE, check=True, text=True,
@@ -137,6 +138,19 @@ class RatingsRuntimeTest(unittest.TestCase):
             stdout=subprocess.PIPE, check=True, text=True,
         )
         self.assertEqual(result.stdout, "403")
+
+    def test_port_only_listeners(self):
+        self.start(port_only=True)
+        self.assertEqual(self.request("GET", "/health")[0], 204)
+        self.assertEqual(self.put()[0], 200)
+
+    def test_testing_head_does_not_read_or_change_ratings(self):
+        record = self.data / "726563697065.rating"
+        record.write_text("invalid\n")
+        self.start()
+        self.assertEqual(self.request("HEAD", "/ratings")[0], 204)
+        self.assertEqual(record.read_text(), "invalid\n")
+        self.assertEqual(self.request("GET", "/health")[0], 500)
 
     def test_h2_form_body_without_content_length(self):
         self.start()
@@ -293,11 +307,10 @@ class RatingsRuntimeTest(unittest.TestCase):
                 self.start(mode)
                 self.assertEqual(self.request("GET", "/health")[0], 204)
                 before = {p.name: p.read_bytes() for p in self.data.iterdir()}
-                self.assertEqual(self.request("DELETE", "/ratings")[0], denied)
-                if mode != "testing":
-                    self.assertEqual({p.name: p.read_bytes() for p in self.data.iterdir()}, before)
-                else:
-                    self.assertEqual(self.request("DELETE", "/ratings/")[0], 204)
+                for path in ("/ratings", "/ratings/"):
+                    self.assertEqual(self.request("DELETE", path)[0], denied)
+                    if mode != "testing":
+                        self.assertEqual({p.name: p.read_bytes() for p in self.data.iterdir()}, before)
                 self.assertEqual(self.request("HEAD", "/ratings")[0], 204 if mode == "testing" else 405)
                 self.assertEqual(marker.read_text(), "2\n")
                 current = marker.stat()

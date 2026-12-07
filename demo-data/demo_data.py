@@ -56,7 +56,12 @@ async def delete_everything(graphql_client=None, reset_client=None):
         print(f"-> Deleted recipe {recipe.id}: {deleted.delete_recipe}")
 
     for service in ["ratings", "images", "inspirations", "tags"]:
-        response = await reset_client.delete(f"{rest_api}/{service}")
+        url = (
+            os.getenv("RATINGS_RESET_URL", "http://ratings:8456/ratings")
+            if service == "ratings"
+            else f"{rest_api}/{service}"
+        )
+        response = await reset_client.delete(url)
         response.raise_for_status()
         print(f"-> Reset {service}")
 
