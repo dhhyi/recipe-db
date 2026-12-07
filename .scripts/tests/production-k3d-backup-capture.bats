@@ -40,6 +40,9 @@ load production-k3d-backup-helpers
   resumed=$(grep -n 'patch deployment/recipes .*"value":"production"' "$MOCK_LOG" | tail -1 | cut -d: -f1)
   [ -n "$removed" ] && [ -n "$resumed" ]
   [ "$removed" -lt "$resumed" ]
+  run ! awk -v removed="$removed" -v resumed="$resumed" \
+    'NR > removed && NR < resumed && /patch deployment\/.*"replicas":0/ {found=1}
+     END {exit !found}' "$MOCK_LOG"
 }
 
 @test "unconfirmed helper disappearance retains the barrier and Lease" {
@@ -51,6 +54,21 @@ load production-k3d-backup-helpers
   [ -e "$MOCK_LOG.lease" ]
   jq -e '.status == "recovery-required"' "$snapshot/backup-state.json"
   jq -e 'all(.items[] | select(.metadata.name == "recipes" or .metadata.name == "images" or .metadata.name == "tags"); .spec.replicas == 0)' "$MOCK_LOG.deployments"
+}
+
+@test "standalone capture retains the barrier when recovery cannot inspect Pods" {
+  export MOCK_BACKUP=true
+  local snapshot="$FIXTURE_ROOT/backups/recovery-list-failure"
+  export MOCK_RECOVERY_LIST_FAIL_AFTER_CAPTURE="$snapshot"
+  run bash .scripts/production-k3d.sh backup-run "$VALUES" "$ARTIFACT" "$snapshot"
+  [ "$status" -ne 0 ]
+  [[ $output == *"snapshot copied but production recovery failed"* ]]
+  [ -e "$MOCK_LOG.recovery-list-failed" ]
+  [ -e "$snapshot/tags.tar" ]
+  [ ! -e "$snapshot/manifest.json" ]
+  [ -e "$MOCK_LOG.lease" ]
+  jq -e '.status == "recovery-required"' "$snapshot/backup-state.json"
+  run ! grep -q 'set env deployment/graphql MODE=production' "$MOCK_LOG"
 }
 
 @test "unsafe archive fails validation without publishing and recovers" {

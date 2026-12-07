@@ -182,6 +182,74 @@ load production-k3d-transition-setup
   [ -e "$MOCK_LOG.watch-pid" ]
 }
 
+@test "selective recovery stop skips zero replicas and stops running workloads" {
+  export MOCK_SELECTIVE_STOP=true MOCK_TRANSITION_PVCS=""
+  jq '(.items[] | select(.metadata.name == "search").spec.replicas)=0' \
+    "$MOCK_LOG.deployments" > deployments.next
+  mv deployments.next "$MOCK_LOG.deployments"
+  printf '[{"name":"recipes","replicas":0},{"name":"search","replicas":0}]\n' > "$TRANSITION_WORK/desired.json"
+  run_transition
+  [ "$status" -eq 0 ]
+  [ "$(wc -l < "$MOCK_LOG.transition-patches")" -eq 1 ]
+  grep -q '^recipes	' "$MOCK_LOG.transition-patches"
+  jq -e 'length == 2' "$TRANSITION_WORK/transition-1/original-identities.json"
+  jq -s -e 'length == 2 and all(.[]; .spec.replicas == 0)' "$TRANSITION_WORK/transition-1/submitted.jsonl"
+}
+
+@test "selective recovery stop watches and verifies an entirely stopped set without patches" {
+  export MOCK_SELECTIVE_STOP=true MOCK_TRANSITION_PVCS=""
+  jq '.items[].spec.replicas=0' "$MOCK_LOG.deployments" > deployments.next
+  mv deployments.next "$MOCK_LOG.deployments"
+  printf '[{"name":"recipes","replicas":0},{"name":"search","replicas":0}]\n' > "$TRANSITION_WORK/desired.json"
+  run_transition
+  [ "$status" -eq 0 ]
+  [ ! -e "$MOCK_LOG.transition-patches" ]
+  [ -e "$MOCK_LOG.watch-pid" ]
+  jq -e 'length == 0' "$TRANSITION_WORK/transition-1/original-identities.json"
+  grep -q '^get pods -o json$' "$MOCK_LOG"
+}
+
+@test "selective recovery stop rejects an API error after skipping every patch" {
+  export MOCK_SELECTIVE_STOP=true MOCK_TRANSITION_PVCS="" MOCK_TRANSITION_FAULT=final-api-error
+  jq '.items[].spec.replicas=0' "$MOCK_LOG.deployments" > deployments.next
+  mv deployments.next "$MOCK_LOG.deployments"
+  printf '[{"name":"recipes","replicas":0},{"name":"search","replicas":0}]\n' > "$TRANSITION_WORK/desired.json"
+  assert_transition_refused
+  [ ! -e "$MOCK_LOG.transition-patches" ]
+}
+
+@test "selective recovery stop rejects non-convergence after skipping every patch" {
+  export MOCK_SELECTIVE_STOP=true MOCK_TRANSITION_PVCS="" MOCK_TRANSITION_FAULT=stale
+  jq '.items[].spec.replicas=0' "$MOCK_LOG.deployments" > deployments.next
+  mv deployments.next "$MOCK_LOG.deployments"
+  printf '[{"name":"recipes","replicas":0},{"name":"search","replicas":0}]\n' > "$TRANSITION_WORK/desired.json"
+  assert_transition_refused
+  [ ! -e "$MOCK_LOG.transition-patches" ]
+}
+
+@test "selective recovery stop requires clean evidence for a terminating Pod of a zero replica Deployment" {
+  export MOCK_SELECTIVE_STOP=true MOCK_TRANSITION_PVCS="" MOCK_LINGERING_POD=clean
+  jq '(.items[] | select(.metadata.name == "search").spec.replicas)=0' \
+    "$MOCK_LOG.deployments" > deployments.next
+  mv deployments.next "$MOCK_LOG.deployments"
+  printf '[{"name":"recipes","replicas":0},{"name":"search","replicas":0}]\n' > "$TRANSITION_WORK/desired.json"
+  run_transition
+  [ "$status" -eq 0 ]
+  jq -e 'any(.[]; .uid == "search-terminating")' "$TRANSITION_WORK/transition-1/original-identities.json"
+  [ "$(wc -l < "$MOCK_LOG.transition-patches")" -eq 1 ]
+}
+
+@test "selective recovery stop rejects missing evidence for a terminating Pod of a zero replica Deployment" {
+  export MOCK_SELECTIVE_STOP=true MOCK_TRANSITION_PVCS="" MOCK_LINGERING_POD=missing
+  jq '(.items[] | select(.metadata.name == "search").spec.replicas)=0' \
+    "$MOCK_LOG.deployments" > deployments.next
+  mv deployments.next "$MOCK_LOG.deployments"
+  printf '[{"name":"recipes","replicas":0},{"name":"search","replicas":0}]\n' > "$TRANSITION_WORK/desired.json"
+  run_transition
+  [ "$status" -ne 0 ]
+  [[ $output == *"termination evidence is missing"* ]]
+}
+
 @test "transition rejects malformed complete watch events" {
   export MOCK_TRANSITION_FAULT=malformed
   assert_transition_refused
