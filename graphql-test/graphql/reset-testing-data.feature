@@ -4,7 +4,8 @@ Feature: Reset application data through private testing APIs
     * url 'http://traefik:3000/recipes'
     * method delete
     * status 204
-    * url 'http://ratings:8456/ratings'
+    * def ratingsResetUrl = java.lang.System.getenv('RATINGS_RESET_URL') || 'http://ratings:8456/ratings'
+    * url ratingsResetUrl
     * method delete
     * status 204
     * url 'http://traefik:3000/images'

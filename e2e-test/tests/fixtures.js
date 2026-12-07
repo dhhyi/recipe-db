@@ -26,7 +26,7 @@ export async function graphql(
 async function resetRestService(request, service) {
   const url =
     service === "ratings"
-      ? "http://ratings:8456/ratings"
+      ? process.env.RATINGS_RESET_URL || "http://ratings:8456/ratings"
       : `${process.env.REST_API}/${service}`;
   const response = await request.delete(url);
   const body = await response.text();
