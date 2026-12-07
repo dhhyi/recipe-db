@@ -1260,10 +1260,16 @@ preservation_manifest_argument() {
 }
 upload=upload.py
 root=$PWD driver=driver.sh capture_command="$result_directory/capture-command"
+smoke_verifier_resources_file="$result_directory/target-verifier-resources.tsv"
+smoke_verifier_run_id=0123456789abcdef01234567
 run_logged() {
   local log=$1
   shift
   "$@" > "$log" 2>&1
+}
+configure_smoke_verifier_cluster() {
+  [[ $1 == "$target_values" && $2 == target ]]
+  : > "$smoke_verifier_resources_file"
 }
 die() { printf '%s\n' "$*" >&2; exit 1; }
 mark() { :; }
@@ -1324,6 +1330,8 @@ run_release_verifier() {
   if [[ ${TRANSIENT_READ_FAIL:-false} == true && $3 == read-only &&
     $5 == retained-candidate-read-only && ! -e $result_directory/transient-read-attempt ]]; then
     : > "$result_directory/transient-read-attempt"
+    printf 'smoke verifier: Job smoke-aaaaaaaaaaaaaaaaaaaaaaaa; failure resources will be retained\n'
+    printf 'configmap/smoke-aaaaaaaaaaaaaaaaaaaaaaaa-input created\n'
     printf 'smoke-test failed: GraphQL request returned errors: search service is unavailable\n'
     return 1
   fi
@@ -1360,6 +1368,8 @@ SH
   grep -Fxq 'smoke-test failed: GraphQL request returned errors: search service is unavailable' \
     "$result_directory/logs/candidate-read-only.log"
   [ ! -s "$result_directory/logs/candidate-read-only-retry.log" ]
+  [ "$(cat "$result_directory/target-verifier-resources.tsv")" = \
+    $'job\tsmoke-aaaaaaaaaaaaaaaaaaaaaaaa\nconfigmap\tsmoke-aaaaaaaaaaaaaaaaaaaaaaaa-input' ]
 
   rm -rf "$result_directory/state/maintenance"
   : > "$result_directory/operations"
@@ -1372,6 +1382,50 @@ SH
   run env VERIFIER_STATUS=unavailable bash retained-release-test.sh
   [ "$status" -eq 0 ]
   [ "$(cat "$result_directory/operations")" = $'maintenance-enter\nbackup-capture\nrelease-stage\nrelease-migration-plan\nrelease-start\nverifier read-only retained-candidate-read-only\nrelease-readonly-result\nrelease-reopen\nverifier read-write retained-candidate-read-write\npreserve candidate-reopened\nrelease-website-result\nrelease-disposition' ]
+}
+
+@test "retained verifier Jobs are cleaned before release closeout requires no Pods" {
+  mkdir -p "$result_directory/logs" "$result_directory/state/maintenance"
+  local driver=driver.sh target_values=target.yaml
+  local release_state="$result_directory/state/maintenance" release_holder=backup-holder
+  local release_lease_uid=lease-uid reset_state=reset-state
+  jq -n '{status:"recovery-required",phase:"post-release-backup-failed"}' \
+    > "$release_state/backup-state.json"
+  sed -n '/^phase=retained-failed-release-closeout$/,/^phase=after-closeout-reset$/p' \
+    .scripts/backup-recovery-k3d.sh | sed '$d' > closeout-steps.sh
+  run_logged() {
+    local log=$1
+    shift
+    "$@" > "$log" 2>&1
+  }
+  configure_smoke_verifier_cluster() {
+    [[ $1 == "$target_values" && $2 == target ]]
+    printf 'configured\n' >> "$result_directory/closeout-order"
+  }
+  smoke_verifier_cleanup_retained() {
+    printf 'cleaned\n' >> "$result_directory/closeout-order"
+  }
+  release_lifecycle() {
+    [[ $1 == release-closeout && $2 == "$target_values" && $3 == "$release_state" ]]
+    printf 'closed\n' >> "$result_directory/closeout-order"
+    jq -n --arg uid "$release_lease_uid" --arg holder "$release_holder" '{
+      status:"recovery-closed",phase:"recovery-closed",
+      recoveryCloseout:{ownershipRetained:true,ownershipReleased:false,leaseUid:$uid,holder:$holder}
+    }' > "$release_state/backup-state.json"
+  }
+  bash() {
+    [[ $1 == "$driver" && $2 == kubectl ]]
+    jq -n --arg uid "$release_lease_uid" --arg holder "$release_holder" \
+      '{metadata:{uid:$uid},spec:{holderIdentity:$holder}}'
+  }
+  verify_retained_recovery_lease() { :; }
+  verify_recovery_barrier() { :; }
+  verify_preserved_storage() { :; }
+  verify_recovery_refusals() { :; }
+  mark() { :; }
+  # shellcheck disable=SC1091
+  source ./closeout-steps.sh
+  [ "$(cat "$result_directory/closeout-order")" = $'configured\ncleaned\nclosed' ]
 }
 
 @test "closeout recovery ownership checks require the exact retained UID holder operation and phase" {

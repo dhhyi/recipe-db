@@ -888,12 +888,23 @@ while ! jq -e '.migrationResult.outcome == "migration-succeeded"
 done
 run_logged "$result_directory/logs/release-start.log" \
   release_lifecycle release-start "$target_values" "$release_state" "$candidate_release"
+configure_smoke_verifier_cluster "$target_values" target
 if ! run_logged "$result_directory/logs/candidate-read-only.log" \
   run_release_verifier "$candidate_inventory" "$candidate_release" read-only \
   "$(preservation_manifest_argument)" retained-candidate-read-only; then
   grep -Fxq 'smoke-test failed: GraphQL request returned errors: search service is unavailable' \
     "$result_directory/logs/candidate-read-only.log" \
     || die 'candidate smoke verifier failed for a non-retryable reason'
+  candidate_read_only_job=$(sed -nE \
+    's/^smoke verifier: Job (smoke-[a-f0-9]{24}); failure resources will be retained$/\1/p' \
+    "$result_directory/logs/candidate-read-only.log")
+  [[ $candidate_read_only_job =~ ^smoke-[a-f0-9]{24}$ ]] \
+    || die 'candidate smoke retry has no verifiable failed Job identity'
+  printf 'job\t%s\n' "$candidate_read_only_job" >> "$smoke_verifier_resources_file"
+  if grep -Fxq "configmap/$candidate_read_only_job-input created" \
+    "$result_directory/logs/candidate-read-only.log"; then
+    printf 'configmap\t%s-input\n' "$candidate_read_only_job" >> "$smoke_verifier_resources_file"
+  fi
   sleep 30
   run_logged "$result_directory/logs/candidate-read-only-retry.log" \
     run_release_verifier "$candidate_inventory" "$candidate_release" read-only \
@@ -953,6 +964,9 @@ run_logged "$result_directory/logs/failed-candidate-read-only.log" \
 mark
 
 phase=retained-failed-release-closeout
+configure_smoke_verifier_cluster "$target_values" target
+run_logged "$result_directory/logs/pre-closeout-verifier-cleanup.log" \
+  smoke_verifier_cleanup_retained
 run_logged "$result_directory/logs/release-closeout.log" \
   release_lifecycle release-closeout "$target_values" "$release_state" "$release_holder" "CLOSEOUT-$release_holder"
 jq -e --arg uid "$release_lease_uid" --arg holder "$release_holder" '
