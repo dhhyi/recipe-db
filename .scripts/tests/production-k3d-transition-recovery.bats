@@ -193,9 +193,24 @@ assert_original_evidence_failure() {
     cleaned && /patch deployment\/.*"replicas":0/ {
       name=$0; sub(/^.*patch deployment\//,"",name); sub(/ .*/,"",name); seen[name]++
     }
+
     END {
       split("recipes images tags search browse", names)
       for (i in names) if (seen[names[i]] != 1) exit 1
       if (length(seen) != 5) exit 1
     }' "$MOCK_LOG"
+}
+
+@test "remaining selected PVC users after post-cleanup stop prohibit capture" {
+  export MOCK_BACKUP=true MOCK_CAPTURE_PVC_USER=true
+  local snapshot="$FIXTURE_ROOT/backups/stop-pvc-user"
+  jq '.timeoutSeconds=3' "$VALUES" > values.next
+  mv values.next "$VALUES"
+  run bash .scripts/production-k3d.sh backup-run "$VALUES" "$ARTIFACT" "$snapshot"
+  [ "$status" -ne 0 ]
+  [ -e "$MOCK_LOG.cleaned" ]
+  [ -e "$MOCK_LOG.capture-pvc-observed" ]
+  [[ $output == *"selected PVCs are still mounted by Pods"* ]]
+  [ ! -e "$snapshot/manifest.json" ]
+  run ! grep -q 'create -f .*copy-pod.json' "$MOCK_LOG"
 }

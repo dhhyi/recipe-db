@@ -1291,7 +1291,14 @@ PY
           ( -e $MOCK_LOG.copy-pod-active || ${MOCK_COPY_GONE_FAIL:-false} == true ) ]]; then
           jq -n --slurpfile pod "$MOCK_LOG.copy-pod" '{items:[$pod[0]]}'
         else
-          if [[ ${MOCK_CONVERGENCE_FAULT:-} == pvc-user && -e $MOCK_LOG.convergence-active ]]; then
+          if [[ ${MOCK_CAPTURE_PVC_USER:-false} == true && -e $MOCK_LOG.cleaned &&
+            -e $MOCK_LOG.capture-stop-checked ]]; then
+            transition_pods "$*" | jq '.items += [{
+              metadata:{name:"unexpected-pvc-user",uid:"unexpected-pvc-user"},
+              spec:{volumes:[{persistentVolumeClaim:{claimName:"recipes"}}]},
+              status:{phase:"Running"}}]'
+            touch "$MOCK_LOG.capture-pvc-observed"
+          elif [[ ${MOCK_CONVERGENCE_FAULT:-} == pvc-user && -e $MOCK_LOG.convergence-active ]]; then
             transition_pods "$*" | jq '
               [.items[] | select(.metadata.labels["app.kubernetes.io/name"] == "recipes")][0] as $pod |
               .items += [$pod | .metadata.name="unexpected-pvc-user" |
@@ -1300,6 +1307,13 @@ PY
             touch "$MOCK_LOG.convergence-observed"
           else
             transition_pods "$*"
+            if [[ ${MOCK_CAPTURE_PVC_USER:-false} == true && -e $MOCK_LOG.cleaned ]] &&
+              transition_deployments | jq -e 'all(.items[] |
+                select(.metadata.name == "recipes" or .metadata.name == "images" or
+                  .metadata.name == "tags" or .metadata.name == "search" or .metadata.name == "browse");
+                .spec.replicas == 0)' > /dev/null; then
+              touch "$MOCK_LOG.capture-stop-checked"
+            fi
           fi
         fi
         handled=true ;;
