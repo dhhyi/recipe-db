@@ -4,7 +4,7 @@ Feature: All Ratings Endpoint
   Background:
     * def backend = java.lang.System.getenv('REST_API')
     * print 'using backend: ', backend
-    * url backend
+    * url 'http://ratings:8456'
     * path 'ratings'
     * method delete
     * status 204

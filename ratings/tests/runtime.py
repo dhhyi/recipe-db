@@ -138,6 +138,19 @@ class RatingsRuntimeTest(unittest.TestCase):
         )
         self.assertEqual(result.stdout, "403")
 
+    def test_h2_form_body_without_content_length(self):
+        self.start()
+        result = subprocess.run(
+            ["curl", "--silent", "--show-error", "--http2-prior-knowledge",
+             "--max-time", "15", "--request", "PUT", "--header", "Content-Length:",
+             "--data-binary", "rating=5&userId=stream",
+             f"http://127.0.0.1:{self.h2_port}/ratings/stream"],
+            stdout=subprocess.PIPE, check=True,
+        )
+        self.assertEqual(json.loads(result.stdout)["rating"], 5)
+        self.assertEqual(json.loads(self.request("GET", "/ratings/stream?userId=stream")[1]),
+                         {"rating": 5})
+
     def start_guest(self, source):
         app = Path(self.directory.name) / "app"
         app.mkdir()
