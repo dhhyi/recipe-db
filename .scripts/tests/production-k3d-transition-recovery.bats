@@ -181,6 +181,24 @@ assert_original_evidence_failure() {
     any(.spec.template.spec.containers[].env[]?; .name == "MODE" and .value == "backup")' "$MOCK_LOG.deployments"
 }
 
+@test "maintenance capture retains its barrier and Lease after a partial post-cleanup stop" {
+  export MOCK_BACKUP=true
+  local snapshot="$FIXTURE_ROOT/backups/maintenance-stop"
+  run bash .scripts/production-k3d.sh maintenance-enter "$VALUES" "$ARTIFACT" "$snapshot"
+  [ "$status" -eq 0 ]
+  export MOCK_CAPTURE_PATCH_FAIL=images
+  run bash .scripts/production-k3d.sh backup-capture "$VALUES" "$snapshot"
+  [ "$status" -ne 0 ]
+  [ -e "$MOCK_LOG.cleaned" ]
+  [ -e "$MOCK_LOG.capture-patch-failed" ]
+  [ ! -e "$snapshot/manifest.json" ]
+  run ! grep -q 'create -f .*copy-pod.json' "$MOCK_LOG"
+  [ -e "$MOCK_LOG.lease" ]
+  jq -e '.status == "recovery-required"' "$snapshot/backup-state.json"
+  jq -e '.items[] | select(.metadata.name == "graphql") |
+    any(.spec.template.spec.containers[].env[]?; .name == "MODE" and .value == "backup")' "$MOCK_LOG.deployments"
+}
+
 @test "post-cleanup stop submits all selected workloads before checking convergence" {
   export MOCK_BACKUP=true
   local snapshot="$FIXTURE_ROOT/backups/stop-submission"
@@ -192,8 +210,10 @@ assert_original_evidence_failure() {
     cleaned && /get pods -o json/ {exit}
     cleaned && /patch deployment\/.*"replicas":0/ {
       name=$0; sub(/^.*patch deployment\//,"",name); sub(/ .*/,"",name); seen[name]++
+      count++
+      next
     }
-
+    cleaned && count > 0 && count < 5 && / (get|wait|rollout|scale) / {exit 1}
     END {
       split("recipes images tags search browse", names)
       for (i in names) if (seen[names[i]] != 1) exit 1
