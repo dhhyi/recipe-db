@@ -632,6 +632,24 @@ verify_preserved_storage() {
   cp "$result_directory/$label-pvcs.json" "$result_directory/recovery-observed-pvcs.json"
 }
 
+smoke_verifier_cleanup_retained_workloads() {
+  local resources_file=${smoke_verifier_resources_file:-} retained_pvcs filtered rc
+  [[ -n $resources_file && -f $resources_file ]] || return 1
+  retained_pvcs=$(awk -F '\t' '$1 == "pvc" {print}' "$resources_file") || return 1
+  filtered="$resources_file.workloads"
+  awk -F '\t' '$1 != "pvc" {print}' "$resources_file" > "$filtered" || return 1
+  mv "$filtered" "$resources_file" || return 1
+  if smoke_verifier_cleanup_retained; then
+    rc=0
+  else
+    rc=$?
+  fi
+  if [[ -n $retained_pvcs ]]; then
+    printf '%s\n' "$retained_pvcs" >> "$resources_file" || return 1
+  fi
+  return "$rc"
+}
+
 verify_recovery_isolation() {
   local state=$1 holder
   jq -e '.status == "reset-ready" or .status == "recovery-required"' \
@@ -966,7 +984,7 @@ mark
 phase=retained-failed-release-closeout
 configure_smoke_verifier_cluster "$target_values" target
 run_logged "$result_directory/logs/pre-closeout-verifier-cleanup.log" \
-  smoke_verifier_cleanup_retained
+  smoke_verifier_cleanup_retained_workloads
 run_logged "$result_directory/logs/release-closeout.log" \
   release_lifecycle release-closeout "$target_values" "$release_state" "$release_holder" "CLOSEOUT-$release_holder"
 jq -e --arg uid "$release_lease_uid" --arg holder "$release_holder" '

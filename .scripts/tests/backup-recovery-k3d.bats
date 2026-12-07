@@ -1389,10 +1389,15 @@ SH
   local driver=driver.sh target_values=target.yaml
   local release_state="$result_directory/state/maintenance" release_holder=backup-holder
   local release_lease_uid=lease-uid reset_state=reset-state
+  local smoke_verifier_resources_file="$result_directory/target-verifier-resources.tsv"
   jq -n '{status:"recovery-required",phase:"post-release-backup-failed"}' \
     > "$release_state/backup-state.json"
+  printf 'job\tsmoke-aaaaaaaaaaaaaaaaaaaaaaaa\nconfigmap\tsmoke-aaaaaaaaaaaaaaaaaaaaaaaa-input\npvc\tsmoke-bbbbbbbbbbbbbbbbbbbbbbbb-manifest\n' \
+    > "$smoke_verifier_resources_file"
   sed -n '/^phase=retained-failed-release-closeout$/,/^phase=after-closeout-reset$/p' \
     .scripts/backup-recovery-k3d.sh | sed '$d' > closeout-steps.sh
+  sed -n '/^smoke_verifier_cleanup_retained_workloads() {/,/^}/p' \
+    .scripts/backup-recovery-k3d.sh > cleanup-workloads-function.sh
   run_logged() {
     local log=$1
     shift
@@ -1403,6 +1408,9 @@ SH
     printf 'configured\n' >> "$result_directory/closeout-order"
   }
   smoke_verifier_cleanup_retained() {
+    [ "$(cat "$smoke_verifier_resources_file")" = \
+      $'job\tsmoke-aaaaaaaaaaaaaaaaaaaaaaaa\nconfigmap\tsmoke-aaaaaaaaaaaaaaaaaaaaaaaa-input' ]
+    : > "$smoke_verifier_resources_file"
     printf 'cleaned\n' >> "$result_directory/closeout-order"
   }
   release_lifecycle() {
@@ -1424,8 +1432,12 @@ SH
   verify_recovery_refusals() { :; }
   mark() { :; }
   # shellcheck disable=SC1091
+  source ./cleanup-workloads-function.sh
+  # shellcheck disable=SC1091
   source ./closeout-steps.sh
   [ "$(cat "$result_directory/closeout-order")" = $'configured\ncleaned\nclosed' ]
+  [ "$(cat "$smoke_verifier_resources_file")" = \
+    $'pvc\tsmoke-bbbbbbbbbbbbbbbbbbbbbbbb-manifest' ]
 }
 
 @test "closeout recovery ownership checks require the exact retained UID holder operation and phase" {
