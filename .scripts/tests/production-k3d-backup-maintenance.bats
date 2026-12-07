@@ -59,7 +59,7 @@ load production-k3d-backup-helpers
 
 @test "maintenance capture stays blocked until verified restoration and retries failed restoration" {
   export MOCK_BACKUP=true
-  local snapshot="$FIXTURE_ROOT/backups/maintenance" holder
+  local snapshot="$FIXTURE_ROOT/backups/maintenance" holder before
   run bash .scripts/production-k3d.sh maintenance-enter "$VALUES" "$ARTIFACT" "$snapshot"
   [ "$status" -eq 0 ]
   holder=$(jq -er .backupId "$snapshot/backup-state.json")
@@ -83,15 +83,21 @@ load production-k3d-backup-helpers
   jq -e '.phase == "upload-pending"' "$snapshot/backup-state.json" > /dev/null
   jq -n --arg id "$holder" '{backupId:$id,status:"verified-upload"}' > "$FIXTURE_ROOT/backups/status.json"
   export MOCK_PROJECTION_FAIL=true
+  before=$(wc -l < "$MOCK_LOG")
   run bash .scripts/production-k3d.sh maintenance-restore "$VALUES" "$snapshot"
   [ "$status" -ne 0 ]
+  run ! awk -v before="$before" 'NR > before && /patch deployment\/recipes .*"replicas":0/ {found=1}
+    END {exit !found}' "$MOCK_LOG"
   jq -e '.status == "backup-mode" and .phase == "restoration-pending"' \
     "$snapshot/backup-state.json" > /dev/null
   jq -e '.items[] | select(.metadata.name == "graphql")
     | .spec.template.spec.containers[0].env[0].value == "backup"' "$MOCK_LOG.deployments" > /dev/null
   export MOCK_PROJECTION_FAIL=false
+  before=$(wc -l < "$MOCK_LOG")
   run bash .scripts/production-k3d.sh maintenance-restore "$VALUES" "$snapshot"
   [ "$status" -eq 0 ]
+  awk -v before="$before" 'NR > before && /patch deployment\/recipes .*"replicas":0/ {found=1}
+    END {exit !found}' "$MOCK_LOG"
   jq -e '.status == "captured" and .phase == "captured" and .maintenanceRestored == true' \
     "$snapshot/backup-state.json" > /dev/null
   jq -e --arg holder "$holder" '.spec.holderIdentity == $holder

@@ -1201,10 +1201,18 @@ backup_transition_validate_anchor() {
 }
 
 backup_transition_submit() {
-  local desired name patch
+  local selective_stop=${1:-false} desired name patch
   : > "$backup_transition_dir/submitted.jsonl"
   while IFS= read -r desired; do
     name=$(jq -er .name <<< "$desired") || return 1
+    if [[ $selective_stop == true ]] && jq -e '.replicas == 0 and (has("mode") | not)' <<< "$desired" > /dev/null \
+      && jq -e --arg name "$name" '
+      any(.items[]; .metadata.name == $name and .spec.replicas == 0)
+    ' "$backup_transition_dir/initial-deployments.json" > /dev/null; then
+      jq -c --arg name "$name" '.items[] | select(.metadata.name == $name)' \
+        "$backup_transition_dir/initial-deployments.json" >> "$backup_transition_dir/submitted.jsonl" || return 1
+      continue
+    fi
     patch=$(jq -cn --argjson desired "$desired" \
       --slurpfile deployments "$backup_transition_dir/initial-deployments.json" '
       def mode($mode): {name:.name,env:[{name:"MODE",value:$mode}]};
@@ -1490,13 +1498,13 @@ backup_transition_wait() {
 }
 
 backup_transition_run() {
-  local desired=$1 pvcs=${2:-} anchor=${3:-} result=0
+  local desired=$1 pvcs=${2:-} anchor=${3:-} selective_stop=${4:-false} result=0
   if backup_transition_begin "$desired" "$anchor"; then
     if [[ -n $pvcs ]]; then
       cp "$pvcs" "$backup_transition_dir/pvcs.jsonl" || result=1
     fi
     if ((result == 0)); then
-      backup_transition_submit && backup_transition_wait || result=$?
+      backup_transition_submit "$selective_stop" && backup_transition_wait || result=$?
     fi
   else
     result=$?
@@ -1514,17 +1522,17 @@ backup_transition_run() {
 }
 
 backup_stop() {
-  local names=$1 desired
+  local names=$1 selective_stop=${2:-false} desired
   desired="$work/stop-desired-$((${backup_transition_sequence:-0} + 1)).json"
   jq -cn --argjson names "$names" '$names | map({name:.,replicas:0})' > "$desired" || return 1
   if [[ $names == '[]' ]]; then
     return 0
   fi
-  backup_transition_run "$desired"
+  backup_transition_run "$desired" "" "" "$selective_stop"
 }
 
 backup_scale_zero() {
-  backup_stop "$(< "$work/maintenance-workloads.json")" || return 1
+  backup_stop "$(< "$work/maintenance-workloads.json")" "${1:-false}" || return 1
   backup_wait_selected_pvcs_unmounted || return 1
 }
 
@@ -1980,7 +1988,7 @@ backup_restore_production() {
     printf 'production: cleanup workers could not be stopped; GraphQL remains blocked\n' >&2
     return 1
   }
-  backup_scale_zero || failed=true
+  backup_scale_zero true || failed=true
   if ! $failed; then
     kube get deployments -o json > "$work/mode-deployments.json" || failed=true
   fi
@@ -2045,7 +2053,7 @@ backup_restore_maintenance() {
     "$(jq -er .source.artifact "$snapshot/backup-state.json")" || return 1
   backup_remove_copy_pods || return 1
   backup_remove_cleanup_job || return 1
-  backup_scale_zero || failed=true
+  backup_scale_zero true || failed=true
   if ! $failed; then
     kube get deployments -o json > "$work/mode-deployments.json" || failed=true
   fi
