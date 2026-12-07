@@ -401,6 +401,30 @@ assert_backup_preopen_drift_blocks() {
     END {exit !found}' "$MOCK_LOG"
 }
 
+@test "unexpected selected PVC user blocks maintenance recovery after capture" {
+  export MOCK_BACKUP=true
+  local snapshot="$FIXTURE_ROOT/backups/maintenance" holder before manifest_hash
+  run bash .scripts/production-k3d.sh maintenance-enter "$VALUES" "$ARTIFACT" "$snapshot"
+  [ "$status" -eq 0 ]
+  holder=$(jq -r .backupId "$snapshot/backup-state.json")
+  run bash .scripts/production-k3d.sh backup-capture "$VALUES" "$snapshot"
+  [ "$status" -eq 0 ]
+  manifest_hash=$(sha256sum "$snapshot/manifest.json")
+  jq -n --arg id "$holder" '{backupId:$id,status:"verified-upload"}' > "$FIXTURE_ROOT/backups/status.json"
+  before=$(wc -l < "$MOCK_LOG")
+  export MOCK_RECOVERY_PVC_USER=true
+  run bash .scripts/production-k3d.sh maintenance-restore "$VALUES" "$snapshot"
+  [ "$status" -ne 0 ]
+  [[ $output == *"selected PVCs are still mounted by Pods"* ]]
+  [ "$(sha256sum "$snapshot/manifest.json")" = "$manifest_hash" ]
+  [ -e "$MOCK_LOG.lease" ]
+  jq -e '.status == "backup-mode" and .phase == "restoration-pending"' "$snapshot/backup-state.json"
+  run ! awk -v before="$before" 'NR > before && /patch deployment\/.*"value":"production"/ {found=1}
+    END {exit !found}' "$MOCK_LOG"
+  run ! awk -v before="$before" 'NR > before && /set env deployment\/graphql MODE=(production|maintenance)/ {found=1}
+    END {exit !found}' "$MOCK_LOG"
+}
+
 @test "resume watch failure retains the GraphQL barrier and recovery Lease" {
   export MOCK_BACKUP=true
   local snapshot="$FIXTURE_ROOT/backups/resume-watch" holder before

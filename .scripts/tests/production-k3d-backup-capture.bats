@@ -53,6 +53,21 @@ load production-k3d-backup-helpers
   jq -e 'all(.items[] | select(.metadata.name == "recipes" or .metadata.name == "images" or .metadata.name == "tags"); .spec.replicas == 0)' "$MOCK_LOG.deployments"
 }
 
+@test "standalone capture retains the barrier when recovery cannot inspect Pods" {
+  export MOCK_BACKUP=true
+  local snapshot="$FIXTURE_ROOT/backups/recovery-list-failure"
+  export MOCK_RECOVERY_LIST_FAIL_AFTER_CAPTURE="$snapshot"
+  run bash .scripts/production-k3d.sh backup-run "$VALUES" "$ARTIFACT" "$snapshot"
+  [ "$status" -ne 0 ]
+  [[ $output == *"snapshot copied but production recovery failed"* ]]
+  [ -e "$MOCK_LOG.recovery-list-failed" ]
+  [ -e "$snapshot/tags.tar" ]
+  [ ! -e "$snapshot/manifest.json" ]
+  [ -e "$MOCK_LOG.lease" ]
+  jq -e '.status == "recovery-required"' "$snapshot/backup-state.json"
+  run ! grep -q 'set env deployment/graphql MODE=production' "$MOCK_LOG"
+}
+
 @test "unsafe archive fails validation without publishing and recovers" {
   export MOCK_BACKUP=true
   ln -s /etc/passwd "$FIXTURE_ROOT/tar-data/recipes/unsafe-link"

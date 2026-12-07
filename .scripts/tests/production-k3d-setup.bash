@@ -1136,6 +1136,11 @@ printf 'kubectl %s\n' "$*" >> "$MOCK_LOG"
         [[ ${MOCK_NATS_INIT_FAIL:-false} != true ]] || exit 1
         handled=true ;;
       *" get --raw /api/v1/namespaces/recipe-db/pods")
+        if [[ -n ${MOCK_RECOVERY_LIST_FAIL_AFTER_CAPTURE:-} &&
+          -f $MOCK_RECOVERY_LIST_FAIL_AFTER_CAPTURE/tags.tar && ! -e $MOCK_LOG.copy-pod-active ]]; then
+          touch "$MOCK_LOG.recovery-list-failed"
+          exit 1
+        fi
         transition_pods "$*"
         handled=true ;;
       *" get --raw /api/v1/namespaces/recipe-db/pods?watch=true&resourceVersion="*)
@@ -1291,7 +1296,12 @@ PY
           ( -e $MOCK_LOG.copy-pod-active || ${MOCK_COPY_GONE_FAIL:-false} == true ) ]]; then
           jq -n --slurpfile pod "$MOCK_LOG.copy-pod" '{items:[$pod[0]]}'
         else
-          if [[ ${MOCK_CONVERGENCE_FAULT:-} == pvc-user && -e $MOCK_LOG.convergence-active ]]; then
+          if [[ ${MOCK_RECOVERY_PVC_USER:-false} == true && $* == *" get pods -o json" ]]; then
+            transition_pods "$*" | jq '.items += [{
+              metadata:{name:"unexpected-pvc-user",uid:"unexpected-pvc-user"},
+              spec:{containers:[{name:"foreign"}],volumes:[{persistentVolumeClaim:{claimName:"recipes"}}]},
+              status:{phase:"Running"}}]'
+          elif [[ ${MOCK_CONVERGENCE_FAULT:-} == pvc-user && -e $MOCK_LOG.convergence-active ]]; then
             transition_pods "$*" | jq '
               [.items[] | select(.metadata.labels["app.kubernetes.io/name"] == "recipes")][0] as $pod |
               .items += [$pod | .metadata.name="unexpected-pvc-user" |
