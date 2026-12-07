@@ -53,11 +53,13 @@ kube() {
         echo fault:deadline >> "$MOCK_LOG"
         sleep 3
       fi
-      if [[ $MOCK_TRANSITION_FAULT == final-api-error && -e $MOCK_LOG.transition-patches ]]; then
+      if [[ $MOCK_TRANSITION_FAULT == final-api-error &&
+        ( -e $MOCK_LOG.transition-patches || ${MOCK_SELECTIVE_STOP:-false} == true && -e $MOCK_LOG.original-pods ) ]]; then
         echo fault:final-api-error >> "$MOCK_LOG"
         return 1
       fi
-      if [[ $MOCK_TRANSITION_FAULT == stale && -e $MOCK_LOG.transition-patches ]]; then
+      if [[ $MOCK_TRANSITION_FAULT == stale &&
+        ( -e $MOCK_LOG.transition-patches || ${MOCK_SELECTIVE_STOP:-false} == true && -e $MOCK_LOG.original-pods ) ]]; then
         echo fault:stale >> "$MOCK_LOG"
         transition_deployments | jq '.items[0].status.observedGeneration=0'
       elif [[ $MOCK_TRANSITION_FAULT == barrier-final-generation && -e $MOCK_LOG.transition-patches ]]; then
