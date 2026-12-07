@@ -113,6 +113,107 @@ public class RecipeTools(
         return JsonSerializer.Serialize(recipes.Select(r => new { r.Id, r.Name }), JsonOptions);
     }
 
+    [McpServerTool(Name = "search_recipes")]
+    [Description(
+        "Searches eventually consistent indexed recipes, 20 results per page. " +
+        "Provide a page number to paginate; an empty query searches all recipes. " +
+        "Use 'get_recipe' for full authoritative details."
+    )]
+    public async Task<string> SearchRecipes(
+        [Description("Search text; empty searches all recipes")] string query,
+        [Description("Positive page number, starting at 1")] int page = 1
+    )
+    {
+        if (query is null) throw new McpException("Query is required.");
+        if (page < 1) throw new McpException("Page must be a positive integer.");
+
+        var trimmed = query.Trim();
+        var options = JsonSerializer.SerializeToElement(new
+        {
+            q = trimmed.Length == 0 ? "*" : trimmed,
+            page,
+            per_page = 20,
+        });
+        var response = await client.SearchRecipes.ExecuteAsync(options);
+        if (response.Errors.Count > 0) throw GraphQLError(response.Errors);
+
+        var result = response.Data?.SearchRecipes
+            ?? throw new McpException("Failed to search recipes: no result returned");
+        return JsonSerializer.Serialize(new
+        {
+            recipes = result.Hits.Select(hit => new { hit.Id, hit.Name }),
+            result.Found,
+            result.Page,
+            result.PerPage,
+        }, JsonOptions);
+    }
+
+    [McpServerTool(Name = "get_search_schema")]
+    [Description(
+        "Returns the live search collection schema through GraphQL. Use it to discover indexed fields " +
+        "and their search, filter, sort and facet capabilities before advanced search. The index is " +
+        "eventually consistent and may lag authoritative recipe data."
+    )]
+    public async Task<string> GetSearchSchema()
+    {
+        var response = await client.GetSearchSchema.ExecuteAsync();
+        if (response.Errors.Count > 0) throw GraphQLError(response.Errors);
+        var schema = response.Data?.SearchSchema
+            ?? throw new McpException("Failed to get search schema: no result returned");
+        return JsonSerializer.Serialize(schema, JsonOptions);
+    }
+
+    [McpServerTool(Name = "search_recipes_advanced")]
+    [Description(
+        "Searches the eventually consistent index using flat search options. Call 'get_search_schema' " +
+        "to discover supported fields and capabilities. For example, use query_by: '<text-field>', " +
+        "filter_by: '<field>:=<value>', sort_by: '<field>:asc', or facet_by: '<facet-field>'. " +
+        "Indexed tag IDs identify tags for filtering; selected tags are enriched from current inventory " +
+        "and missing IDs are omitted. Ratings are indexed aggregates, not authoritative live ratings. " +
+        "Application semantics: indexed timestamps are Unix microseconds; unrated recipes have rating " +
+        "average and count zero; the name-sort key is normalized for ordering, not display. " +
+        "ID and name always return; request rating or tags via fields. Use 'get_recipe' for authoritative details."
+    )]
+    public async Task<string> SearchRecipesAdvanced(
+        [Description("Flat options object with required string q and string, number or boolean values.")] JsonElement options,
+        [Description("Optional indexed rating and enriched tags to include.")] string[]? fields = null
+    )
+    {
+        if (options.ValueKind != JsonValueKind.Object ||
+            !options.TryGetProperty("q", out var query) || query.ValueKind != JsonValueKind.String ||
+            options.EnumerateObject().Any(option => option.Value.ValueKind is not
+                (JsonValueKind.String or JsonValueKind.Number or JsonValueKind.True or JsonValueKind.False)))
+            throw new McpException("Options must be a flat object with a string q and only string, number or boolean values.");
+        if (fields is not null && fields.Any(field => field is not ("rating" or "tags")))
+            throw new McpException("Fields must contain only rating or tags.");
+
+        var includeRating = fields?.Contains("rating") == true;
+        var includeTags = fields?.Contains("tags") == true;
+        var response = await client.SearchRecipesAdvanced.ExecuteAsync(options, includeRating, includeTags);
+        if (response.Errors.Count > 0) throw GraphQLError(response.Errors);
+        var result = response.Data?.SearchRecipes
+            ?? throw new McpException("Failed to search recipes: no result returned");
+        if (includeTags && result.Hits.Any(hit => hit.Tags is null))
+            throw new McpException("Failed to search recipes: requested tag enrichment unavailable");
+        var hits = result.Hits.Select(hit =>
+        {
+            var value = new Dictionary<string, object?> { ["id"] = hit.Id, ["name"] = hit.Name };
+            if (includeRating) value["rating"] = hit.Rating is null ? null : new
+            {
+                hit.Rating.Average,
+                hit.Rating.Count,
+            };
+            if (includeTags) value["tags"] = hit.Tags!.Select(tag => new
+            {
+                tag.Id,
+                tag.Name,
+                category = new { tag.Category.Id, tag.Category.Name, tag.Category.Color },
+            });
+            return value;
+        });
+        return JsonSerializer.Serialize(new { hits, result.Found, result.Page, result.PerPage, result.Facets }, JsonOptions);
+    }
+
     [McpServerTool(Name = "get_recipe")]
     [Description(
         "Returns the full details of a single recipe (name, method, ingredients, rating, ordered images, " +
@@ -148,6 +249,7 @@ public class RecipeTools(
                         code = error.Extensions?.GetValueOrDefault("code"),
                         status = error.Extensions?.GetValueOrDefault("status"),
                         service = error.Extensions?.GetValueOrDefault("service"),
+                        errors = error.Extensions?.GetValueOrDefault("errors"),
                     }),
                 },
                 JsonOptions
@@ -159,8 +261,7 @@ public class RecipeTools(
     {
         var extensions = error.Extensions;
         if (
-            extensions?.GetValueOrDefault("code")?.ToString() != "service-unavailable"
-            || extensions.GetValueOrDefault("status")?.ToString() != "503"
+            extensions?.GetValueOrDefault("status")?.ToString() is not ("502" or "503" or "504")
             || error.Path is not { Count: >= 2 } path
             || !string.Equals(path[0]?.ToString(), "recipe", StringComparison.Ordinal)
         )
@@ -247,9 +348,6 @@ public class RecipeTools(
             var code = error.Extensions?.TryGetValue("code", out var codeValue) == true
                 ? $"{codeValue}: "
                 : "";
-            var field = error.Extensions?.TryGetValue("field", out var fieldValue) == true
-                ? $" (field: {fieldValue})"
-                : "";
             var status = error.Extensions?.TryGetValue("status", out var statusValue) == true
                 ? $" (status: {statusValue})"
                 : "";
@@ -265,7 +363,7 @@ public class RecipeTools(
             var effects = partialEffects.Length == 0
                 ? ""
                 : $" ({string.Join(", ", partialEffects)})";
-            return $"{code}{error.Message}{field}{status}{validationErrors}{effects}";
+            return $"{code}{error.Message}{status}{validationErrors}{effects}";
         })));
     }
 

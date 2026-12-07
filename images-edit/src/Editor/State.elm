@@ -358,7 +358,11 @@ step msg model =
                                     | phase = SaveFailed
                                     , error =
                                         Just
-                                            (if error == "authentication-required" || error == "forbidden" || error == "maintenance-mode" then
+                                            (if
+                                                List.any
+                                                    (\code -> error == code || String.startsWith (code ++ " | ") error)
+                                                    [ "authentication-required", "forbidden", "maintenance-mode" ]
+                                             then
                                                 error
 
                                              else

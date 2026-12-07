@@ -9,7 +9,10 @@ import {
 
 export { identityHtml, imageMocks, images, source };
 
-const [capabilities, galleryReads, { responses, ...upload }] = errorMocks;
+const [capabilities, galleryReads] = errorMocks;
+const { responses, ...upload } = errorMocks.find(
+  (mock) => mock.variables.recipeId === "test-recipe",
+);
 
 export const graphqlMocks = [
   capabilities,

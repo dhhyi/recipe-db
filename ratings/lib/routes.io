@@ -81,18 +81,18 @@ RESTAPI put := method(request,
         id := request at("path") at(1)
         if (id != nil,
         if (request at("payload") != nil,
-            if (request at("payload") at("rating") == nil, return request errorBadRequest("Missing rating", "missing-field", "rating"))
-            if (request at("payload") at("userId") == nil, return request errorBadRequest("Missing userId", "missing-field", "userId"))
+            if (request at("payload") at("rating") == nil, return request errorBadRequest("Missing rating", "missing-field", "formParameter", "rating"))
+            if (request at("payload") at("userId") == nil, return request errorBadRequest("Missing userId", "missing-field", "formParameter", "userId"))
 
             rating := request at("payload") at("rating") asNumber
-            if (list(1, 2, 3, 4, 5) contains(rating) == false, return request errorBadRequest("Rating must be one of 1, 2, 3, 4, or 5", "invalid-field", "rating"))
+            if (list(1, 2, 3, 4, 5) contains(rating) == false, return request errorBadRequest("Rating must be one of 1, 2, 3, 4, or 5", "invalid-field", "formParameter", "rating"))
 
             userId := request at("payload") at("userId")
             data := db addRating(id, rating, userId) asJson
             return request sendData(data)
             )
         )
-        return request errorBadRequest("Missing rating", "missing-field", "rating")
+        return request errorBadRequest("Missing rating", "missing-field", "formParameter", "rating")
     )
 
     return request errorNotFound
@@ -111,7 +111,7 @@ RESTAPI post := method(request,
     )
     id := request at("rawPayload")
     if (id size == 0 or id containsSeq("\0") or Encoding validUtf8(id) not,
-        return request errorBadRequest("Invalid recipe ID", "invalid-input", nil)
+        return request errorBadRequest("Invalid recipe ID", "invalid-input", nil, nil)
     )
     db deleteRecipeRatings(id)
     return request sendNoContent
@@ -123,7 +123,7 @@ RESTAPI delete := method(request,
     if (path at(0) == "ratings" and path size == 2 and path at(1) != "",
         userId := request at("query") at("userId")
         if (userId == nil,
-            return request errorBadRequest("Missing userId", "missing-field", "userId")
+            return request errorBadRequest("Missing userId", "missing-field", "queryParameter", "userId")
         )
         data := db deleteRating(path at(1), userId) asJson
         return request sendData(data)

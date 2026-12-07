@@ -19,6 +19,7 @@
    :form (model/blank-form)
    :baseline (model/blank-form)
    :name-error? false
+   :name-errors []
    :inspiration-errors {}
    :pending-save? false
    :unresolved-saved-fields #{}
@@ -54,8 +55,7 @@
 (defn- optional-inspirations-errors? [errors]
   (and (seq errors)
        (every? (fn [{:keys [extensions path]}]
-                 (and (= "service-unavailable" (:code extensions))
-                      (= 503 (:status extensions))
+                 (and (contains? #{502 503 504} (:status extensions))
                       (= "inspirations" (:service extensions))
                       (= ["recipe" "inspirations"] path)))
                errors)))
@@ -300,7 +300,7 @@
      db
      (-> db
          (assoc-in [:form :name] value)
-         (assoc :name-error? false)
+         (assoc :name-error? false :name-errors [])
          clear-saved-feedback-when-dirty))))
 
 (rf/reg-event-db
@@ -413,7 +413,7 @@
                       :variables (cond-> {:input (model/form->input (:form db) {:inspirations-online (:inspirations-online db)})}
                                    (= :edit page) (assoc :id (get-in db [:route :id])))
                       :callback [::saved]}]
-         {:db (assoc db :status :saving :name-error? false :inspiration-errors {} :ingredient-errors {}
+         {:db (assoc db :status :saving :name-error? false :name-errors [] :inspiration-errors {} :ingredient-errors {}
                      :submitted-ingredient-indexes (model/submitted-ingredient-indexes
                                                     (get-in db [:form :ingredients]))
                      :feedback nil :save-failed? false)
@@ -479,7 +479,7 @@
                creating? (and (= :new page) (some #{"recipe-created"} completed-steps))
                updating? (and (= :edit page) (= recipe-id (get-in db [:route :id])))
                partial? (or creating? updating?)]
-           (if (and partial? (not (unknown-write-outcome? errors)))
+           (if partial?
              (let [form (:form db)
                    input (model/form->input form)
                    saved-core (model/recipe->form
@@ -509,6 +509,7 @@
                             :baseline baseline
                             :route (if creating? (assoc (:route db) :page :edit :id recipe-id) (:route db))
                             :name-error? (boolean (some model/name-validation-error? errors))
+                            :name-errors (vec (model/name-validation-details errors))
                             :inspiration-errors (model/inspiration-validation-errors errors (:inspirations form))
                             :ingredient-errors ingredient-errors
                             :pending-save? true
@@ -568,6 +569,7 @@
                         errors (get-in db [:form :ingredients]) (:submitted-ingredient-indexes db) inspirations)]
                    {:db (assoc db :status :idle
                                :name-error? name-error?
+                               :name-errors (vec (model/name-validation-details errors))
                                :inspiration-errors (model/inspiration-validation-errors errors inspirations)
                                :ingredient-errors ingredient-errors
                                :save-failed? true
@@ -578,7 +580,7 @@
          (let [synchronized (synchronized-save db recipe nil)]
            {:db (merge db synchronized
                        {:status :idle
-                        :name-error? false
+                        :name-error? false :name-errors []
                         :pending-save? false
                         :route (assoc (:route db) :page :edit :id id)
                         :save-failed? (boolean (seq (:unresolved-saved-fields synchronized)))})
@@ -590,7 +592,7 @@
        id
        (let [synchronized (synchronized-save db recipe nil)]
          {:db (merge db synchronized
-                     {:status :idle :name-error? false :pending-save? false
+                     {:status :idle :name-error? false :name-errors [] :pending-save? false
                       :save-failed? (boolean (seq (:unresolved-saved-fields synchronized)))})})
 
        :else
@@ -606,7 +608,7 @@
      (let [unresolved (:unresolved-saved-fields db)]
        (assoc db
               :form (merge (:baseline db) (select-keys (:form db) unresolved))
-              :name-error? false
+              :name-error? false :name-errors []
               :inspiration-errors {}
               :ingredient-errors {}
               :ingredient-structure-version (inc (or (:ingredient-structure-version db) 0))

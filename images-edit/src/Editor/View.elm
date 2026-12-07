@@ -117,18 +117,39 @@ editorView model =
 
 errorMessage : String -> Html Msg
 errorMessage error =
-    case error of
+    let
+        parts : List String
+        parts =
+            String.split " | " error
+
+        code : String
+        code =
+            List.head parts |> Maybe.withDefault ""
+
+        details : String
+        details =
+            List.drop 1 parts |> String.join " | "
+
+        withDetails : String -> String
+        withDetails message =
+            if String.isEmpty details then
+                message
+
+            else
+                message ++ " " ++ details
+    in
+    case code of
         "maintenance-mode" ->
             div [ attribute "role" "alert", class "feedback warning" ]
-                [ p [] [ text "Wartungsarbeiten: Änderungen sind vorübergehend nicht möglich. Lesen bleibt verfügbar." ] ]
+                [ p [] [ text (withDetails "Wartungsarbeiten: Änderungen sind vorübergehend nicht möglich. Lesen bleibt verfügbar.") ] ]
 
         "authentication-required" ->
             div [ attribute "role" "alert", class "feedback error" ]
-                [ p [] [ text "Anmeldung erforderlich oder abgelaufen." ] ]
+                [ p [] [ text (withDetails "Anmeldung erforderlich oder abgelaufen.") ] ]
 
         "forbidden" ->
             div [ attribute "role" "alert", class "feedback error" ]
-                [ p [] [ text "Keine Berechtigung zum Verwalten dieses Bildes." ] ]
+                [ p [] [ text (withDetails "Keine Berechtigung zum Verwalten dieses Bildes.") ] ]
 
         _ ->
             p [ attribute "role" "alert", class "feedback error" ] [ text error ]

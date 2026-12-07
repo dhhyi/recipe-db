@@ -123,7 +123,7 @@ test("rejected and unknown reorder outcomes reconcile without automatic retry", 
   await moveSecondUp();
   await expect(
     page.getByText(
-      "Die Bildreihenfolge wurde zwischenzeitlich geändert. Der aktuelle Stand wird neu geladen.",
+      "Die Bildreihenfolge wurde abgelehnt, weil sich die Bildauswahl geändert hat. Der aktuelle Stand wird neu geladen. | Invalid image order | imageIds: Image order must contain all images.",
       { exact: true },
     ),
   ).toBeVisible();

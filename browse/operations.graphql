@@ -76,8 +76,16 @@ query RatingCapabilities($id: ID!) {
 
 query BrowseSearch($options: JSON!, $tagId: ID!, $includeTag: Boolean!) {
   searchRecipes(options: $options) {
-    recipes {
-      ...RecipeStub
+    hits {
+      id
+      name
+      thumbnailUrl
+      rating {
+        ...Rating
+      }
+      tags {
+        ...RecipeTag
+      }
     }
     found
     page

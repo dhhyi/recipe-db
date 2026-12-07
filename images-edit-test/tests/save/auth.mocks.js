@@ -12,22 +12,30 @@ export { identityHtml, imageMocks, images, source };
 export const returnDocument =
   "<!doctype html><title>Rezept</title><h1>Testrezept</h1>";
 
-const [capabilities, , { responses, ...upload }] = errorMocks;
+const capabilities = errorMocks.find(
+  ({ query }) =>
+    query.includes("maintenance") && query.includes("myCapabilities"),
+);
+const { query: recipeQuery, variables: recipeVariables } = errorMocks.find(
+  ({ query }) => query.includes('recipe(id: "test-recipe")'),
+);
+const { query: uploadQuery, variables: uploadVariables } = errorMocks.find(
+  ({ query, variables }) =>
+    query.includes("addImage") && variables.recipeId === "test-recipe",
+);
 
 export const graphqlMocks = [
   capabilities,
   {
-    query: `query {
-      recipe(id: "test-recipe") { name images { id thumbUrl } }
-    }`,
-    variables: {},
+    query: recipeQuery,
+    variables: recipeVariables,
     response: {
       data: { recipe: { name: "Testrezept", images: [images.existing] } },
     },
   },
   {
-    ...upload,
-    variables: { ...upload.variables, crop: defaultCrop },
+    query: uploadQuery,
+    variables: { ...uploadVariables, crop: defaultCrop },
     response: {
       errors: [
         {

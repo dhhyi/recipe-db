@@ -6,6 +6,7 @@ import Editor.Source as Source exposing (Problem(..))
 import Editor.State
 import Editor.Types as Editor exposing (Msg(..))
 import Expect
+import Http
 import Json.Decode as D
 import Json.Encode as E
 import RecipeDB
@@ -154,24 +155,82 @@ tests =
     , ( "structured crop and image errors provide German feedback"
       , List.all
             (\( code, message ) ->
-                RecipeDB.decodeUpload ("{\"errors\":[{\"extensions\":{\"code\":\"" ++ code ++ "\"}}]}")
-                    == Err message
+                RecipeDB.decodeUpload
+                    ("{\"errors\":[{\"message\":\"Invalid input\",\"extensions\":{\"status\":"
+                        ++ (if code == "image-limit-reached" then
+                                "409"
+
+                            else
+                                "400"
+                           )
+                        ++ ",\"code\":\""
+                        ++ code
+                        ++ "\"}}]}"
+                    )
+                    == Err (message ++ " | Invalid input")
             )
             [ ( "crop-out-of-bounds", "Der Zuschnitt liegt außerhalb des Bildes. Bitte den Zuschnitt anpassen und erneut speichern." )
             , ( "crop-too-small", "Der Zuschnitt ist zu klein. Mindestens 300 × 225 Pixel sind erforderlich." )
             , ( "invalid-crop-aspect-ratio", "Der Zuschnitt muss das Seitenverhältnis 4:3 haben. Bitte den Zuschnitt anpassen." )
             , ( "invalid-crop", "Der Zuschnitt wurde ungültig übertragen. Bitte den Zuschnitt anpassen und erneut speichern." )
             , ( "invalid-image", "Das Bild konnte nicht verarbeitet werden. Bitte eine unbeschädigte JPEG- oder PNG-Datei auswählen." )
+            , ( "invalid-recipe-id", "Die Rezeptkennung ist ungültig. Das Bild wurde nicht gespeichert." )
             , ( "image-limit-reached", "Das Rezept hat bereits die maximal erlaubten zehn Bilder. Das Bild wurde nicht gespeichert." )
             ]
       )
     , ( "maintenance errors explain why image changes failed"
-      , RecipeDB.decodeUpload """{"errors":[{"extensions":{"code":"maintenance-mode"}}]}"""
-            == Err "maintenance-mode"
+      , RecipeDB.decodeUpload """{"errors":[{"message":"Maintenance","extensions":{"code":"maintenance-mode","status":503}}]}"""
+            == Err "maintenance-mode | Maintenance"
             && RecipeDB.decodeDeleteImage """{"errors":[{"extensions":{"code":"maintenance-mode"}}]}"""
             == Err "Wartungsarbeiten: Änderungen sind vorübergehend nicht möglich. Lesen bleibt verfügbar."
             && RecipeDB.decodeReorderImages [ "opaque/id" ] """{"errors":[{"extensions":{"code":"maintenance-mode"}}]}"""
             == Ok (RecipeDB.ReorderRejected "Wartungsarbeiten: Änderungen sind vorübergehend nicht möglich. Lesen bleibt verfügbar.")
+      )
+    , ( "upload preserves every outer error and mapped and unmapped details"
+      , RecipeDB.decodeUpload """{"errors":[{"message":"Invalid crop","extensions":{"code":"invalid-crop","status":400,"errors":[{"argumentName":"crop","pointer":"/width","detail":"Width is invalid."},{"argumentName":null,"queryParameter":"cropHeight","detail":"Height is invalid."}]}},{"message":"Other failure","extensions":{"code":"invalid-image","status":400,"errors":[{"argumentName":null,"formParameter":"file","detail":"File is invalid."}]}}]}"""
+            == Err "Der Zuschnitt wurde ungültig übertragen. Bitte den Zuschnitt anpassen und erneut speichern. | Invalid crop | crop/width: Width is invalid. | queryParameter: cropHeight: Height is invalid. | Das Bild konnte nicht verarbeitet werden. Bitte eine unbeschädigte JPEG- oder PNG-Datei auswählen. | Other failure | formParameter: file: File is invalid."
+      )
+    , ( "delete preserves all outer errors and locationless details"
+      , RecipeDB.decodeDeleteImage """{"errors":[{"message":"Invalid ID","extensions":{"code":"invalid-image-id","errors":[{"argumentName":"imageId","detail":"Bad ID."}]}},{"message":"Another failure","extensions":{"errors":[{"argumentName":null,"pointer":"/unknown","detail":"Unknown input."}]}}]}"""
+            == Err "Die Bildkennung ist ungültig. Die Löschung konnte nicht bestätigt werden. | Invalid ID | imageId: Bad ID. | Die Löschung konnte nicht bestätigt werden. | Another failure | /unknown: Unknown input."
+      )
+    , ( "upload retains authentication classification with details"
+      , RecipeDB.decodeUpload """{"errors":[{"message":"Denied","extensions":{"code":"forbidden","status":403,"errors":[{"argumentName":"file","detail":"Not permitted."}]}},{"message":"Other failure","extensions":{"code":"invalid-image","status":400}}]}"""
+            == Err "forbidden | Denied | file: Not permitted. | Das Bild konnte nicht verarbeitet werden. Bitte eine unbeschädigte JPEG- oder PNG-Datei auswählen. | Other failure"
+      )
+    , ( "upload error feedback keeps details without changing retry behavior"
+      , RecipeDB.decodeUpload """{"errors":[{"message":"Backend timeout","extensions":{"code":"invalid-crop","status":504,"outcome":"unknown","errors":[{"argumentName":"crop","pointer":"/width","detail":"Width."}]}}]}"""
+            == Err "Der Zuschnitt wurde ungültig übertragen. Bitte den Zuschnitt anpassen und erneut speichern. | Backend timeout | crop/width: Width."
+      )
+    , ( "upload transport and malformed responses remain retryable"
+      , RecipeDB.transportError Http.NetworkError
+            == "Keine Verbindung zum Server. Bitte die Verbindung prüfen und erneut speichern."
+            && RecipeDB.transportError Http.Timeout
+            == "Zeitüberschreitung beim Speichern. Bitte erneut versuchen."
+            && RecipeDB.transportError (Http.BadStatus 503)
+            == "Speichern fehlgeschlagen. Bitte später erneut versuchen."
+            && List.all (Result.mapError (String.startsWith "outcome-unknown | ") >> (==) (Err False))
+                [ RecipeDB.decodeUpload "not json"
+                , RecipeDB.decodeUpload """{"data":{"addImage":null}}"""
+                , RecipeDB.decodeUpload """{"errors":null}"""
+                ]
+            && RecipeDB.transportError (Http.BadStatus 403)
+            == "forbidden"
+            && RecipeDB.decodeUpload """{"errors":[{"message":"Invalid","extensions":{"code":"invalid-crop","status":400}}]}"""
+            == Err "Der Zuschnitt wurde ungültig übertragen. Bitte den Zuschnitt anpassen und erneut speichern. | Invalid"
+      )
+    , ( "malformed and unrecognized error entries retain feedback and remain retryable"
+      , List.all (Result.mapError (String.startsWith "outcome-unknown | ") >> (==) (Err False))
+            [ RecipeDB.decodeUpload """{"errors":[null]}"""
+            , RecipeDB.decodeUpload """{"errors":[{}]}"""
+            , RecipeDB.decodeUpload """{"errors":[{"message":""}]}"""
+            , RecipeDB.decodeUpload """{"errors":[{"message":"bad","extensions":{"code":"invalid-crop"}}]}"""
+            , RecipeDB.decodeUpload """{"errors":[{"message":"bad","extensions":{"code":"other","status":400}}]}"""
+            , RecipeDB.decodeUpload """{"errors":[{"message":"bad","extensions":{"code":"invalid-crop","status":403}}]}"""
+            , RecipeDB.decodeUpload """{"errors":[{"message":"bad","extensions":{"code":"invalid-crop","status":400,"errors":null}}]}"""
+            ]
+            && RecipeDB.decodeUpload """{"errors":[null,{"message":"Invalid","extensions":{"code":"invalid-crop","status":400,"errors":[{"argumentName":"crop","pointer":"/width","detail":"Bad width."}]}}]}"""
+            == Err "Das Bild konnte nicht gespeichert werden. Bitte Dateiformat und Zuschnitt prüfen und erneut versuchen. | Der Zuschnitt wurde ungültig übertragen. Bitte den Zuschnitt anpassen und erneut speichern. | Invalid | crop/width: Bad width."
       )
     ]
         ++ sourceTests
@@ -875,8 +934,22 @@ reorderResponseTests =
             == Ok RecipeDB.ReorderConfirmed
       )
     , ( "backend membership conflict remains an explicit rejection"
-      , RecipeDB.decodeReorderImages [ "opaque/id" ] """{"errors":[{"message":"Image collection changed","extensions":{"code":"image-order-conflict"}}]}"""
-            == Ok (RecipeDB.ReorderRejected "Die Bildreihenfolge wurde zwischenzeitlich geändert. Der aktuelle Stand wird neu geladen.")
+      , RecipeDB.decodeReorderImages [ "opaque/id" ] """{"errors":[{"message":"Invalid image order","extensions":{"code":"invalid-image-order","errors":[{"argumentName":"imageIds","detail":"Order is invalid."}]}}]}"""
+            == Ok (RecipeDB.ReorderRejected "Die Bildreihenfolge wurde abgelehnt, weil sich die Bildauswahl geändert hat. Der aktuelle Stand wird neu geladen. | Invalid image order | imageIds: Order is invalid.")
+      )
+    , ( "image order conflict remains a definite rejection unless outcome is unknown"
+      , RecipeDB.decodeReorderImages [ "opaque/id" ] """{"errors":[{"message":"Conflict","extensions":{"code":"image-order-conflict"}}]}"""
+            == Ok (RecipeDB.ReorderRejected "Die Bildreihenfolge wurde zwischenzeitlich geändert. Der aktuelle Stand wird neu geladen. | Conflict")
+            && RecipeDB.decodeReorderImages [ "opaque/id" ] """{"errors":[{"message":"Conflict","extensions":{"code":"image-order-conflict","outcome":"unknown"}}]}"""
+            == Ok (RecipeDB.ReorderUnconfirmed "Die Änderung der Bildreihenfolge konnte nicht bestätigt werden. Der aktuelle Stand wird neu geladen. | Conflict")
+      )
+    , ( "a second unknown reorder error preserves details and prevents definite rejection"
+      , RecipeDB.decodeReorderImages [ "opaque/id" ] """{"errors":[{"message":"Invalid order","extensions":{"code":"invalid-image-order","errors":[{"argumentName":"imageIds","pointer":"/0","detail":"Invalid ID."}]}},{"message":"Unknown failure","extensions":{"errors":[{"argumentName":null,"formParameter":"file","detail":"Bad file."}]}}]}"""
+            == Ok (RecipeDB.ReorderUnconfirmed "Die Bildreihenfolge wurde abgelehnt, weil sich die Bildauswahl geändert hat. Der aktuelle Stand wird neu geladen. | Invalid order | imageIds/0: Invalid ID. | Die Änderung der Bildreihenfolge konnte nicht bestätigt werden. Der aktuelle Stand wird neu geladen. | Unknown failure | formParameter: file: Bad file.")
+      )
+    , ( "unknown outcome overrides the known reorder rejection code"
+      , RecipeDB.decodeReorderImages [ "opaque/id" ] """{"errors":[{"message":"Timed out","extensions":{"code":"invalid-image-order","status":504,"outcome":"unknown","errors":[{"argumentName":"imageIds","detail":"Order."}]}}]}"""
+            == Ok (RecipeDB.ReorderUnconfirmed "Die Änderung der Bildreihenfolge konnte nicht bestätigt werden. Der aktuelle Stand wird neu geladen. | Timed out | imageIds: Order.")
       )
     , ( "malformed reorder response cannot confirm success"
       , case RecipeDB.decodeReorderImages [ "opaque/id" ] """{"data":{"reorderImages":[{"id":"opaque/id"}]}}""" of

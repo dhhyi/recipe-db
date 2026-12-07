@@ -63,6 +63,52 @@ query ListRecipes {
   }
 }
 
+query SearchRecipes($options: JSON!) {
+  searchRecipes(options: $options) {
+    hits {
+      id
+      name
+    }
+    found
+    page
+    perPage
+  }
+}
+
+query GetSearchSchema {
+  searchSchema
+}
+
+query SearchRecipesAdvanced(
+  $options: JSON!
+  $includeRating: Boolean!
+  $includeTags: Boolean!
+) {
+  searchRecipes(options: $options) {
+    hits {
+      id
+      name
+      rating @include(if: $includeRating) {
+        average
+        count
+      }
+      tags @include(if: $includeTags) {
+        id
+        name
+        category {
+          id
+          name
+          color
+        }
+      }
+    }
+    found
+    page
+    perPage
+    facets
+  }
+}
+
 query GetRecipe($id: ID!) {
   recipe(id: $id) {
     id

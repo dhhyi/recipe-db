@@ -20,7 +20,10 @@ for (const role of ["anonymous", "member", "owner"]) {
     listing.variables.tagId = tag.id;
     listing.variables.includeTag = true;
     listing.response.data.tag = tag;
-    listing.response.data.searchRecipes.recipes = [recipe];
+    const { image, ...hit } = recipe;
+    listing.response.data.searchRecipes.hits = [
+      { ...hit, thumbnailUrl: image?.thumbUrl ?? null },
+    ];
     const services = browseServices();
     services.response.data.ratingsOnline = true;
     await graphqlMocks.add([services, listing, controls(role), identity(role)]);

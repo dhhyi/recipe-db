@@ -1,9 +1,4 @@
-use std::{future::Future, pin::Pin, sync::Arc};
-
-use async_graphql::{
-    extensions::{Extension, ExtensionContext, ExtensionFactory, NextPrepareRequest},
-    EmptySubscription, MergedObject, Request, Schema, ServerResult,
-};
+use async_graphql::{EmptySubscription, MergedObject, Schema};
 
 use crate::events::EventPublisher;
 use crate::image_inline::ImageInlineApi;
@@ -37,36 +32,15 @@ pub struct MutationRoot(
 
 pub type ApiSchema = Schema<QueryRoot, MutationRoot, EmptySubscription>;
 
-struct CategorySnapshotExtension;
-
-impl ExtensionFactory for CategorySnapshotExtension {
-    fn create(&self) -> Arc<dyn Extension> {
-        Arc::new(Self)
-    }
-}
-
-impl Extension for CategorySnapshotExtension {
-    fn prepare_request<'life0, 'life1, 'life2, 'life3, 'async_trait>(
-        &'life0 self,
-        ctx: &'life1 ExtensionContext<'life2>,
-        request: Request,
-        next: NextPrepareRequest<'life3>,
-    ) -> Pin<Box<dyn Future<Output = ServerResult<Request>> + Send + 'async_trait>>
-    where
-        Self: 'async_trait,
-        'life0: 'async_trait,
-        'life1: 'async_trait,
-        'life2: 'async_trait,
-        'life3: 'async_trait,
-    {
-        Box::pin(async move {
-            next.run(ctx, request.data(crate::tags::CategorySnapshot::default()))
-                .await
-        })
-    }
-}
-
 pub fn build_schema(mode: RuntimeMode, publisher: Option<EventPublisher>) -> ApiSchema {
+    build_schema_with_tags(mode, publisher, TagsApi::new())
+}
+
+pub fn build_schema_with_tags(
+    mode: RuntimeMode,
+    publisher: Option<EventPublisher>,
+    tags: TagsApi,
+) -> ApiSchema {
     let mut builder = Schema::build(
         QueryRoot::default(),
         MutationRoot::default(),
@@ -80,8 +54,7 @@ pub fn build_schema(mode: RuntimeMode, publisher: Option<EventPublisher>) -> Api
     .data(LinkExtractApi::new())
     .data(ImageInlineApi::new())
     .data(TraefikApi::new())
-    .data(TagsApi::new())
-    .extension(CategorySnapshotExtension);
+    .data(tags);
 
     if let Some(publisher) = publisher {
         builder = builder.data(publisher);
@@ -198,7 +171,7 @@ mod tests {
         for field in [
             "tagCategories: [TagCategory!]",
             "tags(category: ID): [Tag!]",
-            "searchTags(query: String!, excludedTagIds: [ID!]!): [Tag!]!",
+            "searchTags(query: String!, excludedTagIds: [ID!]!): [Tag!]",
             "createTag(category: ID!, name: String!): Tag",
             "deleteTag(id: ID!): Boolean",
             "addRecipeTag(recipeId: ID!, tagId: ID!): Boolean",

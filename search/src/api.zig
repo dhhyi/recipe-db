@@ -37,7 +37,7 @@ fn search(index: *Index, a: Allocator, options: Value) !Response {
         const forwarded = if (default_fields) try expandDefaultFieldOption(a, key, value) else value;
         try query.writer().print("{s}={s}&", .{ try escape(a, key), try escape(a, forwarded) });
     }
-    try query.appendSlice("highlight_fields=none&highlight_full_fields=none&include_fields=id");
+    try query.appendSlice("highlight_fields=none&highlight_full_fields=none&include_fields=id,name,rating_average,rating_count,tag_ids,thumbnail_url");
     const response = try index.typesense(a, "GET", query.items, null);
     if (response.status != 200) return response;
     return .{ .status = 200, .body = try searchResponse(a, try parse(a, response.body)) };
@@ -80,19 +80,19 @@ test "legacy per-field options keep their existing field positions with default 
 }
 
 fn searchResponse(a: Allocator, root: Value) ![]const u8 {
-    var ids = std.ArrayList(Value).init(a);
+    var hits_out = std.ArrayList(Value).init(a);
     if (root != .object) return error.InvalidDependencyResponse;
     const cutoff = try get(root, "search_cutoff");
     if (cutoff != .bool) return error.InvalidDependencyResponse;
     if (root.object.get("hits")) |hits| {
-        for (try array(hits)) |hit| try ids.append(str(try text(try get(try get(hit, "document"), "id"))));
+        for (try array(hits)) |hit| try hits_out.append(try searchHit(a, hit));
     } else {
         for (try array(try get(root, "grouped_hits"))) |group| {
-            for (try array(try get(group, "hits"))) |hit| try ids.append(str(try text(try get(try get(hit, "document"), "id"))));
+            for (try array(try get(group, "hits"))) |hit| try hits_out.append(try searchHit(a, hit));
         }
     }
     return try encode(a, .{
-        .recipeIds = ids.items,
+        .hits = hits_out.items,
         .facetCounts = try get(root, "facet_counts"),
         .found = try get(root, "found"),
         .outOf = try get(root, "out_of"),
@@ -102,10 +102,67 @@ fn searchResponse(a: Allocator, root: Value) ![]const u8 {
     });
 }
 
+fn searchHit(a: Allocator, hit: Value) !Value {
+    const doc = try get(hit, "document");
+    const id = try text(try get(doc, "id"));
+    const name = try text(try get(doc, "name"));
+    const average = try get(doc, "rating_average");
+    if (average != .integer and average != .float) return error.InvalidDependencyResponse;
+    const count = try get(doc, "rating_count");
+    if (count != .integer or count.integer < 0) return error.InvalidDependencyResponse;
+    const ids = try get(doc, "tag_ids");
+    for (try array(ids)) |tag_id| _ = try text(tag_id);
+    const thumbnail = doc.object.get("thumbnail_url") orelse Value.null;
+    if (thumbnail != .null) _ = try text(thumbnail);
+    var result = json.object(a);
+    try result.object.put("id", str(id));
+    try result.object.put("name", str(name));
+    try result.object.put("ratingAverage", average);
+    try result.object.put("ratingCount", count);
+    try result.object.put("tagIds", ids);
+    try result.object.put("thumbnailUrl", thumbnail);
+    return result;
+}
+
 fn invalidTypesenseOptions(response: Response) bool {
     if (response.status == 400 or response.status == 422) return true;
     return response.status == 404 and
         std.mem.indexOf(u8, response.body, "Could not find a field named") != null;
+}
+
+fn invalidOptionPointer(a: Allocator, options: Value) !?[]const u8 {
+    if (options != .object) return "";
+    var entries = options.object.iterator();
+    while (entries.next()) |entry| {
+        const key = entry.key_ptr.*;
+        if (std.mem.eql(u8, key, "highlight_fields") or std.mem.eql(u8, key, "highlight_full_fields") or
+            std.mem.eql(u8, key, "include_fields") or std.mem.eql(u8, key, "exclude_fields")) continue;
+        switch (entry.value_ptr.*) {
+            .string, .integer, .float, .bool => {},
+            else => {
+                var pointer = std.ArrayList(u8).init(a);
+                try pointer.append('/');
+                for (key) |ch| {
+                    switch (ch) {
+                        '~' => try pointer.appendSlice("~0"),
+                        '/' => try pointer.appendSlice("~1"),
+                        else => try pointer.append(ch),
+                    }
+                }
+                return try pointer.toOwnedSlice();
+            },
+        }
+    }
+    return null;
+}
+
+test "invalid option locations escape JSON pointer tokens and identify the root" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try std.testing.expectEqualStrings("", (try invalidOptionPointer(a, try parse(a, "[]"))).?);
+    try std.testing.expectEqualStrings("/a~1b~0c", (try invalidOptionPointer(a, try parse(a, "{\"include_fields\":[],\"a/b~c\":{}}"))).?);
+    try std.testing.expect((try invalidOptionPointer(a, try parse(a, "{\"q\":\"*\"}"))) == null);
 }
 
 test "search cutoff is explicitly forwarded and missing or malformed metadata fails closed" {
@@ -113,14 +170,20 @@ test "search cutoff is explicitly forwarded and missing or malformed metadata fa
     defer arena.deinit();
     const a = arena.allocator();
     var root = try parse(a,
-        \\{"hits":[{"document":{"id":"r1"}}],"facet_counts":[],"found":1,"out_of":1,
+        \\{"hits":[{"document":{"id":"r1","name":"One","rating_average":4.5,"rating_count":2,"tag_ids":["t1"],"thumbnail_url":"/thumb"}}],"facet_counts":[],"found":1,"out_of":1,
         \\"page":1,"request_params":{"per_page":10},"search_cutoff":false}
     );
     for ([_]bool{ false, true }) |cutoff| {
         try root.object.put("search_cutoff", .{ .bool = cutoff });
         const result = try parse(a, try searchResponse(a, root));
         try std.testing.expectEqual(cutoff, (try get(result, "searchCutoff")).bool);
-        try std.testing.expectEqualStrings("r1", try text((try array(try get(result, "recipeIds")))[0]));
+        const hit = (try array(try get(result, "hits")))[0];
+        try std.testing.expectEqualStrings("r1", try text(try get(hit, "id")));
+        try std.testing.expectEqualStrings("One", try text(try get(hit, "name")));
+        try std.testing.expectEqual(@as(f64, 4.5), (try get(hit, "ratingAverage")).float);
+        try std.testing.expectEqual(@as(i64, 2), (try get(hit, "ratingCount")).integer);
+        try std.testing.expectEqualStrings("t1", try text((try array(try get(hit, "tagIds")))[0]));
+        try std.testing.expectEqualStrings("/thumb", try text(try get(hit, "thumbnailUrl")));
     }
     for ([_]Value{ .null, .{ .integer = 0 }, str("false") }) |invalid| {
         try root.object.put("search_cutoff", invalid);
@@ -128,6 +191,34 @@ test "search cutoff is explicitly forwarded and missing or malformed metadata fa
     }
     _ = root.object.swapRemove("search_cutoff");
     try std.testing.expectError(error.InvalidDependencyResponse, searchResponse(a, root));
+}
+
+test "grouped hits preserve order, pagination, facets and absent thumbnails" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const root = try parse(a,
+        \\{"grouped_hits":[{"hits":[{"document":{"id":"b","name":"Beta","rating_average":0,"rating_count":0,"tag_ids":[]}}]},
+        \\{"hits":[{"document":{"id":"a","name":"Alpha","rating_average":3.5,"rating_count":2,"tag_ids":["x","y"],"thumbnail_url":"/a"}}]}],
+        \\"facet_counts":[{"field_name":"ingredients","counts":[]}],"found":2,"out_of":12,
+        \\"page":3,"request_params":{"per_page":2},"search_cutoff":false}
+    );
+    const result = try parse(a, try searchResponse(a, root));
+    const hits = try array(try get(result, "hits"));
+    try std.testing.expectEqual(@as(usize, 2), hits.len);
+    try std.testing.expectEqualStrings("b", try text(try get(hits[0], "id")));
+    try std.testing.expectEqual(.null, try get(hits[0], "thumbnailUrl"));
+    try std.testing.expectEqualStrings("a", try text(try get(hits[1], "id")));
+    try std.testing.expectEqualStrings("/a", try text(try get(hits[1], "thumbnailUrl")));
+    try std.testing.expectEqual(@as(i64, 2), (try get(result, "found")).integer);
+    try std.testing.expectEqual(@as(i64, 12), (try get(result, "outOf")).integer);
+    try std.testing.expectEqual(@as(i64, 3), (try get(result, "page")).integer);
+    try std.testing.expectEqual(@as(i64, 2), (try get(result, "perPage")).integer);
+    try std.testing.expectEqualStrings("ingredients", try text(try get((try array(try get(result, "facetCounts")))[0], "field_name")));
+    var malformed = try parse(a, "{\"document\":{\"id\":\"x\",\"name\":\"X\",\"rating_average\":0,\"rating_count\":0}}");
+    try std.testing.expectError(error.InvalidDependencyResponse, searchHit(a, malformed));
+    malformed = try parse(a, "{\"document\":{\"id\":\"x\",\"name\":\"X\",\"rating_average\":0,\"rating_count\":0,\"tag_ids\":[3]}}");
+    try std.testing.expectError(error.InvalidDependencyResponse, searchHit(a, malformed));
 }
 
 test "Typesense unknown search fields are invalid options, not dependency outages" {
@@ -149,6 +240,10 @@ fn problem(request: *std.http.Server.Request, a: Allocator, status: std.http.Sta
     const body = try encode(a, .{ .type = "about:blank", .title = status.phrase(), .status = @intFromEnum(status), .detail = detail, .code = code });
     try request.respond(body, .{ .status = status, .keep_alive = false, .extra_headers = &.{.{ .name = "Content-Type", .value = "application/problem+json" }} });
 }
+fn problemAt(request: *std.http.Server.Request, a: Allocator, status: std.http.Status, code: []const u8, detail: []const u8, pointer: []const u8) !void {
+    const body = try encode(a, .{ .type = "about:blank", .title = status.phrase(), .status = @intFromEnum(status), .detail = detail, .code = code, .errors = [_]@TypeOf(.{ .detail = detail, .pointer = pointer }){.{ .detail = detail, .pointer = pointer }} });
+    try request.respond(body, .{ .status = status, .keep_alive = false, .extra_headers = &.{.{ .name = "Content-Type", .value = "application/problem+json" }} });
+}
 fn serve(request: *std.http.Server.Request, a: Allocator, cfg: Config, state: *State, tag_state: *State, tag_active: *std.atomic.Value(usize), backup_mode: bool, testing_mode: bool) !void {
     const path = request.head.target;
     if (backup_mode) {
@@ -161,6 +256,21 @@ fn serve(request: *std.http.Server.Request, a: Allocator, cfg: Config, state: *S
     if (testing_mode and request.head.method == .HEAD and std.mem.eql(u8, path, "/search")) {
         try request.respond("", .{ .status = .no_content, .keep_alive = false });
         return;
+    }
+    if (std.mem.eql(u8, path, "/search/schema")) {
+        if (request.head.method != .GET) return problem(request, a, .method_not_allowed, "method-not-allowed", "Use GET to inspect the search schema.");
+        var index = Index{ .cfg = cfg };
+        const response = index.typesense(a, "GET", collection, null) catch |err| {
+            std.log.err("search schema request failed: {s}", .{@errorName(err)});
+            return problem(request, a, .service_unavailable, "search-dependency-unavailable", "Search could not reach or validate its Typesense dependency.");
+        };
+        if (response.status != 200) {
+            return problem(request, a, .service_unavailable, "search-dependency-unavailable", "Search could not reach or validate its Typesense dependency.");
+        }
+        const schema = projectSchema(a, response.body) catch {
+            return problem(request, a, .service_unavailable, "search-dependency-unavailable", "Search could not reach or validate its Typesense dependency.");
+        };
+        return request.respond(schema, .{ .keep_alive = false, .extra_headers = &.{.{ .name = "Content-Type", .value = "application/json" }} });
     }
     if (std.mem.eql(u8, path, "/search/tags/reindex")) {
         if (request.head.method != .POST) return problem(request, a, .method_not_allowed, "method-not-allowed", "Use POST to request a tag rebuild.");
@@ -181,18 +291,18 @@ fn serve(request: *std.http.Server.Request, a: Allocator, cfg: Config, state: *S
         const reader = request.reader() catch return problem(request, a, .bad_request, "invalid-search-options", "Could not read request body.");
         const body = reader.readAllAlloc(a, 16384) catch return problem(request, a, .bad_request, "invalid-search-options", "Expected a JSON object, at most 16384 bytes.");
         const options = parse(a, body) catch return problem(request, a, .bad_request, "invalid-search-options", "Invalid JSON.");
-        if (options != .object) return problem(request, a, .bad_request, "invalid-search-options", "Expected a JSON object.");
-        const query = text(get(options, "query") catch return problem(request, a, .bad_request, "invalid-search-options", "Expected a string query.")) catch return problem(request, a, .bad_request, "invalid-search-options", "Expected a string query.");
+        if (options != .object) return problemAt(request, a, .bad_request, "invalid-search-options", "Expected a JSON object.", "");
+        const query = text(get(options, "query") catch return problemAt(request, a, .bad_request, "invalid-search-options", "Expected a string query.", "/query")) catch return problemAt(request, a, .bad_request, "invalid-search-options", "Expected a string query.", "/query");
         const excluded = if (options.object.get("excludedTagIds")) |value|
-            array(value) catch return problem(request, a, .bad_request, "invalid-search-options", "Expected excludedTagIds to be an array of strings.")
+            array(value) catch return problemAt(request, a, .bad_request, "invalid-search-options", "Expected excludedTagIds to be an array of strings.", "/excludedTagIds")
         else
             &.{};
-        for (excluded) |id| {
-            _ = text(id) catch return problem(request, a, .bad_request, "invalid-search-options", "Expected excludedTagIds to be an array of strings.");
+        for (excluded, 0..) |id, i| {
+            _ = text(id) catch return problemAt(request, a, .bad_request, "invalid-search-options", "Expected excludedTagIds to be an array of strings.", try std.fmt.allocPrint(a, "/excludedTagIds/{d}", .{i}));
         }
         const mode: tags.SearchMode = if (options.object.get("mode")) |value| blk: {
-            const name = text(value) catch return problem(request, a, .bad_request, "invalid-search-options", "Expected a tag search mode.");
-            break :blk std.meta.stringToEnum(tags.SearchMode, name) orelse return problem(request, a, .bad_request, "invalid-search-options", "Unknown tag search mode.");
+            const name = text(value) catch return problemAt(request, a, .bad_request, "invalid-search-options", "Expected a tag search mode.", "/mode");
+            break :blk std.meta.stringToEnum(tags.SearchMode, name) orelse return problemAt(request, a, .bad_request, "invalid-search-options", "Unknown tag search mode.", "/mode");
         } else .automatic;
         var index = Index{ .cfg = cfg };
         const result = tags.search(&index, a, query, excluded, mode) catch |err| {
@@ -240,6 +350,9 @@ fn serve(request: *std.http.Server.Request, a: Allocator, cfg: Config, state: *S
     var index = Index{ .cfg = cfg };
     const response = search(&index, a, options) catch |err| {
         std.log.err("search failed: {s}", .{@errorName(err)});
+        if (err == error.InvalidSearchOptions) {
+            if (try invalidOptionPointer(a, options)) |pointer| return problemAt(request, a, .bad_request, "invalid-search-options", "Expected a flat JSON object of string, number or boolean Typesense options.", pointer);
+        }
         return problem(request, a, if (err == error.InvalidSearchOptions) .bad_request else .service_unavailable, if (err == error.InvalidSearchOptions) "invalid-search-options" else "search-dependency-unavailable", if (err == error.InvalidSearchOptions) "Expected a flat JSON object of string, number or boolean Typesense options." else "Search could not reach or validate its Typesense dependency.");
     };
     if (response.status != 200) {
@@ -247,6 +360,45 @@ fn serve(request: *std.http.Server.Request, a: Allocator, cfg: Config, state: *S
         return problem(request, a, if (invalid) .bad_request else .service_unavailable, if (invalid) "invalid-search-options" else "search-dependency-unavailable", if (invalid) response.body else "Typesense rejected the search request.");
     }
     try request.respond(response.body, .{ .keep_alive = false, .extra_headers = &.{.{ .name = "Content-Type", .value = "application/json" }} });
+}
+
+const SchemaType = enum { string, boolean, integer, strings };
+
+fn copySchemaProperty(target: *Value, source: Value, key: []const u8, kind: SchemaType) !void {
+    const value = source.object.get(key) orelse return;
+    switch (kind) {
+        .string => if (value != .string) return error.InvalidDependencyResponse,
+        .boolean => if (value != .bool) return error.InvalidDependencyResponse,
+        .integer => if (value != .integer) return error.InvalidDependencyResponse,
+        .strings => {
+            for (try array(value)) |item| _ = try text(item);
+        },
+    }
+    try target.object.put(key, value);
+}
+
+fn projectSchema(a: Allocator, body: []const u8) ![]const u8 {
+    const root = try parse(a, body);
+    if (!std.mem.eql(u8, try text(try get(root, "name")), "recipes")) return error.InvalidDependencyResponse;
+    const fields = try array(try get(root, "fields"));
+    var projected = json.object(a);
+    inline for (.{ "name", "default_sorting_field" }) |key| try copySchemaProperty(&projected, root, key, .string);
+    inline for (.{ "num_documents", "created_at" }) |key| try copySchemaProperty(&projected, root, key, .integer);
+    try copySchemaProperty(&projected, root, "enable_nested_fields", .boolean);
+    inline for (.{ "token_separators", "symbols_to_index" }) |key| try copySchemaProperty(&projected, root, key, .strings);
+    var safe_fields = std.ArrayList(Value).init(a);
+    for (fields) |field| {
+        _ = try text(try get(field, "name"));
+        _ = try text(try get(field, "type"));
+        var safe_field = json.object(a);
+        inline for (.{ "name", "type", "locale", "vec_dist", "reference", "stem_dictionary" }) |key| try copySchemaProperty(&safe_field, field, key, .string);
+        inline for (.{ "facet", "optional", "index", "sort", "infix", "store", "range_index", "stem" }) |key| try copySchemaProperty(&safe_field, field, key, .boolean);
+        inline for (.{ "token_separators", "symbols_to_index" }) |key| try copySchemaProperty(&safe_field, field, key, .strings);
+        try copySchemaProperty(&safe_field, field, "num_dim", .integer);
+        try safe_fields.append(safe_field);
+    }
+    try projected.object.put("fields", .{ .array = safe_fields });
+    return encode(a, projected);
 }
 
 const ServerContext = struct {
@@ -303,6 +455,101 @@ pub fn run(cfg: Config, state: *State, tag_state: *State, backup_mode: bool, tes
     }
 }
 
+test "schema endpoint projects live capabilities and sanitizes dependency failures" {
+    const Fixture = struct {
+        server: *std.net.Server,
+        failure: ?anyerror = null,
+        fn run(self: *@This()) void {
+            self.serve() catch |err| {
+                self.failure = err;
+            };
+        }
+        fn serve(self: *@This()) !void {
+            const bodies = [_][]const u8{
+                "{\"name\":\"recipes\",\"fields\":[{\"name\":\"first\",\"type\":\"string\",\"index\":true,\"sort\":true,\"token_separators\":[\"/\"],\"symbols_to_index\":[\"+\"],\"embed\":{\"model_config\":{\"api_key\":\"embedded-secret\"}},\"metadata\":{\"password\":\"field-secret\"}}],\"num_documents\":1,\"token_separators\":[\"-\"],\"metadata\":{\"nested\":{\"api_key\":\"metadata-secret\"}}}",
+                "{\"name\":\"recipes\",\"fields\":[{\"name\":\"changed\",\"type\":\"int32\",\"facet\":true}],\"num_documents\":2}",
+                "{\"message\":\"private dependency detail secret-key\"}",
+                "{\"name\":\"recipes\",\"fields\":\"invalid\"}",
+                "{\"name\":\"recipes\",\"fields\":[],\"token_separators\":[{\"secret\":\"nested-secret\"}]}",
+                "{\"name\":\"recipes\",\"fields\":[{\"name\":\"bad\",\"type\":\"string\",\"symbols_to_index\":[{\"secret\":\"nested-secret\"}]}]}",
+            };
+            for (bodies, 0..) |body, i| {
+                const connection = try self.server.accept();
+                defer connection.stream.close();
+                var buffer: [8192]u8 = undefined;
+                var server = std.http.Server.init(connection, &buffer);
+                var request = try server.receiveHead();
+                try std.testing.expectEqual(std.http.Method.GET, request.head.method);
+                try std.testing.expectEqualStrings("/collections/recipes", request.head.target);
+                try request.respond(body, .{ .status = if (i == 2) .internal_server_error else .ok, .keep_alive = false });
+            }
+        }
+    };
+    const Client = struct {
+        fn request(a: Allocator, server: *std.net.Server, ctx: *ServerContext, raw: []const u8) ![]const u8 {
+            const client = try std.net.tcpConnectToAddress(server.listen_address);
+            defer client.close();
+            _ = ctx.active.fetchAdd(1, .monotonic);
+            const handler = try std.Thread.spawn(.{}, handleConnection, .{ ctx, try server.accept() });
+            try client.writeAll(raw);
+            const response = try client.reader().readAllAlloc(a, 8192);
+            handler.join();
+            return response;
+        }
+    };
+    if (c.curl_global_init(c.CURL_GLOBAL_DEFAULT) != c.CURLE_OK) return error.CurlInit;
+    defer c.curl_global_cleanup();
+    var backend = try (try std.net.Address.parseIp("127.0.0.1", 0)).listen(.{});
+    defer backend.deinit();
+    var frontend = try (try std.net.Address.parseIp("127.0.0.1", 0)).listen(.{});
+    defer frontend.deinit();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const base = try std.fmt.allocPrint(a, "http://127.0.0.1:{d}", .{backend.listen_address.getPort()});
+    var recipe_state = State{};
+    var tag_state = State{};
+    var ctx = ServerContext{
+        .cfg = .{ .graphql = base, .typesense = base, .key = "secret-key", .nats = "", .port = 0, .state_dir = "", .checkpoint = 0 },
+        .state = &recipe_state,
+        .tag_state = &tag_state,
+        .backup_mode = false,
+        .testing_mode = false,
+    };
+    var fixture = Fixture{ .server = &backend };
+    const thread = try std.Thread.spawn(.{}, Fixture.run, .{&fixture});
+    const get_schema = "GET /search/schema HTTP/1.1\r\nHost: localhost\r\n\r\n";
+    const first = try Client.request(a, &frontend, &ctx, get_schema);
+    try std.testing.expect(std.mem.indexOf(u8, first, "200 OK") != null);
+    try std.testing.expect(std.mem.indexOf(u8, first, "application/json") != null);
+    try std.testing.expect(std.mem.indexOf(u8, first, "secret-key") == null);
+    try std.testing.expect(std.mem.indexOf(u8, first, "embedded-secret") == null);
+    try std.testing.expect(std.mem.indexOf(u8, first, "field-secret") == null);
+    try std.testing.expect(std.mem.indexOf(u8, first, "metadata-secret") == null);
+    try std.testing.expect(std.mem.endsWith(u8, first, "{\"name\":\"recipes\",\"num_documents\":1,\"token_separators\":[\"-\"],\"fields\":[{\"name\":\"first\",\"type\":\"string\",\"index\":true,\"sort\":true,\"token_separators\":[\"/\"],\"symbols_to_index\":[\"+\"]}]}"));
+    ctx.testing_mode = true;
+    const changed = try Client.request(a, &frontend, &ctx, get_schema);
+    try std.testing.expect(std.mem.indexOf(u8, changed, "200 OK") != null);
+    try std.testing.expect(std.mem.endsWith(u8, changed, "{\"name\":\"recipes\",\"num_documents\":2,\"fields\":[{\"name\":\"changed\",\"type\":\"int32\",\"facet\":true}]}"));
+    for (0..4) |_| {
+        const failed = try Client.request(a, &frontend, &ctx, get_schema);
+        try std.testing.expect(std.mem.indexOf(u8, failed, "503 Service Unavailable") != null);
+        try std.testing.expect(std.mem.indexOf(u8, failed, "application/problem+json") != null);
+        try std.testing.expect(std.mem.indexOf(u8, failed, "search-dependency-unavailable") != null);
+        try std.testing.expect(std.mem.indexOf(u8, failed, "secret-key") == null);
+        try std.testing.expect(std.mem.indexOf(u8, failed, "private dependency detail") == null);
+        try std.testing.expect(std.mem.indexOf(u8, failed, "nested-secret") == null);
+    }
+    thread.join();
+    if (fixture.failure) |err| return err;
+    const method = try Client.request(a, &frontend, &ctx, "POST /search/schema HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n");
+    try std.testing.expect(std.mem.indexOf(u8, method, "405 Method Not Allowed") != null);
+    ctx.backup_mode = true;
+    const backup = try Client.request(a, &frontend, &ctx, get_schema);
+    try std.testing.expect(std.mem.indexOf(u8, backup, "503 Service Unavailable") != null);
+    try std.testing.expect(std.mem.indexOf(u8, backup, "maintenance-mode") != null);
+}
+
 test "stalled tag dependency does not block a recipe request" {
     const Fixture = struct {
         server: *std.net.Server,
@@ -329,8 +576,9 @@ test "stalled tag dependency does not block a recipe request" {
             var recipe_server = std.http.Server.init(recipe, &recipe_buffer);
             var recipe_request = try recipe_server.receiveHead();
             try std.testing.expect(std.mem.startsWith(u8, recipe_request.head.target, "/collections/recipes/"));
+            try std.testing.expect(std.mem.indexOf(u8, recipe_request.head.target, "include_fields=id,name,rating_average,rating_count,tag_ids,thumbnail_url") != null);
             try recipe_request.respond(
-                \\{"hits":[{"document":{"id":"r1"}}],"facet_counts":[],"found":1,"out_of":1,"page":1,"request_params":{"per_page":10},"search_cutoff":false}
+                \\{"hits":[{"document":{"id":"r1","name":"One","rating_average":0,"rating_count":0,"tag_ids":[]}}],"facet_counts":[],"found":1,"out_of":1,"page":1,"request_params":{"per_page":10},"search_cutoff":false}
             , .{ .keep_alive = false });
             self.release.wait();
             try tag_request.respond(
@@ -384,7 +632,7 @@ test "stalled tag dependency does not block a recipe request" {
     tag_handler.join();
     fixture_thread.join();
     if (fixture.failure) |err| return err;
-    try std.testing.expect(std.mem.indexOf(u8, response, "\"recipeIds\":[\"r1\"]") != null);
+    try std.testing.expect(std.mem.indexOf(u8, response, "\"hits\":[{\"id\":\"r1\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, excess, "503 Service Unavailable") != null);
     try std.testing.expect(std.mem.indexOf(u8, excess, "tag-search-busy") != null);
     try std.testing.expectEqual(@as(usize, 0), ctx.active.load(.monotonic));

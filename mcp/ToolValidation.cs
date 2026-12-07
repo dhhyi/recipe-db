@@ -16,10 +16,22 @@ static class ToolValidation
 
     public static JsonElement InputSchema(Tool tool)
     {
-        if (tool.Name != "add_rating") return tool.InputSchema;
+        if (tool.Name is not ("add_rating" or "search_recipes" or "search_recipes_advanced")) return tool.InputSchema;
 
         var schema = JsonNode.Parse(tool.InputSchema.GetRawText())!;
-        schema["properties"]!["rating"]!["enum"] = new JsonArray(1, 2, 3, 4, 5);
+        if (tool.Name == "add_rating")
+            schema["properties"]!["rating"]!["enum"] = new JsonArray(1, 2, 3, 4, 5);
+        else if (tool.Name == "search_recipes")
+            schema["properties"]!["page"]!["minimum"] = 1;
+        else
+        {
+            schema["properties"]!["options"] = JsonNode.Parse(
+                """{"type":"object","properties":{"q":{"type":"string"}},"required":["q"],"additionalProperties":{"type":["string","number","boolean"]}}"""
+            );
+            schema["properties"]!["fields"] = JsonNode.Parse(
+                """{"type":"array","items":{"type":"string","enum":["rating","tags"]},"description":"Optional indexed rating and enriched tags to include."}"""
+            );
+        }
         return JsonSerializer.SerializeToElement(schema);
     }
 
