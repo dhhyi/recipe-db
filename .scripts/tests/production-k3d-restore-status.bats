@@ -24,6 +24,22 @@ load production-k3d-restore-setup
     and .writesMayHaveOpened == false' <<< "$output"
 }
 
+@test "restore status compares durable state larger than a command argument" {
+  restore_fixture
+  run_restore
+  [ "$status" -eq 0 ]
+  jq '.restoreStatusRegressionPayload=("x"*140000)' \
+    "$RESTORE_STATE/restore-state.json" > "$RESTORE_STATE/restore-state.next"
+  mv "$RESTORE_STATE/restore-state.next" "$RESTORE_STATE/restore-state.json"
+  jq '.data["restore-state.json"] |=
+    (fromjson | .restoreStatusRegressionPayload=("x"*140000) | tojson)' \
+    "$MOCK_LOG.cluster-restore-state" > "$MOCK_LOG.cluster-restore-state.next"
+  mv "$MOCK_LOG.cluster-restore-state.next" "$MOCK_LOG.cluster-restore-state"
+  run bash .scripts/production-k3d.sh restore-status "$VALUES" "$RESTORE_STATE"
+  [ "$status" -eq 0 ]
+  jq -e '.savedStateMatchesCluster and (.writesMayHaveOpened | not)' <<< "$output"
+}
+
 @test "restore status withholds reopening recommendation for a mismatched Lease" {
   restore_fixture
   run_restore

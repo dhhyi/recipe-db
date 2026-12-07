@@ -2389,7 +2389,7 @@ restore_assert_saved_public_routes() {
 
 restore_status() {
   local state=$1 graphql_mode=unknown maintenance_query=null route_config=null routers=null
-  local lease=null observed_deployments target_matches=false configmap=null current
+  local lease=null observed_deployments target_matches=false current
   local routes_match_saved=false active_routes_match=false barrier_routes_validated=false routes_verified=false route_sha256
   recovery_private_state "$state"
   [[ -f $state/restore-state.json ]] \
@@ -2455,14 +2455,16 @@ restore_status() {
   if [[ $graphql_mode == maintenance && $maintenance_query == true ]]; then target_matches=true; fi
   kube get configmap recipe-db-restore --ignore-not-found -o json \
     > "$work/restore-status-configmap.json" 2> /dev/null || true
+  printf 'null\n' > "$work/restore-status-configmap-state.json" || return 1
   if jq -e '.metadata.labels["app.kubernetes.io/part-of"] == "recipe-db"
     and (.data["restore-state.json"] | type == "string")' \
     "$work/restore-status-configmap.json" > /dev/null 2>&1; then
-    configmap=$(jq -er '.data["restore-state.json"] | fromjson' \
-      "$work/restore-status-configmap.json")
+    jq -er '.data["restore-state.json"] | fromjson' \
+      "$work/restore-status-configmap.json" \
+      > "$work/restore-status-configmap-state.json" || return 1
   fi
   jq -n --slurpfile state "$state/restore-state.json" \
-    --argjson lease "${lease:-null}" --argjson configmap "$configmap" \
+    --argjson lease "${lease:-null}" --slurpfile configmap "$work/restore-status-configmap-state.json" \
     --arg graphqlMode "$graphql_mode" --argjson maintenanceQuery "$maintenance_query" \
     --argjson routes "$route_config" --argjson routers "$routers" \
     --argjson maintenanceVerified "$target_matches" \
@@ -2472,6 +2474,7 @@ restore_status() {
     --argjson activeRoutesMatch "$active_routes_match" '
     ($state[0]) as $saved |
     ($lease // null) as $currentLease |
+    ($configmap[0] // null) as $configmapState |
     ($currentLease != null
       and $currentLease.metadata.labels["app.kubernetes.io/part-of"] == "recipe-db"
       and $currentLease.spec.holderIdentity == $saved.holder
@@ -2500,16 +2503,16 @@ restore_status() {
             and $routers != null and
             any($routers[]; .name == "graphql@file" and .status == "enabled"))}},
       writesMayHaveOpened:(($saved.writesMayHaveOpened // false)
-        or ($configmap.writesMayHaveOpened // false)
+        or ($configmapState.writesMayHaveOpened // false)
         or $graphqlMode != "maintenance" or $maintenanceQuery != true
         or ($routesVerified | not) or ($activeRoutesMatch | not)
-        or $configmap != $saved),
-      savedStateMatchesCluster:($configmap != null and $configmap == $saved),
+        or $configmapState != $saved),
+      savedStateMatchesCluster:($configmapState != null and $configmapState == $saved),
       nextAction:(if ($saved.writesMayHaveOpened // false)
-        or ($configmap.writesMayHaveOpened // false)
+        or ($configmapState.writesMayHaveOpened // false)
         or $graphqlMode != "maintenance" or $maintenanceQuery != true
         or ($routesVerified | not) or ($activeRoutesMatch | not)
-        or $configmap == null or $configmap != $saved
+        or $configmapState == null or $configmapState != $saved
         then "Inspect this status and recent application writes; explicitly close access or reconcile the transition. Do not retry restore or assume no writes occurred."
         elif $saved.status == "awaiting-signoff" and $maintenanceVerified
           and $saved.phase == "pending-signoff" and $leaseOwnedByRestore
@@ -2519,7 +2522,7 @@ restore_status() {
           and $graphqlMode == "maintenance"
           then "Investigate the read failure; request restore-recheck or use the separately approved recovery-plan/reset path."
         else "Inspect saved progress, actual access mode/routes, and Lease; choose the next action explicitly." end),
-      savedClusterState:($configmap | if . == null then null else
+      savedClusterState:($configmapState | if . == null then null else
         {status:.status,phase:.phase,updatedAt:.updatedAt} end)
     }'
 }
