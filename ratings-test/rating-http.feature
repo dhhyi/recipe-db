@@ -1,14 +1,9 @@
 @parallel=false
 Feature: HTTP request handling
 
-  Background:
-    * def ratingsResetUrl = java.lang.System.getenv('RATINGS_RESET_URL')
-    * if (ratingsResetUrl == null) ratingsResetUrl = 'http://ratings:8456/ratings'
-    * assert ratingsResetUrl != ''
-    * def ratingsResetUrl = ratingsResetUrl.replace(/\/$/, '')
-
   Scenario: server closes each HTTP connection
-    * url ratingsResetUrl.replace(/\/ratings$/, '/health')
+    * url 'http://ratings:8456'
+    * path 'health'
     * method get
     * status 204
     * match karate.response.header('Connection') == 'close'
@@ -41,7 +36,8 @@ Feature: HTTP request handling
     * match response.rating == 1
 
   Scenario: testing reset clears all ratings and can be repeated
-    * url ratingsResetUrl
+    * url 'http://traefik:3000'
+    * path 'ratings'
     * method delete
     * status 204
     * url 'http://traefik:3000'
@@ -53,13 +49,13 @@ Feature: HTTP request handling
     * path 'ratings'
     * method get
     * match response == '#[1]'
-    * url ratingsResetUrl + '/'
+    * path 'ratings/'
     * method delete
     * status 204
     * url 'http://traefik:3000'
     * path 'ratings'
     * method get
     * match response == []
-    * url ratingsResetUrl
+    * path 'ratings'
     * method delete
     * status 204

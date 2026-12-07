@@ -241,8 +241,6 @@ Use the smallest real environment that proves the contract. Reserve full rehears
 
 Compose image health checks verify local service availability; startup dependencies wait for healthy prerequisites. They do not prove ingress routing, required assets, or Search index readiness. Integration tests retain checks for those behaviors and for fixture and mock routing. Kubernetes probes and message-bus restart checks use separate environments and remain independent of Compose startup.
 
-Ratings reset clients default to the private Compose address `http://ratings:8456/ratings`. When Ratings is replaced by a devcontainer, set `RATINGS_RESET_URL` to its intranet IP address on port 8456 and path `/ratings`; the generated container name may be too long for Docker DNS. The Compose integration and demo-data runners forward it; cached integration runs reject it, and direct devcontainer commands must set it inside the test container. Before resetting, verify that it is the intended testing-mode instance and that Compose Ratings is stopped; an empty or unreachable override fails rather than falling back.
-
 Asset and configuration checks, such as PWA icon dimensions or provisioning input validation, belong in their owning project's local tests; they do not require another testing layer.
 
 ## Test infrastructure

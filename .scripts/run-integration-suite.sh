@@ -22,11 +22,6 @@ pull_arguments=()
 if [[ ${INTEGRATION_BAZEL_ACTION:-} == true ]]; then
   pull_arguments=(--pull never)
 fi
-reset_arguments=()
-if [[ ${RATINGS_RESET_URL+x} ]]; then
-  reset_arguments=(-e RATINGS_RESET_URL)
-fi
-
 echo "Running $project; report log: $project/target/integration-tests/run.log"
 if [[ "$project" == e2e-test || "$project" == graphql-test || "$project" == search-test || "$project" == mcp-test ]]; then
   tokens_file=e2e-test/.secrets/auth-tokens.json
@@ -37,14 +32,14 @@ if [[ "$project" == e2e-test || "$project" == graphql-test || "$project" == sear
   E2E_AUTH_TOKENS=$(cat "$tokens_file")
   export E2E_AUTH_TOKENS
   set +e
-  docker compose --profile test run "${pull_arguments[@]}" --rm -e E2E_AUTH_TOKENS "${reset_arguments[@]}" \
+  docker compose --profile test run "${pull_arguments[@]}" --rm -e E2E_AUTH_TOKENS \
     --entrypoint /bin/sh "$project" -c "$integration" 2>&1 \
     | tee "$project/target/integration-tests/run.log"
   status=${PIPESTATUS[0]}
   unset E2E_AUTH_TOKENS
 else
   set +e
-  docker compose --profile test run "${pull_arguments[@]}" --rm "${reset_arguments[@]}" --entrypoint /bin/sh \
+  docker compose --profile test run "${pull_arguments[@]}" --rm --entrypoint /bin/sh \
     "$project" -c "$integration" 2>&1 \
     | tee "$project/target/integration-tests/run.log"
   status=${PIPESTATUS[0]}

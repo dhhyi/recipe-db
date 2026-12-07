@@ -7,10 +7,8 @@ Feature: Rating Progression
     * url backend
 
   Scenario: clearing database should succeed
-    * def ratingsResetUrl = java.lang.System.getenv('RATINGS_RESET_URL')
-    * if (ratingsResetUrl == null) ratingsResetUrl = 'http://ratings:8456/ratings'
-    * assert ratingsResetUrl != ''
-    * url ratingsResetUrl
+    * url backend
+    * path 'ratings'
     * method delete
     * status 204
 

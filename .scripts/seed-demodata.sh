@@ -10,9 +10,5 @@ fi
 
 DEMO_DATA_AUTH_TOKEN=$(jq -er '.owner | select(type == "string" and length > 0)' "$tokens_file")
 export DEMO_DATA_AUTH_TOKEN
-reset_arguments=()
-if [[ ${RATINGS_RESET_URL+x} ]]; then
-  reset_arguments=(-e RATINGS_RESET_URL)
-fi
 exec docker compose --profile development run --build --rm \
-  -e DEMO_DATA_AUTH_TOKEN -e FORCE_DELETE "${reset_arguments[@]}" demo-data
+  -e DEMO_DATA_AUTH_TOKEN -e FORCE_DELETE demo-data

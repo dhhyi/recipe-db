@@ -24,9 +24,9 @@ Do not add or change documentation about specific migrators in the `docs/` folde
 
 ## GraphQL access boundary
 
-All normal client data operations go through GraphQL via trusted ingress. Do not introduce direct client-to-backend access. Backend maintenance APIs must remain private and be available only in backup mode. Testing-only data-reset APIs are a separate private interface, available only in testing mode, not backup mode. Public static/image delivery is an intentional exception.
+All normal client data operations go through GraphQL via trusted ingress. Do not introduce direct client-to-backend access. Backend maintenance APIs must remain private and be available only in backup mode. Testing-only data-reset APIs are available only in testing mode, not backup mode. They may be reached through private/internal ingress for isolated testing, but must not be exposed through public ingress, GraphQL, or MCP. Public static/image delivery is an intentional exception.
 
-Every API/backend project must declare a `backupRole` in its `.project.yaml`. Services classified as an authoritative source or cleanup participant must implement the versioned private maintenance API described in [the production Kubernetes operations guide](docs/production-kubernetes.md). Do not expose maintenance or test-reset routes through ingress, GraphQL, or MCP.
+Every API/backend project must declare a `backupRole` in its `.project.yaml`. Services classified as an authoritative source or cleanup participant must implement the versioned private maintenance API described in [the production Kubernetes operations guide](docs/production-kubernetes.md). Do not expose maintenance or test-reset routes through public ingress, GraphQL, or MCP; private/internal ingress may route testing resets for isolated tests.
 
 When developing or changing a service, follow the [backup-participant checklist](docs/production-kubernetes.md#backup-participant-development-checklist).
 
@@ -155,7 +155,7 @@ When the user explicitly asks to run the precommit script or hook (for example, 
 
 The supported runtime modes are `production`, `testing`, and `backup`. An absent `MODE` defaults to `production`; testing and backup require explicit selection, and empty or unknown values fail startup. Remove obsolete runtime reads and managed configuration.
 
-Every REST API that owns stored data must provide a private delete-all-data API for isolated testing as `DELETE` on its root collection resource (for example, `DELETE /recipes` or `DELETE /images`, not the server root `/` or a separate `/reset` endpoint), available only with explicit `MODE=testing`. Preserve supported trailing-slash variants; stateless APIs do not need a meaningless reset endpoint. Clear all service-owned test data, not configuration, credentials, other services' storage, or backups. Production (including unset `MODE`) and backup mode must not expose or execute these resets; cover supported route variants and verify denied requests leave data unchanged. Do not expose resets through public ingress, GraphQL, or MCP.
+Every REST API that owns stored data must provide a testing-only delete-all-data API for isolated testing as `DELETE` on its root collection resource (for example, `DELETE /recipes` or `DELETE /images`, not the server root `/` or a separate `/reset` endpoint), available only with explicit `MODE=testing`. Preserve supported trailing-slash variants; stateless APIs do not need a meaningless reset endpoint. Clear all service-owned test data, not configuration, credentials, other services' storage, or backups. Production (including unset `MODE`) and backup mode must not expose or execute these resets; cover supported route variants and verify denied requests leave data unchanged. Do not expose resets through public ingress, GraphQL, or MCP; private/internal ingress may route them for isolated testing.
 
 ## Service shutdown
 

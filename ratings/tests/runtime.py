@@ -74,9 +74,7 @@ class RatingsRuntimeTest(unittest.TestCase):
             self.assertEqual(process.wait(timeout=10), 0)
 
     def request(self, method, path, body=None, headers=None):
-        private = path.startswith(("/health", "/maintenance")) or (
-            method == "DELETE" and path in ("/ratings", "/ratings/")
-        )
+        private = path.startswith(("/health", "/maintenance"))
         if not private:
             command = [
                 "curl", "--silent", "--show-error", "--http2-prior-knowledge",
@@ -132,16 +130,6 @@ class RatingsRuntimeTest(unittest.TestCase):
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
         self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(self.put()[0], 200)
-        before = {p.name: p.read_bytes() for p in self.data.iterdir()}
-        for reset_url in (url, url + "/"):
-            result = subprocess.run(
-                ["curl", "--silent", "--http2-prior-knowledge", "--request", "DELETE",
-                 "--write-out", "%{http_code}", "--output", "/dev/null", reset_url],
-                stdout=subprocess.PIPE, check=True, text=True,
-            )
-            self.assertEqual(result.stdout, "403")
-            self.assertEqual({p.name: p.read_bytes() for p in self.data.iterdir()}, before)
 
     def test_port_only_listeners(self):
         self.start(port_only=True)
