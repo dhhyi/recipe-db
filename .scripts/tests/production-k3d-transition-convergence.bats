@@ -2,6 +2,20 @@
 # shellcheck disable=SC2030,SC2031,SC2153,SC2154
 load production-k3d-transition-setup
 
+@test "transition restores a saved application mode with production storage containers" {
+  export MOCK_TRANSITION_PVCS=""
+  printf '[{"name":"recipes","replicas":2,"mode":"preview","storageMode":"production"},
+    {"name":"search","replicas":0}]\n' > "$TRANSITION_WORK/desired.json"
+  run_transition
+  [ "$status" -eq 0 ]
+  jq -e '.items[] | select(.metadata.name == "recipes") |
+    ([.spec.template.spec.containers[] | select(.name == "recipes").env[] |
+      select(.name == "MODE").value] == ["preview"]) and
+    ([.spec.template.spec.containers[], .spec.template.spec.initContainers[] |
+      select(.name == "storage-version" or .name == "storage-version-gate").env[] |
+      select(.name == "MODE").value] == ["production","production"])' "$MOCK_LOG.deployments"
+}
+
 @test "transition rejects stale observed generation despite ready replica counts" {
   export MOCK_TRANSITION_FAULT=stale
   assert_transition_refused

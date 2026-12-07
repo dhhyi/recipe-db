@@ -89,7 +89,7 @@ assert_original_evidence_failure() {
         .value == "production"))' "$MOCK_LOG.deployments"
   local stop restore reopen
   stop=$(grep -n 'patch deployment/recipes .*"replicas":0' "$MOCK_LOG" | head -1 | cut -d: -f1)
-  restore=$(grep -n 'set env deployment/recipes MODE=production' "$MOCK_LOG" | head -1 | cut -d: -f1)
+  restore=$(grep -n 'patch deployment/recipes .*"value":"production"' "$MOCK_LOG" | head -1 | cut -d: -f1)
   reopen=$(grep -n 'set env deployment/graphql MODE=production' "$MOCK_LOG" | head -1 | cut -d: -f1)
   [ "$stop" -lt "$restore" ]
   [ "$restore" -lt "$reopen" ]

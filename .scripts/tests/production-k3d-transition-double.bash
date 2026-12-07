@@ -29,7 +29,8 @@ transition_pods() {
       rv=$((41 + $(wc -c < "$MOCK_LOG.events")))
     fi
   fi
-  transition_deployments | jq --arg args "$*" --arg rv "$rv" '
+  transition_deployments | jq --arg args "$*" --arg rv "$rv" \
+    --arg stalled "$([[ -e $MOCK_LOG.resume-stalled ]] && echo true || echo false)" '
     {kind:"PodList",apiVersion:"v1",metadata:{resourceVersion:$rv},
      items:[.items[] as $d |
        select(($args | contains("recipe-db/backup-id=")) | not) |
@@ -48,9 +49,10 @@ transition_pods() {
            uid:("rs-"+$d.metadata.uid+"-"+($d.metadata.generation|tostring)),
            apiVersion:"apps/v1"}]},
         spec:$d.spec.template.spec,
-        status:{phase:"Running",conditions:[{type:"Ready",status:"True"}],
+        status:{phase:"Running",conditions:[{type:"Ready",
+            status:(if $stalled == "true" and $d.metadata.name == "recipes" then "False" else "True" end)}],
           containerStatuses:[$d.spec.template.spec.containers[] |
-            {name:.name,ready:true,state:{running:{}}}],
+            {name:.name,ready:($stalled != "true" or $d.metadata.name != "recipes"),state:{running:{}}}],
           initContainerStatuses:[$d.spec.template.spec.initContainers[]? |
             select(.restartPolicy == "Always") |
             {name:.name,ready:true,state:{running:{}}}]}} |
@@ -105,6 +107,18 @@ transition_patch() {
     return 1
   fi
   printf '%s\t%s\n' "$service" "$patch" >> "$MOCK_LOG.transition-patches"
+  if [[ ${MOCK_RESUME_PATCH_FAIL:-} == "$service" && $patch == *'"value":"production"'* ]]; then
+    touch "$MOCK_LOG.resume-patch-failed"
+    return 1
+  fi
+  if [[ ${MOCK_RESUME_WATCH_FAIL:-false} == true && $service == recipes &&
+    $patch == *'"value":"production"'* ]]; then
+    touch "$MOCK_LOG.resume-watch-fail"
+    sleep 1
+  fi
+  if [[ -n ${MOCK_RESUME_STALL:-} && $service == recipes && $patch == *'"value":"production"'* ]]; then
+    touch "$MOCK_LOG.resume-stalled"
+  fi
   if [[ ${MOCK_TRANSITION_PATCH_FAIL:-} == "$service" &&
     ! -e $MOCK_LOG.transition-patch-failed ]]; then
     touch "$MOCK_LOG.transition-patch-failed"
@@ -154,6 +168,14 @@ transition_patch() {
          updatedReplicas:.spec.replicas,readyReplicas:.spec.replicas,
          availableReplicas:.spec.replicas})' > "$deployments_file.next"
   mv "$deployments_file.next" "$deployments_file"
+  if [[ -n ${MOCK_RESUME_STALL:-} && $service == mcp && $patch == *'"value":"production"'* ]]; then
+    [[ -e $MOCK_LOG.resume-stalled ]] || return 1
+    transition_deployments | jq -e '
+      any(.items[]; .metadata.name == "mcp" and .status.readyReplicas == .spec.replicas and .spec.replicas > 0) and
+      any(.items[]; .metadata.name == "graphql" and
+        any(.spec.template.spec.containers[].env[]?; .name == "MODE" and .value == "backup"))' > /dev/null || return 1
+    touch "$MOCK_LOG.resume-gateway-observed"
+  fi
   if [[ $(jq -r '.spec.replicas' <<< "$patch") == 0 ]]; then
     touch "$MOCK_LOG.$service.stopped"
   else rm -f "$MOCK_LOG.$service.stopped"; fi

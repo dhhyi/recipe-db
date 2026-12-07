@@ -6,6 +6,17 @@ load production-k3d-setup
 
 load production-k3d-backup-helpers
 
+prepare_recovery_gateway() {
+  export MOCK_RECOVERY_GATEWAY=true
+  prepare_grouped_backup
+  jq '.items += [{metadata:{name:"mcp",labels:{"recipe-db.io/startup-group":"gateway"}},
+    spec:{replicas:1,template:{metadata:{annotations:{"recipe-db/release":env.ARTIFACT}},
+      spec:{containers:[{name:"mcp",image:("ghcr.io/dhhyi/recipe-db-mcp@sha256:"+("b"*64)),
+        env:[{name:"MODE",value:"production"}]}]}}},status:{readyReplicas:1}}]' \
+    "$MOCK_LOG.deployments" > deployments.next
+  mv deployments.next "$MOCK_LOG.deployments"
+}
+
 @test "startup inventory rejects incomplete groups and changed workload membership" {
   local test_work="$FIXTURE_ROOT/startup-inventory"
   mkdir -p "$test_work"
@@ -196,10 +207,9 @@ EOF
   local snapshot="$FIXTURE_ROOT/backups/grouped"
   run bash .scripts/production-k3d.sh backup-run "$VALUES" "$ARTIFACT" "$snapshot"
   [ "$status" -eq 0 ]
-  local last_scale first_wait projection_scale projection_wait reopen
-  last_scale=$(awk '/scale deployment\/tags --replicas=1/ {print NR; exit}' "$MOCK_LOG")
-  first_wait=$(awk '/rollout status deployment\/recipes / {print NR; exit}' "$MOCK_LOG")
-  [ "$last_scale" -lt "$first_wait" ]
+  local backend_resume projection_scale projection_wait reopen
+  backend_resume=$(awk '/patch deployment\/tags .*"value":"production"/ {line=NR} END {print line}' "$MOCK_LOG")
+  [ -n "$backend_resume" ]
   projection_scale=$(awk '/scale deployment\/browse --replicas=1/ {line=NR} END {print line}' "$MOCK_LOG")
   projection_wait=$(awk '/rollout status deployment\/search / {line=NR} END {print line}' "$MOCK_LOG")
   reopen=$(awk '/set env deployment\/graphql MODE=production/ {print NR; exit}' "$MOCK_LOG")
@@ -323,6 +333,99 @@ assert_backup_preopen_drift_blocks() {
   jq -e 'any(.items[]; .metadata.name == "graphql" and
     any(.spec.template.spec.containers[]; .name == "graphql" and
       any(.env[]?; .name == "MODE" and .value == "backup")))' "$MOCK_LOG.deployments"
+}
+
+@test "resume update failure after capture preserves the published snapshot and barrier" {
+  export MOCK_BACKUP=true
+  local snapshot="$FIXTURE_ROOT/backups/maintenance" holder before manifest_hash
+  run bash .scripts/production-k3d.sh maintenance-enter "$VALUES" "$ARTIFACT" "$snapshot"
+  [ "$status" -eq 0 ]
+  holder=$(jq -r .backupId "$snapshot/backup-state.json")
+  run bash .scripts/production-k3d.sh backup-capture "$VALUES" "$snapshot"
+  [ "$status" -eq 0 ]
+  manifest_hash=$(sha256sum "$snapshot/manifest.json")
+  jq -n --arg id "$holder" '{backupId:$id,status:"verified-upload"}' > "$FIXTURE_ROOT/backups/status.json"
+  before=$(wc -l < "$MOCK_LOG")
+  export MOCK_RESUME_PATCH_FAIL=tags
+  run bash .scripts/production-k3d.sh maintenance-restore "$VALUES" "$snapshot"
+  [ "$status" -ne 0 ]
+  [[ $output == *"backend recovery failed"* ]]
+  [ -e "$MOCK_LOG.resume-patch-failed" ]
+  [ "$(sha256sum "$snapshot/manifest.json")" = "$manifest_hash" ]
+  local service hash
+  while IFS= read -r service; do
+    hash=$(sha256sum "$snapshot/$service.tar")
+    [ "${hash%% *}" = "$(jq -r --arg service "$service" '.inventory[] | select(.service == $service) | .sha256' "$snapshot/manifest.json")" ]
+  done < <(jq -r '.inventory[].service' "$snapshot/manifest.json")
+  awk -v before="$before" 'NR > before && /patch deployment\/recipes .*"value":"production"/ {found=1}
+    END {exit !found}' "$MOCK_LOG"
+  [ -e "$MOCK_LOG.lease" ]
+  jq -e '.status == "backup-mode" and .phase == "restoration-pending"' "$snapshot/backup-state.json"
+  run ! awk -v before="$before" 'NR > before && /set env deployment\/graphql MODE=(production|maintenance)/ {found=1}
+    END {exit !found}' "$MOCK_LOG"
+  jq -e '.items[] | select(.metadata.name == "graphql") |
+    any(.spec.template.spec.containers[].env[]?; .name == "MODE" and .value == "backup")' \
+    "$MOCK_LOG.deployments"
+}
+
+@test "resume watch failure retains the GraphQL barrier and recovery Lease" {
+  export MOCK_BACKUP=true
+  local snapshot="$FIXTURE_ROOT/backups/resume-watch" holder before
+  run bash .scripts/production-k3d.sh backup-enter "$VALUES" "$ARTIFACT" "$snapshot"
+  [ "$status" -eq 0 ]
+  holder=$(jq -r .backupId "$snapshot/backup-state.json")
+  before=$(wc -l < "$MOCK_LOG")
+  export MOCK_RESUME_WATCH_FAIL=true
+  run bash .scripts/production-k3d.sh backup-exit "$VALUES" "$snapshot" "$holder" "EXIT-$holder"
+  [ "$status" -ne 0 ]
+  [[ $output == *"backend recovery failed"* ]]
+  [[ $output == *"Pod termination watch"* ]]
+  [ -e "$MOCK_LOG.resume-watch-fail" ]
+  [ -e "$MOCK_LOG.lease" ]
+  jq -e '.status == "recovery-required"' "$snapshot/backup-state.json"
+  run ! awk -v before="$before" 'NR > before && /set env deployment\/graphql MODE=production/ {found=1}
+    END {exit !found}' "$MOCK_LOG"
+}
+
+@test "gateway can become ready while a recovery backend is delayed behind the barrier" {
+  prepare_recovery_gateway
+  local snapshot="$FIXTURE_ROOT/backups/delayed-gateway" holder before
+  run bash .scripts/production-k3d.sh backup-enter "$VALUES" "$ARTIFACT" "$snapshot"
+  [ "$status" -eq 0 ]
+  holder=$(jq -r .backupId "$snapshot/backup-state.json")
+  before=$(wc -l < "$MOCK_LOG")
+  export MOCK_RESUME_STALL=delayed
+  run bash .scripts/production-k3d.sh backup-exit "$VALUES" "$snapshot" "$holder" "EXIT-$holder"
+  [ "$status" -eq 0 ]
+  [ -e "$MOCK_LOG.resume-gateway-observed" ]
+  [ -e "$MOCK_LOG.resume-stall-observed" ]
+  [ ! -e "$MOCK_LOG.resume-stalled" ]
+  local gateway reopen
+  gateway=$(awk -v before="$before" 'NR > before && /patch deployment\/mcp .*"replicas":1/ {print NR; exit}' "$MOCK_LOG")
+  reopen=$(awk -v before="$before" 'NR > before && /set env deployment\/graphql MODE=production/ {print NR; exit}' "$MOCK_LOG")
+  [ -n "$gateway" ] && [ -n "$reopen" ] && [ "$gateway" -lt "$reopen" ]
+  [ ! -e "$MOCK_LOG.lease" ]
+}
+
+@test "stalled recovery backend keeps the early gateway behind the barrier and retains the Lease" {
+  prepare_recovery_gateway
+  jq '.timeoutSeconds=5' "$VALUES" > values.next
+  mv values.next "$VALUES"
+  local snapshot="$FIXTURE_ROOT/backups/stalled-gateway" holder before
+  run bash .scripts/production-k3d.sh backup-enter "$VALUES" "$ARTIFACT" "$snapshot"
+  [ "$status" -eq 0 ]
+  holder=$(jq -r .backupId "$snapshot/backup-state.json")
+  before=$(wc -l < "$MOCK_LOG")
+  export MOCK_RESUME_STALL=stalled
+  run bash .scripts/production-k3d.sh backup-exit "$VALUES" "$snapshot" "$holder" "EXIT-$holder"
+  [ "$status" -ne 0 ]
+  [[ $output == *"workload or PVC users did not converge"* ]]
+  [ -e "$MOCK_LOG.resume-gateway-observed" ]
+  [ -e "$MOCK_LOG.resume-stall-observed" ]
+  [ -e "$MOCK_LOG.lease" ]
+  jq -e '.status == "recovery-required"' "$snapshot/backup-state.json"
+  run ! awk -v before="$before" 'NR > before && /set env deployment\/graphql MODE=production/ {found=1}
+    END {exit !found}' "$MOCK_LOG"
 }
 
 @test "new backup refuses zero-replica participants before acquiring a Lease or barrier" {
@@ -720,25 +823,73 @@ EOF
   mv "$test_work/saved.json" "$test_work/prior-workloads.json"
   sed -n '/^backup_resume_workloads() {/,/^}/p' "$BATS_TEST_DIRNAME/../production-k3d.sh" \
     > "$test_work/resume-function.sh"
-  sed '/^backup_refresh_projections$/d' "$test_work/harness.sh" > "$test_work/resume-harness.sh"
-  cat "$test_work/resume-function.sh" >> "$test_work/resume-harness.sh"
-  printf '%s\n' 'backup_resume_workloads' >> "$test_work/resume-harness.sh"
+  {
+    sed '/^backup_refresh_projections$/d' "$test_work/harness.sh"
+    cat << 'EOF'
+backup_transition_run() { cp "$1" "$work/submitted.json"; }
+EOF
+    cat "$test_work/resume-function.sh"
+    printf '%s\n' 'backup_resume_workloads'
+  } > "$test_work/resume-harness.sh"
+  jq '(.[] | select(.name == "web").replicas)=1' "$test_work/prior-workloads.json" > "$test_work/saved.json"
+  mv "$test_work/saved.json" "$test_work/prior-workloads.json"
   : > "$test_work/commands.log"
   run bash "$test_work/resume-harness.sh"
   [ "$status" -eq 0 ]
-  grep -Fqx 'set env deployment/web MODE=preview --containers=web' "$test_work/commands.log"
+  jq -e '. == [{name:"web",replicas:1,mode:"preview",storageMode:"production"}]' "$test_work/submitted.json"
   jq '(.[] | select(.name == "web")) |= del(.mode)' "$test_work/prior-workloads.json" > "$test_work/saved.json"
   mv "$test_work/saved.json" "$test_work/prior-workloads.json"
   : > "$test_work/commands.log"
   run bash "$test_work/resume-harness.sh"
   [ "$status" -eq 0 ]
-  grep -Fqx 'set env deployment/web MODE=production --containers=web' "$test_work/commands.log"
+  jq -e '. == [{name:"web",replicas:1,mode:"production",storageMode:"production"}]' "$test_work/submitted.json"
   printf 'grouped\n' > "$test_work/startup-mode"
   printf '{invalid\n' > "$test_work/projects.jsonl"
   : > "$test_work/commands.log"
   run bash "$test_work/harness.sh"
   [ "$status" -ne 0 ]
   run ! grep -q '^scale deployment/' "$test_work/commands.log"
+}
+
+@test "recovery submits backend and gateway desired states together including saved zero replicas" {
+  local test_work="$FIXTURE_ROOT/resume-desired"
+  mkdir -p "$test_work"
+  printf 'grouped\n' > "$test_work/startup-mode"
+  printf '["recipes","web","offline","search","browse"]\n' > "$test_work/maintenance-workloads.json"
+  jq -n '[{name:"recipes",replicas:2,group:"backend"},
+    {name:"web",replicas:1,group:"gateway"},
+    {name:"offline",replicas:0,group:"gateway"},
+    {name:"search",replicas:1,group:"projection"},
+    {name:"browse",replicas:1,group:"gateway"}]' > "$test_work/startup-inventory.json"
+  jq 'map(. + {mode:(if .name == "web" then "preview" else "production" end)})' \
+    "$test_work/startup-inventory.json" > "$test_work/prior-workloads.json"
+  jq -n '{name:"recipes",category:"backend"},{name:"web",category:"frontend"},
+    {name:"offline",category:"frontend"},{name:"search",category:"api"},
+    {name:"browse",category:"frontend"}' > "$test_work/projects.jsonl"
+  cat > "$test_work/harness.sh" << 'EOF'
+work="$FIXTURE_ROOT/resume-desired"
+backup_transition_run() {
+  cp "$1" "$work/submitted.json"
+  [[ ${FAIL_TRANSITION:-false} != true ]]
+}
+EOF
+  sed -n '/^backup_resume_workloads() {/,/^}/p' "$BATS_TEST_DIRNAME/../production-k3d.sh" \
+    >> "$test_work/harness.sh"
+  printf '%s\n' 'backup_resume_workloads' >> "$test_work/harness.sh"
+  run bash "$test_work/harness.sh"
+  [ "$status" -eq 0 ]
+  jq -e '. == [{name:"recipes",replicas:2,mode:"production"},
+    {name:"web",replicas:1,mode:"preview",storageMode:"production"},
+    {name:"offline",replicas:0}]' "$test_work/submitted.json"
+  export FAIL_TRANSITION=true
+  run bash "$test_work/harness.sh"
+  [ "$status" -ne 0 ]
+  unset FAIL_TRANSITION
+  jq 'if .name == "offline" then .category="unknown" else . end' \
+    "$test_work/projects.jsonl" > "$test_work/invalid.jsonl"
+  mv "$test_work/invalid.jsonl" "$test_work/projects.jsonl"
+  run bash "$test_work/harness.sh"
+  [ "$status" -ne 0 ]
 }
 
 @test "projection failure retains the barrier Lease and recovery state" {
@@ -820,7 +971,7 @@ EOF
   local snapshot="$FIXTURE_ROOT/backups/recovery-count-drift"
   run bash .scripts/production-k3d.sh backup-run "$VALUES" "$ARTIFACT" "$snapshot"
   [ "$status" -ne 0 ]
-  [[ $output == *"recovered backend state could not be verified"* ]]
+  [[ $output == *"backend recovery failed"* ]]
   [ -e "$MOCK_LOG.lease" ]
   [ ! -e "$snapshot/manifest.json" ]
   run ! grep -q 'set env deployment/graphql MODE=production' "$MOCK_LOG"
@@ -849,7 +1000,8 @@ EOF
   [ "$status" -eq 0 ]
   [ ! -e "$MOCK_LOG.cleanup-job" ]
   stopped=$(awk -v before="$before" 'NR > before && /get pods -l job-name=backup-cleanup/ {print NR; exit}' "$MOCK_LOG")
-  restored=$(awk -v before="$before" 'NR > before && /set env deployment\/recipes MODE=production/ {print NR; exit}' "$MOCK_LOG")
+  restored=$(awk -v before="$before" 'NR > before && /patch deployment\/recipes .*"value":"production"/ {print NR; exit}' "$MOCK_LOG")
+  [ -n "$stopped" ] && [ -n "$restored" ]
   [ "$stopped" -lt "$restored" ]
   [ ! -e "$MOCK_LOG.lease" ]
 }
@@ -865,7 +1017,7 @@ EOF
   [ "$status" -ne 0 ]
   [[ $output == *"cleanup workers could not be stopped"* ]]
   [ -e "$MOCK_LOG.lease" ]
-  run ! grep -Eq 'set env deployment/(recipes|graphql) MODE=production' "$MOCK_LOG"
+  run ! grep -Eq 'set env deployment/graphql MODE=production|patch deployment/recipes .*"value":"production"' "$MOCK_LOG"
 }
 
 @test "backup-exit credential unlink failure never restores public production" {
@@ -878,6 +1030,6 @@ EOF
   run bash .scripts/production-k3d.sh backup-exit "$VALUES" "$snapshot" "$holder" "EXIT-$holder"
   [ "$status" -ne 0 ]
   [ -e "$MOCK_LOG.lease" ]
-  run ! grep -Eq 'set env deployment/(recipes|graphql) MODE=production' "$MOCK_LOG"
+  run ! grep -Eq 'set env deployment/graphql MODE=production|patch deployment/recipes .*"value":"production"' "$MOCK_LOG"
   jq -e '.status == "recovery-required"' "$snapshot/backup-state.json" > /dev/null
 }
