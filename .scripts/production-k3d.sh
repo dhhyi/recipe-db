@@ -1205,7 +1205,8 @@ backup_transition_submit() {
   : > "$backup_transition_dir/submitted.jsonl"
   while IFS= read -r desired; do
     name=$(jq -er .name <<< "$desired") || return 1
-    if [[ $selective_stop == true ]] && jq -e --arg name "$name" '
+    if [[ $selective_stop == true ]] && jq -e '.replicas == 0 and (has("mode") | not)' <<< "$desired" > /dev/null \
+      && jq -e --arg name "$name" '
       any(.items[]; .metadata.name == $name and .spec.replicas == 0)
     ' "$backup_transition_dir/initial-deployments.json" > /dev/null; then
       jq -c --arg name "$name" '.items[] | select(.metadata.name == $name)' \

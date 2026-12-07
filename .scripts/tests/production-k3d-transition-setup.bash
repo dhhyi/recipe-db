@@ -88,7 +88,18 @@ kube() {
       fi
       if [[ ! -e $MOCK_LOG.transition-patches ]]; then
         [[ -n $MOCK_TRANSITION_RV ]] || echo "fault:$MOCK_TRANSITION_FAULT" >> "$MOCK_LOG"
-        transition_pods "" | tee "$MOCK_LOG.original-pods"
+        transition_pods "" | jq --arg lingering "${MOCK_LINGERING_POD:-}" '
+          if $lingering != "" then .items += [{
+            metadata:{name:"search-terminating",uid:"search-terminating",
+              labels:{"app.kubernetes.io/name":"search"},deletionTimestamp:"2026-01-01T00:00:00Z"},
+            spec:{containers:[{name:"search"}]},status:{phase:"Running"}}] else . end
+        ' | tee "$MOCK_LOG.original-pods"
+        if [[ ${MOCK_LINGERING_POD:-} == clean ]]; then
+          jq -c '.items[] | select(.metadata.uid == "search-terminating") |
+            .status.containerStatuses=[{name:"search",state:{terminated:{
+              exitCode:0,finishedAt:"2026-12-05T22:00:00Z"}}}] |
+            {type:"DELETED",object:.}' "$MOCK_LOG.original-pods" >> "$MOCK_LOG.events"
+        fi
       else
         case "$MOCK_TRANSITION_FAULT" in
           terminating | original | missing | extra | wrong-owner | wrong-mode | not-ready | pvc-user | container-drift | ephemeral | barrier-final-pod)
@@ -220,7 +231,8 @@ EOF
   sed -n '/^backup_mode_containers() {/,/^}/p' "$BATS_TEST_DIRNAME/../production-k3d.sh" \
     >> "$TRANSITION_WORK/harness.sh"
   cat >> "$TRANSITION_WORK/harness.sh" << 'EOF'
-backup_transition_run "$work/desired.json" "${MOCK_TRANSITION_PVCS-$work/backup-pvcs.jsonl}" "${MOCK_TRANSITION_ANCHOR:-}"
+backup_transition_run "$work/desired.json" "${MOCK_TRANSITION_PVCS-$work/backup-pvcs.jsonl}" \
+  "${MOCK_TRANSITION_ANCHOR:-}" "${MOCK_SELECTIVE_STOP:-false}"
 EOF
 }
 

@@ -368,6 +368,39 @@ assert_backup_preopen_drift_blocks() {
     "$MOCK_LOG.deployments"
 }
 
+@test "recovery stop failure after maintenance capture preserves the published snapshot and barrier" {
+  export MOCK_BACKUP=true
+  local snapshot="$FIXTURE_ROOT/backups/maintenance" holder before manifest_hash
+  run bash .scripts/production-k3d.sh maintenance-enter "$VALUES" "$ARTIFACT" "$snapshot"
+  [ "$status" -eq 0 ]
+  holder=$(jq -r .backupId "$snapshot/backup-state.json")
+  run bash .scripts/production-k3d.sh backup-capture "$VALUES" "$snapshot"
+  [ "$status" -eq 0 ]
+  manifest_hash=$(sha256sum "$snapshot/manifest.json")
+  jq -n --arg id "$holder" '{backupId:$id,status:"verified-upload"}' > "$FIXTURE_ROOT/backups/status.json"
+  jq '(.items[] | select(.metadata.name == "tags").spec.replicas)=1' \
+    "$MOCK_LOG.deployments" > deployments.next
+  mv deployments.next "$MOCK_LOG.deployments"
+  before=$(wc -l < "$MOCK_LOG")
+  export MOCK_TRANSITION_PATCH_FAIL=tags
+  run bash .scripts/production-k3d.sh maintenance-restore "$VALUES" "$snapshot"
+  [ "$status" -ne 0 ]
+  [[ $output == *"backend recovery failed"* ]]
+  [ -e "$MOCK_LOG.transition-patch-failed" ]
+  [ "$(sha256sum "$snapshot/manifest.json")" = "$manifest_hash" ]
+  local service hash
+  while IFS= read -r service; do
+    hash=$(sha256sum "$snapshot/$service.tar")
+    [ "${hash%% *}" = "$(jq -r --arg service "$service" '.inventory[] | select(.service == $service) | .sha256' "$snapshot/manifest.json")" ]
+  done < <(jq -r '.inventory[].service' "$snapshot/manifest.json")
+  [ -e "$MOCK_LOG.lease" ]
+  jq -e '.status == "backup-mode" and .phase == "restoration-pending"' "$snapshot/backup-state.json"
+  run ! awk -v before="$before" 'NR > before && /patch deployment\/.*"value":"production"/ {found=1}
+    END {exit !found}' "$MOCK_LOG"
+  run ! awk -v before="$before" 'NR > before && /set env deployment\/graphql MODE=(production|maintenance)/ {found=1}
+    END {exit !found}' "$MOCK_LOG"
+}
+
 @test "resume watch failure retains the GraphQL barrier and recovery Lease" {
   export MOCK_BACKUP=true
   local snapshot="$FIXTURE_ROOT/backups/resume-watch" holder before
