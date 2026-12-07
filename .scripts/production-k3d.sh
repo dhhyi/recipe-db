@@ -1496,6 +1496,9 @@ backup_transition_run() {
   else
     result=$?
   fi
+  # A delayed watch error can be missed before cancellation in a simulation with
+  # no original Pods; this scenario has not been tested on a live cluster.
+  # Partial events fail closed, but they do not prove watch catch-up.
   if ! backup_transition_cleanup; then
     ((result != 0)) || result=1
   fi

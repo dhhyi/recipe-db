@@ -2232,6 +2232,9 @@ restore_routes_sha256() {
   restore_routes_canonical "$1" | sha256sum | cut -d ' ' -f 1
 }
 
+# This compares active router references, not middleware definitions or service
+# targets. Same-name drift was investigated but not tested on a live cluster;
+# the private Traefik API excludes middleware definitions to protect credentials.
 restore_public_routers_match() {
   local expected=$1 observed=$2
   jq -S '[.http.routers | to_entries[] |
