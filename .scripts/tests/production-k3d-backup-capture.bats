@@ -40,6 +40,9 @@ load production-k3d-backup-helpers
   resumed=$(grep -n 'patch deployment/recipes .*"value":"production"' "$MOCK_LOG" | tail -1 | cut -d: -f1)
   [ -n "$removed" ] && [ -n "$resumed" ]
   [ "$removed" -lt "$resumed" ]
+  run ! awk -v removed="$removed" -v resumed="$resumed" \
+    'NR > removed && NR < resumed && /patch deployment\/.*"replicas":0/ {found=1}
+     END {exit !found}' "$MOCK_LOG"
 }
 
 @test "unconfirmed helper disappearance retains the barrier and Lease" {
