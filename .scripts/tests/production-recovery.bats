@@ -837,6 +837,84 @@ EOF
   done
 }
 
+@test "reset validates a closed-release handoff against its exact live release" {
+  cat >> harness.sh << 'EOF'
+RECOVERY_STATE=$FIXTURE_ROOT/state
+restore_state=$RECOVERY_STATE
+jq -n '{status:"reset-planned",phase:"discard-preview",
+  reset:{liveInventory:null,pendingRestore:false,previousRestore:null,
+    adoptedStandaloneRestore:false},restoreMode:null}' \
+  > "$RECOVERY_STATE/restore-state.json"
+jq -n '[{metadata:{name:"api"}}]' > "$work/reset-startup-rendered.json"
+cat > lease.json <<'LEASE'
+{"metadata":{"uid":"lease-1","labels":{"app.kubernetes.io/part-of":"recipe-db"},
+  "annotations":{"recipe-db/operation":"restore","recipe-db/phase":"recovery-ready",
+    "recipe-db/release":"source-release"}},"spec":{"holderIdentity":"reset-holder"}}
+LEASE
+cat > live.json <<'LIVE'
+{"items":[{"metadata":{"name":"api","namespace":"recipe-db","uid":"api-uid",
+  "resourceVersion":"1","labels":{"app.kubernetes.io/part-of":"recipe-db",
+  "app.kubernetes.io/name":"api","recipe-db.io/startup-group":"backend"}},
+  "spec":{"replicas":0,"template":{"metadata":{"labels":{"app.kubernetes.io/name":"api",
+  "recipe-db.io/startup-group":"backend"},"annotations":{"recipe-db/release":"candidate-release"}},
+  "spec":{"containers":[{"name":"api","image":"candidate-image","command":["run"]}]}}},
+  "status":{"replicas":0,"readyReplicas":0}}]}
+LIVE
+cluster_operation_lock_status() { cat lease.json; }
+recovery_read_handoff() {
+  jq -e '.metadata.annotations["recipe-db/phase"] == "recovery-ready"' <<< "$1" > /dev/null
+  jq -n '{targetArtifact:"candidate-release"}' > "$work/recovery-handoff.json"
+}
+pull_release() {
+  [[ $1 == candidate-release ]] || return 1
+  artifact=$1
+  revision=candidate-revision
+}
+render() {
+  cat > "$work/rendered.yml" <<'YAML'
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+  namespace: recipe-db
+  labels:
+    app.kubernetes.io/part-of: recipe-db
+    app.kubernetes.io/name: api
+    recipe-db.io/startup-group: backend
+spec:
+  replicas: 1
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: api
+        recipe-db.io/startup-group: backend
+      annotations:
+        recipe-db/release: candidate-release
+    spec:
+      containers:
+        - name: api
+          image: candidate-image
+          command: [run]
+YAML
+}
+kube() {
+  [[ $* == 'get deployments -o json' ]] || return 1
+  cat live.json
+}
+recovery_prepare_live_inventory "$RECOVERY_STATE"
+[[ $recovery_inventory_source == handoff ]]
+[[ $recovery_handoff_inventory_artifact == candidate-release ]]
+[[ $recovery_handoff_inventory_revision == candidate-revision ]]
+recovery_validate_live_deployments stopped
+jq '.items[0].spec.template.metadata.annotations["recipe-db/release"]="source-release"' \
+  live.json > live.next
+mv live.next live.json
+if recovery_validate_live_deployments stopped; then exit 1; fi
+EOF
+  run bash harness.sh
+  [ "$status" -eq 0 ]
+}
+
 @test "cleanup retry reconciles pending old-only deletion before other names" {
   cat >> harness.sh << 'EOF'
 restore_state=$FIXTURE_ROOT/state
