@@ -1096,8 +1096,9 @@ backup_transition_begin() {
     and all(.[]; (.name | type == "string" and test("^[a-z][a-z0-9-]*$"))
       and (.replicas | type == "number" and floor == . and . >= 0)
       and (if has("mode") then
-        (.mode == "backup" or .mode == "production") and .replicas > 0
-        else .replicas == 0 end))' "$backup_transition_dir/desired.json" > /dev/null || return 1
+        (.mode | type == "string" and length > 0) and .replicas > 0
+        and (if has("storageMode") then .storageMode == "production" else true end)
+        else .replicas == 0 and (has("storageMode") | not) end))' "$backup_transition_dir/desired.json" > /dev/null || return 1
   kube get deployments -o json > "$backup_transition_dir/initial-deployments.json" || return 1
   backup_transition_validate_anchor "$backup_transition_dir/initial-deployments.json" || return 1
   kube get replicasets -o json > "$backup_transition_dir/initial-replicasets.json" || return 1
@@ -1213,9 +1214,11 @@ backup_transition_submit() {
         {spec:{replicas:$desired.replicas,strategy:{type:"Recreate",rollingUpdate:null},
           template:{spec:{
             containers:[$spec.containers[] |
-              select(.name == $desired.name or .name == "storage-version") | mode($desired.mode)],
+              select(.name == $desired.name or .name == "storage-version") |
+              mode(if .name == $desired.name then $desired.mode else ($desired.storageMode // $desired.mode) end)],
             initContainers:[$spec.initContainers[]? |
-              select(.name == "storage-version" or .name == "storage-version-gate") | mode($desired.mode)]
+              select(.name == "storage-version" or .name == "storage-version-gate") |
+              mode($desired.storageMode // $desired.mode)]
           }}}}
       else {spec:{replicas:$desired.replicas}} end) |
       .metadata = {uid:$old.metadata.uid,resourceVersion:$old.metadata.resourceVersion}') || return 1
@@ -1231,11 +1234,12 @@ backup_transition_submit() {
       ($old.spec.template |
         if $desired | has("mode") then
           .spec.containers |= map(if .name == $desired.name or .name == "storage-version" then
-            .env = ([.env[]? | select(.name != "MODE")] + [{name:"MODE",value:$desired.mode}])
+            .env = ([.env[]? | select(.name != "MODE")] +
+              [{name:"MODE",value:(if .name == $desired.name then $desired.mode else ($desired.storageMode // $desired.mode) end)}])
             else . end) |
           if .spec.initContainers then
             .spec.initContainers |= map(if .name == "storage-version" or .name == "storage-version-gate" then
-              .env = ([.env[]? | select(.name != "MODE")] + [{name:"MODE",value:$desired.mode}])
+              .env = ([.env[]? | select(.name != "MODE")] + [{name:"MODE",value:($desired.storageMode // $desired.mode)}])
               else . end)
           else . end
         else . end | normalize) as $expected |
@@ -1394,7 +1398,8 @@ backup_transition_check() {
           select(.name == $want.name or .name == "storage-version")),
         ($pod.spec.initContainers[]? |
           select(.name == "storage-version" or .name == "storage-version-gate"));
-        [.env[]? | select(.name == "MODE")] == [{name:"MODE",value:$want.mode}]);
+        [.env[]? | select(.name == "MODE")] ==
+          [{name:"MODE",value:(if .name == $want.name then $want.mode else ($want.storageMode // $want.mode) end)}]);
     all($originals[0][]; . as $old |
       all($pods[0].items[]; .metadata.uid != $old.uid))
     and all(($desired[0] + [$barrier[] | {name:"graphql",mode:"backup",replicas:.spec.replicas}])[]; . as $want |
@@ -1882,63 +1887,36 @@ backup_verify_recovered_workloads() {
 }
 
 backup_resume_workloads() {
-  local startup_mode name replicas group entry category saved_mode
+  local startup_mode
   startup_mode=$(cat "$work/startup-mode") || return 1
   [[ $startup_mode == legacy || $startup_mode == grouped ]] || return 1
-  if [[ $startup_mode == legacy ]]; then
-    jq -r 'if type == "array" then .[] | select(. != "search" and . != "browse")
-      else error("invalid maintenance workload inventory") end' \
-      "$work/maintenance-workloads.json" > "$work/resume-legacy-workloads" || return 1
-    while IFS= read -r name; do
-      category=$(jq -er --arg name "$name" 'select(.name == $name) | .category' \
-        "$work/projects.jsonl") || return 1
-      if [[ $category == frontend ]]; then
-        saved_mode=$(jq -er --arg name "$name" '.[] | select(.name == $name) | .mode // "production"' \
-          "$work/prior-workloads.json") || return 1
-        kube set env "deployment/$name" "MODE=$saved_mode" "--containers=$name" > /dev/null || return 1
-      elif [[ $category == api || $category == backend ]]; then
-        backup_set_backend_mode "$name" production "$work/mode-deployments.json" || return 1
-      else
-        return 1
-      fi
-      replicas=$(jq -er --arg name "$name" '.[] | select(.name == $name) | .replicas' \
-        "$work/prior-workloads.json") || return 1
-      kube scale "deployment/$name" "--replicas=$replicas" > /dev/null || return 1
-      if ((replicas > 0)); then
-        kube rollout status "deployment/$name" --timeout="${timeout}s" || return 1
-      else
-        backup_wait_pods_gone "$name" || return 1
-      fi
-    done < "$work/resume-legacy-workloads"
-    return
+  jq -cn --arg startup "$startup_mode" \
+    --slurpfile maintenance "$work/maintenance-workloads.json" \
+    --slurpfile prior "$work/prior-workloads.json" \
+    --slurpfile projects "$work/projects.jsonl" \
+    --slurpfile inventory "$work/startup-inventory.json" '
+    if ($maintenance[0] | type) != "array" then error("invalid maintenance inventory") else . end |
+    [$maintenance[0][] | select(. != "search" and . != "browse") |
+      . as $name |
+      if $startup == "grouped" and
+        (any($inventory[0][]; .name == $name and
+          (.group == "foundation" or .group == "backend" or .group == "gateway")) | not)
+      then empty else
+        [$prior[0][] | select(.name == $name)] as $saved |
+        [$projects[] | select(.name == $name)] as $project |
+        if ($saved | length) != 1 or ($project | length) != 1 then error("invalid recovery inventory")
+        elif $saved[0].replicas == 0 then {name:$name,replicas:0}
+        elif $project[0].category == "frontend" then
+          {name:$name,replicas:$saved[0].replicas,mode:($saved[0].mode // "production"),storageMode:"production"}
+        elif $project[0].category == "api" or $project[0].category == "backend" then
+          {name:$name,replicas:$saved[0].replicas,mode:"production"}
+        else error("invalid recovery category") end
+      end]
+  ' > "$work/resume-desired.json" || return 1
+  if jq -e 'length == 0' "$work/resume-desired.json" > /dev/null; then
+    return 0
   fi
-  for group in foundation backend gateway; do
-    jq -c --arg group "$group" --slurpfile selected "$work/maintenance-workloads.json" '
-      .[] | select(.group == $group and .name != "browse" and
-        (.name as $name | $selected[0] | index($name)))' \
-      "$work/startup-inventory.json" > "$work/resume-group.jsonl" || return 1
-    while IFS= read -r entry; do
-      name=$(jq -r .name <<< "$entry")
-      replicas=$(jq -r .replicas <<< "$entry")
-      category=$(jq -er --arg name "$name" 'select(.name == $name) | .category' \
-        "$work/projects.jsonl") || return 1
-      if [[ $category == api || $category == backend ]]; then
-        backup_set_backend_mode "$name" production "$work/mode-deployments.json" || return 1
-      elif [[ $category != frontend ]]; then
-        return 1
-      fi
-      kube scale "deployment/$name" "--replicas=$replicas" > /dev/null || return 1
-    done < "$work/resume-group.jsonl"
-    while IFS= read -r entry; do
-      name=$(jq -r .name <<< "$entry")
-      replicas=$(jq -r .replicas <<< "$entry")
-      if ((replicas > 0)); then
-        kube rollout status "deployment/$name" --timeout="${timeout}s" || return 1
-      else
-        backup_wait_pods_gone "$name" || return 1
-      fi
-    done < "$work/resume-group.jsonl"
-  done
+  backup_transition_run "$work/resume-desired.json"
 }
 
 backup_revalidate_recovery_inventory() {
