@@ -132,3 +132,47 @@ assert_original_evidence_failure() {
     any(.spec.template.spec.containers[].env[]?;
       .name == "MODE" and .value == "backup")' "$MOCK_LOG.deployments"
 }
+
+@test "partial post-cleanup stop remains a failed backup after successful recovery" {
+  export MOCK_BACKUP=true MOCK_CAPTURE_PATCH_FAIL=recipes
+  local snapshot="$FIXTURE_ROOT/backups/stop-partial"
+  run bash .scripts/production-k3d.sh backup-run "$VALUES" "$ARTIFACT" "$snapshot"
+  [ "$status" -ne 0 ]
+  [ -e "$MOCK_LOG.cleaned" ]
+  [ -e "$MOCK_LOG.capture-patch-failed" ]
+  [ ! -e "$snapshot/manifest.json" ]
+  run ! grep -q 'create -f .*copy-pod.json' "$MOCK_LOG"
+  [ ! -e "$MOCK_LOG.lease" ]
+  jq -e '.status == "failed" and .phase == "safely-recovered"' "$snapshot/backup-state.json"
+  grep -q 'set env deployment/graphql MODE=production' "$MOCK_LOG"
+}
+
+@test "missing post-cleanup stop evidence cannot be replaced by successful recovery evidence" {
+  export MOCK_BACKUP=true MOCK_CAPTURE_MISSING_EVIDENCE=true
+  local snapshot="$FIXTURE_ROOT/backups/stop-missing"
+  jq '.timeoutSeconds=3' "$VALUES" > values.next
+  mv values.next "$VALUES"
+  run bash .scripts/production-k3d.sh backup-run "$VALUES" "$ARTIFACT" "$snapshot"
+  [ "$status" -ne 0 ]
+  [ -e "$MOCK_LOG.cleaned" ]
+  [ -e "$MOCK_LOG.capture-evidence-missing" ]
+  [ ! -e "$snapshot/manifest.json" ]
+  run ! grep -q 'create -f .*copy-pod.json' "$MOCK_LOG"
+  [ ! -e "$MOCK_LOG.lease" ]
+  jq -e '.status == "failed" and .phase == "safely-recovered"' "$snapshot/backup-state.json"
+}
+
+@test "failed post-cleanup stop and recovery retain the barrier Lease and recovery state" {
+  export MOCK_BACKUP=true MOCK_CAPTURE_PATCH_FAIL=recipes MOCK_RECOVERY_FAIL=true
+  local snapshot="$FIXTURE_ROOT/backups/stop-recovery-failed"
+  run bash .scripts/production-k3d.sh backup-run "$VALUES" "$ARTIFACT" "$snapshot"
+  [ "$status" -ne 0 ]
+  [ -e "$MOCK_LOG.cleaned" ]
+  [ -e "$MOCK_LOG.capture-patch-failed" ]
+  [ ! -e "$snapshot/manifest.json" ]
+  run ! grep -q 'create -f .*copy-pod.json' "$MOCK_LOG"
+  jq -e '.status == "recovery-required" and .phase == "recovery-required"' "$snapshot/backup-state.json"
+  jq -e '.metadata.annotations["recipe-db/phase"] == "recovery-required"' "$MOCK_LOG.lease"
+  jq -e '.items[] | select(.metadata.name == "graphql") |
+    any(.spec.template.spec.containers[].env[]?; .name == "MODE" and .value == "backup")' "$MOCK_LOG.deployments"
+}
