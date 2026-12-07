@@ -183,7 +183,7 @@ assert_original_evidence_failure() {
 
 @test "maintenance capture retains its barrier and Lease after a partial post-cleanup stop" {
   export MOCK_BACKUP=true
-  local snapshot="$FIXTURE_ROOT/backups/maintenance-stop"
+  local snapshot="$FIXTURE_ROOT/backups/maintenance"
   run bash .scripts/production-k3d.sh maintenance-enter "$VALUES" "$ARTIFACT" "$snapshot"
   [ "$status" -eq 0 ]
   export MOCK_CAPTURE_PATCH_FAIL=images
