@@ -22,7 +22,9 @@ test("browse seeded recipes, open a recipe and return home", async ({
   request,
   demoRecipe,
 }) => {
-  await waitForRecipeIndexed(request, demoRecipe.id);
+  await waitForRecipeIndexed(request, demoRecipe.id, {
+    requireThumbnail: true,
+  });
   await page.goto("/");
   await expect(
     page.getByRole("heading", { name: "Alle Rezepte", exact: true }),
