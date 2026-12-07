@@ -1179,6 +1179,9 @@ PY
         '
         [[ ${MOCK_CONVERGENCE_FAULT:-} != stalled || ! -e $MOCK_LOG.convergence-active ]] \
           || touch "$MOCK_LOG.convergence-observed"
+        if [[ -e $MOCK_LOG.resume-stalled && -e $MOCK_LOG.resume-gateway-observed ]]; then
+          touch "$MOCK_LOG.resume-stall-observed"
+        fi
         if [[ ${MOCK_RESUME_STALL:-} == delayed && -e $MOCK_LOG.resume-gateway-observed ]]; then
           rm -f "$MOCK_LOG.resume-stalled"
         fi

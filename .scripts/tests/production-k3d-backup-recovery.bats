@@ -379,6 +379,7 @@ assert_backup_preopen_drift_blocks() {
   run bash .scripts/production-k3d.sh backup-exit "$VALUES" "$snapshot" "$holder" "EXIT-$holder"
   [ "$status" -ne 0 ]
   [[ $output == *"backend recovery failed"* ]]
+  [[ $output == *"Pod termination watch"* ]]
   [ -e "$MOCK_LOG.resume-watch-fail" ]
   [ -e "$MOCK_LOG.lease" ]
   jq -e '.status == "recovery-required"' "$snapshot/backup-state.json"
@@ -397,6 +398,7 @@ assert_backup_preopen_drift_blocks() {
   run bash .scripts/production-k3d.sh backup-exit "$VALUES" "$snapshot" "$holder" "EXIT-$holder"
   [ "$status" -eq 0 ]
   [ -e "$MOCK_LOG.resume-gateway-observed" ]
+  [ -e "$MOCK_LOG.resume-stall-observed" ]
   [ ! -e "$MOCK_LOG.resume-stalled" ]
   local gateway reopen
   gateway=$(awk -v before="$before" 'NR > before && /patch deployment\/mcp .*"replicas":1/ {print NR; exit}' "$MOCK_LOG")
@@ -417,7 +419,9 @@ assert_backup_preopen_drift_blocks() {
   export MOCK_RESUME_STALL=stalled
   run bash .scripts/production-k3d.sh backup-exit "$VALUES" "$snapshot" "$holder" "EXIT-$holder"
   [ "$status" -ne 0 ]
+  [[ $output == *"workload or PVC users did not converge"* ]]
   [ -e "$MOCK_LOG.resume-gateway-observed" ]
+  [ -e "$MOCK_LOG.resume-stall-observed" ]
   [ -e "$MOCK_LOG.lease" ]
   jq -e '.status == "recovery-required"' "$snapshot/backup-state.json"
   run ! awk -v before="$before" 'NR > before && /set env deployment\/graphql MODE=production/ {found=1}

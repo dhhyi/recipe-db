@@ -29,7 +29,8 @@ transition_pods() {
       rv=$((41 + $(wc -c < "$MOCK_LOG.events")))
     fi
   fi
-  transition_deployments | jq --arg args "$*" --arg rv "$rv" '
+  transition_deployments | jq --arg args "$*" --arg rv "$rv" \
+    --arg stalled "$([[ -e $MOCK_LOG.resume-stalled ]] && echo true || echo false)" '
     {kind:"PodList",apiVersion:"v1",metadata:{resourceVersion:$rv},
      items:[.items[] as $d |
        select(($args | contains("recipe-db/backup-id=")) | not) |
@@ -48,9 +49,10 @@ transition_pods() {
            uid:("rs-"+$d.metadata.uid+"-"+($d.metadata.generation|tostring)),
            apiVersion:"apps/v1"}]},
         spec:$d.spec.template.spec,
-        status:{phase:"Running",conditions:[{type:"Ready",status:"True"}],
+        status:{phase:"Running",conditions:[{type:"Ready",
+            status:(if $stalled == "true" and $d.metadata.name == "recipes" then "False" else "True" end)}],
           containerStatuses:[$d.spec.template.spec.containers[] |
-            {name:.name,ready:true,state:{running:{}}}],
+            {name:.name,ready:($stalled != "true" or $d.metadata.name != "recipes"),state:{running:{}}}],
           initContainerStatuses:[$d.spec.template.spec.initContainers[]? |
             select(.restartPolicy == "Always") |
             {name:.name,ready:true,state:{running:{}}}]}} |
