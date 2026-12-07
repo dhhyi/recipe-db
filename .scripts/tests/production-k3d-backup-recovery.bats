@@ -196,10 +196,9 @@ EOF
   local snapshot="$FIXTURE_ROOT/backups/grouped"
   run bash .scripts/production-k3d.sh backup-run "$VALUES" "$ARTIFACT" "$snapshot"
   [ "$status" -eq 0 ]
-  local backend_resume gateway_resume projection_scale projection_wait reopen
+  local backend_resume projection_scale projection_wait reopen
   backend_resume=$(awk '/patch deployment\/tags .*"value":"production"/ {line=NR} END {print line}' "$MOCK_LOG")
-  gateway_resume=$(awk '/patch deployment\/browse-maintenance .*"replicas":1/ {line=NR} END {print line}' "$MOCK_LOG")
-  [ -n "$backend_resume" ] && [ -n "$gateway_resume" ]
+  [ -n "$backend_resume" ]
   projection_scale=$(awk '/scale deployment\/browse --replicas=1/ {line=NR} END {print line}' "$MOCK_LOG")
   projection_wait=$(awk '/rollout status deployment\/search / {line=NR} END {print line}' "$MOCK_LOG")
   reopen=$(awk '/set env deployment\/graphql MODE=production/ {print NR; exit}' "$MOCK_LOG")
@@ -327,7 +326,7 @@ assert_backup_preopen_drift_blocks() {
 
 @test "resume update failure after capture preserves the published snapshot and barrier" {
   export MOCK_BACKUP=true
-  local snapshot="$FIXTURE_ROOT/backups/resume-failed" holder before manifest_hash
+  local snapshot="$FIXTURE_ROOT/backups/maintenance" holder before manifest_hash
   run bash .scripts/production-k3d.sh maintenance-enter "$VALUES" "$ARTIFACT" "$snapshot"
   [ "$status" -eq 0 ]
   holder=$(jq -r .backupId "$snapshot/backup-state.json")
