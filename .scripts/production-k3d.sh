@@ -1069,9 +1069,6 @@ backup_transition_cleanup() {
     fi
     wait "$pod_watch_pid" 2> /dev/null || result=$?
     pod_watch_pid=
-    if $signalled && ((result == 143 || result == 137)); then
-      backup_transition_watch_cancelled=true
-    fi
     if ! $signalled || ((result != 143 && result != 137)); then
       printf 'production: Pod termination watch exited before cancellation (status %s)\n' "$result" >&2
       return 1
@@ -1087,7 +1084,6 @@ backup_transition_begin() {
   backup_transition_dir="$work/transition-$backup_transition_sequence"
   mkdir "$backup_transition_dir" || return 1
   cp "$desired" "$backup_transition_dir/desired.json" || return 1
-  backup_transition_watch_cancelled=false
   : > "$backup_transition_dir/barrier.jsonl"
   if [[ -n $anchor ]]; then
     cp "$anchor" "$backup_transition_dir/anchor-deployments.json" || return 1
@@ -1257,8 +1253,7 @@ backup_transition_submit() {
 }
 
 backup_transition_watch_events() {
-  python3 - "$backup_transition_dir/termination-events.json" \
-    "${pod_watch_pid:+live}" "${backup_transition_watch_cancelled:-false}" \
+  python3 - "$backup_transition_dir/termination-events.json" "${pod_watch_pid:+live}" \
     > "$backup_transition_dir/events-complete.json" << 'PY'
 import pathlib
 import re
@@ -1272,12 +1267,7 @@ if trailing.strip():
     if event_type and event_type[1] == b"ERROR":
         sys.exit("production: Pod watch ended during an error event")
     if not sys.argv[2]:
-        if sys.argv[3] != "true":
-            sys.exit("production: Pod watch ended with an incomplete event")
-        if not event_type or event_type[1] not in (
-            b"ADDED", b"MODIFIED", b"DELETED", b"BOOKMARK"
-        ):
-            sys.exit("production: cancelled Pod watch has an unidentifiable final event")
+        sys.exit("production: Pod watch ended with an incomplete event")
 sys.stdout.buffer.write(data[:end])
 PY
 }

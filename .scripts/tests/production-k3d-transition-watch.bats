@@ -190,10 +190,11 @@ load production-k3d-transition-setup
   export MOCK_TRANSITION_FAULT=truncated-eof
   assert_transition_refused
 }
-@test "successful transition tolerates cancellation during an unrelated partial event" {
+@test "transition refuses cancellation during a partial late Pod event" {
   export MOCK_TRANSITION_FAULT=cancelled-partial
   run_transition
-  [ "$status" -eq 0 ]
+  [ "$status" -ne 0 ]
+  [[ $output == *"Pod watch ended with an incomplete event"* ]]
 }
 @test "transition refuses cancellation with an unknown partial event type" {
   export MOCK_TRANSITION_FAULT=cancelled-unknown

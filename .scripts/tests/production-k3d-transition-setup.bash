@@ -191,7 +191,7 @@ kube() {
           if [[ $MOCK_TRANSITION_FAULT == cancelled-partial || $MOCK_TRANSITION_FAULT == cancelled-unknown ||
             $MOCK_TRANSITION_FAULT == cancelled-error ]]; then
             if [[ $MOCK_TRANSITION_FAULT == cancelled-partial ]]; then
-              printf '{"type":"MODIFIED","object":{'
+              printf '{"type":"ADDED","object":{"metadata":{"uid":"late-pod"}'
             elif [[ $MOCK_TRANSITION_FAULT == cancelled-error ]]; then printf '{"type":"ERROR","object":{'
             else printf '{"type":"ER'; fi
             while :; do sleep 0.05; done
