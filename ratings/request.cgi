@@ -44,11 +44,13 @@ def invoke(staging=None, lock=None):
     for key, value in environment.items():
         command.extend(["--env", f"{key}={value}"])
     command.extend(["/opt/io.cwasm", "/app/main.io"])
-    length = int(os.environ.get("CONTENT_LENGTH") or "0")
-    if length < 0:
-        raise ValueError("Invalid content length")
+    length = os.environ.get("CONTENT_LENGTH") or None
+    if length:
+        length = int(length)
+        if length < 0:
+            raise ValueError("Invalid content length")
     result = subprocess.run(
-        command, input=sys.stdin.buffer.read(length), stdout=subprocess.PIPE,
+        command, input=sys.stdin.buffer.read(length if length is not None else -1), stdout=subprocess.PIPE,
         timeout=30, check=True, pass_fds=() if lock is None else (lock,),
     )
     if re.match(rb"Status: [1-5][0-9]{2} [^\r\n]+\r\n", result.stdout) is None:

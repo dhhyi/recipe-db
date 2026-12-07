@@ -22,7 +22,6 @@ pull_arguments=()
 if [[ ${INTEGRATION_BAZEL_ACTION:-} == true ]]; then
   pull_arguments=(--pull never)
 fi
-
 echo "Running $project; report log: $project/target/integration-tests/run.log"
 if [[ "$project" == e2e-test || "$project" == graphql-test || "$project" == search-test || "$project" == mcp-test ]]; then
   tokens_file=e2e-test/.secrets/auth-tokens.json
