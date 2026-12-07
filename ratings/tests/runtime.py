@@ -34,11 +34,14 @@ class RatingsRuntimeTest(unittest.TestCase):
         record.chmod(0o600)
 
     def start(self, mode="testing"):
-        with socket.socket() as listener:
+        with socket.socket() as listener, socket.socket() as h2_listener:
             listener.bind(("127.0.0.1", 0))
             self.port = listener.getsockname()[1]
+            h2_listener.bind(("127.0.0.1", 0))
+            self.h2_port = h2_listener.getsockname()[1]
         environment = dict(
             os.environ, DATA_LOCATION=str(self.data), LISTEN=f"127.0.0.1:{self.port}",
+            H2_LISTEN=f"127.0.0.1:{self.h2_port}",
             TMPDIR=self.directory.name,
         )
         if mode is None:
@@ -70,6 +73,25 @@ class RatingsRuntimeTest(unittest.TestCase):
             self.assertEqual(process.wait(timeout=10), 0)
 
     def request(self, method, path, body=None, headers=None):
+        private = path.startswith(("/health", "/maintenance")) or (
+            method == "DELETE" and path in ("/ratings", "/ratings/")
+        )
+        if not private:
+            command = [
+                "curl", "--silent", "--show-error", "--http2-prior-knowledge",
+                "--max-time", "15", "--request", method,
+                "--write-out", "\n%{http_code}\n%{content_type}",
+            ]
+            for name, value in (headers or {}).items():
+                command.extend(["--header", f"{name}: {value}"])
+            if body is not None:
+                command.extend(["--data-binary", "@-"])
+                if isinstance(body, str):
+                    body = body.encode()
+            command.append(f"http://127.0.0.1:{self.h2_port}{path}")
+            result = subprocess.run(command, input=body, stdout=subprocess.PIPE, check=True)
+            payload, status, content_type = result.stdout.rsplit(b"\n", 2)
+            return int(status), payload, content_type.decode() or None
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=15)
         try:
             connection.request(method, path, body, headers or {})
@@ -84,6 +106,37 @@ class RatingsRuntimeTest(unittest.TestCase):
 
     def put(self, user="one", rating=4, recipe="recipe"):
         return self.request("PUT", f"/ratings/{recipe}", f"userId={user}&rating={rating}")
+
+    def test_application_protocol_and_connection_reuse(self):
+        self.start()
+        for port in (self.port, self.h2_port):
+            connection = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
+            connection.request("GET", "/ratings")
+            response = connection.getresponse()
+            self.assertEqual(response.status, 403)
+            response.read()
+            connection.close()
+
+        url = f"http://127.0.0.1:{self.h2_port}/ratings"
+        result = subprocess.run(
+            ["curl", "--silent", "--show-error", "--http2-prior-knowledge",
+             "--max-time", "15", "--write-out", "%{http_version}:%{num_connects}\n",
+             "--output", "/dev/null", url, "--output", "/dev/null", url],
+            stdout=subprocess.PIPE, check=True, text=True,
+        )
+        self.assertEqual(result.stdout.splitlines(), ["2:1", "2:0"])
+        result = subprocess.run(
+            ["curl", "--silent", "--http2-prior-knowledge", "--max-time", "5",
+             f"http://127.0.0.1:{self.port}/ratings"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        result = subprocess.run(
+            ["curl", "--silent", "--http2-prior-knowledge", "--request", "DELETE",
+             "--write-out", "%{http_code}", "--output", "/dev/null", url],
+            stdout=subprocess.PIPE, check=True, text=True,
+        )
+        self.assertEqual(result.stdout, "403")
 
     def start_guest(self, source):
         app = Path(self.directory.name) / "app"

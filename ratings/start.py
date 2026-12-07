@@ -37,6 +37,7 @@ def main():
         environment = dict(
             os.environ, MODE=mode, DATA_LOCATION=str(data), RATINGS_ROOT=str(root),
             RATINGS_RUN=directory, LISTEN=os.environ.get("LISTEN", "0.0.0.0:8456"),
+            H2_LISTEN=os.environ.get("H2_LISTEN", "0.0.0.0:8457"),
             APACHE_USER=f"#{uid}", APACHE_GROUP=f"#{gid}",
         )
         stopping = False
