@@ -184,6 +184,7 @@ for (const [role, editOnline] of [
     await expect(page.locator("main rating-component")).toHaveCount(1);
     if (role === "owner" && editOnline) {
       const dropdown = await edit.boundingBox();
+      expect(Math.abs(button.height - dropdown.height)).toBeLessThan(1);
       if (isMobile) {
         const group = await page.locator("hgroup").boundingBox();
         const main = await page.locator("main").boundingBox();
