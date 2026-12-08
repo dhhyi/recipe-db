@@ -40,11 +40,6 @@ query Overview {
   ratingsOnline: isServiceOnline(name: "ratings")
 }
 
-query BrowseServices {
-  searchOnline: isServiceOnline(name: "search")
-  ratingsOnline: isServiceOnline(name: "ratings")
-}
-
 query BrowseControls {
   maintenance
   myCapabilities {
@@ -75,6 +70,7 @@ query RatingCapabilities($id: ID!) {
 }
 
 query BrowseSearch($options: JSON!, $tagId: ID!, $includeTag: Boolean!) {
+  ratingsOnline: isServiceOnline(name: "ratings")
   searchRecipes(options: $options) {
     hits {
       id
