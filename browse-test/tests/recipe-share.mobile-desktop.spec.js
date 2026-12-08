@@ -3,17 +3,23 @@ import { expect, test } from "./graphql-mocks.js";
 import { recipeById } from "./bring-link.helpers.js";
 import { controls, identity } from "./degraded.helpers.js";
 import { detailFragments, detailLazy } from "./detail-mocks.js";
+import {
+  browseServices,
+  manualSentinel,
+  searchResults,
+} from "./browse-search.helpers.js";
 
 async function openRecipe(
   page,
   graphqlMocks,
-  { role = "anonymous", name } = {},
+  { role = "anonymous", name, editOnline = true } = {},
 ) {
   const id = randomUUID();
   const recipe = recipeById(id, []);
   recipe.response.data.recipe.name = name ?? 'Milchreis & "Zimt" <lecker>';
   const fragments = detailFragments(id);
   fragments[1] = controls(role, true);
+  fragments[1].response.data.recipeEditOnline = editOnline;
   await graphqlMocks.add([
     identity(role),
     recipe,
@@ -29,7 +35,7 @@ async function openRecipe(
   await expect(
     page.locator(`[hx-get="/recipe/${id}/controls"]`),
   ).not.toHaveClass(/htmx-request/);
-  await expect(edit).toHaveCount(role === "owner" ? 1 : 0);
+  await expect(edit).toHaveCount(role === "owner" && editOnline ? 1 : 0);
   return {
     id,
     name: recipe.response.data.recipe.name,
@@ -56,7 +62,8 @@ test("shares only the recipe title and canonical URL by click and keyboard", asy
   await expect(share.locator("svg")).toHaveAttribute("aria-hidden", "true");
   await expect(share).toHaveClass(/outline/);
   await share.click();
-  await share.focus();
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Shift+Tab");
   await expect(share).toBeFocused();
   const focusStyle = await share.evaluate((button) => {
     const style = getComputedStyle(button);
@@ -79,14 +86,84 @@ test("shares only the recipe title and canonical URL by click and keyboard", asy
     .toEqual(Array(3).fill({ title: name, url: canonicalURL }));
 });
 
-for (const role of ["anonymous", "member", "owner"]) {
-  test(`${role}: compact share placement with a long title`, async ({
+test("shares the current recipe after HTMX navigation and history restoration", async ({
+  page,
+  graphqlMocks,
+}) => {
+  const ids = [randomUUID(), randomUUID()];
+  const listing = () => [
+    browseServices(),
+    searchResults("*", 1, ids.length, ids),
+    controls("anonymous"),
+    identity("anonymous"),
+  ];
+  await graphqlMocks.add([
+    ...listing(),
+    ...ids.flatMap((id) => [
+      recipeById(id, []),
+      identity("anonymous"),
+      ...detailFragments(id),
+    ]),
+    ...listing(),
+    controls("anonymous", true),
+  ]);
+  await manualSentinel(page);
+  await page.addInitScript(() => {
+    window.shareCalls = [];
+    Object.defineProperty(navigator, "share", {
+      value: (data) => {
+        window.shareCalls.push(data);
+        return Promise.resolve();
+      },
+    });
+  });
+  await page.goto("/");
+  const canonicalOrigin = new URL(
+    await page.locator('meta[property="og:url"]').getAttribute("content"),
+  ).origin;
+  const expected = [];
+  for (const id of ids) {
+    await page
+      .locator(`recipe-tile-component[data-recipe-id="${id}"] a[slot="title"]`)
+      .click();
+    await expect(page).toHaveURL(`/recipe/${id}`);
+    await page.getByRole("button", { name: "Rezept teilen" }).click();
+    expected.push({
+      title: `Mock ${id}`,
+      url: `${canonicalOrigin}/recipe/${id}`,
+    });
+    await expect
+      .poll(() => page.evaluate(() => window.shareCalls))
+      .toEqual(expected);
+    if (id === ids[0]) {
+      await page.getByRole("link", { name: "Zur Startseite" }).click();
+      await expect(page).toHaveURL("/");
+    }
+  }
+  await page.goBack();
+  await expect(page).toHaveURL("/");
+  await page.goForward();
+  await expect(page).toHaveURL(`/recipe/${ids[1]}`);
+  await page.getByRole("button", { name: "Rezept teilen" }).click();
+  await expect
+    .poll(() => page.evaluate(() => window.shareCalls))
+    .toEqual([...expected, expected[1]]);
+});
+
+for (const [role, editOnline] of [
+  ["anonymous", true],
+  ["member", true],
+  ["owner", true],
+  ["owner", false],
+]) {
+  test(`${role}, editing ${editOnline ? "online" : "offline"}: compact share placement with a long title`, async ({
     page,
     graphqlMocks,
     isMobile,
   }) => {
     const { id, share, edit } = await openRecipe(page, graphqlMocks, {
       role,
+      editOnline,
       name: `Ein besonders langes Rezept ${"Milchreis".repeat(25)}`,
     });
     const title = await page.getByRole("heading", { level: 1 }).boundingBox();
@@ -100,7 +177,7 @@ for (const role of ["anonymous", "member", "owner"]) {
       ),
     ).toBe(true);
     await expect(page.locator("main rating-component")).toHaveCount(1);
-    if (role === "owner") {
+    if (role === "owner" && editOnline) {
       const dropdown = await edit.boundingBox();
       if (isMobile) {
         const group = await page.locator("hgroup").boundingBox();
