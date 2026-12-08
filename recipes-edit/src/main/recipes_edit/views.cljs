@@ -315,7 +315,10 @@
                   viewport (.-visualViewport js/window)
                   viewport-top (or (some-> viewport .-offsetTop) 0)
                   header (.querySelector js/document "header-component > header")
-                  visible-top (max viewport-top (or (some-> header .getBoundingClientRect .-bottom) 0))
+                  header-bounds (some-> header .getBoundingClientRect)
+                  visible-top (max viewport-top
+                                   (or (some-> header-bounds .-bottom) 0)
+                                   (or (some-> header-bounds .-height) 0))
                   visible-bottom (+ viewport-top (or (some-> viewport .-height)
                                                      (.. js/document -documentElement -clientHeight)))]
               (when (or (< (.-top bounds) visible-top)

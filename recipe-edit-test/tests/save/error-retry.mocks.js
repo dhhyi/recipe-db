@@ -72,17 +72,15 @@ export const longErrorMocks = graphqlMocks.map((mock) =>
   mock.operationName === "UpdateRecipe"
     ? {
         ...mock,
-        responses: [
-          {
-            data: { updateRecipe: null },
-            errors: [
-              {
-                message: "Server validation failed. ".repeat(80),
-                extensions: { code: "invalid-input" },
-              },
-            ],
-          },
-        ],
+        responses: Array(2).fill({
+          data: { updateRecipe: null },
+          errors: [
+            {
+              message: "Server validation failed. ".repeat(80),
+              extensions: { code: "invalid-input" },
+            },
+          ],
+        }),
       }
     : mock,
 );

@@ -20,6 +20,7 @@
         scrolls (atom [])
         bounds (atom #js {:top -100 :bottom -80})
         header-bottom (atom 0)
+        header-height (atom 0)
         error #js {:getBoundingClientRect (fn [] @bounds)}
         lifecycle (with-redefs [r/create-class (fn
                                                  ([spec] spec)
@@ -32,7 +33,7 @@
           #js {:documentElement #js {:clientHeight 800}
                :querySelector (fn [selector]
                                 (if (= "header-component > header" selector)
-                                  #js {:getBoundingClientRect (fn [] #js {:bottom @header-bottom})}
+                                  #js {:getBoundingClientRect (fn [] #js {:bottom @header-bottom :height @header-height})}
                                   (do (swap! queries conj selector) error)))})
     (set! (.-window js/globalThis)
           #js {:scrollBy #(swap! scrolls conj (js->clj % :keywordize-keys true))})
@@ -74,6 +75,13 @@
       (update! {:status :saving} {:status :idle :save-failed? true})
       (is (= [{:behavior "instant" :top 900}] @scrolls)
           "errors taller than the viewport reveal their beginning")
+      (reset! scrolls [])
+      (reset! header-bottom 0)
+      (reset! header-height 150)
+      (reset! bounds #js {:top -1000 :bottom 0})
+      (update! {:status :saving} {:status :idle :save-failed? true})
+      (is (= [{:behavior "instant" :top -1150}] @scrolls)
+          "upward scrolling reserves space for the hidden header to reappear")
       (finally
         (set! (.-document js/globalThis) document)
         (set! (.-window js/globalThis) previous-window)))))

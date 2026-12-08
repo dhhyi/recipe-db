@@ -97,6 +97,9 @@ test("the first error is not left behind the sticky header", async ({
   await page.goto("/edit/recipe-1");
   const name = page.getByRole("textbox", { name: "Name", exact: true });
   await name.fill("");
+  await expect(
+    page.getByRole("button", { name: "Speichern", exact: true }),
+  ).toBeEnabled();
   await name.press("Enter");
   const error = page.getByRole("alert");
   await expect(error).toContainText("Name must not be empty.");
