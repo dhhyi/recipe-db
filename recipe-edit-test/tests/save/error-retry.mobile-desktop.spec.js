@@ -6,6 +6,7 @@ test.use({ graphqlMocks: [graphqlMocks, { scope: "test" }], identityHtml });
 test("a failed save preserves edits and succeeds on retry", async ({
   page,
 }) => {
+  await page.setViewportSize({ ...page.viewportSize(), height: 320 });
   await page.goto("/edit/recipe-1");
 
   const name = page.getByRole("textbox", { name: "Name", exact: true });
@@ -14,11 +15,12 @@ test("a failed save preserves edits and succeeds on retry", async ({
   });
   await expect(name).toHaveValue("Soup");
   await name.fill("Soup updated");
-  await save.click();
+  await name.press("Enter");
 
   await expect(page.getByRole("alert")).toContainText(
     "Server validation failed",
   );
+  await expect(page.getByRole("alert")).toBeInViewport();
   await expect(save).toHaveText("Erneut speichern");
   await expect(save).toBeEnabled();
   await expect(page.getByRole("status")).toHaveText(

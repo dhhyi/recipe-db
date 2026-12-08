@@ -13,6 +13,44 @@
           keep? (#'views/retain-form? state)]
       (is keep? (str authorization)))))
 
+(deftest failed-save-reveals-errors-after-rendering
+  (let [document (.-document js/globalThis)
+        queries (atom [])
+        scrolls (atom [])
+        error #js {:scrollIntoView #(swap! scrolls conj (js->clj % :keywordize-keys true))}
+        lifecycle (with-redefs [r/create-class (fn
+                                                 ([spec] spec)
+                                                 ([spec _] spec))]
+                    (#'views/save-error-boundary))
+        update! (fn [previous current]
+                  (with-redefs [r/argv (fn [_] [nil current])]
+                    ((:component-did-update lifecycle) nil [nil previous])))]
+    (set! (.-document js/globalThis)
+          #js {:querySelector (fn [selector]
+                                (swap! queries conj selector)
+                                error)})
+    (try
+      (doseq [[previous current]
+              [[{:status :saving} {:status :idle :save-failed? true :authorization :allowed}]
+               [{:status :loading :save-failed? true} {:status :idle :save-failed? true :authorization :allowed}]
+               [{:status :saving} {:status :idle :authorization :forbidden}]
+               [{:status :idle :save-attempt 1 :save-failed? true}
+                {:status :idle :save-attempt 2 :save-failed? true :authorization :allowed}]
+               [{:status :saving} {:status :idle :authorization :allowed :feedback {:kind :error}}]]]
+        (update! previous current))
+      (is (= (repeat 5 "#app [role='alert']") @queries))
+      (is (= (repeat 5 {:behavior "instant" :block "center"}) @scrolls))
+      (reset! queries [])
+      (doseq [[previous current]
+              [[{:status :saving} {:status :idle :authorization :allowed}]
+               [{:status :idle :save-failed? true} {:status :idle :save-failed? true}]
+               [{:status :saving} {:status :loading :save-failed? true}]
+               [{:status :loading} {:status :idle :save-failed? true}]]]
+        (update! previous current))
+      (is (empty? @queries) "successful saves, edits, and initial loads do not scroll")
+      (finally
+        (set! (.-document js/globalThis) document)))))
+
 (defn- with-computed-style [style f]
   (let [window (.-window js/globalThis)]
     (set! (.-window js/globalThis) #js {:getComputedStyle (fn [_] style)})
@@ -92,7 +130,7 @@
         previous @db/app-db]
     (try
       (reset! db/app-db state)
-      (let [app (views/app)
+      (let [app (nth (views/app) 2)
             form (#'views/recipe-form-content state (fn [_]))]
         (is (= @#'views/recipe-form (first (nth app 2))))
         (is (not (map? (get-in form [2 1]))))
@@ -121,7 +159,7 @@
     (let [previous @db/app-db]
       (try
         (reset! db/app-db (assoc state :route {:page :new}))
-        (is (= :p.feedback.error (first (nth (views/app) 2))))
+        (is (= :p.feedback.error (first (nth (nth (views/app) 2) 2))))
         (finally
           (reset! db/app-db previous)
           (rf/clear-subscription-cache!))))))
