@@ -51,10 +51,11 @@ Stop if that command fails. Check the timer, the backup service and retained mai
 ```sh
 sudo systemctl show recipe-db-backup.timer --property=LoadState --property=UnitFileState --property=ActiveState
 sudo systemctl show recipe-db-backup.service --property=LoadState --property=ActiveState
-sudo /usr/local/sbin/recipe-db-backup-upload status --config /etc/recipe-db/backup.json
+BACKUP_STATUS=$(sudo /usr/local/sbin/recipe-db-backup-upload status --config /etc/recipe-db/backup.json) \
+  && printf '%s\n' "$BACKUP_STATUS" | jq -e '{status, code, backupId, maintenanceActive, lastCheck, lastUpload}'
 ```
 
-Require the timer to be loaded, disabled and inactive, the service to be loaded and inactive, and `maintenanceActive: false`. If a backup is running, let it finish and check again; do not stop it. Investigate a failed service or retained maintenance before continuing.
+Require the timer to be loaded, disabled and inactive, the service to be loaded and inactive, and `maintenanceActive: false`. If a backup is running, let it finish and check again; do not stop it. Investigate a failed service or retained maintenance before continuing. These status checks show only the fields needed for release gates; if a check fails or reports an unexpected state, inspect the full status without `jq` for diagnostics.
 
 Keep the timer disabled until step 11 or an explicitly approved abort recovery. Pausing the schedule does not stop application writes or other manual backups.
 
@@ -228,8 +229,9 @@ After testing, use an approved maintenance window. Step 1 must already have prep
 On the Pi, verify installation before proceeding:
 
 ```sh
-sudo /usr/local/sbin/recipe-db-backup-upload status --config /etc/recipe-db/backup.json
-sudo systemctl show --property=ActiveState --value recipe-db-backup.service
+BACKUP_STATUS=$(sudo /usr/local/sbin/recipe-db-backup-upload status --config /etc/recipe-db/backup.json) \
+  && printf '%s\n' "$BACKUP_STATUS" | jq -e '{status, code, backupId, maintenanceActive, migrationRecoveryCloseoutVersion}' \
+  && sudo systemctl show --property=ActiveState --value recipe-db-backup.service
 ```
 
 Require `migrationRecoveryCloseoutVersion: 1`, `maintenanceActive: false` and service state `inactive` or `failed`. The preparation playbook keeps the timer stopped and disabled; keep it that way through maintenance and recovery.
@@ -239,8 +241,8 @@ On the Pi, enter maintenance through the backup service's uploader:
 ```sh
 sudo /usr/local/sbin/recipe-db-backup-upload maintenance-enter \
   --config /etc/recipe-db/backup.json
-sudo /usr/local/sbin/recipe-db-backup-upload status \
-  --config /etc/recipe-db/backup.json
+BACKUP_STATUS=$(sudo /usr/local/sbin/recipe-db-backup-upload status --config /etc/recipe-db/backup.json) \
+  && printf '%s\n' "$BACKUP_STATUS" | jq -e '{status, code, backupId, maintenanceActive}'
 ```
 
 Entry stops and disables the scheduled timer, refuses to overlap an active capture, switches GraphQL to read-only maintenance, and retains the operation lock and recovery state while backends continue serving reads. Writes remain blocked. Continue only when status is `maintenance-entered` and `maintenanceActive` is `true`. If entry fails, inspect status before acting: when `maintenanceActive` is `true`, treat the operation as potentially across the access barrier, do not retry entry or proceed, and follow [snapshot recovery](production-kubernetes.md#snapshot-capture). When it is `false`, resolve the reported failure before retrying.
@@ -341,6 +343,15 @@ Use the exact holder from the retained operation. Do not run this command after 
 ## 5. Stage the candidate without starting normal workloads
 
 After the rehearsal passes, prepare the candidate on the target while access stays read-only. Do not start normal applications against unmigrated data.
+
+The tunnel may have disconnected during rehearsal. In the **workstation fish shell**, check the Pi API before staging:
+
+```fish
+mise exec -- kubectl --kubeconfig "$KUBECONFIG" --context recipe-db-pi \
+  --namespace recipe-db --request-timeout=10s get configmap recipe-db-release -o name
+```
+
+Require `configmap/recipe-db-release`. If the check fails, stop and restore the [Pi connection](#prepare-the-pi-connection) before continuing.
 
 Return to the **workstation fish shell** from step 1. Keep that checkout at the initial `TOOLING_REVISION` throughout this attempt, including any temporary-fix candidate. `REVISION` and `RELEASE` describe the application being staged. Read the retained operation through the private file helper:
 
@@ -682,8 +693,9 @@ Require a successful play recap. This records a new configuration timestamp and 
 In the **Pi `piadmin` shell**, use the same service as an ordinary backup:
 
 ```sh
-sudo systemctl start recipe-db-backup.service
-sudo /usr/local/sbin/recipe-db-backup-upload status --config /etc/recipe-db/backup.json
+sudo systemctl start recipe-db-backup.service \
+  && BACKUP_STATUS=$(sudo /usr/local/sbin/recipe-db-backup-upload status --config /etc/recipe-db/backup.json) \
+  && printf '%s\n' "$BACKUP_STATUS" | jq -e '{status, code, backupId, maintenanceActive, lastCheck, lastUpload}'
 ```
 
 The service recognizes the website-checked retained candidate, captures it using the shared backup routine, restarts it, uploads to Drive and reads the upload back. Capture temporarily interrupts application operations, even though access was reopened in step 9. It records actual storage-version markers without stamping data. Everything stays on the Pi. It retains the pre-release recovery data and release Lease. If upload fails after capture, starting the same service retries upload without recapturing. Do not restart it automatically after a capture/recovery failure.
@@ -768,7 +780,8 @@ If it fails, stop and inspect the backup status and recovery state. Otherwise ch
 
 ```sh
 printf 'Backup started no earlier than %s\n' "$BACKUP_STARTED"
-sudo /usr/local/sbin/recipe-db-backup-upload status --config /etc/recipe-db/backup.json
+BACKUP_STATUS=$(sudo /usr/local/sbin/recipe-db-backup-upload status --config /etc/recipe-db/backup.json) \
+  && printf '%s\n' "$BACKUP_STATUS" | jq -e '{status, code, backupId, maintenanceActive, lastCheck}'
 ```
 
 Require `verified-upload` or `verified-unchanged`, `maintenanceActive: false`, and `lastCheck` at or after the printed start time.
