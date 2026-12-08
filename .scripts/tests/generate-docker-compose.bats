@@ -419,26 +419,33 @@ assert_compose() {
 }
 
 @test "pull requests import main and per-PR caches but export only test and fixture caches to Actions" {
-  run env BUILD_CACHE_MODE=pr PR_NUMBER=42 REGISTRY_CACHE_SUFFIX=-arm64 \
-    sh .scripts/generate-docker-compose.sh
+  for architecture in amd64 arm64; do
+    suffix=""
+    [ "$architecture" != arm64 ] || suffix="-arm64"
+    run env BUILD_CACHE_MODE=pr PR_NUMBER=42 REGISTRY_CACHE_SUFFIX="$suffix" \
+      sh .scripts/generate-docker-compose.sh
 
-  [ "$status" -eq 0 ]
-  # shellcheck disable=SC2016
-  assert_compose '
+    [ "$status" -eq 0 ]
+    run yq -o=json '.' docker-compose.yml
+    [ "$status" -eq 0 ]
+    # shellcheck disable=SC2016
+    jq -e --arg architecture "$architecture" --arg suffix "$suffix" '
     all(.services | to_entries[] | select(.value | has("build"));
       .key as $service
       | .value.build.cache_from == [
-          "type=gha,scope=pr-42-" + $service + "-arm64"
+          "type=registry,ref=ghcr.io/dhhyi/recipe-db-" + $service + "-cache" + $suffix,
+          "type=gha,scope=pr-42-" + $service + "-" + $architecture
         ]
       and (
         if .value.profiles == ["test"]
-        then .value.build.cache_to == ["type=gha,mode=max,ignore-error=true,scope=pr-42-" + $service + "-arm64"]
+        then .value.build.cache_to == ["type=gha,mode=max,ignore-error=true,scope=pr-42-" + $service + "-" + $architecture]
         else (.value.build | has("cache_to") | not)
         end
       )
       and all((.value.build.cache_to // [])[]; startswith("type=gha,"))
     )
-  '
+  ' <<< "$output"
+  done
 }
 
 @test "complete Google configuration enables OAuth2 routing and GraphQL identity boundaries" {
