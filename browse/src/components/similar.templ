@@ -3,7 +3,7 @@ package components
 import gql "frontend/src/generated"
 
 templ SimilarRecipesPlaceholder(id string) {
-		<div id="similar-recipes" hx-get={ "/recipe/" + id + "/similar" } hx-trigger="intersect once" hx-target="this" hx-swap="outerHTML" hx-sync="this:drop" hx-push-url="false" hx-replace-url="false" hx-history="false" hx-on::send-error="htmx.trigger(this, 'similar-error')" hx-on::response-error="htmx.trigger(this, 'similar-error')" hx-on::timeout="htmx.trigger(this, 'similar-error')" hx-on:similar-error="this.querySelector('[data-similar-error]').hidden = false; this.querySelector('[data-similar-spinner]').hidden = true; this.querySelector('[data-similar-spinner]').removeAttribute('aria-busy'); this.querySelector('button').hidden = false">
+		<div id="similar-recipes" hx-get={ "/recipe/" + id + "/similar" } hx-trigger="intersect once" hx-target="this" hx-swap="outerHTML" hx-sync="this:drop" hx-push-url="false" hx-replace-url="false" hx-on::send-error="htmx.trigger(this, 'similar-error')" hx-on::response-error="htmx.trigger(this, 'similar-error')" hx-on::timeout="htmx.trigger(this, 'similar-error')" hx-on:similar-error="this.querySelector('[data-similar-error]').hidden = false; this.querySelector('[data-similar-spinner]').hidden = true; this.querySelector('[data-similar-spinner]').removeAttribute('aria-busy'); this.querySelector('button').hidden = false">
 			<div data-similar-spinner aria-busy="true" aria-label="Ähnliche Rezepte werden geladen"></div>
 			<p data-similar-error hidden role="alert" class="feedback error">Ähnliche Rezepte konnten nicht geladen werden.</p>
 			<button type="button" class="outline" hidden hx-get={ "/recipe/" + id + "/similar" } hx-target="#similar-recipes" hx-swap="outerHTML" hx-sync="#similar-recipes:drop" hx-disabled-elt="this" hx-on::before-request="this.setAttribute('aria-busy', 'true')" hx-on::after-request="this.removeAttribute('aria-busy')">Erneut versuchen</button>
@@ -12,7 +12,7 @@ templ SimilarRecipesPlaceholder(id string) {
 
 templ SimilarRecipes(id string, recipes []gql.RecipeStub, remaining []string, failed bool) {
 	if len(recipes) > 0 || failed {
-		<section id="similar-recipes" hx-history="false">
+		<section id="similar-recipes">
 			<hr/>
 			<h2>Ähnliche Rezepte</h2>
 			if failed {
@@ -40,7 +40,7 @@ templ SimilarRecipesBatch(id string, recipes []gql.RecipeStub, remaining []strin
 		@recipeTile(recipe, true, true)
 	}
 	if len(remaining) > 0 {
-		<form id="similar-recipes-more" method="post" action={ "/recipe/" + id + "/similar/more" } hx-post={ "/recipe/" + id + "/similar/more" } hx-target="this" hx-swap="outerHTML" hx-sync="this:drop" hx-disabled-elt="find button" hx-push-url="false" hx-replace-url="false" hx-history="false" hx-on::before-request="this.querySelector('button[type=submit]')?.setAttribute('aria-busy', 'true')" hx-on::after-request="this.querySelector('button[type=submit]')?.removeAttribute('aria-busy')" hx-on::send-error="htmx.trigger(this, 'similar-error')" hx-on::response-error="htmx.trigger(this, 'similar-error')" hx-on::timeout="htmx.trigger(this, 'similar-error')" hx-on:similar-error="this.querySelector('[data-similar-error]').hidden = false; this.querySelector('button').textContent = 'Erneut versuchen'; this.querySelector('[data-similar-error]').classList.add('feedback', 'error')" class="col-span-full">
+		<form id="similar-recipes-more" method="post" action={ "/recipe/" + id + "/similar/more" } hx-post={ "/recipe/" + id + "/similar/more" } hx-target="this" hx-swap="outerHTML" hx-sync="this:drop" hx-disabled-elt="find button" hx-push-url="false" hx-replace-url="false" hx-on::before-request="this.querySelector('button[type=submit]')?.setAttribute('aria-busy', 'true')" hx-on::after-request="this.querySelector('button[type=submit]')?.removeAttribute('aria-busy')" hx-on::send-error="htmx.trigger(this, 'similar-error')" hx-on::response-error="htmx.trigger(this, 'similar-error')" hx-on::timeout="htmx.trigger(this, 'similar-error')" hx-on:similar-error="this.querySelector('[data-similar-error]').hidden = false; this.querySelector('button').textContent = 'Erneut versuchen'; this.querySelector('[data-similar-error]').classList.add('feedback', 'error')" class="col-span-full">
 			for _, candidate := range remaining {
 				<input type="hidden" name="remainingId" value={ candidate }/>
 			}

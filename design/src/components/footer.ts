@@ -4,6 +4,7 @@ import { customElement } from "lit/decorators.js";
 @customElement("footer-component")
 export class FooterComponent extends LitElement {
   protected createRenderRoot() {
+    this.replaceChildren();
     return this;
   }
 

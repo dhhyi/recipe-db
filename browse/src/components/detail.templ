@@ -145,7 +145,7 @@ templ method(recipe *gql.RecipeDetail) {
 
 templ Detail(resp *gql.RecipeByIdResponse, publicURL string) {
 	{{ recipe := resp.Recipe }}
-	<div itemscope itemtype="https://schema.org/Recipe" class="contents" hx-history="false">
+	<div itemscope itemtype="https://schema.org/Recipe" class="contents">
 		<div class="flex flex-col sm:flex-row pt-1">
 			<hgroup>
 				<h1 itemprop="name">{ recipe.Name }</h1>

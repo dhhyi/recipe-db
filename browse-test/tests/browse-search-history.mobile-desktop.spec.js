@@ -19,143 +19,139 @@ function recipeWithImage(id) {
   return result;
 }
 
-for (const cacheSize of [10, 0]) {
-  test.describe(`history cache size ${cacheSize}`, () => {
-    test("Back reconstructs loaded depth and controls without transitions", async ({
-      page,
-      graphqlMocks,
-    }) => {
-      const id = randomUUID();
-      const ids = Array.from({ length: 72 }, (_, index) =>
-        index === 0 ? id : `history-${index}`,
-      );
-      const results = [1, 2, 3].map((number) =>
-        searchResults(
-          "boundary",
-          number,
-          72,
-          ids.slice((number - 1) * 24, number * 24),
+test.describe("history cache miss", () => {
+  test("Back reconstructs loaded depth and controls without transitions", async ({
+    page,
+    graphqlMocks,
+  }) => {
+    const id = randomUUID();
+    const ids = Array.from({ length: 72 }, (_, index) =>
+      index === 0 ? id : `history-${index}`,
+    );
+    const results = [1, 2, 3].map((number) =>
+      searchResults(
+        "boundary",
+        number,
+        72,
+        ids.slice((number - 1) * 24, number * 24),
+      ),
+    );
+    const restoredBrowse = [
+      browseServices(),
+      ...results,
+      controls("owner"),
+      identity("owner"),
+    ];
+    await manualSentinel(page);
+    await page.addInitScript(() => {
+      window.historyEvents = [];
+      window.transitionCount = 0;
+      for (const name of [
+        "htmx:historyCacheHit",
+        "htmx:historyCacheMissLoad",
+      ]) {
+        document.addEventListener(name, () => window.historyEvents.push(name));
+      }
+      const start = document.startViewTransition.bind(document);
+      document.startViewTransition = (...args) => {
+        window.transitionCount++;
+        return start(...args);
+      };
+    });
+    await graphqlMocks.add([
+      ...initialBrowse(),
+      ...results.flatMap((result) => [browseServices(), result]),
+      identity("owner"),
+      recipeWithImage(id),
+      ...detailFragments(id),
+      ...detailLazy(id),
+      ...restoredBrowse,
+      identity("owner"),
+      recipeWithImage(id),
+      ...detailFragments(id),
+      ...detailLazy(id),
+      ...restoredBrowse,
+      ...restoredBrowse,
+    ]);
+    await page.goto("/");
+    const search = page.getByRole("searchbox");
+    await search.fill("boundary");
+    await search.press("Enter");
+    await expect(page.locator("[data-recipe-id]")).toHaveCount(24);
+    for (const count of [48, 72]) {
+      await expect(page.locator(".htmx-settling")).toHaveCount(0);
+      await page.evaluate(() => window.triggerBrowseSentinel());
+      await expect(page.locator("[data-recipe-id]")).toHaveCount(count);
+    }
+    await page.evaluate(() => {
+      window.htmx.config.historyCacheSize = 0;
+      window.scrollTo(0, 700);
+    });
+    const detailResponses = () =>
+      Promise.all(
+        ["inspirations", "similar"].map((suffix) =>
+          page.waitForResponse(
+            (response) =>
+              new URL(response.url()).pathname === `/recipe/${id}/${suffix}`,
+          ),
         ),
       );
-      const restoredBrowse = [
-        browseServices(),
-        ...results,
-        controls("owner"),
-        identity("owner"),
-      ];
-      await manualSentinel(page);
-      await page.addInitScript(() => {
-        window.historyEvents = [];
-        window.transitionCount = 0;
-        for (const name of [
-          "htmx:historyCacheHit",
-          "htmx:historyCacheMissLoad",
-        ]) {
-          document.addEventListener(name, () =>
-            window.historyEvents.push(name),
-          );
-        }
-        const start = document.startViewTransition.bind(document);
-        document.startViewTransition = (...args) => {
-          window.transitionCount++;
-          return start(...args);
-        };
-      });
-      await graphqlMocks.add([
-        ...initialBrowse(),
-        ...results.flatMap((result) => [browseServices(), result]),
-        identity("owner"),
-        recipeWithImage(id),
-        ...detailFragments(id),
-        ...detailLazy(id),
-        ...restoredBrowse,
-        identity("owner"),
-        recipeWithImage(id),
-        ...detailFragments(id),
-        ...detailLazy(id),
-        ...restoredBrowse,
-        ...restoredBrowse,
-      ]);
-      await page.goto("/");
-      const search = page.getByRole("searchbox");
-      await search.fill("boundary");
-      await search.press("Enter");
-      await expect(page.locator("[data-recipe-id]")).toHaveCount(24);
-      for (const count of [48, 72]) {
-        await expect(page.locator(".htmx-settling")).toHaveCount(0);
-        await page.evaluate(() => window.triggerBrowseSentinel());
-        await expect(page.locator("[data-recipe-id]")).toHaveCount(count);
-      }
-      await page.evaluate((size) => {
-        window.htmx.config.historyCacheSize = size;
-        window.scrollTo(0, 700);
-      }, cacheSize);
-      const detailResponses = () =>
-        Promise.all(
-          ["inspirations", "similar"].map((suffix) =>
-            page.waitForResponse(
-              (response) =>
-                new URL(response.url()).pathname === `/recipe/${id}/${suffix}`,
-            ),
-          ),
-        );
-      const detailLoaded = detailResponses();
-      await page.locator(`[data-recipe-id="${id}"] a[slot=title]`).click();
-      await expect(page).toHaveURL(`/recipe/${id}`);
-      await expect(
-        page.getByRole("heading", { name: `Mock ${id}`, exact: true }),
-      ).toBeVisible();
-      await expect(page.locator(".recipe-image")).toBeVisible();
-      await expect(page.locator(".htmx-settling")).toHaveCount(0);
-      await page.evaluate(() => window.triggerBrowseSentinel());
-      for (const response of await detailLoaded)
-        expect(response.ok()).toBeTruthy();
-      await page.evaluate(() => {
-        window.historyEvents = [];
-        window.transitionCount = 0;
-      });
-      await page.goBack();
-      await expect(search).toHaveValue("boundary");
-      await expect(page.locator("[data-recipe-id]")).toHaveCount(72);
-      await expect(page.locator("#browse-metadata")).toHaveAttribute(
-        "data-page",
-        "3",
-      );
-      await expect(search).toBeVisible();
-      await expect(page.locator("[data-add-recipe]")).toHaveCount(1);
-      expect(await page.evaluate(() => window.transitionCount)).toBe(0);
-      expect(await page.evaluate(() => window.historyEvents)).toEqual([
-        "htmx:historyCacheMissLoad",
-      ]);
-      const forwardLoaded = detailResponses();
-      await page.goForward();
-      await expect(page).toHaveURL(`/recipe/${id}`);
-      await expect(
-        page.getByRole("heading", { name: `Mock ${id}`, exact: true }),
-      ).toBeVisible();
-      await expect(page.locator(".recipe-image")).toBeVisible();
-      await expect(page.locator(".htmx-settling")).toHaveCount(0);
-      await page.evaluate(() => window.triggerBrowseSentinel());
-      for (const response of await forwardLoaded)
-        expect(response.ok()).toBeTruthy();
-      expect(await page.evaluate(() => window.transitionCount)).toBe(0);
-      expect(await page.evaluate(() => window.historyEvents)).toEqual([
-        "htmx:historyCacheMissLoad",
-        "htmx:historyCacheMissLoad",
-      ]);
-      await page.goBack();
-      await expect(search).toHaveValue("boundary");
-      await expect(page.locator("[data-recipe-id]")).toHaveCount(72);
-      expect(await page.evaluate(() => window.transitionCount)).toBe(0);
-      await page.reload();
-      await expect(page.locator("#browse-metadata")).toHaveAttribute(
-        "data-page",
-        "3",
-      );
-      await expect(page.locator("[data-recipe-id]")).toHaveCount(72);
+    const detailLoaded = detailResponses();
+    await page.locator(`[data-recipe-id="${id}"] a[slot=title]`).click();
+    await expect(page).toHaveURL(`/recipe/${id}`);
+    await expect(
+      page.getByRole("heading", { name: `Mock ${id}`, exact: true }),
+    ).toBeVisible();
+    await expect(page.locator(".recipe-image")).toBeVisible();
+    await expect(page.locator(".htmx-settling")).toHaveCount(0);
+    await page.evaluate(() => window.triggerBrowseSentinel());
+    for (const response of await detailLoaded)
+      expect(response.ok()).toBeTruthy();
+    await page.evaluate(() => {
+      window.historyEvents = [];
+      window.transitionCount = 0;
     });
+    await page.goBack();
+    await expect(search).toHaveValue("boundary");
+    await expect(page.locator("[data-recipe-id]")).toHaveCount(72);
+    await expect(page.locator("#browse-metadata")).toHaveAttribute(
+      "data-page",
+      "3",
+    );
+    await expect(search).toBeVisible();
+    await expect(page.locator("[data-add-recipe]")).toHaveCount(1);
+    expect(await page.evaluate(() => window.transitionCount)).toBe(0);
+    expect(await page.evaluate(() => window.historyEvents)).toEqual([
+      "htmx:historyCacheMissLoad",
+    ]);
+    const forwardLoaded = detailResponses();
+    await page.goForward();
+    await expect(page).toHaveURL(`/recipe/${id}`);
+    await expect(
+      page.getByRole("heading", { name: `Mock ${id}`, exact: true }),
+    ).toBeVisible();
+    await expect(page.locator(".recipe-image")).toBeVisible();
+    await expect(page.locator(".htmx-settling")).toHaveCount(0);
+    await page.evaluate(() => window.triggerBrowseSentinel());
+    for (const response of await forwardLoaded)
+      expect(response.ok()).toBeTruthy();
+    expect(await page.evaluate(() => window.transitionCount)).toBe(0);
+    expect(await page.evaluate(() => window.historyEvents)).toEqual([
+      "htmx:historyCacheMissLoad",
+      "htmx:historyCacheMissLoad",
+    ]);
+    await page.goBack();
+    await expect(search).toHaveValue("boundary");
+    await expect(page.locator("[data-recipe-id]")).toHaveCount(72);
+    expect(await page.evaluate(() => window.transitionCount)).toBe(0);
+    await page.reload();
+    await expect(page.locator("#browse-metadata")).toHaveAttribute(
+      "data-page",
+      "3",
+    );
+    await expect(page.locator("[data-recipe-id]")).toHaveCount(72);
   });
-}
+});
 
 test.describe("cacheable history", () => {
   test("back and forward restore cached pages without transitions", async ({
@@ -165,7 +161,7 @@ test.describe("cacheable history", () => {
     const id = randomUUID();
     await graphqlMocks.add([
       browseServices(),
-      searchResults("*", 1, 1, [id]),
+      searchResults("cached", 1, 1, [id]),
       controls("owner"),
       identity("owner"),
       identity("owner"),
@@ -188,13 +184,7 @@ test.describe("cacheable history", () => {
         return start(...args);
       };
     });
-    await page.goto("/");
-    // Production pages opt out; remove only those attributes to exercise cache hits.
-    await page.evaluate(() =>
-      document
-        .querySelectorAll('[hx-history="false"]')
-        .forEach((el) => el.removeAttribute("hx-history")),
-    );
+    await page.goto("/?q=cached");
     const detailLoaded = Promise.all(
       ["inspirations", "similar"].map((suffix) =>
         page.waitForResponse(
@@ -213,27 +203,29 @@ test.describe("cacheable history", () => {
     for (const response of await detailLoaded)
       expect(response.ok()).toBeTruthy();
     await page.evaluate(() => {
-      document
-        .querySelectorAll('[hx-history="false"]')
-        .forEach((el) => el.removeAttribute("hx-history"));
       window.historyEvents = [];
       window.transitionCount = 0;
     });
-    await page.goBack();
-    await expect(page.locator(`[data-recipe-id="${id}"]`)).toBeVisible();
-    await expect
-      .poll(() => page.evaluate(() => window.historyEvents))
-      .toEqual(["htmx:historyCacheHit"]);
-    expect(await page.evaluate(() => window.transitionCount)).toBe(0);
-    await page.goForward();
-    await expect(
-      page.getByRole("heading", { name: `Mock ${id}`, exact: true }),
-    ).toBeVisible();
-    await expect(page.locator(".recipe-image")).toBeVisible();
-    await expect
-      .poll(() => page.evaluate(() => window.historyEvents))
-      .toEqual(["htmx:historyCacheHit", "htmx:historyCacheHit"]);
-    expect(await page.evaluate(() => window.transitionCount)).toBe(0);
+    for (let cycle = 0; cycle < 3; cycle++) {
+      await page.goBack();
+      await expect(page.getByRole("searchbox")).toHaveValue("cached");
+      await expect(page.locator(`[data-recipe-id="${id}"]`)).toBeVisible();
+      await expect(page.locator("footer-component footer")).toHaveCount(1);
+      await expect
+        .poll(() => page.evaluate(() => window.historyEvents))
+        .toEqual(Array(cycle * 2 + 1).fill("htmx:historyCacheHit"));
+      expect(await page.evaluate(() => window.transitionCount)).toBe(0);
+      await page.goForward();
+      await expect(
+        page.getByRole("heading", { name: `Mock ${id}`, exact: true }),
+      ).toBeVisible();
+      await expect(page.locator(".recipe-image")).toBeVisible();
+      await expect(page.locator("footer-component footer")).toHaveCount(1);
+      await expect
+        .poll(() => page.evaluate(() => window.historyEvents))
+        .toEqual(Array(cycle * 2 + 2).fill("htmx:historyCacheHit"));
+      expect(await page.evaluate(() => window.transitionCount)).toBe(0);
+    }
   });
 });
 
