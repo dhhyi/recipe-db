@@ -26,6 +26,8 @@ For current capabilities and limits, see the [release capability overview](produ
 10. [Check writes after reopening](#10-check-writes-after-reopening)
 11. [Align backups and record the result](#11-align-backups-and-record-the-result)
 
+Other procedure: [Verify an ordinary backup](#verify-an-ordinary-backup).
+
 ## 1. Prepare the candidate
 
 Start with the intended source changes and the private operator inputs. Run workstation commands from the repository root in fish. Commands labelled for the Pi use its POSIX-compatible shell; commands in the provisioning container's SSH-agent shell use Bash.
@@ -54,27 +56,17 @@ sudo /usr/local/sbin/recipe-db-backup-upload status --config /etc/recipe-db/back
 
 Require the timer to be loaded, disabled and inactive, the service to be loaded and inactive, and `maintenanceActive: false`. If a backup is running, let it finish and check again; do not stop it. Investigate a failed service or retained maintenance before continuing.
 
-Do not start a separate ordinary capture for this release. The single pre-migration backup is captured in step 3 after entering maintenance; a separate post-release backup is captured in step 11. Keep the timer disabled until step 11 or an explicitly approved abort recovery. Pausing the schedule does not stop application writes or other manual backups. If the latest scheduled backup is unhealthy or overdue, resolve that separately before starting the release attempt; do not add another capture to this attempt.
+Keep the timer disabled until step 11 or an explicitly approved abort recovery. Pausing the schedule does not stop application writes or other manual backups.
 
 If the attempt is aborted, leave the schedule disabled while resolving any active maintenance or recovery. Once the deployed application and its matching backup inputs are safe, [verify a backup and resume the schedule](#verify-a-backup-then-re-enable-its-schedule) if appropriate. Do not automatically reopen access, recover data or enable the timer after an error.
 
-### Verify an ordinary backup
+### Check backup health
 
-Use the currently deployed release's matching backup inputs, with no retained maintenance operation. Capture temporarily blocks application operations; allow for this interruption. On the Pi:
+For this release, use the status returned above to check the existing backup without starting a capture or interrupting application operations. Require `verified-upload` or `verified-unchanged`, a non-overdue `lastCheck`, and `maintenanceActive: false`. The uploader reports checks older than 26 hours as `overdue`; see [backup status](production-kubernetes.md#verified-remote-packaging).
 
-```sh
-BACKUP_STARTED=$(date -u +%Y-%m-%dT%H:%M:%S+00:00)
-sudo systemctl start recipe-db-backup.service
-```
+If status is unavailable or unhealthy, investigate and choose the appropriate recovery before proceeding. A retry or capture needed for that investigation is separate from the release sequence. Recheck the timer, service and status above after recovery; continue only when all checks pass.
 
-If it fails, stop and inspect the backup status and recovery state. Otherwise check:
-
-```sh
-printf 'Backup started no earlier than %s\n' "$BACKUP_STARTED"
-sudo /usr/local/sbin/recipe-db-backup-upload status --config /etc/recipe-db/backup.json
-```
-
-Require `verified-upload` or `verified-unchanged`, `maintenanceActive: false`, and `lastCheck` at or after the printed start time.
+The normal release has one pre-migration capture in step 3 and one post-release capture in step 11. Both temporarily interrupt application operations; do not start a separate ordinary capture for the release here.
 
 ### Publish the candidate
 
@@ -188,7 +180,7 @@ Compare the Pi's running K3s version with the candidate's [provisioning target](
 1. Verify a recoverable backup, a recovery plan covering Kubernetes state, and an idle backup service with no retained maintenance operation. An application backup alone is not a Kubernetes rollback plan.
 2. Check the [Traefik image and bundled chart compatibility](production-kubernetes.md#bundled-traefik-configuration) and update private deployment and backup values if needed. Keep the image digest and `backup_capture_revision` matched to `OLD_RELEASE`, not the candidate; install changed backup inputs only while backup is idle and outside retained maintenance. Changing private values alone does not update the live HelmChartConfig. If the live configuration is incompatible with the new chart, plan and review its transition before upgrading; do not assume the ingress controller will reconcile successfully.
 3. Review the [provisioning commands](raspberry-pi-rebuild.md#5-provision-the-host) and allow downtime. Pass `-e allow_k3s_upgrade=true` explicitly to the preflight and provisioning invocations; downgrades remain forbidden.
-4. Verify Kubernetes, system components and the existing application are healthy. Follow [Check Traefik after a K3s upgrade](production-kubernetes.md#check-traefik-after-a-k3s-upgrade): a ready old controller or successful installer job alone is not proof the new chart was installed. Stop if the chart, image, rollout or installer outcome does not match. Keep scheduled backups disabled and verify a fresh backup using the old release's inputs.
+4. Verify Kubernetes, system components and the existing application are healthy. Follow [Check Traefik after a K3s upgrade](production-kubernetes.md#check-traefik-after-a-k3s-upgrade): a ready old controller or successful installer job alone is not proof the new chart was installed. Stop if the chart, image, rollout or installer outcome does not match. Keep scheduled backups disabled and [verify a fresh backup](#verify-an-ordinary-backup) using the old release's inputs as part of this separate infrastructure maintenance.
 
 Stop on failure. Do not run ordinary provisioning during retained release maintenance. Skip the upgrade when none is needed.
 
@@ -197,8 +189,10 @@ Stop on failure. Do not run ordinary provisioning during retained release mainte
 Before maintenance, open the provisioning container's SSH-agent Bash shell from workstation fish:
 
 ```fish
-mise run --raw in-devcontainer provisioning ssh-agent bash
+mise run --raw in-devcontainer --rm provisioning ssh-agent bash
 ```
+
+When the private configuration directory exists, `--rm` recreates a container missing its mount. A correctly mounted existing container may still be reused; the container is removed when the shell exits.
 
 In that **Bash shell**, prepare only the isolated backup tools, managed checkout, publisher and private file helper:
 
@@ -253,7 +247,7 @@ Entry stops and disables the scheduled timer, refuses to overlap an active captu
 
 ## 3. Capture and verify the pre-migration backup
 
-With maintenance active, start the existing service on the Pi. It continues the retained operation, switches to backup mode, drains requests and stops storage users, captures and validates the old data, uploads and verifies it, then restarts the previous release's read-serving backends with GraphQL still in maintenance:
+With maintenance active, start the existing service on the Pi. The capture temporarily interrupts application operations: it continues the retained operation, switches to backup mode, drains requests and stops storage users, captures and validates the old data, uploads and verifies it, then restarts the previous release's read-serving backends with GraphQL still in maintenance:
 
 ```sh
 sudo systemctl start recipe-db-backup.service
@@ -637,7 +631,7 @@ Follow [Sync production backup inputs to dotfiles](production-backup-dotfiles.md
 On the workstation, open the provisioning devcontainer's SSH-agent Bash shell:
 
 ```fish
-mise run --raw in-devcontainer provisioning ssh-agent bash
+mise run --raw in-devcontainer --rm provisioning ssh-agent bash
 ```
 
 Inside that **Bash shell**, set `RELEASE_HOLDER` to the exact non-secret holder read on the workstation in step 5. Variables do not carry between shells. Add the Pi key, then align only the backup reference through the guarded playbook:
@@ -670,7 +664,7 @@ Follow [Sync production backup inputs to dotfiles](production-backup-dotfiles.md
 From workstation fish, open the provisioning container:
 
 ```fish
-mise run --raw in-devcontainer provisioning ssh-agent bash
+mise run --raw in-devcontainer --rm provisioning ssh-agent bash
 ```
 
 In that **Bash shell**, install the prepared inputs:
@@ -692,7 +686,7 @@ sudo systemctl start recipe-db-backup.service
 sudo /usr/local/sbin/recipe-db-backup-upload status --config /etc/recipe-db/backup.json
 ```
 
-The service recognizes the website-checked retained candidate, captures it using the shared backup routine, restarts it, uploads to Drive and reads the upload back. It records actual storage-version markers without stamping data. Everything stays on the Pi. It retains the pre-release recovery data and release Lease. If upload fails after capture, starting the same service retries upload without recapturing. Do not restart it automatically after a capture/recovery failure.
+The service recognizes the website-checked retained candidate, captures it using the shared backup routine, restarts it, uploads to Drive and reads the upload back. Capture temporarily interrupts application operations, even though access was reopened in step 9. It records actual storage-version markers without stamping data. Everything stays on the Pi. It retains the pre-release recovery data and release Lease. If upload fails after capture, starting the same service retries upload without recapturing. Do not restart it automatically after a capture/recovery failure.
 
 Require `verified-upload` for the **post-release** backup ID, with `maintenanceActive: true`. `verified-unchanged` is not sufficient after changing the artifact. On the **workstation**, inspect and confirm that exact backup:
 
@@ -747,7 +741,7 @@ Finalization independently checks the published commit, artifact link and sequen
 
 ### Verify a backup, then re-enable its schedule
 
-The normal service has already captured and remotely verified the candidate after backup alignment. Do not reinstall the same configuration after finalization. The verified check must be newer than the alignment timestamp, and maintenance must have ended. If configuration changed afterward, or the timestamps share a second, [verify another ordinary backup](#verify-an-ordinary-backup) before enabling the timer.
+The normal service has already captured and remotely verified the candidate after backup alignment. Do not reinstall the same configuration after finalization. The verified check must be newer than the alignment timestamp, and maintenance must have ended. If configuration changed afterward, or the timestamps share a second, [verify another ordinary backup](#verify-an-ordinary-backup) as a separate schedule-recovery step before enabling the timer.
 
 If resuming is appropriate, reopen the provisioning container's SSH-agent Bash shell using the workstation command above, add the Pi key, then enable the timer. Leave it paused if it was intentionally paused before the attempt:
 
@@ -760,3 +754,21 @@ ssh-add ~/.config/recipe-db/ssh/recipe-db-pi \
 For a completed release, enable the schedule only after successful finalization. The playbook independently requires a verified backup check after the latest configuration installation, that maintenance has ended, and that no cluster operation retains the Pi Lease. It briefly claims that Lease while rechecking status and enabling the timer; it refuses to proceed if ownership cannot be acquired. If an unsuccessful run leaves a `backup-enable-...` Lease, confirm the playbook has stopped, disable and verify the timer, and inspect the Lease before using `lock-recover` on that exact holder. Never use that recovery to release a restore or backup Lease.
 
 **Success:** the Pi runs `RELEASE`, managed tooling remains pinned, the public website was checked, the normal backup service captured and remotely verified the candidate after alignment with every actual storage-version marker, the operator accepted and published the sequential GitHub Release, cleanup followed publication, and scheduled capture was resumed only afterward if appropriate.
+
+## Verify an ordinary backup
+
+Use this separate procedure when another workflow requires an ordinary backup, not as an additional capture in the normal release sequence. Use the currently deployed release's matching backup inputs, with no retained maintenance operation. Capture temporarily blocks application operations; allow for this interruption. On the Pi:
+
+```sh
+BACKUP_STARTED=$(date -u +%Y-%m-%dT%H:%M:%S+00:00)
+sudo systemctl start recipe-db-backup.service
+```
+
+If it fails, stop and inspect the backup status and recovery state. Otherwise check:
+
+```sh
+printf 'Backup started no earlier than %s\n' "$BACKUP_STARTED"
+sudo /usr/local/sbin/recipe-db-backup-upload status --config /etc/recipe-db/backup.json
+```
+
+Require `verified-upload` or `verified-unchanged`, `maintenanceActive: false`, and `lastCheck` at or after the printed start time.
