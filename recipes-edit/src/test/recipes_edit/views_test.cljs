@@ -13,6 +13,79 @@
           keep? (#'views/retain-form? state)]
       (is keep? (str authorization)))))
 
+(deftest failed-save-reveals-errors-after-rendering
+  (let [document (.-document js/globalThis)
+        previous-window (.-window js/globalThis)
+        queries (atom [])
+        scrolls (atom [])
+        bounds (atom #js {:top -100 :bottom -80})
+        header-bottom (atom 0)
+        header-height (atom 0)
+        error #js {:getBoundingClientRect (fn [] @bounds)}
+        lifecycle (with-redefs [r/create-class (fn
+                                                 ([spec] spec)
+                                                 ([spec _] spec))]
+                    (#'views/save-error-boundary))
+        update! (fn [previous current]
+                  (with-redefs [r/argv (fn [_] [nil current])]
+                    ((:component-did-update lifecycle) nil [nil previous])))]
+    (set! (.-document js/globalThis)
+          #js {:documentElement #js {:clientHeight 800}
+               :querySelector (fn [selector]
+                                (if (= "header-component > header" selector)
+                                  #js {:getBoundingClientRect (fn [] #js {:bottom @header-bottom :height @header-height})}
+                                  (do (swap! queries conj selector) error)))})
+    (set! (.-window js/globalThis)
+          #js {:scrollBy #(swap! scrolls conj (js->clj % :keywordize-keys true))})
+    (try
+      (doseq [[previous current]
+              [[{:status :saving} {:status :idle :save-failed? true :authorization :allowed}]
+               [{:status :loading :save-failed? true} {:status :idle :save-failed? true :authorization :allowed}]
+               [{:status :saving} {:status :idle :authorization :forbidden}]
+               [{:status :idle :save-attempt 1 :save-failed? true}
+                {:status :idle :save-attempt 2 :save-failed? true :authorization :allowed}]
+               [{:status :saving} {:status :idle :authorization :allowed :feedback {:kind :error}}]]]
+        (update! previous current))
+      (is (= (repeat 5 "#app [role='alert']") @queries))
+      (is (= (repeat 5 {:behavior "instant" :top -490}) @scrolls))
+      (reset! queries [])
+      (doseq [[previous current]
+              [[{:status :saving} {:status :idle :authorization :allowed}]
+               [{:status :idle :save-failed? true} {:status :idle :save-failed? true}]
+               [{:status :saving} {:status :loading :save-failed? true}]
+               [{:status :loading} {:status :idle :save-failed? true}]]]
+        (update! previous current))
+      (is (empty? @queries) "successful saves, edits, and initial loads do not scroll")
+      (reset! bounds #js {:top 10 :bottom 30})
+      (reset! scrolls [])
+      (update! {:status :saving} {:status :idle :save-failed? true})
+      (is (empty? @scrolls) "errors already in view do not move the page")
+      (reset! header-bottom 50)
+      (update! {:status :saving} {:status :idle :save-failed? true})
+      (is (= [{:behavior "instant" :top -405}] @scrolls)
+          "the sticky header is outside the visible error area")
+      (reset! scrolls [])
+      (reset! bounds #js {:top 400 :bottom 420})
+      (set! (.-visualViewport js/window) #js {:offsetTop 100 :height 300})
+      (update! {:status :saving} {:status :idle :save-failed? true})
+      (is (= [{:behavior "instant" :top 160}] @scrolls)
+          "mobile viewport offsets and keyboard occlusion are respected")
+      (reset! scrolls [])
+      (reset! bounds #js {:top 1000 :bottom 2000})
+      (update! {:status :saving} {:status :idle :save-failed? true})
+      (is (= [{:behavior "instant" :top 900}] @scrolls)
+          "errors taller than the viewport reveal their beginning")
+      (reset! scrolls [])
+      (reset! header-bottom 0)
+      (reset! header-height 150)
+      (reset! bounds #js {:top -1000 :bottom 0})
+      (update! {:status :saving} {:status :idle :save-failed? true})
+      (is (= [{:behavior "instant" :top -1150}] @scrolls)
+          "upward scrolling reserves space for the hidden header to reappear")
+      (finally
+        (set! (.-document js/globalThis) document)
+        (set! (.-window js/globalThis) previous-window)))))
+
 (defn- with-computed-style [style f]
   (let [window (.-window js/globalThis)]
     (set! (.-window js/globalThis) #js {:getComputedStyle (fn [_] style)})
@@ -92,7 +165,7 @@
         previous @db/app-db]
     (try
       (reset! db/app-db state)
-      (let [app (views/app)
+      (let [app (nth (views/app) 2)
             form (#'views/recipe-form-content state (fn [_]))]
         (is (= @#'views/recipe-form (first (nth app 2))))
         (is (not (map? (get-in form [2 1]))))
@@ -121,7 +194,7 @@
     (let [previous @db/app-db]
       (try
         (reset! db/app-db (assoc state :route {:page :new}))
-        (is (= :p.feedback.error (first (nth (views/app) 2))))
+        (is (= :p.feedback.error (first (nth (nth (views/app) 2) 2))))
         (finally
           (reset! db/app-db previous)
           (rf/clear-subscription-cache!))))))

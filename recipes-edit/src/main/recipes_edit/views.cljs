@@ -294,47 +294,84 @@
 (defn- retain-form? [state]
   (or (:pending-save? state) (:inspirations-conflict? state) (seq (:unresolved-saved-fields state))))
 
+(defn- save-error-boundary []
+  (r/create-class
+   {:component-did-update
+    (fn [this old-argv]
+      (let [previous (second old-argv)
+            current (second (r/argv this))]
+        (when (and (or (= :saving (:status previous))
+                       (and (= :loading (:status previous)) (:save-failed? previous))
+                       (not= (:save-attempt previous) (:save-attempt current)))
+                   (not (#{:saving :loading} (:status current)))
+                   (or (:save-failed? current)
+                       (= :error (get-in current [:feedback :kind]))
+                       (not= :allowed (:authorization current))))
+          (when-let [error (.querySelector js/document
+                                           (if (= :maintenance (:authorization current))
+                                             "#app [role='alert'], #app .feedback.warning"
+                                             "#app [role='alert']"))]
+            (let [bounds (.getBoundingClientRect error)
+                  viewport (.-visualViewport js/window)
+                  viewport-top (or (some-> viewport .-offsetTop) 0)
+                  header (.querySelector js/document "header-component > header")
+                  header-bounds (some-> header .getBoundingClientRect)
+                  visible-top (max viewport-top
+                                   (or (some-> header-bounds .-bottom) 0)
+                                   (or (some-> header-bounds .-height) 0))
+                  visible-bottom (+ viewport-top (or (some-> viewport .-height)
+                                                     (.. js/document -documentElement -clientHeight)))]
+              (when (or (< (.-top bounds) visible-top)
+                        (> (.-bottom bounds) visible-bottom))
+                (.scrollBy js/window #js {:behavior "instant"
+                                          :top (- (.-top bounds)
+                                                  (+ visible-top
+                                                     (max 0 (/ (- visible-bottom visible-top
+                                                                  (- (.-bottom bounds) (.-top bounds))) 2))))})))))))
+    :reagent-render (fn [_ content] content)}))
+
 (defn app []
   (let [{:keys [route status feedback] :as state} @(rf/subscribe [::subs/state])]
-    (case (:authorization state)
-      :loading [:<> [:div {:aria-busy "true" :aria-label "Zugriff wird geprüft"}] [return-action state]]
-      :authentication-required
-      [:<>
-       [:h1 "Anmeldung erforderlich"]
-       [:p.feedback.error {:role "alert"} "Zum Bearbeiten von Rezepten ist eine Anmeldung erforderlich."]
-       (if (retain-form? state)
-         [recipe-form state] [return-action state])]
-      :maintenance
-      [:<>
-       [:h1 "Wartungsarbeiten"]
-       [:p.feedback.warning {:role "status"} "Während der Wartungsarbeiten ist das Bearbeiten vorübergehend deaktiviert. Lesen bleibt verfügbar; es kann zu Unterbrechungen kommen."]
-       (if (retain-form? state)
-         [recipe-form state] [return-action state])]
-      :forbidden
-      [:<>
-       [:h1 "Keine Berechtigung"]
-       [:p.feedback.error {:role "alert"} "Dein Konto darf Rezepte nicht bearbeiten."]
-       (if (retain-form? state)
-         [recipe-form state] [return-action state])]
-      :error
-      [:<>
-       [:h1 "Zugriff nicht verfügbar"]
-       [:p.feedback.error {:role "alert"} (:authorization-message state)]
-       [return-action state]]
-      :allowed
-      (case (:page route)
-        :new (if (= :outcome-unknown status)
-               [:<>
-                [:h1 "Speichern unklar"]
-                [:p.feedback.error {:role "alert"} (:message feedback)]
-                [return-action state]]
-               [:<> [:h1 "Neues Rezept"] [recipe-form state]])
-        :edit [:<>
-               [:h1 "Rezept bearbeiten"]
-               (case status
-                 :loading [:<> [:div {:aria-busy "true" :aria-label "Rezept wird geladen"}] [return-action state]]
-                 :not-found [:<> [:p.feedback.error {:role "alert"} "Rezept nicht gefunden."] [return-action state]]
-                 :error [:<> [:p.feedback.error {:role "alert"} (:message feedback)] [return-action state]]
-                 [recipe-form state])]
-        "Page not found.")
-      "Page not found.")))
+    [save-error-boundary state
+     (case (:authorization state)
+       :loading [:<> [:div {:aria-busy "true" :aria-label "Zugriff wird geprüft"}] [return-action state]]
+       :authentication-required
+       [:<>
+        [:h1 "Anmeldung erforderlich"]
+        [:p.feedback.error {:role "alert"} "Zum Bearbeiten von Rezepten ist eine Anmeldung erforderlich."]
+        (if (retain-form? state)
+          [recipe-form state] [return-action state])]
+       :maintenance
+       [:<>
+        [:h1 "Wartungsarbeiten"]
+        [:p.feedback.warning {:role "status"} "Während der Wartungsarbeiten ist das Bearbeiten vorübergehend deaktiviert. Lesen bleibt verfügbar; es kann zu Unterbrechungen kommen."]
+        (if (retain-form? state)
+          [recipe-form state] [return-action state])]
+       :forbidden
+       [:<>
+        [:h1 "Keine Berechtigung"]
+        [:p.feedback.error {:role "alert"} "Dein Konto darf Rezepte nicht bearbeiten."]
+        (if (retain-form? state)
+          [recipe-form state] [return-action state])]
+       :error
+       [:<>
+        [:h1 "Zugriff nicht verfügbar"]
+        [:p.feedback.error {:role "alert"} (:authorization-message state)]
+        [return-action state]]
+       :allowed
+       (case (:page route)
+         :new (if (= :outcome-unknown status)
+                [:<>
+                 [:h1 "Speichern unklar"]
+                 [:p.feedback.error {:role "alert"} (:message feedback)]
+                 [return-action state]]
+                [:<> [:h1 "Neues Rezept"] [recipe-form state]])
+         :edit [:<>
+                [:h1 "Rezept bearbeiten"]
+                (case status
+                  :loading [:<> [:div {:aria-busy "true" :aria-label "Rezept wird geladen"}] [return-action state]]
+                  :not-found [:<> [:p.feedback.error {:role "alert"} "Rezept nicht gefunden."] [return-action state]]
+                  :error [:<> [:p.feedback.error {:role "alert"} (:message feedback)] [return-action state]]
+                  [recipe-form state])]
+         "Page not found.")
+       "Page not found.")]))

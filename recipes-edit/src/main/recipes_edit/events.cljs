@@ -414,6 +414,7 @@
                                    (= :edit page) (assoc :id (get-in db [:route :id])))
                       :callback [::saved]}]
          {:db (assoc db :status :saving :name-error? false :name-errors [] :inspiration-errors {} :ingredient-errors {}
+                     :save-attempt (inc (or (:save-attempt db) 0))
                      :submitted-ingredient-indexes (model/submitted-ingredient-indexes
                                                     (get-in db [:form :ingredients]))
                      :feedback nil :save-failed? false)

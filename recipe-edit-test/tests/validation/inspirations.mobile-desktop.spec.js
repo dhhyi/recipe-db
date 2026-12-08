@@ -27,6 +27,7 @@ for (const reducedMotion of ["no-preference", "reduce"]) {
     graphqlGates,
   }) => {
     await page.emulateMedia({ reducedMotion });
+    await page.setViewportSize({ ...page.viewportSize(), height: 320 });
     await page.goto("/edit/recipe-1");
     const first = page.locator("#inspiration-0");
     await expect(first).toHaveValue("https://example.com");
@@ -65,9 +66,8 @@ for (const reducedMotion of ["no-preference", "reduce"]) {
     await expect(submittedInput).toHaveAttribute("readonly", "");
     await expect(submittedInput).toBeFocused();
     await expect(submittedInput).not.toBeEditable();
-    await page.evaluate(() => window.scrollTo(0, 100));
-    const scrollBeforeReveal = await page.evaluate(() => window.scrollY);
-    expect(scrollBeforeReveal).toBeGreaterThan(0);
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await expect(page.locator("#inspiration-1")).not.toBeInViewport();
     gate.release();
 
     const invalid = page.locator('input[aria-invalid="true"]');
@@ -110,10 +110,7 @@ for (const reducedMotion of ["no-preference", "reduce"]) {
           element.getAnimations().map((animation) => animation.finished),
         );
       });
-    expect(await page.evaluate(() => window.scrollY)).toBeCloseTo(
-      scrollBeforeReveal,
-      0,
-    );
+    await expect(page.locator("#inspiration-helper-1")).toBeInViewport();
     const firstRow = await page.locator("#inspiration-1").boundingBox();
     const helper = await page.locator("#inspiration-helper-1").boundingBox();
     const secondRow = await page.locator("#inspiration-2").boundingBox();
