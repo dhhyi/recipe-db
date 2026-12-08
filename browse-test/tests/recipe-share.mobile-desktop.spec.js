@@ -53,7 +53,9 @@ test("shares only the recipe title and canonical URL by click and keyboard", asy
       },
     });
   });
-  const { id, name, share } = await openRecipe(page, graphqlMocks);
+  const { id, name, share } = await openRecipe(page, graphqlMocks, {
+    name: `Milchreis ' " \\ & </script><script>window.shareInjection = true</script>`,
+  });
   await expect(share).toHaveText("");
   await expect(share.locator("svg")).toHaveAttribute("aria-hidden", "true");
   await expect(share).toHaveClass(/outline/);
@@ -80,6 +82,7 @@ test("shares only the recipe title and canonical URL by click and keyboard", asy
   await expect
     .poll(() => page.evaluate(() => window.shareCalls))
     .toEqual(Array(3).fill({ title: name, url: canonicalURL }));
+  expect(await page.evaluate(() => window.shareInjection)).toBeUndefined();
 });
 
 test("shares the current recipe after HTMX navigation and history restoration", async ({
@@ -87,6 +90,7 @@ test("shares the current recipe after HTMX navigation and history restoration", 
   graphqlMocks,
 }) => {
   const ids = [randomUUID(), randomUUID()];
+  const names = [`Erstes ' Rezept`, `Zweites " Rezept \\ </script>`];
   const listing = () => [
     searchResults("*", 1, ids.length, ids),
     controls("anonymous"),
@@ -94,16 +98,20 @@ test("shares the current recipe after HTMX navigation and history restoration", 
   ];
   await graphqlMocks.add([
     ...listing(),
-    ...ids.flatMap((id) => [
-      recipeById(id, []),
-      identity("anonymous"),
-      ...detailFragments(id),
-    ]),
+    ...ids.flatMap((id, index) => {
+      const recipe = recipeById(id, []);
+      recipe.response.data.recipe.name = names[index];
+      return [recipe, identity("anonymous"), ...detailFragments(id)];
+    }),
     ...listing(),
   ]);
   await manualSentinel(page);
   await page.addInitScript(() => {
     window.shareCalls = [];
+    window.historyEvents = [];
+    document.addEventListener("htmx:historyCacheHit", () =>
+      window.historyEvents.push("hit"),
+    );
     Object.defineProperty(navigator, "share", {
       value: (data) => {
         window.shareCalls.push(data);
@@ -116,14 +124,14 @@ test("shares the current recipe after HTMX navigation and history restoration", 
     await page.locator('meta[property="og:url"]').getAttribute("content"),
   ).origin;
   const expected = [];
-  for (const id of ids) {
+  for (const [index, id] of ids.entries()) {
     await page
       .locator(`recipe-tile-component[data-recipe-id="${id}"] a[slot="title"]`)
       .click();
     await expect(page).toHaveURL(`/recipe/${id}`);
     await page.getByRole("button", { name: "Rezept teilen" }).click();
     expected.push({
-      title: `Mock ${id}`,
+      title: names[index],
       url: `${canonicalOrigin}/recipe/${id}`,
     });
     await expect
@@ -138,6 +146,9 @@ test("shares the current recipe after HTMX navigation and history restoration", 
   await expect(page).toHaveURL("/");
   await page.goForward();
   await expect(page).toHaveURL(`/recipe/${ids[1]}`);
+  await expect
+    .poll(() => page.evaluate(() => window.historyEvents))
+    .toEqual(["hit", "hit"]);
   await page.getByRole("button", { name: "Rezept teilen" }).click();
   await expect
     .poll(() => page.evaluate(() => window.shareCalls))
