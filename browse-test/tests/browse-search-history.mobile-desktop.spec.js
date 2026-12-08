@@ -220,6 +220,46 @@ test.describe("cacheable history", () => {
       expect(await page.evaluate(() => window.transitionCount)).toBe(0);
     }
   });
+
+  test("restoring appended pages does not replay card entry animations", async ({
+    page,
+    graphqlMocks,
+  }) => {
+    const id = randomUUID();
+    const ids = Array.from({ length: 25 }, (_, index) =>
+      index === 0 ? id : `appended-${index}`,
+    );
+    await graphqlMocks.add([
+      searchResults("appended", 1, 25, ids.slice(0, 24)),
+      controls("owner"),
+      identity("owner"),
+      searchResults("appended", 2, 25, ids.slice(24)),
+      identity("owner"),
+      recipeById(id, []),
+      ...detailFragments(id),
+      ...detailLazy(id),
+    ]);
+    await page.goto("/?q=appended");
+    await page.locator("#browse-pagination nav").scrollIntoViewIfNeeded();
+    const appended = page.locator(`[data-recipe-id="${ids[24]}"]`);
+    await expect(appended).toBeVisible();
+    await expect(appended).not.toHaveAttribute("data-recipe-enter");
+    await page.locator(`[data-recipe-id="${id}"] a[slot=title]`).click();
+    await expect(page).toHaveURL(`/recipe/${id}`);
+    await page.evaluate(() => {
+      window.entryAnimations = 0;
+      document.addEventListener("animationstart", (event) => {
+        if (event.animationName === "recipe-card-enter")
+          window.entryAnimations++;
+      });
+    });
+    await page.goBack();
+    await expect(page.locator("[data-recipe-id]")).toHaveCount(25);
+    await page.evaluate(
+      () => new Promise((resolve) => requestAnimationFrame(resolve)),
+    );
+    expect(await page.evaluate(() => window.entryAnimations)).toBe(0);
+  });
 });
 
 test("a failed history cache miss renders a truthful error page", async ({
