@@ -1,6 +1,8 @@
 export const identityHtml =
   '<header-component auth-role="owner"></header-component>';
 
+const method = Array(40).fill("Mix").join("\n");
+
 export const graphqlMocks = [
   {
     operationName: "MyCapabilities",
@@ -27,7 +29,7 @@ export const graphqlMocks = [
         recipe: {
           id: "recipe-1",
           name: "Soup",
-          method: "Mix",
+          method,
           inspirations: [],
           ingredients: [],
         },
@@ -39,7 +41,7 @@ export const graphqlMocks = [
     operationName: "UpdateRecipe",
     variables: {
       id: "recipe-1",
-      input: { name: "Soup updated", method: "Mix", ingredients: [] },
+      input: { name: "Soup updated", method, ingredients: [] },
     },
     responses: [
       {
@@ -56,7 +58,7 @@ export const graphqlMocks = [
           updateRecipe: {
             id: "recipe-1",
             name: "Soup updated",
-            method: "Mix",
+            method,
             ingredients: [],
             inspirations: [],
           },

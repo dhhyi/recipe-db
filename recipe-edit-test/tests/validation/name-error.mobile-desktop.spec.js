@@ -72,7 +72,10 @@ test("name feedback does not hide other validation errors", async ({
   );
 
   const gate = graphqlGates.hold("UpdateRecipe");
-  await page.getByRole("button", { name: "Erneut speichern" }).click();
+  const retry = page.getByRole("button", { name: "Erneut speichern" });
+  await retry.scrollIntoViewIfNeeded();
+  await expect(errors.first()).not.toBeInViewport();
+  await retry.click();
   await gate.started;
   await expect(name).not.toBeInViewport();
   gate.release();

@@ -311,7 +311,10 @@
                                            (if (= :maintenance (:authorization current))
                                              "#app [role='alert'], #app .feedback.warning"
                                              "#app [role='alert']"))]
-            (.scrollIntoView error #js {:behavior "instant" :block "center"})))))
+            (let [bounds (.getBoundingClientRect error)]
+              (when (or (neg? (.-top bounds))
+                        (> (.-bottom bounds) (.. js/document -documentElement -clientHeight)))
+                (.scrollIntoView error #js {:behavior "instant" :block "center"})))))))
     :reagent-render (fn [_ content] content)}))
 
 (defn app []

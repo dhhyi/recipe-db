@@ -15,6 +15,9 @@ test("a failed save preserves edits and succeeds on retry", async ({
   });
   await expect(name).toHaveValue("Soup");
   await name.fill("Soup updated");
+  expect((await save.boundingBox()).y).toBeGreaterThan(
+    page.viewportSize().height + 100,
+  );
   await name.press("Enter");
 
   await expect(page.getByRole("alert")).toContainText(

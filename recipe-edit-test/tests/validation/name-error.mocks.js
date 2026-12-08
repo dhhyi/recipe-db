@@ -78,11 +78,6 @@ export const graphqlMocks = [
             errors: [
               {
                 argumentName: "value",
-                pointer: "/name",
-                detail: "Name must not be empty.",
-              },
-              {
-                argumentName: "value",
                 pointer: "/legacy",
                 detail: "Unknown property.",
               },
@@ -90,6 +85,11 @@ export const graphqlMocks = [
                 argumentName: "value",
                 pointer: "/other",
                 detail: "Unknown property.",
+              },
+              {
+                argumentName: "value",
+                pointer: "/name",
+                detail: "Name must not be empty.",
               },
             ],
           },

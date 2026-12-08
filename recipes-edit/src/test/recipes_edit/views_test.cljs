@@ -17,7 +17,9 @@
   (let [document (.-document js/globalThis)
         queries (atom [])
         scrolls (atom [])
-        error #js {:scrollIntoView #(swap! scrolls conj (js->clj % :keywordize-keys true))}
+        bounds (atom #js {:top -100 :bottom -80})
+        error #js {:getBoundingClientRect (fn [] @bounds)
+                   :scrollIntoView #(swap! scrolls conj (js->clj % :keywordize-keys true))}
         lifecycle (with-redefs [r/create-class (fn
                                                  ([spec] spec)
                                                  ([spec _] spec))]
@@ -26,7 +28,8 @@
                   (with-redefs [r/argv (fn [_] [nil current])]
                     ((:component-did-update lifecycle) nil [nil previous])))]
     (set! (.-document js/globalThis)
-          #js {:querySelector (fn [selector]
+          #js {:documentElement #js {:clientHeight 800}
+               :querySelector (fn [selector]
                                 (swap! queries conj selector)
                                 error)})
     (try
@@ -48,6 +51,10 @@
                [{:status :loading} {:status :idle :save-failed? true}]]]
         (update! previous current))
       (is (empty? @queries) "successful saves, edits, and initial loads do not scroll")
+      (reset! bounds #js {:top 10 :bottom 30})
+      (reset! scrolls [])
+      (update! {:status :saving} {:status :idle :save-failed? true})
+      (is (empty? @scrolls) "errors already in view do not move the page")
       (finally
         (set! (.-document js/globalThis) document)))))
 
