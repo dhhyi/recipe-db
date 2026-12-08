@@ -244,8 +244,19 @@ test.describe("cacheable history", () => {
     const appended = page.locator(`[data-recipe-id="${ids[24]}"]`);
     await expect(appended).toBeVisible();
     await expect(appended).not.toHaveAttribute("data-recipe-enter");
+    const lazyResponses = ["inspirations", "similar"].map((suffix) =>
+      page.waitForResponse(
+        (response) =>
+          new URL(response.url()).pathname === `/recipe/${id}/${suffix}`,
+      ),
+    );
     await page.locator(`[data-recipe-id="${id}"] a[slot=title]`).click();
     await expect(page).toHaveURL(`/recipe/${id}`);
+    await expect(
+      page.getByRole("heading", { name: `Mock ${id}`, exact: true }),
+    ).toBeVisible();
+    for (const response of await Promise.all(lazyResponses))
+      expect(response.ok()).toBeTruthy();
     await page.evaluate(() => {
       window.entryAnimations = 0;
       document.addEventListener("animationstart", (event) => {
