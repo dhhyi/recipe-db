@@ -116,6 +116,12 @@ test.describe("long save errors", () => {
     gate.release();
     await expect(error).toContainText("Server validation failed.");
     await expect(header).not.toHaveAttribute("data-scroll-hidden");
+    await header.evaluate(async (element) => {
+      await new Promise(requestAnimationFrame);
+      await Promise.all(
+        element.getAnimations().map((animation) => animation.finished),
+      );
+    });
     await expect
       .poll(async () => {
         const [bounds, headerBounds] = await Promise.all([
