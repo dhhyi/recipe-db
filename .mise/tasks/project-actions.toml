@@ -2,3 +2,8 @@
 description = "Run a command in a project devcontainer: [--rm | --keep-running] <project> [--rm | --keep-running] <command> [args...]; retention also via DEVCONTAINER_KEEP_RUNNING=true"
 file = ".scripts/run-in-devcontainer.sh"
 raw_args = true
+
+[provisioning]
+description = "Open a disposable operator SSH-agent Bash session with private configuration (load keys explicitly)"
+file = ".scripts/run-provisioning.sh"
+raw = true
