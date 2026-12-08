@@ -3,11 +3,7 @@ import { expect, test } from "./graphql-mocks.js";
 import { recipeById } from "./bring-link.helpers.js";
 import { controls, identity } from "./degraded.helpers.js";
 import { detailFragments, detailLazy } from "./detail-mocks.js";
-import {
-  browseServices,
-  manualSentinel,
-  searchResults,
-} from "./browse-search.helpers.js";
+import { manualSentinel, searchResults } from "./browse-search.helpers.js";
 
 async function openRecipe(
   page,
@@ -32,9 +28,9 @@ async function openRecipe(
   await page.goto(`/recipe/${id}?source=search#ingredients`);
   await (await controlsLoaded).finished();
   const edit = page.getByRole("button", { name: "Bearbeiten", exact: true });
-  await expect(
-    page.locator(`[hx-get="/recipe/${id}/controls"]`),
-  ).not.toHaveClass(/htmx-request/);
+  await expect(page.locator(`[hx-get="/recipe/${id}/controls"]`)).toHaveCount(
+    0,
+  );
   await expect(edit).toHaveCount(role === "owner" && editOnline ? 1 : 0);
   return {
     id,
@@ -92,7 +88,6 @@ test("shares the current recipe after HTMX navigation and history restoration", 
 }) => {
   const ids = [randomUUID(), randomUUID()];
   const listing = () => [
-    browseServices(),
     searchResults("*", 1, ids.length, ids),
     controls("anonymous"),
     identity("anonymous"),
@@ -105,7 +100,6 @@ test("shares the current recipe after HTMX navigation and history restoration", 
       ...detailFragments(id),
     ]),
     ...listing(),
-    controls("anonymous", true),
   ]);
   await manualSentinel(page);
   await page.addInitScript(() => {
