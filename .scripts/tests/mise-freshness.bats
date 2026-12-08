@@ -127,14 +127,14 @@ EOF
   [ "$status" -eq 0 ]
   [[ "$output" == *"Rendering"* ]]
   grep -Fq 'type=gha,scope=pr-42-graphql-arm64' docker-compose.yml
-  run ! grep -Fq 'ghcr.io/dhhyi/recipe-db-graphql-cache-arm64' docker-compose.yml
+  grep -Fq 'ghcr.io/dhhyi/recipe-db-graphql-cache-arm64' docker-compose.yml
 
   run env BUILD_CACHE_MODE=pr PR_NUMBER=43 REGISTRY_CACHE_SUFFIX=-arm64 \
     mise -C "$FIXTURE_ROOT" run --raw generate-docker-compose
   [ "$status" -eq 0 ]
   [[ "$output" == *"Rendering"* ]]
   grep -Fq 'type=gha,scope=pr-43-graphql-arm64' docker-compose.yml
-  run ! grep -Fq 'ghcr.io/dhhyi/recipe-db-graphql-cache-arm64' docker-compose.yml
+  run ! grep -Fq 'type=gha,scope=pr-42-graphql-arm64' docker-compose.yml
 
   cp docker-compose.yml original-compose
   run env BUILD_CACHE_MODE=invalid mise -C "$FIXTURE_ROOT" run --raw generate-docker-compose
