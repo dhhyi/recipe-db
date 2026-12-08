@@ -28,7 +28,7 @@ for (const home of ["detail", "header"]) {
     const id = ids[0];
     const listing = overview(ids, true);
     const recipe = recipeById(id, []);
-    const url = listing[1].response.data.searchRecipes.hits[0].thumbnailUrl;
+    const url = listing[0].response.data.searchRecipes.hits[0].thumbnailUrl;
     recipe.response.data.recipe.image = { url, thumbUrl: url };
     recipe.response.data.recipe.images = [
       { id: "image", url: recipe.response.data.recipe.image.url },
