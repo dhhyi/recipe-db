@@ -31,7 +31,7 @@
 
 #@ def build_cache_options(project, options):
 #@   cache_ref = project.buildInputs.cacheRepository + options.registryCacheSuffix
-#@   cache_from = []
+#@   cache_from = ["type=registry,ref=" + cache_ref]
 #@   cache_to = []
 #@   if options.buildCacheMode == "pr":
 #@     architecture = "arm64" if options.registryCacheSuffix == "-arm64" else "amd64"
@@ -41,10 +41,7 @@
 #@       cache_to = ["type=gha,mode=max,ignore-error=true,scope=" + cache_scope]
 #@     end
 #@   elif options.buildCacheMode == "main" and (project.category == "test" or project.category == "static"):
-#@     cache_from = ["type=registry,ref=" + cache_ref]
 #@     cache_to = ["type=registry,mode=max,ignore-error=true,ref=" + cache_ref]
-#@   elif options.buildCacheMode != "pr":
-#@     cache_from = ["type=registry,ref=" + cache_ref]
 #@   end
 #@   cache_options = {"cache_from": cache_from}
 #@   if len(cache_to) > 0:

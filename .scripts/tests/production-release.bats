@@ -223,31 +223,36 @@ EOF
   [[ "$stderr" == *"smoke-test must be a job project"* ]]
 }
 
-@test "pull-request application builds use scoped Actions caches without GHCR writes" {
+@test "pull-request builds import main caches and keep writes scoped to Actions" {
   write_valid_migrator
 
-  run env BUILD_CACHE_MODE=pr PR_NUMBER=42 \
-    sh .scripts/generate-production-build-metadata.sh "$REVISION" linux/arm64 metadata.json false
+  for architecture in amd64 arm64; do
+    suffix=""
+    [ "$architecture" != arm64 ] || suffix="-arm64"
+    run env BUILD_CACHE_MODE=pr PR_NUMBER=42 \
+      sh .scripts/generate-production-build-metadata.sh "$REVISION" "linux/$architecture" metadata.json false
 
-  [ "$status" -eq 0 ]
-  jq -e '
+    [ "$status" -eq 0 ]
+    jq -e --arg architecture "$architecture" --arg suffix "$suffix" '
     all(.target | to_entries[] | select(.key | startswith("migrator-") | not);
       . as $target
       | $target.value["cache-from"] == [
-          "type=gha,scope=pr-42-" + $target.key + "-arm64"
+          "type=registry,ref=ghcr.io/dhhyi/recipe-db-" + $target.key + "-cache" + $suffix,
+          "type=gha,scope=pr-42-" + $target.key + "-" + $architecture
         ]
       and $target.value["cache-to"] == [
-          "type=gha,mode=max,ignore-error=true,scope=pr-42-" + $target.key + "-arm64"
+          "type=gha,mode=max,ignore-error=true,scope=pr-42-" + $target.key + "-" + $architecture
         ]
     )
-    and all(.target | to_entries[] | select(.key | startswith("migrator-"));
-      (.value | has("cache-from") | not)
-      and (.value | has("cache-to") | not)
-    )
+    and .target["migrator-images-copy"]["cache-from"] == [
+      "type=registry,ref=ghcr.io/dhhyi/recipe-db-migrator-images-copy-cache" + $suffix
+    ]
+    and (.target["migrator-images-copy"] | has("cache-to") | not)
     and all(.target | to_entries[] | select(.key | startswith("migrator-") | not) | .value["cache-to"][];
       startswith("type=gha,") and (startswith("type=registry,") | not)
     )
   ' metadata.json
+  done
 }
 
 @test "build metadata discovers standalone migrators from an explicit root" {
