@@ -159,10 +159,10 @@ EOF
   [ "$discoveries" -eq 1 ]
   grep -E '^(docker ps --filter|docker stop|devcontainer exec)' "$MOCK_LOG" > lifecycle.log
   cat > expected.log << EOF
-docker ps --filter label=devcontainer.config_file=$FIXTURE_ROOT/example/.devcontainer/devcontainer.json --format {{.ID}}
+docker ps --filter label=devcontainer.config_file=$FIXTURE_ROOT/example/.devcontainer/devcontainer.json --filter label=recipe-db.session=development --format {{.ID}}
 devcontainer exec --container-id started-container --workspace-folder $FIXTURE_ROOT/example fish -c echo first
 docker stop started-container
-docker ps --filter label=devcontainer.config_file=$FIXTURE_ROOT/example/.devcontainer/devcontainer.json --format {{.ID}}
+docker ps --filter label=devcontainer.config_file=$FIXTURE_ROOT/example/.devcontainer/devcontainer.json --filter label=recipe-db.session=development --format {{.ID}}
 devcontainer exec --container-id started-container --workspace-folder $FIXTURE_ROOT/example fish -c echo second
 docker stop started-container
 EOF
@@ -189,97 +189,36 @@ EOF
 
   [ "$status" -eq 0 ]
   [[ "$output" == *"Starting existing stopped container stopped-container"* ]]
-  grep -Fx "devcontainer up --workspace-folder $FIXTURE_ROOT/example" "$MOCK_LOG"
+  grep -Fx "devcontainer up --workspace-folder $FIXTURE_ROOT/example --id-label devcontainer.config_file=$FIXTURE_ROOT/example/.devcontainer/devcontainer.json --id-label recipe-db.session=development" "$MOCK_LOG"
   grep -Fx "devcontainer exec --container-id started-container --workspace-folder $FIXTURE_ROOT/example fish -c echo first && echo second" "$MOCK_LOG"
   [ "$(tail -n 1 "$MOCK_LOG")" = "docker stop started-container" ]
 }
 
-@test "provisioning commands bind mount operator configuration when it exists" {
+@test "generic provisioning checks never mount existing operator configuration or select operator containers" {
   mkdir -p provisioning "$FIXTURE_ROOT/home/.config/recipe-db"
-  printf 'name: provisioning\n---\ntest: echo private-config\n' > provisioning/.project.yaml
+  printf 'name: provisioning\n---\ncheck: ansible-playbook --syntax-check -i inventory.example.yml site.yml\n' > provisioning/.project.yaml
+  for option in '' --rm; do
+    : > "$MOCK_LOG"
+    run env HOME="$FIXTURE_ROOT/home" OPERATOR_CONTAINERS='private-container running' \
+      sh .scripts/run-in-devcontainer.sh provisioning ${option:+"$option"} check
 
-  run env HOME="$FIXTURE_ROOT/home" sh .scripts/run-in-devcontainer.sh provisioning test
+    [ "$status" -eq 0 ]
+    grep -Fx "docker ps --filter label=devcontainer.config_file=$FIXTURE_ROOT/provisioning/.devcontainer/devcontainer.json --filter label=recipe-db.session=development --format {{.ID}}" "$MOCK_LOG"
+    grep -Fx "docker ps -a --filter label=devcontainer.config_file=$FIXTURE_ROOT/provisioning/.devcontainer/devcontainer.json --filter label=recipe-db.session=development --format {{.ID}}" "$MOCK_LOG"
+    grep -Fx "devcontainer up --workspace-folder $FIXTURE_ROOT/provisioning --id-label devcontainer.config_file=$FIXTURE_ROOT/provisioning/.devcontainer/devcontainer.json --id-label recipe-db.session=development" "$MOCK_LOG"
+    grep -F 'fish -c ansible-playbook --syntax-check -i inventory.example.yml site.yml' "$MOCK_LOG"
+    run -1 grep -E -- '--mount|private-config|private-container|docker inspect' "$MOCK_LOG"
+  done
+}
+
+@test "generic provisioning checks do not require operator configuration" {
+  mkdir provisioning
+  cp example/.project.yaml provisioning/.project.yaml
+
+  run env HOME="$FIXTURE_ROOT/missing-home" sh .scripts/run-in-devcontainer.sh provisioning test
 
   [ "$status" -eq 0 ]
-  grep -Fx "devcontainer up --workspace-folder $FIXTURE_ROOT/provisioning --id-label recipe-db.private-config-source=$FIXTURE_ROOT/home/.config/recipe-db --mount type=bind,source=$FIXTURE_ROOT/home/.config/recipe-db,target=/home/vscode/.config/recipe-db" "$MOCK_LOG"
-}
-
-@test "stale provisioning containers require explicit recreation for the private mount" {
-  mkdir -p provisioning "$FIXTURE_ROOT/home/.config/recipe-db"
-  cp example/.project.yaml provisioning/.project.yaml
-
-  run env HOME="$FIXTURE_ROOT/home" STOPPED_CONTAINER=stale-container \
-    sh .scripts/run-in-devcontainer.sh provisioning test
-
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"rerun with --rm to recreate it"* ]]
-  run -1 grep -E '^(devcontainer (up|exec)|docker rm)' "$MOCK_LOG"
-}
-
-@test "rm recreates stale provisioning containers with the private mount" {
-  mkdir -p provisioning "$FIXTURE_ROOT/home/.config/recipe-db"
-  cp example/.project.yaml provisioning/.project.yaml
-
-  run env HOME="$FIXTURE_ROOT/home" STOPPED_CONTAINER=stale-container \
-    sh .scripts/run-in-devcontainer.sh --rm provisioning test
-
-  [ "$status" -eq 0 ]
-  grep -Fx "docker rm -f stale-container" "$MOCK_LOG"
-  grep -Fx "devcontainer up --workspace-folder $FIXTURE_ROOT/provisioning --id-label recipe-db.private-config-source=$FIXTURE_ROOT/home/.config/recipe-db --mount type=bind,source=$FIXTURE_ROOT/home/.config/recipe-db,target=/home/vscode/.config/recipe-db" "$MOCK_LOG"
-  grep -Fx "docker rm -f started-container" "$MOCK_LOG"
-}
-
-@test "provisioning reuses containers with the matching private mount" {
-  mkdir -p provisioning "$FIXTURE_ROOT/home/.config/recipe-db"
-  cp example/.project.yaml provisioning/.project.yaml
-  mounts="[{\"Type\":\"bind\",\"Source\":\"$FIXTURE_ROOT/home/.config/recipe-db\",\"Destination\":\"/home/vscode/.config/recipe-db\"}]"
-
-  run env HOME="$FIXTURE_ROOT/home" RUNNING_CONTAINER=running-container CONTAINER_MOUNTS="$mounts" \
-    sh .scripts/run-in-devcontainer.sh provisioning test
-
-  [ "$status" -eq 0 ]
-  grep -F "devcontainer exec --container-id running-container" "$MOCK_LOG"
-  run -1 grep -E '^(devcontainer up|docker (rm|stop))' "$MOCK_LOG"
-}
-
-@test "provisioning recognizes Docker Desktop translated bind sources through its creation label" {
-  mkdir -p provisioning "$FIXTURE_ROOT/home/.config/recipe-db"
-  cp example/.project.yaml provisioning/.project.yaml
-  mounts='[{"Type":"bind","Source":"/run/desktop/mapped-source","Destination":"/home/vscode/.config/recipe-db"}]'
-  labels="{\"recipe-db.private-config-source\":\"$FIXTURE_ROOT/home/.config/recipe-db\"}"
-
-  run env HOME="$FIXTURE_ROOT/home" RUNNING_CONTAINER=running-container \
-    CONTAINER_MOUNTS="$mounts" CONTAINER_LABELS="$labels" \
-    sh .scripts/run-in-devcontainer.sh provisioning test
-
-  [ "$status" -eq 0 ]
-  run -1 grep -E '^(devcontainer up|docker (rm|stop))' "$MOCK_LOG"
-}
-
-@test "a creation label alone cannot substitute for a provisioning bind mount" {
-  mkdir -p provisioning "$FIXTURE_ROOT/home/.config/recipe-db"
-  cp example/.project.yaml provisioning/.project.yaml
-  labels="{\"recipe-db.private-config-source\":\"$FIXTURE_ROOT/home/.config/recipe-db\"}"
-
-  run env HOME="$FIXTURE_ROOT/home" RUNNING_CONTAINER=running-container CONTAINER_LABELS="$labels" \
-    sh .scripts/run-in-devcontainer.sh provisioning test
-
-  [ "$status" -eq 1 ]
-  run -1 grep -E '^(devcontainer (up|exec)|docker rm)' "$MOCK_LOG"
-}
-
-@test "provisioning rejects translated mounts from a different operator configuration" {
-  mkdir -p provisioning "$FIXTURE_ROOT/home/.config/recipe-db"
-  cp example/.project.yaml provisioning/.project.yaml
-  mounts='[{"Type":"bind","Source":"/run/desktop/mapped-source","Destination":"/home/vscode/.config/recipe-db"}]'
-  labels='{"recipe-db.private-config-source":"/another/operator/config"}'
-
-  run env HOME="$FIXTURE_ROOT/home" RUNNING_CONTAINER=running-container \
-    CONTAINER_MOUNTS="$mounts" CONTAINER_LABELS="$labels" \
-    sh .scripts/run-in-devcontainer.sh provisioning test
-
-  [ "$status" -eq 1 ]
-  run -1 grep -E '^(devcontainer (up|exec)|docker rm)' "$MOCK_LOG"
+  run -1 grep -E -- '--mount|private-config' "$MOCK_LOG"
 }
 
 @test "new containers are stopped while command failures retain their exit status" {
@@ -326,7 +265,7 @@ EOF
       if [ "$state" = running ]; then
         run -1 grep -F 'devcontainer up' "$MOCK_LOG"
       else
-        grep -Fx "devcontainer up --workspace-folder $FIXTURE_ROOT/example" "$MOCK_LOG"
+        grep -Fx "devcontainer up --workspace-folder $FIXTURE_ROOT/example --id-label devcontainer.config_file=$FIXTURE_ROOT/example/.devcontainer/devcontainer.json --id-label recipe-db.session=development" "$MOCK_LOG"
       fi
       run -1 grep -E '^docker (stop|rm)' "$MOCK_LOG"
     done

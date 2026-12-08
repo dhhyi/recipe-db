@@ -3,10 +3,6 @@ set -eu
 
 project_root=$(cd "$(dirname "$0")/.." && pwd -P)
 project_dir=$project_root/provisioning
-if [ "$#" -ne 0 ]; then
-  echo "Usage: mise run --raw provisioning (opens SSH-agent Bash; load keys explicitly with ssh-add)" >&2
-  exit 1
-fi
 if [ -z "${HOME:-}" ] || [ ! -d "$HOME/.config/recipe-db" ]; then
   echo "Missing private configuration directory: ~/.config/recipe-db; prepare operator configuration before starting provisioning" >&2
   exit 1
@@ -89,7 +85,7 @@ fi
 echo "Opening SSH-agent Bash in operator container $container_id; load keys explicitly with ssh-add" >&2
 command_status=0
 devcontainer exec --container-id "$container_id" --workspace-folder "$project_dir" \
-  ssh-agent bash || command_status=$?
+  ssh-agent bash "$@" || command_status=$?
 if [ "$command_status" -ne 0 ]; then
   echo "Operator session command failed in container $container_id (exit $command_status)" >&2
 fi

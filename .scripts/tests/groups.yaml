@@ -456,6 +456,7 @@ devcontainer:
   tests:
     - .scripts/tests/compose-smoke.bats
     - .scripts/tests/run-in-devcontainer.bats
+    - .scripts/tests/run-provisioning.bats
     - .scripts/tests/run-integration-tests.bats
     - .scripts/tests/provisioning-config-paths.bats
   suite_inputs:
@@ -464,7 +465,7 @@ devcontainer:
     .scripts/tests/provisioning-config-paths.bats:
       - .scripts/tests/provisioning-config-paths.bats
       - .scripts/tests/test_helper.bash
-      - .scripts/run-in-devcontainer.sh
+      - .scripts/run-provisioning.sh
       - provisioning/.devcontainer/devcontainer.json
       - provisioning/.devcontainer/Dockerfile
       - provisioning/.project.yaml
@@ -477,6 +478,9 @@ devcontainer:
       - .scripts/run-in-devcontainer.sh
       - .scripts/format-files.sh
       - .scripts/format-check.sh
+      - .scripts/tests/mocks/devcontainer-*
+    .scripts/tests/run-provisioning.bats:
+      - .scripts/run-provisioning.sh
       - .scripts/tests/mocks/devcontainer-*
     .scripts/tests/run-integration-tests.bats:
       - .scripts/run-integration-tests.sh

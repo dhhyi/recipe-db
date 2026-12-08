@@ -24,7 +24,7 @@ require_prerequisite() {
   local workspace="$BATS_TEST_TMPDIR/workspace"
   mkdir -p "$workspace/.scripts" "$workspace/provisioning/.devcontainer" \
     "$workspace/provisioning/filter_plugins" "$workspace/provisioning/tests"
-  cp "$ROOT/.scripts/run-in-devcontainer.sh" "$workspace/.scripts/"
+  cp "$ROOT/.scripts/run-provisioning.sh" "$workspace/.scripts/"
   cp "$ROOT/provisioning/.devcontainer/"{devcontainer.json,Dockerfile} "$workspace/provisioning/.devcontainer/"
   cp "$ROOT/provisioning/"{.project.yaml,ansible.cfg,inventory.example.yml,resolve-backup-inputs.yml} "$workspace/provisioning/"
   cp "$ROOT/provisioning/filter_plugins/operator_paths.py" "$workspace/provisioning/filter_plugins/"
@@ -37,7 +37,7 @@ require_prerequisite() {
     > "$config/backup/backup-values.yaml"
   printf '{"synthetic":"account fixture"}\n' > "$config/deployment/auth-accounts.json"
 
-  run env HOME="$home" "$workspace/.scripts/run-in-devcontainer.sh" --rm provisioning \
+  run env HOME="$home" "$workspace/.scripts/run-provisioning.sh" -c \
     'ansible-playbook -i ~/.config/recipe-db/provisioning/inventory.yml tests/operator-path-smoke.yml'
   [ "$status" -eq 0 ]
   [[ "$output" == *"Require the inventory SSH key to resolve from the mounted config root"* ]]

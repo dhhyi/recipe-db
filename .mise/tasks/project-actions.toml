@@ -4,6 +4,7 @@ file = ".scripts/run-in-devcontainer.sh"
 raw_args = true
 
 [provisioning]
-description = "Open a disposable operator SSH-agent Bash session with private configuration (load keys explicitly)"
+description = "Open disposable operator SSH-agent Bash with private configuration: [Bash args...]; load keys explicitly"
 file = ".scripts/run-provisioning.sh"
 raw = true
+raw_args = true
