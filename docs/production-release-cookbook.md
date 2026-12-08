@@ -28,7 +28,7 @@ For current capabilities and limits, see the [release capability overview](produ
 
 ## 1. Prepare the candidate
 
-Start with the intended source changes and the private operator inputs. Run workstation commands from the repository root in fish. Commands labelled for the Pi use its POSIX-compatible shell; commands in the provisioning container's SSH-agent shell use Bash.
+Start with the intended source changes and the private operator inputs. Run workstation commands from the repository root in fish. Commands labelled for the Pi use its POSIX-compatible shell; commands in the dedicated operator provisioning container's SSH-agent shell use Bash.
 
 ### Pause scheduled backups
 
@@ -194,10 +194,10 @@ Stop on failure. Do not run ordinary provisioning during retained release mainte
 
 ### Prepare the managed release tools
 
-Before maintenance, open the provisioning container's SSH-agent Bash shell from workstation fish:
+Before maintenance, open the dedicated operator provisioning container's SSH-agent Bash shell from workstation fish:
 
 ```fish
-mise run --raw in-devcontainer provisioning ssh-agent bash
+mise run --raw provisioning
 ```
 
 In that **Bash shell**, prepare only the isolated backup tools, managed checkout, publisher and private file helper:
@@ -587,7 +587,7 @@ For a temporary fix, retain the original tooling checkout. In workstation fish, 
 git fetch origin main
 ```
 
-In the provisioning container's SSH-agent Bash shell, refresh the Pi's Git objects without moving its tooling revision. Set the two variables from the retained attempt; workstation variables do not carry into Bash:
+In the operator provisioning container's SSH-agent Bash shell, refresh the Pi's Git objects without moving its tooling revision. Set the two variables from the retained attempt; workstation variables do not carry into Bash:
 
 ```sh
 TOOLING_REVISION='<original full tooling revision>'
@@ -634,10 +634,10 @@ Follow [Sync production backup inputs to dotfiles](production-backup-dotfiles.md
 
 #### Install the aligned release backup reference
 
-On the workstation, open the provisioning devcontainer's SSH-agent Bash shell:
+On the workstation, open the dedicated operator provisioning container's SSH-agent Bash shell:
 
 ```fish
-mise run --raw in-devcontainer provisioning ssh-agent bash
+mise run --raw provisioning
 ```
 
 Inside that **Bash shell**, set `RELEASE_HOLDER` to the exact non-secret holder read on the workstation in step 5. Variables do not carry between shells. Add the Pi key, then align only the backup reference through the guarded playbook:
@@ -667,10 +667,10 @@ set -g BACKUP_CONFIG_MESSAGE "Sync Recipe DB backup inputs after restore"
 
 Follow [Sync production backup inputs to dotfiles](production-backup-dotfiles.md), then return here to install them.
 
-From workstation fish, open the provisioning container:
+From workstation fish, open the dedicated operator provisioning container:
 
 ```fish
-mise run --raw in-devcontainer provisioning ssh-agent bash
+mise run --raw provisioning
 ```
 
 In that **Bash shell**, install the prepared inputs:
@@ -749,7 +749,7 @@ Finalization independently checks the published commit, artifact link and sequen
 
 The normal service has already captured and remotely verified the candidate after backup alignment. Do not reinstall the same configuration after finalization. The verified check must be newer than the alignment timestamp, and maintenance must have ended. If configuration changed afterward, or the timestamps share a second, [verify another ordinary backup](#verify-an-ordinary-backup) before enabling the timer.
 
-If resuming is appropriate, reopen the provisioning container's SSH-agent Bash shell using the workstation command above, add the Pi key, then enable the timer. Leave it paused if it was intentionally paused before the attempt:
+If resuming is appropriate, reopen the operator provisioning container's SSH-agent Bash shell using the workstation command above, add the Pi key, then enable the timer. Leave it paused if it was intentionally paused before the attempt:
 
 ```sh
 ssh-add ~/.config/recipe-db/ssh/recipe-db-pi \
