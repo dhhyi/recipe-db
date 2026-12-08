@@ -1,5 +1,5 @@
 import { expect, test } from "./graphql-mocks.js";
-import { browseServices, searchResults } from "./browse-search.helpers.js";
+import { searchResults } from "./browse-search.helpers.js";
 import { visualRecipes } from "./visual.helpers.js";
 import {
   controls,
@@ -24,9 +24,8 @@ for (const role of ["anonymous", "member", "owner"]) {
     listing.response.data.searchRecipes.hits = [
       { ...hit, thumbnailUrl: image?.thumbUrl ?? null },
     ];
-    const services = browseServices();
-    services.response.data.ratingsOnline = true;
-    await graphqlMocks.add([services, listing, controls(role), identity(role)]);
+    listing.response.data.ratingsOnline = true;
+    await graphqlMocks.add([listing, controls(role), identity(role)]);
     const searchURL = new URL("/", "http://traefik");
     searchURL.searchParams.set("filter_by", filterBy);
     await page.goto(searchURL.pathname + searchURL.search);

@@ -1,6 +1,5 @@
 import { expect, test } from "./graphql-mocks.js";
 import {
-  browseServices,
   initialBrowse,
   manualSentinel,
   searchResults,
@@ -81,9 +80,7 @@ test("a superseded first-page response cannot replace a newer query", async ({
   await manualSentinel(page);
   await graphqlMocks.add([
     ...initialBrowse(),
-    browseServices(),
     searchResults("old", 1, 1, ["old"]),
-    browseServices(),
     searchResults("new", 1, 1, ["new"]),
   ]);
   let release;
@@ -139,11 +136,8 @@ for (const action of ["sort", "query"]) {
     await manualSentinel(page);
     await graphqlMocks.add([
       ...initialBrowse(),
-      browseServices(),
       searchResults("boundary", 1, 48, ["old-1"]),
-      browseServices(),
       searchResults("boundary", 2, 48, ["old-2"]),
-      browseServices(),
       searchResults(
         action === "query" ? "new" : "boundary",
         1,
@@ -215,11 +209,8 @@ test("returning to the same query cannot revive its older response", async ({
   await manualSentinel(page);
   await graphqlMocks.add([
     ...initialBrowse(),
-    browseServices(),
     searchResults("old", 1, 99, ["stale"]),
-    browseServices(),
     searchResults("new", 1, 1, ["new"]),
-    browseServices(),
     searchResults("old", 1, 1, ["old"]),
   ]);
   const waitForOldSearch = await observeSearch(page, "old", 1);

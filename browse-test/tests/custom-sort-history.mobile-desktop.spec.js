@@ -3,11 +3,7 @@ import { expect, test } from "./graphql-mocks.js";
 import { recipeById } from "./bring-link.helpers.js";
 import { controls, identity } from "./degraded.helpers.js";
 import { detailFragments, detailLazy } from "./detail-mocks.js";
-import {
-  browseServices,
-  manualSentinel,
-  searchResults,
-} from "./browse-search.helpers.js";
+import { manualSentinel, searchResults } from "./browse-search.helpers.js";
 
 test.use({ reducedMotion: "reduce" });
 
@@ -22,7 +18,6 @@ test("custom native sort survives pagination, reload, history, and text edits", 
   const firstPage = searchResults(query, 1, 25, ids.slice(0, 24), sortBy);
   const nextPage = searchResults(query, 2, 25, ids.slice(24), sortBy);
   const restoredBrowse = [
-    browseServices(),
     firstPage,
     nextPage,
     controls("owner"),
@@ -54,11 +49,9 @@ test("custom native sort survives pagination, reload, history, and text edits", 
     ...detailLazy(id),
   ];
   await graphqlMocks.add([
-    browseServices(),
     firstPage,
     controls("owner"),
     identity("owner"),
-    browseServices(),
     nextPage,
     ...restoredBrowse,
     recipeById(id, []),
@@ -67,13 +60,10 @@ test("custom native sort survives pagination, reload, history, and text edits", 
     recipeById(id, []),
     ...detail,
     ...restoredBrowse,
-    browseServices(),
     searchResults("custom sort query", 1, 0, [], sortBy),
-    browseServices(),
     searchResults("custom sort query", 1, 0, [], sortBy),
     controls("owner"),
     identity("owner"),
-    browseServices(),
     searchResults("custom sort query", 1, 0, []),
   ]);
   await manualSentinel(page);

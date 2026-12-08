@@ -3,7 +3,7 @@ import { expect, test } from "./graphql-mocks.js";
 import { recipeById } from "./bring-link.helpers.js";
 import { controls, identity } from "./degraded.helpers.js";
 import { detailFragments, detailLazy } from "./detail-mocks.js";
-import { browseServices, searchResults } from "./browse-search.helpers.js";
+import { searchResults } from "./browse-search.helpers.js";
 
 for (const image of ["missing", "failed"]) {
   test(`${image} recipe image remains clickable through the title overlay`, async ({
@@ -20,7 +20,6 @@ for (const image of ["missing", "failed"]) {
       );
     }
     await graphqlMocks.add([
-      browseServices(),
       result,
       controls("owner"),
       identity("owner"),

@@ -189,9 +189,22 @@ test("carousel survives swaps, reinsertion, and history restoration", async ({
 
   await graphqlMocks.add([
     {
-      operationName: "BrowseServices",
-      variables: {},
-      response: { data: { searchOnline: false, ratingsOnline: false } },
+      operationName: "BrowseSearch",
+      variables: { options: { q: "*", page: 1, per_page: 24 } },
+      response: {
+        data: { ratingsOnline: false, searchRecipes: null },
+        errors: [
+          {
+            message: "Search unavailable",
+            path: ["searchRecipes"],
+            extensions: {
+              code: "service-unavailable",
+              status: 503,
+              service: "search",
+            },
+          },
+        ],
+      },
     },
     {
       operationName: "Overview",

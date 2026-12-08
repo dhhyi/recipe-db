@@ -4,7 +4,6 @@ import { recipeById } from "./bring-link.helpers.js";
 import { controls, identity } from "./degraded.helpers.js";
 import { detailFragments, detailLazy } from "./detail-mocks.js";
 import {
-  browseServices,
   initialBrowse,
   manualSentinel,
   searchResults,
@@ -37,12 +36,7 @@ for (const cacheSize of [10, 0]) {
           ids.slice((number - 1) * 24, number * 24),
         ),
       );
-      const restoredBrowse = [
-        browseServices(),
-        ...results,
-        controls("owner"),
-        identity("owner"),
-      ];
+      const restoredBrowse = [...results, controls("owner"), identity("owner")];
       await manualSentinel(page);
       await page.addInitScript(() => {
         window.historyEvents = [];
@@ -63,7 +57,7 @@ for (const cacheSize of [10, 0]) {
       });
       await graphqlMocks.add([
         ...initialBrowse(),
-        ...results.flatMap((result) => [browseServices(), result]),
+        ...results,
         identity("owner"),
         recipeWithImage(id),
         ...detailFragments(id),
@@ -164,7 +158,6 @@ test.describe("cacheable history", () => {
   }) => {
     const id = randomUUID();
     await graphqlMocks.add([
-      browseServices(),
       searchResults("*", 1, 1, [id]),
       controls("owner"),
       identity("owner"),
@@ -243,7 +236,6 @@ test("a failed history cache miss renders a truthful error page", async ({
 }) => {
   const id = randomUUID();
   await graphqlMocks.add([
-    browseServices(),
     searchResults("boundary", 1, 2, [id, "stale-snapshot"]),
     controls("owner"),
     identity("owner"),
@@ -273,11 +265,13 @@ test("a failed history cache miss renders a truthful error page", async ({
     expect(response.ok()).toBeTruthy();
   }
   await graphqlMocks.add([
-    browseServices(),
     {
       operationName: "BrowseSearch",
       variables: { options: { q: "boundary", page: 1, per_page: 24 } },
-      response: { data: null, errors: [{ message: "search unavailable" }] },
+      response: {
+        data: { ratingsOnline: false, searchRecipes: null },
+        errors: [{ message: "search unavailable" }],
+      },
     },
     controls("owner"),
     identity("owner"),

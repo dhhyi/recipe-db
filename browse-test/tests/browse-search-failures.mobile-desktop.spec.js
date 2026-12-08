@@ -1,6 +1,5 @@
 import { expect, test } from "./graphql-mocks.js";
 import {
-  browseServices,
   initialBrowse,
   manualSentinel,
   searchResults,
@@ -19,13 +18,14 @@ test("rendered online failure removes previous-query cards without fallback", as
   await manualSentinel(page);
   await graphqlMocks.add([
     ...initialBrowse(),
-    browseServices(),
     searchResults("boundary", 1, 1, ["previous-query"]),
-    browseServices(),
     {
       operationName: "BrowseSearch",
       variables: { options: { q: "failure", page: 1, per_page: 24 } },
-      response: { data: null, errors: [{ message: "search unavailable" }] },
+      response: {
+        data: { ratingsOnline: false, searchRecipes: null },
+        errors: [{ message: "search unavailable" }],
+      },
     },
   ]);
   await page.goto("/");
@@ -65,7 +65,6 @@ for (const failure of ["network", "502"]) {
     await manualSentinel(page);
     await graphqlMocks.add([
       ...initialBrowse(),
-      browseServices(),
       searchResults("boundary", 1, 1, ["previous-query"]),
     ]);
     await page.route(/\/\?[^#]*\bq=/, (route) =>
@@ -102,9 +101,7 @@ for (const failure of ["network", "502"]) {
     await manualSentinel(page);
     await graphqlMocks.add([
       ...initialBrowse(),
-      browseServices(),
       searchResults("boundary", 1, 48, ["filtered"]),
-      browseServices(),
       searchResults("boundary", 2, 48, ["filtered", "next"]),
     ]);
     const requested = [];
@@ -177,12 +174,24 @@ test("offline during append replaces filtered cards with a disabled fallback", a
   await manualSentinel(page);
   await graphqlMocks.add([
     ...initialBrowse(),
-    browseServices(),
     searchResults("boundary", 1, 48, ["filtered"]),
     {
-      operationName: "BrowseServices",
-      variables: {},
-      response: { data: { searchOnline: false, ratingsOnline: false } },
+      operationName: "BrowseSearch",
+      variables: { options: { q: "boundary", page: 2, per_page: 24 } },
+      response: {
+        data: { ratingsOnline: false, searchRecipes: null },
+        errors: [
+          {
+            message: "Search unavailable",
+            path: ["searchRecipes"],
+            extensions: {
+              code: "service-unavailable",
+              status: 503,
+              service: "search",
+            },
+          },
+        ],
+      },
     },
     {
       operationName: "Overview",

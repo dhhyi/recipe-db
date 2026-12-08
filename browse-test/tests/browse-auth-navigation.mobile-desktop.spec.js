@@ -3,19 +3,14 @@ import { test, expect } from "./graphql-mocks.js";
 import { recipeById } from "./bring-link.helpers.js";
 import { controls, identity } from "./degraded.helpers.js";
 import { detailFragments, detailLazy } from "./detail-mocks.js";
-import { browseServices, searchResults } from "./browse-search.helpers.js";
+import { searchResults } from "./browse-search.helpers.js";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 
 function overview(role, email = null, ids = []) {
   const header = identity(role);
   header.response.data.myEmail = email;
-  return [
-    browseServices(),
-    searchResults("*", 1, ids.length, ids),
-    controls(role),
-    header,
-  ];
+  return [searchResults("*", 1, ids.length, ids), controls(role), header];
 }
 
 async function enableAuthControls(page, role) {

@@ -1,9 +1,5 @@
 import { expect, test } from "./graphql-mocks.js";
-import {
-  browseServices,
-  initialBrowse,
-  searchResults,
-} from "./browse-search.helpers.js";
+import { initialBrowse, searchResults } from "./browse-search.helpers.js";
 import { controls, identity } from "./degraded.helpers.js";
 
 test.use({ reducedMotion: "reduce" });
@@ -21,13 +17,10 @@ test("automatic sorting, titles and headings follow the current query", async ({
   const name = "Recipe sorting";
   await graphqlMocks.add([
     ...initialBrowse(),
-    browseServices(),
     searchResults(name, 1, 1, ["sorting"]),
-    browseServices(),
     searchResults(name, 1, 1, ["sorting"]),
     controls("owner"),
     identity("owner"),
-    browseServices(),
     searchResults("*", 1, 0, []),
   ]);
   await page.goto("/");
@@ -72,15 +65,11 @@ test("explicit relevance survives an empty query and reload", async ({
   const name = "Recipe sorting";
   const sortBy = "_text_match:desc,created_at:desc,recipe_id_sort:asc";
   await graphqlMocks.add([
-    browseServices(),
     searchResults("*", 1, 0, [], sortBy),
     controls("owner"),
     identity("owner"),
-    browseServices(),
     searchResults(name, 1, 1, ["sorting"], sortBy),
-    browseServices(),
     searchResults("*", 1, 0, [], sortBy),
-    browseServices(),
     searchResults("*", 1, 0, [], sortBy),
     controls("owner"),
     identity("owner"),

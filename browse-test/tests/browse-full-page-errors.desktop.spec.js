@@ -71,11 +71,6 @@ test("invalid sort parameters keep their status and message", async ({
 }) => {
   await graphqlMocks.add([
     {
-      operationName: "BrowseServices",
-      variables: {},
-      response: { data: { searchOnline: true, ratingsOnline: false } },
-    },
-    {
       operationName: "BrowseSearch",
       variables: {
         options: {
@@ -86,6 +81,7 @@ test("invalid sort parameters keep their status and message", async ({
         },
       },
       response: {
+        data: { ratingsOnline: false, searchRecipes: null },
         errors: [
           {
             message: "invalid Typesense sort",

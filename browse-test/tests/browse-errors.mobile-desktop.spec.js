@@ -3,20 +3,12 @@ import { expect, test } from "./graphql-mocks.js";
 const emptyVariables = {};
 const browseOptions = { options: { q: "*", page: 1, per_page: 24 } };
 
-function browseServices() {
-  return {
-    operationName: "BrowseServices",
-    variables: emptyVariables,
-    response: { data: { searchOnline: true, ratingsOnline: false } },
-  };
-}
-
 function browseSearchError() {
   return {
     operationName: "BrowseSearch",
     variables: browseOptions,
     response: {
-      data: null,
+      data: { ratingsOnline: false, searchRecipes: null },
       errors: [{ message: "search unavailable" }],
     },
   };
@@ -28,6 +20,7 @@ function browseSearchSuccess(recipes = []) {
     variables: browseOptions,
     response: {
       data: {
+        ratingsOnline: false,
         searchRecipes: {
           hits: recipes.map(({ image, ...recipe }) => ({
             ...recipe,
@@ -75,12 +68,7 @@ function browseIdentity() {
 }
 
 function expectBrowsePage(recipes = []) {
-  return [
-    browseServices(),
-    browseSearchSuccess(recipes),
-    browseControls(),
-    browseIdentity(),
-  ];
+  return [browseSearchSuccess(recipes), browseControls(), browseIdentity()];
 }
 
 async function expectErrorPage(page, status) {
@@ -99,7 +87,7 @@ test("Browse renders a mocked GraphQL search error", async ({
   page,
   graphqlMocks,
 }) => {
-  await graphqlMocks.add([browseServices(), browseSearchError()]);
+  await graphqlMocks.add([browseSearchError()]);
 
   await expectErrorPage(page, 502);
 });
@@ -119,11 +107,7 @@ test("the shared header can recover Browse after a GraphQL search failure", asyn
   );
   await expect(page.locator("#browse-controls")).not.toHaveAttribute("hx-get");
 
-  await graphqlMocks.add([
-    browseServices(),
-    browseSearchError(),
-    browseIdentity(),
-  ]);
+  await graphqlMocks.add([browseSearchError(), browseIdentity()]);
   let responsePromise = page.waitForResponse(
     (response) =>
       new URL(response.url()).pathname === "/" &&
@@ -137,11 +121,7 @@ test("the shared header can recover Browse after a GraphQL search failure", asyn
     page.getByRole("heading", { name: "Alle Rezepte", exact: true }),
   ).toBeVisible();
 
-  await graphqlMocks.add([
-    browseServices(),
-    browseSearchSuccess(),
-    browseControls(),
-  ]);
+  await graphqlMocks.add([browseSearchSuccess(), browseControls()]);
   responsePromise = page.waitForResponse(
     (response) =>
       new URL(response.url()).pathname === "/" &&
@@ -207,11 +187,7 @@ test("boosted recipe errors replace previous Browse pages", async ({
     "Rezept konnte nicht geladen werden.",
   );
 
-  await graphqlMocks.add([
-    browseServices(),
-    browseSearchSuccess([recipe]),
-    browseControls(),
-  ]);
+  await graphqlMocks.add([browseSearchSuccess([recipe]), browseControls()]);
   responsePromise = page.waitForResponse(
     (result) =>
       new URL(result.url()).pathname === "/" &&
