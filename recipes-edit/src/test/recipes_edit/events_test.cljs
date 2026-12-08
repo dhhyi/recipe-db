@@ -16,6 +16,18 @@
 (defn- event-db [db event]
   (:db (event-effects db event)))
 
+(deftest save-attempts-are-distinguishable-even-with-identical-errors
+  (let [db {:status :idle :authorization :allowed :route {:page :new}
+            :form (assoc (model/blank-form) :method "Stir")
+            :baseline (model/blank-form)}
+        first-attempt (event-db db [::events/save])
+        failed (event-db first-attempt [::events/saved
+                                        {:response {:errors [{:message "Save failed"}]}}])
+        retry (event-db failed [::events/save])]
+    (is (= 1 (:save-attempt first-attempt)))
+    (is (= 2 (:save-attempt retry)))
+    (is (= (:form db) (:form retry)))))
+
 (deftest initialize-event-preserves-re-graph-and-sets-blank-baseline
   (let [state {:re-graph {:default {:http {:url "/graphql"}}}}
         effects (event-effects state [::events/initialize {:page :new}])

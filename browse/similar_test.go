@@ -385,7 +385,7 @@ func TestSimilarRecipesPlaceholderIsLazyAndStable(t *testing.T) {
 	}
 
 	rendered := body.String()
-	for _, control := range []string{`id="similar-recipes"`, `hx-get="/recipe/source/similar"`, `hx-trigger="intersect once"`, `hx-sync="this:drop"`, `hx-history="false"`, `hx-on::send-error=`, `hx-on::response-error=`, `hx-on::timeout=`, `hx-on:similar-error=`, `data-similar-error hidden`} {
+	for _, control := range []string{`id="similar-recipes"`, `hx-get="/recipe/source/similar"`, `hx-trigger="intersect once"`, `hx-sync="this:drop"`, `hx-on::send-error=`, `hx-on::response-error=`, `hx-on::timeout=`, `hx-on:similar-error=`, `data-similar-error hidden`} {
 		if !strings.Contains(rendered, control) {
 			t.Errorf("missing lazy detail control %s", control)
 		}

@@ -233,11 +233,6 @@ test("login return URL follows overview and recipe navigation", async ({
     recipeById(id, []),
     ...detailFragments(id),
     ...detailLazy(id),
-    ...overview("anonymous", null, [id]),
-    identity("anonymous"),
-    recipeById(id, []),
-    ...detailFragments(id),
-    ...detailLazy(id),
   ]);
   const appOrigin = new URL(process.env.BASE_URL || "http://traefik").origin;
   await page.addInitScript(() => {
@@ -295,7 +290,11 @@ test("login return URL follows overview and recipe navigation", async ({
     await expect(page).toHaveURL(`${appOrigin}/`);
     await expect(page.locator(`[data-recipe-id="${id}"]`)).toBeVisible();
     await expectLoginForCurrentURL();
-    await expectRecipeNavigation(() => page.goForward());
+    await page.goForward();
+    await expect(page).toHaveURL(new RegExp(`/recipe/${id}$`));
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText(
+      `Mock ${id}`,
+    );
     await expectLoginForCurrentURL();
   } finally {
     await page.close();

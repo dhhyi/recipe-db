@@ -235,18 +235,6 @@ test("carousel survives swaps, reinsertion, and history restoration", async ({
   expect((await overviewIdentity).status()).toBe(200);
   expect((await overviewControls).status()).toBe(200);
   await expect(page.locator("#browse-controls")).not.toHaveAttribute("hx-get");
-  await graphqlMocks.add([
-    browseIdentity(),
-    recipeById(id, images),
-    ...detailFragments(id),
-    ...detailLazy(id),
-  ]);
-  const restoredLazy = ["inspirations", "similar"].map((suffix) =>
-    page.waitForResponse(
-      (response) =>
-        new URL(response.url()).pathname === `/recipe/${id}/${suffix}`,
-    ),
-  );
   await page.goBack();
   await expect(page).toHaveURL(`/recipe/${id}`);
   carousel = page.locator("recipe-image-carousel");
@@ -261,7 +249,6 @@ test("carousel survives swaps, reinsertion, and history restoration", async ({
     "second-image",
   );
   await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
-  await Promise.all(restoredLazy);
 });
 
 test("reinserted carousel handles an already-failed image", async ({

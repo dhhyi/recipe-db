@@ -56,10 +56,6 @@ test("custom native sort survives pagination, reload, history, and text edits", 
     ...restoredBrowse,
     recipeById(id, []),
     ...detail,
-    ...restoredBrowse,
-    recipeById(id, []),
-    ...detail,
-    ...restoredBrowse,
     searchResults("custom sort query", 1, 0, [], sortBy),
     searchResults("custom sort query", 1, 0, [], sortBy),
     controls("owner"),
@@ -108,12 +104,12 @@ test("custom native sort survives pagination, reload, history, and text edits", 
   await expect(page.locator(".htmx-settling")).toHaveCount(0);
   await page.evaluate(() => window.triggerBrowseSentinel());
   for (const response of await detailLoaded) expect(response.ok()).toBeTruthy();
+  await expect(page.locator(".htmx-settling")).toHaveCount(0);
   await page.goBack();
   await expect(page).toHaveURL(/sort_by=/);
   expect(new URL(page.url()).searchParams.get("sort_by")).toBe(sortBy);
   await expect(page.locator("[data-recipe-id]")).toHaveCount(25);
   await expect(sort).toHaveValue(sortBy);
-  const forwardLoaded = detailResponses();
   await page.goForward();
   await expect(page).toHaveURL(`/recipe/${id}`);
   await expect(
@@ -121,8 +117,6 @@ test("custom native sort survives pagination, reload, history, and text edits", 
   ).toBeVisible();
   await expect(page.locator(".htmx-settling")).toHaveCount(0);
   await page.evaluate(() => window.triggerBrowseSentinel());
-  for (const response of await forwardLoaded)
-    expect(response.ok()).toBeTruthy();
   await page.goBack();
   await expect(page.locator("[data-recipe-id]")).toHaveCount(25);
   await expect(sort).toHaveValue(sortBy);

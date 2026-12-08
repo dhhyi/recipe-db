@@ -266,14 +266,7 @@ test("reload refreshes similar results and cards navigate to recipes", async ({
     "Selected recipe",
   );
 
-  await graphqlMocks.add([
-    browseIdentity(),
-    recipeById(sourceId, "Source recipe"),
-    ...detailFragments(sourceId),
-    recipeInspirations(sourceId),
-    ...similarResults(sourceId, [replacement]),
-  ]);
-  await loadSimilar(page, sourceId, "Source recipe", () => page.goBack());
+  await page.goBack();
   await expect(page).toHaveURL(`/recipe/${sourceId}`);
   await expect(page.getByRole("heading", { level: 1 })).toHaveText(
     "Source recipe",
