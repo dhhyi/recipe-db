@@ -30,7 +30,7 @@ Other procedure: [Verify an ordinary backup](#verify-an-ordinary-backup).
 
 ## 1. Prepare the candidate
 
-Start with the intended source changes and the private operator inputs. Run workstation commands from the repository root in fish. Commands labelled for the Pi use its POSIX-compatible shell; commands in the provisioning container's SSH-agent shell use Bash.
+Start with the intended source changes and the private operator inputs. Run workstation commands from the repository root in fish. Commands labelled for the Pi use its POSIX-compatible shell; commands in the dedicated operator provisioning container's SSH-agent shell use Bash.
 
 ### Pause scheduled backups
 
@@ -187,13 +187,11 @@ Stop on failure. Do not run ordinary provisioning during retained release mainte
 
 ### Prepare the managed release tools
 
-Before maintenance, open the provisioning container's SSH-agent Bash shell from workstation fish:
+Before maintenance, open the dedicated operator provisioning container's SSH-agent Bash shell from workstation fish:
 
 ```fish
-mise run --raw in-devcontainer --rm provisioning ssh-agent bash
+mise run --raw provisioning
 ```
-
-When the private configuration directory exists, `--rm` recreates a container missing its mount. A correctly mounted existing container may still be reused; the container is removed when the shell exits.
 
 In that **Bash shell**, prepare only the isolated backup tools, managed checkout, publisher and private file helper:
 
@@ -204,7 +202,7 @@ TOOLING_REVISION=$(git rev-parse HEAD) \
     release-prepare.yml -e "checkout_revision=$TOOLING_REVISION" --ask-become-pass
 ```
 
-Require the Bash `TOOLING_REVISION` to equal the reviewed tooling revision selected on the workstation, not necessarily the application's `REVISION`. The playbook refuses active capture or retained maintenance, except for the separately confirmed [terminal-failure closeout preparation](production-existing-cluster-restore.md#2-choose-the-entry-path). It leaves the timer disabled and preserves the installed old-release backup reference and private values. The managed capture wrapper loads each release's own immutable Git metadata, so its tooling checkout can be newer than the release being backed up. It never runs repository development setup on the Pi. Exit this container shell when finished; an open session holds the container lifecycle lock.
+Require the Bash `TOOLING_REVISION` to equal the reviewed tooling revision selected on the workstation, not necessarily the application's `REVISION`. The playbook refuses active capture or retained maintenance, except for the separately confirmed [terminal-failure closeout preparation](production-existing-cluster-restore.md#2-choose-the-entry-path). It leaves the timer disabled and preserves the installed old-release backup reference and private values. The managed capture wrapper loads each release's own immutable Git metadata, so its tooling checkout can be newer than the release being backed up. It never runs repository development setup on the Pi. Exit this container shell when finished so its disposable container is removed. Later starts refuse an existing operator container; there is no startup lock, so simultaneous starts can race.
 
 Back in **workstation fish**, check workstation prerequisites and the private metadata connection before downtime:
 
@@ -592,7 +590,7 @@ For a temporary fix, retain the original tooling checkout. In workstation fish, 
 git fetch origin main
 ```
 
-In the provisioning container's SSH-agent Bash shell, refresh the Pi's Git objects without moving its tooling revision. Set the two variables from the retained attempt; workstation variables do not carry into Bash:
+In the operator provisioning container's SSH-agent Bash shell, refresh the Pi's Git objects without moving its tooling revision. Set the two variables from the retained attempt; workstation variables do not carry into Bash:
 
 ```sh
 TOOLING_REVISION='<original full tooling revision>'
@@ -639,10 +637,10 @@ Follow [Sync production backup inputs to dotfiles](production-backup-dotfiles.md
 
 #### Install the aligned release backup reference
 
-On the workstation, open the provisioning devcontainer's SSH-agent Bash shell:
+On the workstation, open the dedicated operator provisioning container's SSH-agent Bash shell:
 
 ```fish
-mise run --raw in-devcontainer --rm provisioning ssh-agent bash
+mise run --raw provisioning
 ```
 
 Inside that **Bash shell**, set `RELEASE_HOLDER` to the exact non-secret holder read on the workstation in step 5. Variables do not carry between shells. Add the Pi key, then align only the backup reference through the guarded playbook:
@@ -672,10 +670,10 @@ set -g BACKUP_CONFIG_MESSAGE "Sync Recipe DB backup inputs after restore"
 
 Follow [Sync production backup inputs to dotfiles](production-backup-dotfiles.md), then return here to install them.
 
-From workstation fish, open the provisioning container:
+From workstation fish, open the dedicated operator provisioning container:
 
 ```fish
-mise run --raw in-devcontainer --rm provisioning ssh-agent bash
+mise run --raw provisioning
 ```
 
 In that **Bash shell**, install the prepared inputs:
@@ -755,7 +753,7 @@ Finalization independently checks the published commit, artifact link and sequen
 
 The normal service has already captured and remotely verified the candidate after backup alignment. Do not reinstall the same configuration after finalization. The verified check must be newer than the alignment timestamp, and maintenance must have ended. If configuration changed afterward, or the timestamps share a second, [verify another ordinary backup](#verify-an-ordinary-backup) as a separate schedule-recovery step before enabling the timer.
 
-If resuming is appropriate, reopen the provisioning container's SSH-agent Bash shell using the workstation command above, add the Pi key, then enable the timer. Leave it paused if it was intentionally paused before the attempt:
+If resuming is appropriate, reopen the operator provisioning container's SSH-agent Bash shell using the workstation command above, add the Pi key, then enable the timer. Leave it paused if it was intentionally paused before the attempt:
 
 ```sh
 ssh-add ~/.config/recipe-db/ssh/recipe-db-pi \

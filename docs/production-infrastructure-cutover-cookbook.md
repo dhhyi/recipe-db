@@ -167,10 +167,10 @@ Before restoring, verify the new host key and root UUID, kubeconfig target, revi
 
 Authorize Drive on the new Pi using the [new-host procedure](google-drive-authorization.md#1-authorize-on-a-new-pi). Prepare the operator-held backup inputs with `backup-release-ref` set to the exact cutover artifact, and ensure the backup values and capture-tooling revision match the reviewed Pi configuration. Install them before restore so step 7 can use the Pi backup service. The backup timer must remain disabled.
 
-On the **workstation fish shell**, open the provisioning devcontainer:
+On the **workstation fish shell**, open the dedicated operator provisioning container:
 
 ```fish
-mise run --raw in-devcontainer provisioning ssh-agent bash
+mise run --raw provisioning
 ```
 
 In that **Bash shell**, install the prepared inputs:

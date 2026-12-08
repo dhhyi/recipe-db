@@ -50,10 +50,10 @@ Keep its original backup pair and backup ID. To choose a different backup after 
 
 For an idle site whose installed tools need updating, use the ordinary [managed-tool preparation](production-release-cookbook.md#prepare-the-managed-release-tools) before reset. A new backup of the current data remains optional for this recovery.
 
-For a retained failed release, the installed tools may predate closeout support. Read its exact holder from `lock-status`; do not infer it from website availability. To prepare reviewed closeout tooling while retaining that operation, open the provisioning container from workstation fish:
+For a retained failed release, the installed tools may predate closeout support. Read its exact holder from `lock-status`; do not infer it from website availability. To prepare reviewed closeout tooling while retaining that operation, open the dedicated operator provisioning container from workstation fish:
 
 ```fish
-mise run --raw in-devcontainer provisioning ssh-agent bash
+mise run --raw provisioning
 ```
 
 In that **Bash shell**, set the holder from the observed Lease and separately approve tooling preparation:
