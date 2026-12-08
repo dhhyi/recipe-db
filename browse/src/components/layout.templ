@@ -26,6 +26,12 @@ templ Layout() {
 			<script type="module" src="/design/components.js"></script>
 			<script src="/design/htmx.min.js"></script>
 			<script>
+				function shareRecipe(title, url) {
+					try {
+						navigator.share({ title, url }).catch(() => {});
+					} catch {}
+				}
+
 				document.addEventListener("htmx:beforeSwap", (event) => {
 					if (event.detail.xhr?.getResponseHeader("X-Browse-Full-Page-Error") !== "true") return;
 					event.detail.shouldSwap = true;

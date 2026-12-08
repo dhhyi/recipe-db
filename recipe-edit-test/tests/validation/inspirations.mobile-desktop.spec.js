@@ -262,6 +262,7 @@ test("correcting a partial creation saves the existing recipe", async ({
 
 test("retry preserves unnamed ingredient values after partial update", async ({
   page,
+  graphqlGates,
 }) => {
   await page.goto("/edit/recipe-1");
   const name = page.getByRole("textbox", { name: "Name", exact: true });
@@ -292,12 +293,16 @@ test("retry preserves unnamed ingredient values after partial update", async ({
     page.getByRole("button", { name: "Erneut speichern" }),
   ).toBeEnabled();
   await name.fill("Stew");
+  const gate = graphqlGates.hold("UpdateRecipe");
   await page.getByRole("button", { name: "Erneut speichern" }).click();
+  await gate.started;
+  await expect(ingredient).not.toBeEditable();
+  gate.release();
+  await expect(ingredient).toBeEditable();
   await expect(amount).toHaveValue("2 g");
   await expect(ingredient).toHaveAccessibleDescription(
     "Zutat darf nicht leer sein. Must not be empty.",
   );
-  await expect(ingredient).toBeEditable();
   await ingredient.fill(" Pepper ");
   await page.getByRole("button", { name: "Erneut speichern" }).click();
   await expect(page.getByRole("status")).toHaveText("Gespeichert");
