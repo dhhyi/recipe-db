@@ -311,10 +311,20 @@
                                            (if (= :maintenance (:authorization current))
                                              "#app [role='alert'], #app .feedback.warning"
                                              "#app [role='alert']"))]
-            (let [bounds (.getBoundingClientRect error)]
-              (when (or (neg? (.-top bounds))
-                        (> (.-bottom bounds) (.. js/document -documentElement -clientHeight)))
-                (.scrollIntoView error #js {:behavior "instant" :block "center"})))))))
+            (let [bounds (.getBoundingClientRect error)
+                  viewport (.-visualViewport js/window)
+                  viewport-top (or (some-> viewport .-offsetTop) 0)
+                  header (.querySelector js/document "header-component > header")
+                  visible-top (max viewport-top (or (some-> header .getBoundingClientRect .-bottom) 0))
+                  visible-bottom (+ viewport-top (or (some-> viewport .-height)
+                                                     (.. js/document -documentElement -clientHeight)))]
+              (when (or (< (.-top bounds) visible-top)
+                        (> (.-bottom bounds) visible-bottom))
+                (.scrollBy js/window #js {:behavior "instant"
+                                          :top (- (.-top bounds)
+                                                  (+ visible-top
+                                                     (max 0 (/ (- visible-bottom visible-top
+                                                                  (- (.-bottom bounds) (.-top bounds))) 2))))})))))))
     :reagent-render (fn [_ content] content)}))
 
 (defn app []

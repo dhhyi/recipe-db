@@ -15,11 +15,12 @@
 
 (deftest failed-save-reveals-errors-after-rendering
   (let [document (.-document js/globalThis)
+        previous-window (.-window js/globalThis)
         queries (atom [])
         scrolls (atom [])
         bounds (atom #js {:top -100 :bottom -80})
-        error #js {:getBoundingClientRect (fn [] @bounds)
-                   :scrollIntoView #(swap! scrolls conj (js->clj % :keywordize-keys true))}
+        header-bottom (atom 0)
+        error #js {:getBoundingClientRect (fn [] @bounds)}
         lifecycle (with-redefs [r/create-class (fn
                                                  ([spec] spec)
                                                  ([spec _] spec))]
@@ -30,8 +31,11 @@
     (set! (.-document js/globalThis)
           #js {:documentElement #js {:clientHeight 800}
                :querySelector (fn [selector]
-                                (swap! queries conj selector)
-                                error)})
+                                (if (= "header-component > header" selector)
+                                  #js {:getBoundingClientRect (fn [] #js {:bottom @header-bottom})}
+                                  (do (swap! queries conj selector) error)))})
+    (set! (.-window js/globalThis)
+          #js {:scrollBy #(swap! scrolls conj (js->clj % :keywordize-keys true))})
     (try
       (doseq [[previous current]
               [[{:status :saving} {:status :idle :save-failed? true :authorization :allowed}]
@@ -42,7 +46,7 @@
                [{:status :saving} {:status :idle :authorization :allowed :feedback {:kind :error}}]]]
         (update! previous current))
       (is (= (repeat 5 "#app [role='alert']") @queries))
-      (is (= (repeat 5 {:behavior "instant" :block "center"}) @scrolls))
+      (is (= (repeat 5 {:behavior "instant" :top -490}) @scrolls))
       (reset! queries [])
       (doseq [[previous current]
               [[{:status :saving} {:status :idle :authorization :allowed}]
@@ -55,8 +59,24 @@
       (reset! scrolls [])
       (update! {:status :saving} {:status :idle :save-failed? true})
       (is (empty? @scrolls) "errors already in view do not move the page")
+      (reset! header-bottom 50)
+      (update! {:status :saving} {:status :idle :save-failed? true})
+      (is (= [{:behavior "instant" :top -405}] @scrolls)
+          "the sticky header is outside the visible error area")
+      (reset! scrolls [])
+      (reset! bounds #js {:top 400 :bottom 420})
+      (set! (.-visualViewport js/window) #js {:offsetTop 100 :height 300})
+      (update! {:status :saving} {:status :idle :save-failed? true})
+      (is (= [{:behavior "instant" :top 160}] @scrolls)
+          "mobile viewport offsets and keyboard occlusion are respected")
+      (reset! scrolls [])
+      (reset! bounds #js {:top 1000 :bottom 2000})
+      (update! {:status :saving} {:status :idle :save-failed? true})
+      (is (= [{:behavior "instant" :top 900}] @scrolls)
+          "errors taller than the viewport reveal their beginning")
       (finally
-        (set! (.-document js/globalThis) document)))))
+        (set! (.-document js/globalThis) document)
+        (set! (.-window js/globalThis) previous-window)))))
 
 (defn- with-computed-style [style f]
   (let [window (.-window js/globalThis)]

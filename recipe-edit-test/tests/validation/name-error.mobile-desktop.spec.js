@@ -88,3 +88,48 @@ test("name feedback does not hide other validation errors", async ({
   await expect(errors.first()).toContainText("/legacy");
   await expect(errors.first()).toContainText("/other");
 });
+
+test("the first error is not left behind the sticky header", async ({
+  page,
+  graphqlGates,
+}) => {
+  await page.setViewportSize({ ...page.viewportSize(), height: 320 });
+  await page.goto("/edit/recipe-1");
+  const name = page.getByRole("textbox", { name: "Name", exact: true });
+  await name.fill("");
+  await name.press("Enter");
+  const error = page.getByRole("alert");
+  await expect(error).toContainText("Name must not be empty.");
+  const errorY = await error.evaluate(
+    (element) => element.getBoundingClientRect().top + window.scrollY,
+  );
+  const gate = graphqlGates.hold("UpdateRecipe");
+  await name.press("Enter");
+  await gate.started;
+  await page.evaluate(async (y) => {
+    window.scrollTo(0, y + 100);
+    await new Promise(requestAnimationFrame);
+    window.scrollTo(0, y - 10);
+    await new Promise(requestAnimationFrame);
+    await new Promise(requestAnimationFrame);
+  }, errorY);
+  const header = page.locator("header-component > header");
+  await expect(header).not.toHaveAttribute("data-scroll-hidden");
+  const [scrollY, headerBounds] = await Promise.all([
+    page.evaluate(() => window.scrollY),
+    header.boundingBox(),
+  ]);
+  expect(errorY - scrollY).toBeGreaterThanOrEqual(0);
+  expect(errorY - scrollY).toBeLessThan(headerBounds.y + headerBounds.height);
+  gate.release();
+  await expect(error).toContainText("Name must not be empty.");
+  await expect
+    .poll(async () => {
+      const [errorBounds, headerBounds] = await Promise.all([
+        error.boundingBox(),
+        header.boundingBox(),
+      ]);
+      return errorBounds.y >= headerBounds.y + headerBounds.height;
+    })
+    .toBe(true);
+});
