@@ -1,6 +1,5 @@
 import { expect, test } from "./graphql-mocks.js";
 import {
-  browseServices,
   initialBrowse,
   manualSentinel,
   searchResults,
@@ -20,13 +19,9 @@ test("sentinel loading serializes requests, deduplicates and stops at the end", 
     Array.from({ length: count }, (_, index) => `batch-${start + index}`);
   await graphqlMocks.add([
     ...initialBrowse(),
-    browseServices(),
     searchResults("boundary", 1, 73, ids(0, 24)),
-    browseServices(),
     searchResults("boundary", 2, 73, ids(23, 24)),
-    browseServices(),
     searchResults("boundary", 3, 73, ["batch-0", "batch-24", ...ids(47, 22)]),
-    browseServices(),
     searchResults("boundary", 4, 73, ids(69, 3)),
   ]);
   const requested = [];
@@ -101,11 +96,8 @@ for (const [kind, ids] of [
     await manualSentinel(page);
     await graphqlMocks.add([
       ...initialBrowse(),
-      browseServices(),
       searchResults("boundary", 1, 49, ["page-1"]),
-      browseServices(),
       searchResults("boundary", 2, 49, ids),
-      browseServices(),
       searchResults("boundary", 3, 49, ["page-1", "page-3"]),
     ]);
     const requested = [];

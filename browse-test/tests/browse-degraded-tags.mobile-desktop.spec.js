@@ -9,9 +9,31 @@ test("an unavailable search never displays unfiltered recipes for a tag filter",
 }) => {
   await graphqlMocks.add([
     {
-      operationName: "BrowseServices",
-      variables: {},
-      response: { data: { searchOnline: false, ratingsOnline: false } },
+      operationName: "BrowseSearch",
+      variables: {
+        options: {
+          q: "*",
+          page: 1,
+          per_page: 24,
+          filter_by: 'tag_ids:="tag-1"',
+        },
+        tagId: "tag-1",
+        includeTag: true,
+      },
+      response: {
+        data: { ratingsOnline: false, searchRecipes: null, tag: null },
+        errors: [
+          {
+            message: "Search unavailable",
+            path: ["searchRecipes"],
+            extensions: {
+              code: "service-unavailable",
+              status: 503,
+              service: "search",
+            },
+          },
+        ],
+      },
     },
     identity("owner"),
   ]);

@@ -1,6 +1,5 @@
 import { expect, test } from "./graphql-mocks.js";
 import {
-  browseServices,
   initialBrowse,
   manualSentinel,
   searchResults,
@@ -15,11 +14,8 @@ test("typing debounces by 300ms while Enter and sorting submit immediately", asy
   await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
   await graphqlMocks.add([
     ...initialBrowse(),
-    browseServices(),
     searchResults("boundary", 1, 1, ["boundary"]),
-    browseServices(),
     searchResults("enter", 1, 1, ["enter"]),
-    browseServices(),
     searchResults("enter", 1, 1, ["enter"], updatedSort),
   ]);
   const queries = [];

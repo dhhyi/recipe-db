@@ -1,9 +1,5 @@
 import { expect, test } from "./graphql-mocks.js";
-import {
-  browseServices,
-  manualSentinel,
-  searchResults,
-} from "./browse-search.helpers.js";
+import { manualSentinel, searchResults } from "./browse-search.helpers.js";
 import { controls, identity } from "./degraded.helpers.js";
 
 test.use({ reducedMotion: "reduce" });
@@ -48,12 +44,7 @@ for (const { name, filterBy, query, ids, found, heading } of [
     });
     const results = searchResults(query || "*", 1, found, ids);
     results.variables.options.filter_by = filterBy;
-    await graphqlMocks.add([
-      browseServices(),
-      results,
-      controls("owner"),
-      identity("owner"),
-    ]);
+    await graphqlMocks.add([results, controls("owner"), identity("owner")]);
     const parameters = new URLSearchParams({ filter_by: filterBy });
     if (query) parameters.set("q", query);
     await page.goto(`/?${parameters}`);

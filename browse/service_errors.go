@@ -91,6 +91,22 @@ func invalidSearchOptions(err error) bool {
 	return true
 }
 
+func browseSearchUnavailable(err error) bool {
+	var list gqlerror.List
+	if !errors.As(err, &list) || len(list) == 0 {
+		return false
+	}
+	for _, gqlErr := range list {
+		if gqlErr == nil || len(gqlErr.Path) != 1 || gqlErr.Path[0] != ast.PathName("searchRecipes") ||
+			gqlErr.Extensions["code"] != "service-unavailable" ||
+			gqlErr.Extensions["service"] != "search" ||
+			statusCode(gqlErr.Extensions["status"]) != http.StatusServiceUnavailable {
+			return false
+		}
+	}
+	return true
+}
+
 func optionalServiceErrors(err error) bool {
 	return serviceUnavailableOnly(err, map[string]string{
 		"ratings":      "rating,myRating",

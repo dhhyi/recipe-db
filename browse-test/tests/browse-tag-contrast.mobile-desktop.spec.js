@@ -1,5 +1,5 @@
 import { expect, test } from "./graphql-mocks.js";
-import { browseServices, searchResults } from "./browse-search.helpers.js";
+import { searchResults } from "./browse-search.helpers.js";
 import { controls, identity } from "./degraded.helpers.js";
 import { tagCategories } from "./tag-category-mocks.js";
 
@@ -46,7 +46,6 @@ for (const { name, preference, explicit, dark } of [
         rating: null,
       }));
       await graphqlMocks.add([
-        browseServices(),
         listing,
         controls("anonymous"),
         identity("anonymous"),

@@ -1,5 +1,5 @@
 import { expect, test } from "./graphql-mocks.js";
-import { browseServices, searchResults } from "./browse-search.helpers.js";
+import { searchResults } from "./browse-search.helpers.js";
 import { controls, identity } from "./degraded.helpers.js";
 
 test.use({ reducedMotion: "reduce" });
@@ -10,7 +10,6 @@ test("banner resets search without losing the header or form", async ({
 }) => {
   const sortBy = "rating_average:desc,rating_count:desc,recipe_id_sort:asc";
   await graphqlMocks.add([
-    browseServices(),
     searchResults("banner-reset", 1, 0, [], sortBy),
     controls("owner"),
     identity("owner"),
@@ -26,7 +25,6 @@ test("banner resets search without losing the header or form", async ({
   await expect(search).toHaveValue("banner-reset");
   await expect(sort).toHaveValue(sortBy);
   await graphqlMocks.add([
-    browseServices(),
     searchResults("*", 1, 0, []),
     controls("owner"),
     identity("owner"),

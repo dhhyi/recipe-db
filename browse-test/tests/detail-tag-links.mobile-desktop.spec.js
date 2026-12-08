@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { expect, test } from "./graphql-mocks.js";
-import { browseServices, searchResults } from "./browse-search.helpers.js";
+import { searchResults } from "./browse-search.helpers.js";
 import { controls, identity } from "./degraded.helpers.js";
 import {
   assignments,
@@ -39,7 +39,6 @@ test("detail tags navigate by exact ID while edit mode has only removal controls
     assignments(id, tags),
     emptyTagSearch(tags, tags),
     assignments(id, tags),
-    browseServices(),
     filtered,
     controls("owner"),
     identity("owner"),

@@ -1,5 +1,5 @@
 import { expect, test } from "./graphql-mocks.js";
-import { browseServices, searchResults } from "./browse-search.helpers.js";
+import { searchResults } from "./browse-search.helpers.js";
 import { visualRecipes as recipes } from "./visual.helpers.js";
 import {
   controls,
@@ -13,16 +13,15 @@ test.use({ reducedMotion: "reduce" });
 for (const role of ["anonymous", "member", "owner"]) {
   test(`${role}: recipe overview`, async ({ page, graphqlMocks }) => {
     const sortBy = "created_at:desc,recipe_id_sort:asc";
-    const services = browseServices();
-    services.response.data.ratingsOnline = true;
     const listing = searchResults("E2E Milchreis", 1, 12, [], sortBy);
+    listing.response.data.ratingsOnline = true;
     listing.response.data.searchRecipes.hits = recipes
       .toReversed()
       .map(({ image, ...recipe }) => ({
         ...recipe,
         thumbnailUrl: image?.thumbUrl ?? null,
       }));
-    await graphqlMocks.add([services, listing, controls(role), identity(role)]);
+    await graphqlMocks.add([listing, controls(role), identity(role)]);
     await page.goto(
       `/?q=${encodeURIComponent(recipes[0].name)}&sort_by=${encodeURIComponent(sortBy)}`,
     );

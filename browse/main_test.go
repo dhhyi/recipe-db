@@ -360,8 +360,12 @@ func TestDetailHTTPAndLiveWidgets(t *testing.T) {
 		}
 		var data any
 		switch request.OperationName {
-		case "BrowseServices":
-			data = map[string]any{"searchOnline": false, "recipeEditOnline": false, "ratingsOnline": false}
+		case "BrowseSearch":
+			_ = json.NewEncoder(w).Encode(map[string]any{"errors": []any{map[string]any{
+				"message": "search unavailable", "path": []any{"searchRecipes"},
+				"extensions": map[string]any{"code": "service-unavailable", "status": 503, "service": "search"},
+			}}})
+			return
 		case "BrowseControls":
 			data = map[string]any{
 				"maintenance":      maintenance.Load(),

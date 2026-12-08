@@ -3,16 +3,11 @@ import { expect, test } from "./graphql-mocks.js";
 import { recipeById } from "./bring-link.helpers.js";
 import { controls, identity } from "./degraded.helpers.js";
 import { detailFragments } from "./detail-mocks.js";
-import {
-  browseServices,
-  manualSentinel,
-  searchResults,
-} from "./browse-search.helpers.js";
+import { manualSentinel, searchResults } from "./browse-search.helpers.js";
 
 function overview(ids, withAssets) {
   const search = searchResults("*", 1, ids.length, ids);
-  const services = browseServices();
-  services.response.data.ratingsOnline = true;
+  search.response.data.ratingsOnline = true;
   const url =
     "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='300' height='225'%3E%3C/svg%3E";
   if (withAssets) {
@@ -21,7 +16,7 @@ function overview(ids, withAssets) {
       recipe.rating = { recipeId: recipe.id, average: 5, count: 1 };
     }
   }
-  return [services, search, controls("owner"), identity("owner")];
+  return [search, controls("owner"), identity("owner")];
 }
 
 for (const home of ["detail", "header"]) {
@@ -33,7 +28,7 @@ for (const home of ["detail", "header"]) {
     const id = ids[0];
     const listing = overview(ids, true);
     const recipe = recipeById(id, []);
-    const url = listing[1].response.data.searchRecipes.hits[0].thumbnailUrl;
+    const url = listing[0].response.data.searchRecipes.hits[0].thumbnailUrl;
     recipe.response.data.recipe.image = { url, thumbUrl: url };
     recipe.response.data.recipe.images = [
       { id: "image", url: recipe.response.data.recipe.image.url },

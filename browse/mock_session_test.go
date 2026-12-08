@@ -30,7 +30,7 @@ func TestMockSessionPropagationAndModeGate(t *testing.T) {
 				mu.Lock()
 				operations[request.OperationName]++
 				mu.Unlock()
-				public := request.OperationName == "BrowseServices" || request.OperationName == "BrowseSearch" ||
+				public := request.OperationName == "BrowseSearch" ||
 					request.OperationName == "RecipeById" || request.OperationName == "RecipeInspirations"
 				wantCookie := ""
 				if mode == "testing" {
@@ -51,10 +51,8 @@ func TestMockSessionPropagationAndModeGate(t *testing.T) {
 				}
 				var data any
 				switch request.OperationName {
-				case "BrowseServices":
-					data = map[string]any{"searchOnline": true, "ratingsOnline": true}
 				case "BrowseSearch":
-					data = map[string]any{"searchRecipes": map[string]any{"hits": []any{}, "found": 0, "page": 1, "perPage": 24}}
+					data = map[string]any{"ratingsOnline": true, "searchRecipes": map[string]any{"hits": []any{}, "found": 0, "page": 1, "perPage": 24}}
 				case "RecipeById":
 					data = map[string]any{"recipe": mockRecipe("Fixture"), "tagCategories": []any{}}
 				case "RecipeInspirations":
@@ -95,7 +93,7 @@ func TestMockSessionPropagationAndModeGate(t *testing.T) {
 					t.Errorf("%s: status=%d body=%s", path, w.Code, w.Body.String())
 				}
 			}
-			for _, operation := range []string{"BrowseServices", "BrowseSearch", "RecipeById", "RecipeInspirations", "BrowseIdentity", "BrowseControls", "RecipeControls", "RatingCapabilities", "RecipeRating", "SimilarRecipeIds", "RecipeTags"} {
+			for _, operation := range []string{"BrowseSearch", "RecipeById", "RecipeInspirations", "BrowseIdentity", "BrowseControls", "RecipeControls", "RatingCapabilities", "RecipeRating", "SimilarRecipeIds", "RecipeTags"} {
 				if operations[operation] != 1 {
 					t.Errorf("%s calls = %d, want 1", operation, operations[operation])
 				}

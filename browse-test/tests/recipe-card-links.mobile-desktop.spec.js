@@ -3,7 +3,7 @@ import { expect, test } from "./graphql-mocks.js";
 import { recipeById } from "./bring-link.helpers.js";
 import { controls, identity } from "./degraded.helpers.js";
 import { detailFragments, detailLazy } from "./detail-mocks.js";
-import { browseServices, searchResults } from "./browse-search.helpers.js";
+import { searchResults } from "./browse-search.helpers.js";
 import { tagCategory } from "./tag-category-mocks.js";
 
 test.use({ reducedMotion: "reduce" });
@@ -24,13 +24,11 @@ for (const slot of ["title", "image", "rating"]) {
     card.tags = [
       { id: "card-tag", category: tagCategory("course"), name: "Milchreis" },
     ];
-    const services = browseServices();
-    services.response.data.ratingsOnline = true;
+    listing.response.data.ratingsOnline = true;
     const recipe = recipeById(id, []);
     recipe.response.data.recipe.image = { url, thumbUrl: url };
     recipe.response.data.recipe.images = [{ id: "image", url }];
     await graphqlMocks.add([
-      services,
       listing,
       controls("owner"),
       identity("owner"),

@@ -1,9 +1,5 @@
 import { expect, test } from "./graphql-mocks.js";
-import {
-  browseServices,
-  initialBrowse,
-  searchResults,
-} from "./browse-search.helpers.js";
+import { initialBrowse, searchResults } from "./browse-search.helpers.js";
 import { controls, identity } from "./degraded.helpers.js";
 
 test.use({ reducedMotion: "reduce" });
@@ -18,15 +14,10 @@ test("search retains explicit sorting, focus and composition state", async ({
   match.response.data.searchRecipes.hits[0].name = recipe.name;
   await graphqlMocks.add([
     ...initialBrowse(),
-    browseServices(),
     searchResults("*", 1, 0, [], sortBy),
-    browseServices(),
     match,
-    browseServices(),
     searchResults("Unfertige Eingabe", 1, 0, [], sortBy),
-    browseServices(),
     searchResults("*", 1, 0, [], sortBy),
-    browseServices(),
     searchResults("*", 1, 0, [], sortBy),
     controls("owner"),
     identity("owner"),

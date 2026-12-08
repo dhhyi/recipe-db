@@ -3,15 +3,11 @@ import { test, expect } from "./graphql-mocks.js";
 test("opens Browse", async ({ page, graphqlMocks }) => {
   await graphqlMocks.add([
     {
-      operationName: "BrowseServices",
-      variables: {},
-      response: { data: { searchOnline: true, ratingsOnline: false } },
-    },
-    {
       operationName: "BrowseSearch",
       variables: { options: { q: "*", page: 1, per_page: 24 } },
       response: {
         data: {
+          ratingsOnline: false,
           searchRecipes: { hits: [], found: 0, page: 1, perPage: 24 },
         },
       },

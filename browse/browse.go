@@ -118,110 +118,95 @@ func browseHandler(client graphql.Client) http.HandlerFunc {
 			state.Message = "Ungültige Suchparameter."
 			status = http.StatusBadRequest
 		} else {
-			services, serviceErr := gql.BrowseServices(r.Context(), client)
-			if serviceErr != nil {
-				log.Printf("failed to fetch browse service status: %v", serviceErr)
-				status = http.StatusBadGateway
-				if request.filterBy != "" {
-					status = http.StatusFailedDependency
-					filterExecutionFailed = true
+			tagID, singleTag := components.TagSearchFilterID(request.filterBy)
+			includeTag := singleTag && request.query == ""
+			if !includeTag {
+				tagID = ""
+			}
+			// Load-more fetches only its next batch. Native navigation and history
+			// cache misses reconstruct the loaded depth without a client controller.
+			seen := make(map[string]bool)
+			firstPage := 1
+			if appendPage {
+				firstPage = request.page
+				for _, id := range r.URL.Query()["seen"] {
+					if !seen[id] {
+						seen[id] = true
+						state.SeenIDs = append(state.SeenIDs, id)
+					}
 				}
-			} else {
-				state.RatingsOnline = services.RatingsOnline
-				if !services.SearchOnline {
+			} else if request.page > browseRestorePageLimit {
+				// Very deep native/history navigation remains usable without an
+				// unbounded fan-out: render its current page and disclose the limit.
+				firstPage = request.page
+				state.Message = "Es wird nur die aktuelle Ergebnisseite angezeigt."
+			}
+			for page := firstPage; status < http.StatusBadRequest && page <= request.page; page++ {
+				pageRequest := request
+				pageRequest.page = page
+				response, searchErr := gql.BrowseSearch(r.Context(), client, pageRequest.options(), tagID, includeTag && page == firstPage)
+				if browseSearchUnavailable(searchErr) && request.filterBy == "" {
+					overview, overviewErr := gql.Overview(r.Context(), client)
+					if overviewErr != nil && !optionalServiceErrors(overviewErr) || overview == nil {
+						log.Printf("failed to fetch offline browse overview: %v", overviewErr)
+						status = http.StatusBadGateway
+					} else {
+						state.Kind, state.Recipes = "fallback", overview.Recipes
+						state.RatingsOnline = overview.RatingsOnline
+						state.Found, state.Page = len(overview.Recipes), 1
+						state.NextURL = ""
+						state.Message = "Suche nicht verfügbar. Alle Rezepte werden angezeigt."
+					}
+					break
+				}
+				optionalOnly := browseTagEnrichmentErrorsOnly(searchErr, includeTag && page == firstPage)
+				if searchErr != nil && !optionalOnly || response == nil || response.SearchRecipes == nil {
+					log.Printf("failed to search recipes: %v", searchErr)
+					status = http.StatusBadGateway
 					if request.filterBy != "" {
 						status = http.StatusFailedDependency
 						filterExecutionFailed = true
-					} else {
-						overview, overviewErr := gql.Overview(r.Context(), client)
-						optionalOnly := optionalServiceErrors(overviewErr)
-						if overviewErr != nil && !optionalOnly || overview == nil {
-							log.Printf("failed to fetch offline browse overview: %v", overviewErr)
-							status = http.StatusBadGateway
-						} else {
-							state.Kind, state.Recipes = "fallback", overview.Recipes
-							state.Found = len(overview.Recipes)
-							state.Page = 1
-							state.Message = "Suche nicht verfügbar. Alle Rezepte werden angezeigt."
-						}
 					}
+					if invalidSearchOptions(searchErr) {
+						status = http.StatusBadRequest
+						state.Message = "Ungültige Suchparameter."
+						state.Kind, state.Recipes, state.NextURL = "error", nil, ""
+						filterExecutionFailed = request.filterBy != "" && request.sortBy == ""
+						sortExecutionFailed = request.sortBy != "" && request.filterBy == ""
+					}
+					break
+				}
+				if searchErr != nil {
+					log.Printf("search results contain unavailable recipe enrichment: %v", searchErr)
+				}
+				if response.Tag != nil {
+					state.TagName = response.Tag.Name
+				}
+				state.RatingsOnline = response.RatingsOnline
+				result := response.SearchRecipes
+				if result.Page != page || result.PerPage != browsePageSize || result.Found < 0 {
+					log.Printf("invalid browse search metadata: page=%d perPage=%d found=%d", result.Page, result.PerPage, result.Found)
+					status = http.StatusBadGateway
+					break
 				} else {
-					tagID, singleTag := components.TagSearchFilterID(request.filterBy)
-					includeTag := singleTag && request.query == ""
-					if !includeTag {
-						tagID = ""
+					state.Kind, state.Found, state.Page = "search", result.Found, page
+					for _, hit := range result.Hits {
+						if !seen[hit.Id] {
+							recipe := gql.RecipeStub{Id: hit.Id, Name: hit.Name, Rating: hit.Rating, Tags: hit.Tags}
+							if hit.ThumbnailUrl != nil {
+								recipe.Image = &gql.RecipeStubImageImageMetadata{ThumbUrl: *hit.ThumbnailUrl}
+							}
+							state.Recipes = append(state.Recipes, recipe)
+							seen[hit.Id] = true
+							state.SeenIDs = append(state.SeenIDs, hit.Id)
+						}
 					}
-					// Load-more fetches only its next batch. Native navigation and history
-					// cache misses reconstruct the loaded depth without a client controller.
-					seen := make(map[string]bool)
-					firstPage := 1
-					if appendPage {
-						firstPage = request.page
-						for _, id := range r.URL.Query()["seen"] {
-							if !seen[id] {
-								seen[id] = true
-								state.SeenIDs = append(state.SeenIDs, id)
-							}
-						}
-					} else if request.page > browseRestorePageLimit {
-						// Very deep native/history navigation remains usable without an
-						// unbounded fan-out: render its current page and disclose the limit.
-						firstPage = request.page
-						state.Message = "Es wird nur die aktuelle Ergebnisseite angezeigt."
-					}
-					for page := firstPage; status < http.StatusBadRequest && page <= request.page; page++ {
-						pageRequest := request
-						pageRequest.page = page
-						response, searchErr := gql.BrowseSearch(r.Context(), client, pageRequest.options(), tagID, includeTag && page == firstPage)
-						optionalOnly := browseTagEnrichmentErrorsOnly(searchErr, includeTag && page == firstPage)
-						if searchErr != nil && !optionalOnly || response == nil || response.SearchRecipes == nil {
-							log.Printf("failed to search recipes: %v", searchErr)
-							status = http.StatusBadGateway
-							if request.filterBy != "" {
-								status = http.StatusFailedDependency
-								filterExecutionFailed = true
-							}
-							if invalidSearchOptions(searchErr) {
-								status = http.StatusBadRequest
-								state.Message = "Ungültige Suchparameter."
-								state.Kind, state.Recipes, state.NextURL = "error", nil, ""
-								filterExecutionFailed = request.filterBy != "" && request.sortBy == ""
-								sortExecutionFailed = request.sortBy != "" && request.filterBy == ""
-							}
-							break
-						}
-						if searchErr != nil {
-							log.Printf("search results contain unavailable recipe enrichment: %v", searchErr)
-						}
-						if response.Tag != nil {
-							state.TagName = response.Tag.Name
-						}
-						result := response.SearchRecipes
-						if result.Page != page || result.PerPage != browsePageSize || result.Found < 0 {
-							log.Printf("invalid browse search metadata: page=%d perPage=%d found=%d", result.Page, result.PerPage, result.Found)
-							status = http.StatusBadGateway
-							break
-						} else {
-							state.Kind, state.Found, state.Page = "search", result.Found, page
-							for _, hit := range result.Hits {
-								if !seen[hit.Id] {
-									recipe := gql.RecipeStub{Id: hit.Id, Name: hit.Name, Rating: hit.Rating, Tags: hit.Tags}
-									if hit.ThumbnailUrl != nil {
-										recipe.Image = &gql.RecipeStubImageImageMetadata{ThumbUrl: *hit.ThumbnailUrl}
-									}
-									state.Recipes = append(state.Recipes, recipe)
-									seen[hit.Id] = true
-									state.SeenIDs = append(state.SeenIDs, hit.Id)
-								}
-							}
-							// Use hit metadata, not the number of deduplicated cards.
-							if int64(result.Page)*int64(result.PerPage) < int64(result.Found) {
-								state.NextURL = request.pageURL(page + 1)
-							} else {
-								state.NextURL = ""
-								break
-							}
-						}
+					// Use hit metadata, not the number of deduplicated cards.
+					if int64(result.Page)*int64(result.PerPage) < int64(result.Found) {
+						state.NextURL = request.pageURL(page + 1)
+					} else {
+						state.NextURL = ""
+						break
 					}
 				}
 			}

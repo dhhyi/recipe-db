@@ -81,7 +81,7 @@ func TestBrowseCumulativeHistory(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 			t.Error(err)
 		}
-		data := map[string]any{"searchOnline": true, "recipeEditOnline": true, "ratingsOnline": false}
+		data := map[string]any{"ratingsOnline": false}
 		if request.OperationName == "BrowseSearch" {
 			var options browseOptions
 			if err := json.Unmarshal(request.Variables["options"], &options); err != nil {
@@ -96,7 +96,7 @@ func TestBrowseCumulativeHistory(t *testing.T) {
 			for _, id := range ids {
 				recipes = append(recipes, map[string]any{"id": id, "name": id})
 			}
-			data = map[string]any{"searchRecipes": map[string]any{
+			data = map[string]any{"ratingsOnline": false, "searchRecipes": map[string]any{
 				"hits": recipes, "found": 49, "page": options.Page, "perPage": 24,
 			}}
 		}
@@ -176,13 +176,13 @@ func TestBrowsePageMetadataAndFragments(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 			t.Error(err)
 		}
-		data := map[string]any{"searchOnline": true, "ratingsOnline": false}
+		data := map[string]any{"ratingsOnline": false}
 		if request.OperationName == "BrowseSearch" {
 			var options browseOptions
 			if err := json.Unmarshal(request.Variables["options"], &options); err != nil {
 				t.Error(err)
 			}
-			data = map[string]any{"searchRecipes": map[string]any{
+			data = map[string]any{"ratingsOnline": false, "searchRecipes": map[string]any{
 				"hits": []any{}, "found": 0, "page": options.Page, "perPage": browsePageSize,
 			}}
 		}

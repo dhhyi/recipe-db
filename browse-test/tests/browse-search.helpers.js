@@ -1,11 +1,3 @@
-function browseServices() {
-  return {
-    operationName: "BrowseServices",
-    variables: {},
-    response: { data: { searchOnline: true, ratingsOnline: false } },
-  };
-}
-
 function searchResults(query, page, found, ids, sortBy = "") {
   return {
     operationName: "BrowseSearch",
@@ -19,6 +11,7 @@ function searchResults(query, page, found, ids, sortBy = "") {
     },
     response: {
       data: {
+        ratingsOnline: false,
         searchRecipes: {
           hits: ids.map((id) => ({
             id,
@@ -38,7 +31,6 @@ function searchResults(query, page, found, ids, sortBy = "") {
 
 function initialBrowse() {
   return [
-    browseServices(),
     searchResults("*", 1, 0, []),
     {
       operationName: "BrowseControls",
@@ -102,4 +94,4 @@ async function manualSentinel(page) {
   });
 }
 
-export { browseServices, initialBrowse, manualSentinel, searchResults };
+export { initialBrowse, manualSentinel, searchResults };

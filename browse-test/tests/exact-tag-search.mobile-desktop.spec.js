@@ -1,9 +1,5 @@
 import { expect, test } from "./graphql-mocks.js";
-import {
-  browseServices,
-  manualSentinel,
-  searchResults,
-} from "./browse-search.helpers.js";
+import { manualSentinel, searchResults } from "./browse-search.helpers.js";
 import { controls, identity } from "./degraded.helpers.js";
 import { tagCategory } from "./tag-category-mocks.js";
 
@@ -46,34 +42,19 @@ test("exact-tag search preserves pagination, sorting, history, and text replacem
     result.response.data.tag = tag;
     return result;
   };
-  const root = [
-    browseServices(),
-    overview,
-    controls("owner"),
-    identity("owner"),
-  ];
-  const sorted = [
-    browseServices(),
-    filtered(1, sortBy),
-    controls("owner"),
-    identity("owner"),
-  ];
+  const root = [overview, controls("owner"), identity("owner")];
+  const sorted = [filtered(1, sortBy), controls("owner"), identity("owner")];
   await graphqlMocks.add([
     ...root,
-    browseServices(),
     filtered(1),
     controls("owner"),
     identity("owner"),
-    browseServices(),
     filtered(2),
-    browseServices(),
     filtered(1, sortBy),
     ...sorted,
     ...root,
     ...sorted,
-    browseServices(),
     searchResults("E2E Milchreis", 1, 26, all.slice(0, 24), sortBy),
-    browseServices(),
     searchResults("E2E Milchreis", 2, 26, all.slice(24), sortBy),
   ]);
   await manualSentinel(page);
