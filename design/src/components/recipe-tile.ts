@@ -251,6 +251,15 @@ export class RecipeTile extends LitElement {
     this.markImageLoading(image);
   }
 
+  constructor() {
+    super();
+    // History snapshots must not keep the entry marker, or restores replay the fade.
+    this.addEventListener("animationend", (event) => {
+      if (event.target === this && event.animationName === "recipe-card-enter")
+        this.removeAttribute("data-recipe-enter");
+    });
+  }
+
   protected firstUpdated() {
     const imageSlot =
       this.shadowRoot?.querySelector<HTMLSlotElement>('slot[name="image"]');
