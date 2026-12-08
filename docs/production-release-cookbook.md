@@ -189,8 +189,10 @@ Stop on failure. Do not run ordinary provisioning during retained release mainte
 Before maintenance, open the provisioning container's SSH-agent Bash shell from workstation fish:
 
 ```fish
-mise run --raw in-devcontainer provisioning ssh-agent bash
+mise run --raw in-devcontainer --rm provisioning ssh-agent bash
 ```
+
+When the private configuration directory exists, `--rm` recreates a container missing its mount. A correctly mounted existing container may still be reused; the container is removed when the shell exits.
 
 In that **Bash shell**, prepare only the isolated backup tools, managed checkout, publisher and private file helper:
 
@@ -629,7 +631,7 @@ Follow [Sync production backup inputs to dotfiles](production-backup-dotfiles.md
 On the workstation, open the provisioning devcontainer's SSH-agent Bash shell:
 
 ```fish
-mise run --raw in-devcontainer provisioning ssh-agent bash
+mise run --raw in-devcontainer --rm provisioning ssh-agent bash
 ```
 
 Inside that **Bash shell**, set `RELEASE_HOLDER` to the exact non-secret holder read on the workstation in step 5. Variables do not carry between shells. Add the Pi key, then align only the backup reference through the guarded playbook:
@@ -662,7 +664,7 @@ Follow [Sync production backup inputs to dotfiles](production-backup-dotfiles.md
 From workstation fish, open the provisioning container:
 
 ```fish
-mise run --raw in-devcontainer provisioning ssh-agent bash
+mise run --raw in-devcontainer --rm provisioning ssh-agent bash
 ```
 
 In that **Bash shell**, install the prepared inputs:
