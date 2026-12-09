@@ -24,7 +24,7 @@ fn inventory(root: json.Value) ![]json.Value {
     return json.array(try json.get(try json.get(root, "data"), "tags"));
 }
 
-fn rebuild(cfg: Config, client: *Client, a: Allocator) !void {
+pub fn rebuild(cfg: Config, client: *Client, a: Allocator) !void {
     var index = Index{ .cfg = cfg };
     const source = try client.post(a, cfg.graphql, try json.encode(a, .{ .query = operations.IndexTags, .variables = json.object(a) }));
     if (source.status != 200) return error.GraphqlUnavailable;
@@ -246,6 +246,10 @@ test "excluded prefix matches trigger ranked infix fallback" {
     const c = @import("c.zig").c;
     if (c.curl_global_init(c.CURL_GLOBAL_DEFAULT) != c.CURLE_OK) return error.CurlInit;
     defer c.curl_global_cleanup();
+    defer {
+        @import("http.zig").typesense_pool.deinit();
+        @import("http.zig").typesense_pool = .{};
+    }
     var server = try (try std.net.Address.parseIp("127.0.0.1", 0)).listen(.{});
     defer server.deinit();
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
@@ -313,6 +317,10 @@ test "tag search sends normalized options, paginates and isolates dependency fai
     const c = @import("c.zig").c;
     if (c.curl_global_init(c.CURL_GLOBAL_DEFAULT) != c.CURLE_OK) return error.CurlInit;
     defer c.curl_global_cleanup();
+    defer {
+        @import("http.zig").typesense_pool.deinit();
+        @import("http.zig").typesense_pool = .{};
+    }
     var server = try (try std.net.Address.parseIp("127.0.0.1", 0)).listen(.{});
     defer server.deinit();
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);

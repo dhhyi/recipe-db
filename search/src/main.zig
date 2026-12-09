@@ -39,6 +39,7 @@ pub fn main() !void {
     var state = State{};
     var tag_state = State{};
     if (mode != .backup) {
+        // Worker count changes must also revisit the Typesense budget in http.Pool.
         const thread = try std.Thread.spawn(.{}, worker, .{ cfg, &state });
         thread.detach();
         const tag_thread = try std.Thread.spawn(.{}, tags.worker, .{ cfg, &tag_state });

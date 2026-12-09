@@ -676,6 +676,10 @@ test "recoverable image outage preserves the thumbnail until a later reload with
     };
     if (c.curl_global_init(c.CURL_GLOBAL_DEFAULT) != c.CURLE_OK) return error.CurlInit;
     defer c.curl_global_cleanup();
+    defer {
+        @import("http.zig").typesense_pool.deinit();
+        @import("http.zig").typesense_pool = .{};
+    }
     var server = try (try std.net.Address.parseIp("127.0.0.1", 0)).listen(.{});
     defer server.deinit();
     var fixture = Fixture{ .server = &server };
@@ -748,6 +752,10 @@ test "startup rebuild creates the recipe collection from the current schema" {
     };
     if (c.curl_global_init(c.CURL_GLOBAL_DEFAULT) != c.CURLE_OK) return error.CurlInit;
     defer c.curl_global_cleanup();
+    defer {
+        @import("http.zig").typesense_pool.deinit();
+        @import("http.zig").typesense_pool = .{};
+    }
     var server = try (try std.net.Address.parseIp("127.0.0.1", 0)).listen(.{});
     defer server.deinit();
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
@@ -854,6 +862,10 @@ test "thumbnail migration retries an image outage without a previous document" {
     };
     if (c.curl_global_init(c.CURL_GLOBAL_DEFAULT) != c.CURLE_OK) return error.CurlInit;
     defer c.curl_global_cleanup();
+    defer {
+        @import("http.zig").typesense_pool.deinit();
+        @import("http.zig").typesense_pool = .{};
+    }
     var server = try (try std.net.Address.parseIp("127.0.0.1", 0)).listen(.{});
     defer server.deinit();
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
@@ -974,6 +986,10 @@ test "legacy migration retries across restart and manual rebuild clears a privat
     };
     if (c.curl_global_init(c.CURL_GLOBAL_DEFAULT) != c.CURLE_OK) return error.CurlInit;
     defer c.curl_global_cleanup();
+    defer {
+        @import("http.zig").typesense_pool.deinit();
+        @import("http.zig").typesense_pool = .{};
+    }
     var server = try (try std.net.Address.parseIp("127.0.0.1", 0)).listen(.{});
     defer server.deinit();
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
