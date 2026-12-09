@@ -671,6 +671,217 @@ fn testClosed(stream: std.net.Stream) !void {
     try std.testing.expectEqual(@as(usize, 0), n);
 }
 
+test "indexing recipe and tag writes share the pool without blocking API search" {
+    const Fixture = struct {
+        server: *std.net.Server,
+        source: bool = false,
+        writes: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
+        writing: std.Thread.ResetEvent = .{},
+        release: std.Thread.ResetEvent = .{},
+        completed: std.Thread.ResetEvent = .{},
+        failure: ?anyerror = null,
+        const ThisFixture = @This();
+
+        const Peer = struct {
+            fixture: *ThisFixture,
+            connection: std.net.Server.Connection,
+            failure: ?anyerror = null,
+
+            fn run(self: *@This()) void {
+                defer self.connection.stream.close();
+                self.serve() catch |err| {
+                    self.failure = err;
+                };
+            }
+
+            fn serve(self: *@This()) !void {
+                var buffer: [8192]u8 = undefined;
+                var server = std.http.Server.init(self.connection, &buffer);
+                var request = try server.receiveHead();
+                var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+                defer arena.deinit();
+                const a = arena.allocator();
+                const body = try (try request.reader()).readAllAlloc(a, 65536);
+                if (self.fixture.source) {
+                    try std.testing.expectEqual(std.http.Method.POST, request.head.method);
+                    const query = try text(try get(try parse(a, body), "query"));
+                    if (std.mem.indexOf(u8, query, "IndexRecipe") != null) {
+                        try request.respond(
+                            \\{"data":{"recipe":{"id":"r1","name":"Indexed recipe","createdAt":"2026-10-08T13:00:00Z","updatedAt":"2026-10-09T14:00:00Z","method":null,"ingredients":[],"rating":{"average":5,"count":2},"image":null,"inspirations":[],"tags":[]}}}
+                        , .{ .keep_alive = false });
+                    } else {
+                        try std.testing.expect(std.mem.indexOf(u8, query, "IndexTags") != null);
+                        try request.respond("{\"data\":{\"tags\":[{\"id\":\"t1\",\"name\":\"Indexed tag\"}]}}", .{ .keep_alive = false });
+                    }
+                    return;
+                }
+
+                var headers = request.iterateHeaders();
+                var key: ?[]const u8 = null;
+                while (headers.next()) |header| {
+                    if (std.ascii.eqlIgnoreCase(header.name, "x-typesense-api-key")) key = header.value;
+                }
+                try std.testing.expectEqualStrings("shared-fixture-key", key orelse return error.MissingKey);
+                const path = request.head.target;
+                if (std.mem.eql(u8, path, "/collections/recipes/documents/r1")) {
+                    try std.testing.expectEqual(std.http.Method.GET, request.head.method);
+                    try request.respond("{}", .{ .status = .not_found, .keep_alive = false });
+                } else if (std.mem.eql(u8, path, "/collections/tags")) {
+                    try std.testing.expectEqual(std.http.Method.GET, request.head.method);
+                    try request.respond("{\"fields\":[{\"name\":\"name_key\",\"type\":\"string\",\"infix\":true}]}", .{ .keep_alive = false });
+                } else if (std.mem.endsWith(u8, path, "/documents?action=upsert")) {
+                    try std.testing.expectEqual(std.http.Method.POST, request.head.method);
+                    const doc = try parse(a, body);
+                    const recipe = std.mem.startsWith(u8, path, "/collections/recipes/");
+                    try std.testing.expectEqualStrings(if (recipe) "r1" else "t1", try text(try get(doc, "id")));
+                    try std.testing.expectEqualStrings(if (recipe) "Indexed recipe" else "indexed tag", try text(try get(doc, if (recipe) "name" else "name_key")));
+                    if (self.fixture.writes.fetchAdd(1, .seq_cst) == 1) self.fixture.writing.set();
+                    try self.fixture.release.timedWait(3 * std.time.ns_per_s);
+                    try request.respond(if (recipe) "{\"id\":\"r1\"}" else "{\"id\":\"t1\"}", .{ .status = if (recipe) .created else .ok, .keep_alive = false });
+                } else if (std.mem.eql(u8, path, "/collections/tags/documents/export")) {
+                    try std.testing.expectEqual(std.http.Method.GET, request.head.method);
+                    try request.respond("{\"id\":\"t1\"}", .{ .keep_alive = false });
+                } else {
+                    try std.testing.expectEqual(std.http.Method.GET, request.head.method);
+                    try std.testing.expect(std.mem.startsWith(u8, path, "/collections/recipes/documents/search?"));
+                    try std.testing.expect(std.mem.indexOf(u8, path, "q=visible&") != null);
+                    const pool = &@import("http.zig").typesense_pool;
+                    pool.mutex.lock();
+                    var leased: usize = 0;
+                    for (pool.slots) |slot| {
+                        if (slot.leased) leased += 1;
+                    }
+                    pool.mutex.unlock();
+                    try std.testing.expectEqual(@as(usize, 3), leased);
+                    try request.respond(
+                        \\{"hits":[{"document":{"id":"visible","name":"Visible search","rating_average":0,"rating_count":0,"tag_ids":[]}}],"facet_counts":[],"found":1,"out_of":1,"page":1,"request_params":{"per_page":10},"search_cutoff":false}
+                    , .{ .keep_alive = false });
+                }
+            }
+        };
+
+        fn run(self: *@This()) void {
+            defer self.completed.set();
+            self.serve() catch |err| {
+                self.failure = err;
+            };
+        }
+
+        fn serve(self: *@This()) !void {
+            var peers: [6]Peer = undefined;
+            var threads: [6]std.Thread = undefined;
+            var count: usize = 0;
+            defer {
+                for (threads[0..count]) |thread| thread.join();
+            }
+            for (0..if (self.source) @as(usize, 2) else 6) |i| {
+                peers[i] = .{ .fixture = self, .connection = try testAccept(self.server) };
+                threads[i] = try std.Thread.spawn(.{}, Peer.run, .{&peers[i]});
+                count += 1;
+            }
+            for (threads[0..count]) |thread| thread.join();
+            count = 0;
+            for (peers[0..if (self.source) @as(usize, 2) else 6]) |peer| {
+                if (peer.failure) |err| return err;
+            }
+        }
+    };
+    const Worker = struct {
+        cfg: Config,
+        tag: bool,
+        failure: ?anyerror = null,
+        completed: std.Thread.ResetEvent = .{},
+
+        fn run(self: *@This()) void {
+            defer self.completed.set();
+            self.execute() catch |err| {
+                self.failure = err;
+            };
+        }
+
+        fn execute(self: *@This()) !void {
+            var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+            defer arena.deinit();
+            if (self.tag) {
+                var client = @import("http.zig").Client{ .h2c = false };
+                defer client.deinit();
+                try tags.rebuild(self.cfg, &client, arena.allocator());
+            } else {
+                var index = Index{ .cfg = self.cfg, .graphql_client = .{ .h2c = false } };
+                defer index.graphql_client.deinit();
+                try std.testing.expect(try index.reload(arena.allocator(), "r1"));
+            }
+        }
+    };
+
+    if (c.curl_global_init(c.CURL_GLOBAL_DEFAULT) != c.CURLE_OK) return error.CurlInit;
+    defer c.curl_global_cleanup();
+    defer {
+        @import("http.zig").typesense_pool.deinit();
+        @import("http.zig").typesense_pool = .{};
+    }
+    var source = try (try std.net.Address.parseIp("127.0.0.1", 0)).listen(.{});
+    defer source.deinit();
+    var backend = try (try std.net.Address.parseIp("127.0.0.1", 0)).listen(.{});
+    defer backend.deinit();
+    var frontend = try (try std.net.Address.parseIp("127.0.0.1", 0)).listen(.{});
+    defer frontend.deinit();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const cfg = Config{
+        .graphql = try std.fmt.allocPrint(a, "http://127.0.0.1:{d}/graphql", .{source.listen_address.getPort()}),
+        .typesense = try std.fmt.allocPrint(a, "http://127.0.0.1:{d}", .{backend.listen_address.getPort()}),
+        .key = "shared-fixture-key",
+        .nats = "",
+        .port = 0,
+        .state_dir = "",
+        .checkpoint = 0,
+    };
+    var source_fixture = Fixture{ .server = &source, .source = true };
+    var backend_fixture = Fixture{ .server = &backend };
+    const source_thread = try std.Thread.spawn(.{}, Fixture.run, .{&source_fixture});
+    defer source_thread.join();
+    const backend_thread = try std.Thread.spawn(.{}, Fixture.run, .{&backend_fixture});
+    defer backend_thread.join();
+    var recipe_worker = Worker{ .cfg = cfg, .tag = false };
+    var tag_worker = Worker{ .cfg = cfg, .tag = true };
+    const recipe_thread = try std.Thread.spawn(.{}, Worker.run, .{&recipe_worker});
+    defer {
+        backend_fixture.release.set();
+        recipe_thread.join();
+    }
+    const tag_thread = try std.Thread.spawn(.{}, Worker.run, .{&tag_worker});
+    defer {
+        backend_fixture.release.set();
+        tag_thread.join();
+    }
+    try backend_fixture.writing.timedWait(3 * std.time.ns_per_s);
+    var recipe_state = State{ .ready = true };
+    var tag_state = State{ .ready = true };
+    var ctx = ServerContext{ .cfg = cfg, .state = &recipe_state, .tag_state = &tag_state, .backup_mode = false, .testing_mode = false };
+    const client = try testClient(frontend.listen_address);
+    defer client.close();
+    const handler = try std.Thread.spawn(.{}, handleConnection, .{ &ctx, try testAccept(&frontend) });
+    defer {
+        std.posix.shutdown(client.handle, .both) catch {};
+        handler.join();
+    }
+    try client.writeAll("POST /search HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: 15\r\n\r\n{\"q\":\"visible\"}");
+    try testResponse(client, 200, "\"id\":\"visible\",\"name\":\"Visible search\"", false, true);
+    try std.testing.expectError(error.Timeout, recipe_worker.completed.timedWait(std.time.ns_per_ms));
+    try std.testing.expectError(error.Timeout, tag_worker.completed.timedWait(std.time.ns_per_ms));
+    backend_fixture.release.set();
+    try recipe_worker.completed.timedWait(3 * std.time.ns_per_s);
+    try tag_worker.completed.timedWait(3 * std.time.ns_per_s);
+    if (recipe_worker.failure) |err| return err;
+    if (tag_worker.failure) |err| return err;
+    try source_fixture.completed.timedWait(3 * std.time.ns_per_s);
+    try backend_fixture.completed.timedWait(3 * std.time.ns_per_s);
+    if (source_fixture.failure) |err| return err;
+    if (backend_fixture.failure) |err| return err;
+}
+
 fn testWaitIdle(pool: *transport.Pool, expected: usize) !void {
     var timer = try std.time.Timer.start();
     while (timer.read() < 3 * std.time.ns_per_s) {

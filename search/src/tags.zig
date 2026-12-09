@@ -24,7 +24,7 @@ fn inventory(root: json.Value) ![]json.Value {
     return json.array(try json.get(try json.get(root, "data"), "tags"));
 }
 
-fn rebuild(cfg: Config, client: *Client, a: Allocator) !void {
+pub fn rebuild(cfg: Config, client: *Client, a: Allocator) !void {
     var index = Index{ .cfg = cfg };
     const source = try client.post(a, cfg.graphql, try json.encode(a, .{ .query = operations.IndexTags, .variables = json.object(a) }));
     if (source.status != 200) return error.GraphqlUnavailable;
