@@ -9,6 +9,7 @@ using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using ModelContextProtocol;
+using StrawberryShake;
 using Xunit;
 using Xunit.Abstractions;
 
@@ -92,11 +93,59 @@ public sealed class GraphQLTransportTests(ITestOutputHelper output)
             return context.Response.WriteAsJsonAsync(new { data = new { onlineServices = Array.Empty<string>() } });
         });
         await using var services = CreateServices(server);
-        using var client = services.GetRequiredService<IHttpClientFactory>().CreateClient(McpClient.ClientName);
-        using var body = new StringContent("""{"query":"{onlineServices}"}""");
-        var exception = await Assert.ThrowsAsync<HttpRequestException>(() => client.PostAsync("graphql", body));
+        var exception = await Assert.ThrowsAsync<HttpRequestException>(() =>
+            services.GetRequiredService<IMcpClient>().OnlineServices.ExecuteAsync());
+        Assert.Equal(HttpRequestError.HttpProtocolError, exception.HttpRequestError);
         output.WriteLine($"HTTP/1-only peer rejected: {exception.HttpRequestError}: {exception.Message}");
         Assert.Equal(0, requests);
+    }
+
+    [Fact]
+    public async Task Generated_multipart_upload_preserves_file_and_variables_over_h2c()
+    {
+        var bytes = Enumerable.Range(0, 65536).Select(index => (byte)index).ToArray();
+        await using var server = await StartServer(HttpProtocols.Http2, async context =>
+        {
+            Assert.Equal("HTTP/2", context.Request.Protocol);
+            Assert.Equal($"{context.Request.Scheme}://{context.Request.Host}", context.Request.Headers.Origin);
+            var form = await context.Request.ReadFormAsync();
+            using var operations = JsonDocument.Parse(form["operations"].ToString());
+            Assert.Equal("AddImage", operations.RootElement.GetProperty("operationName").GetString());
+            var variables = operations.RootElement.GetProperty("variables");
+            Assert.Equal("recipe-id", variables.GetProperty("recipeId").GetString());
+            Assert.Equal(JsonValueKind.Null, variables.GetProperty("file").ValueKind);
+            var file = Assert.Single(form.Files);
+            using var map = JsonDocument.Parse(form["map"].ToString());
+            Assert.Equal("variables.file", map.RootElement.GetProperty(file.Name)[0].GetString());
+            Assert.Equal("image.png", file.FileName);
+            Assert.Equal("image/png", file.ContentType);
+            using var received = new MemoryStream();
+            await file.CopyToAsync(received);
+            Assert.Equal(bytes, received.ToArray());
+            await context.Response.WriteAsJsonAsync(new
+            {
+                data = new
+                {
+                    addImage = new
+                    {
+                        __typename = "ImageMetadata",
+                        id = "image-id",
+                        url = "/public/image-id",
+                        thumbUrl = "/public/image-id/thumb",
+                        width = 32,
+                        height = 32,
+                        size = bytes.Length,
+                    },
+                },
+            });
+        });
+        await using var services = CreateServices(server);
+        using var stream = new MemoryStream(bytes);
+        var result = await services.GetRequiredService<IMcpClient>().AddImage.ExecuteAsync(
+            "recipe-id", new Upload(stream, "image.png", "image/png"));
+        Assert.Empty(result.Errors);
+        Assert.Equal("image-id", result.Data!.AddImage!.Id);
+        Assert.Equal(bytes.Length, result.Data.AddImage.Size);
     }
 
     [Fact]
