@@ -156,7 +156,7 @@ recovery_identity() {
       '{name:$pvc.metadata.name,uid:$pvc.metadata.uid,pvcSpec:$pvc.spec,
         volumeName:$pv.metadata.name,volumeUid:$pv.metadata.uid,pvSpec:$pv.spec}' \
       >> "$work/reset-volumes.jsonl" || return 1
-  done < <(jq -r '.volumes | keys[]' "$work/config.json")
+  done < <(jq -r '.volumes | keys[] | select(. != "prometheus" and . != "grafana")' "$work/config.json")
   jq -sn --arg context "$context" --arg cluster "$cluster" --arg target "$target" --arg ns "$namespace" \
     --arg configSha256 "$(sha256sum "$work/config.json" | cut -d ' ' -f 1)" \
     --arg systemUid "$(jq -er .metadata.uid "$work/reset-system.json")" \
@@ -245,13 +245,13 @@ recovery_install_barrier() {
     -p '{"spec":{"ports":[{"port":80,"targetPort":3000}]}}' > /dev/null
 }
 
-# Stop every owned controller, not just the normal Deployments. Foreign workloads
-# are never changed; any foreign mount prevents clearing.
+# Stop application controllers, preserving isolated monitoring. Foreign workloads
+# are never changed; any foreign application-storage mount prevents clearing.
 recovery_stop_workers() {
   local kind name pod deadline resource rv
   kube get deployments,statefulsets,replicasets,replicationcontrollers,daemonsets,jobs,cronjobs,horizontalpodautoscalers,pods \
     -o json > "$work/reset-workers.json" || return 1
-  jq -e --argjson claims "$(jq -c '.volumes | keys' "$work/config.json")" '
+  jq -e --argjson claims "$(jq -c '.volumes | del(.prometheus,.grafana) | keys' "$work/config.json")" '
     all(.items[] | select(.metadata.labels["app.kubernetes.io/part-of"] != "recipe-db");
       .kind != "HorizontalPodAutoscaler"
       and all((.spec.template.spec.volumes[]?, .spec.jobTemplate.spec.template.spec.volumes[]?) |
@@ -296,17 +296,19 @@ recovery_stop_workers() {
             -p '{"spec":{"template":{"spec":{"nodeSelector":{"recipe-db/recovery-stopped":"true"}}}}}' > /dev/null || return 1
           ;;
       esac
-    done < <(jq -r --arg kind "$kind" --arg guard "recovery-guard-${backup_id:-}" '.items[] |
+    done < <(jq -r --arg kind "$kind" --arg guard "recovery-guard-${backup_id:-}" "$production_monitoring_jq"'.items[] |
       select(.kind == $kind and .metadata.labels["app.kubernetes.io/part-of"] == "recipe-db"
         and .metadata.name != $guard) |
+      select(monitoring | not) |
       .metadata.name' "$work/reset-workers.json")
   done
   deadline=$((SECONDS + timeout))
   while :; do
     kube get deployments,statefulsets,replicasets,replicationcontrollers,daemonsets,jobs,cronjobs,horizontalpodautoscalers \
       -o json > "$work/reset-stopped-controllers.json" || return 1
-    if jq -e --arg guard "recovery-guard-${backup_id:-}" '
-      all(.items[] | select(.metadata.labels["app.kubernetes.io/part-of"] == "recipe-db");
+    if jq -e --arg guard "recovery-guard-${backup_id:-}" "$production_monitoring_jq"'
+      all(.items[] | select(.metadata.labels["app.kubernetes.io/part-of"] == "recipe-db") |
+        select(monitoring | not);
       if .kind == "Deployment" or .kind == "StatefulSet" or .kind == "ReplicaSet"
         or .kind == "ReplicationController" then (.spec.replicas // 1) == 0
       elif .kind == "Job" then .spec.suspend == true or .metadata.name == $guard
@@ -323,17 +325,19 @@ recovery_stop_workers() {
   while IFS= read -r pod; do
     kube delete pod "$pod" --wait=true --timeout="${timeout}s" > /dev/null || return 1
     backup_wait_pod_gone "$pod" || return 1
-  done < <(jq -r --arg guard "${backup_id:-}" '.items[] |
+  done < <(jq -r --arg guard "${backup_id:-}" "$production_monitoring_jq"'.items[] |
     select(.metadata.labels["app.kubernetes.io/part-of"] == "recipe-db"
       and ($guard == "" or .metadata.labels["recipe-db/recovery-guard"] != $guard)) |
+    select(monitoring | not) |
     .metadata.name' "$work/reset-worker-pods.json")
   deadline=$((SECONDS + timeout))
   while :; do
     kube get pods -o json > "$work/reset-stopped-pods.json" || return 1
-    if jq -e --arg guard "${backup_id:-}" --argjson claims "$(jq -c '.volumes | keys' "$work/config.json")" '
+    if jq -e --arg guard "${backup_id:-}" --argjson claims "$(jq -c '.volumes | del(.prometheus,.grafana) | keys' "$work/config.json")" "$production_monitoring_jq"'
       all(.items[];
         (.metadata.labels["app.kubernetes.io/part-of"] != "recipe-db"
-          or ($guard != "" and .metadata.labels["recipe-db/recovery-guard"] == $guard))
+          or ($guard != "" and .metadata.labels["recipe-db/recovery-guard"] == $guard)
+          or monitoring)
         and all(.spec.volumes[]? | .persistentVolumeClaim.claimName // empty;
           . as $claim | ($claims | index($claim)) == null))' "$work/reset-stopped-pods.json" > /dev/null; then
       return 0
@@ -971,7 +975,7 @@ recovery_prepare_live_inventory() {
     if jq -e '.reset.liveInventory.source == "previous" or
       .reset.liveInventory.source == "handoff"' "$state/restore-state.json" > /dev/null; then
       [[ -f $work/reset-previous-release/rendered.yml ]] || return 1
-      yq -o=json -I=0 'select(.kind == "Deployment")' \
+      yq -o=json -I=0 'select(.kind == "Deployment" and .metadata.name != "prometheus" and .metadata.name != "grafana")' \
         "$work/reset-previous-release/rendered.yml" | jq -s '.' > "$work/reset-completed-previous.json" || return 1
     fi
     jq -e --arg artifact "$artifact" --arg revision "$revision" \
@@ -1013,7 +1017,7 @@ recovery_prepare_live_inventory() {
     $phase == empty-target ]] \
     && jq -e '.reset.liveInventory.source == "handoff"' "$state/restore-state.json" > /dev/null; then
     [[ -f $work/reset-previous-release/rendered.yml ]] || return 1
-    yq -o=json -I=0 'select(.kind == "Deployment")' \
+    yq -o=json -I=0 'select(.kind == "Deployment" and .metadata.name != "prometheus" and .metadata.name != "grafana")' \
       "$work/reset-previous-release/rendered.yml" | jq -s '.' > "$work/reset-expected-live.json" || return 1
     jq '.reset.liveInventory // null' "$state/restore-state.json" \
       > "$work/reset-prior-uid-journal.json" || return 1
@@ -1033,7 +1037,7 @@ recovery_prepare_live_inventory() {
       $phase == empty-target ]] \
       && jq -e '.reset.previousRestore != null' "$state/restore-state.json" > /dev/null; }; then
     [[ -f $work/reset-previous-release/rendered.yml ]] || return 1
-    yq -o=json -I=0 'select(.kind == "Deployment")' \
+    yq -o=json -I=0 'select(.kind == "Deployment" and .metadata.name != "prometheus" and .metadata.name != "grafana")' \
       "$work/reset-previous-release/rendered.yml" | jq -s '.' > "$work/reset-expected-live.json" || return 1
     jq '(.reset.pendingRestoreState // .reset.previousRestore).reset.liveInventory // null' \
       "$state/restore-state.json" > "$work/reset-prior-uid-journal.json" || return 1
@@ -1045,9 +1049,10 @@ recovery_prepare_live_inventory() {
       and .restoreMode == null' "$state/restore-state.json" > /dev/null || return 1
     kube get deployments -o json > "$work/reset-preview-live.json" || return 1
     jq -e '.items | type == "array"' "$work/reset-preview-live.json" > /dev/null || return 1
-    if jq -e '.items | length > 0' "$work/reset-preview-live.json" > /dev/null; then
+    if jq -e "$production_monitoring_jq"'.items | map(select(monitoring | not)) | length > 0' \
+      "$work/reset-preview-live.json" > /dev/null; then
       if [[ -n $recovery_handoff_inventory_artifact ]]; then
-        yq -o=json -I=0 'select(.kind == "Deployment")' \
+        yq -o=json -I=0 'select(.kind == "Deployment" and .metadata.name != "prometheus" and .metadata.name != "grafana")' \
           "$work/reset-previous-release/rendered.yml" | jq -s '.' > "$work/reset-expected-live.json" || return 1
         recovery_inventory_source=handoff
       else
@@ -1081,10 +1086,10 @@ recovery_validate_live_deployments() {
     --slurpfile selected "$work/reset-startup-rendered.json" \
     --slurpfile initial "$work/reset-initial-live.json" \
     --slurpfile inherited "$work/reset-prior-uid-journal.json" \
-    --slurpfile state "$restore_state/restore-state.json" '
+    --slurpfile state "$restore_state/restore-state.json" "$production_monitoring_jq"'
     (if $newGeneration then null else $state[0].reset.liveInventory end) as $saved |
     ($saved.removed // []) as $removed | ($saved.pending // null) as $pending |
-    .items as $live |
+    [.items[] | select(monitoring | not)] as $live |
     ($live | type == "array") and ($expected[0] | type == "array")
     and ([$expected[0][].metadata.name] | length) == ([$expected[0][].metadata.name] | unique | length)
     and ([$live[].metadata.name] | length) == ([$live[].metadata.name] | unique | length)
@@ -1165,7 +1170,7 @@ recovery_validate_live_deployments() {
     return 1
   }
   if jq -e '. == null' "$work/reset-initial-live.json" > /dev/null; then
-    jq '[.items[] | {name:.metadata.name,uid:.metadata.uid}]' \
+    jq "$production_monitoring_jq"'[.items[] | select(monitoring | not) | {name:.metadata.name,uid:.metadata.uid}]' \
       "$work/reset-live-deployments.json" > "$work/reset-initial-live.next" \
       && mv "$work/reset-initial-live.next" "$work/reset-initial-live.json" || return 1
   fi
@@ -1464,7 +1469,7 @@ recovery_reset() {
     # shellcheck disable=SC2016
     restore_state_update --arg source "$recovery_inventory_source" \
       --arg artifact "$live_inventory_artifact" --arg revision "$live_inventory_revision" \
-      --argjson entries "$(jq -c '[.items[] | {name:.metadata.name,uid:.metadata.uid}]' \
+      --argjson entries "$(jq -c "$production_monitoring_jq"'[.items[] | select(monitoring | not) | {name:.metadata.name,uid:.metadata.uid}]' \
         "$work/reset-live-deployments.json")" \
       '(if .reset.liveInventory == null then . else
         .reset.liveInventoryHistory=((.reset.liveInventoryHistory // []) + [.reset.liveInventory]) end)

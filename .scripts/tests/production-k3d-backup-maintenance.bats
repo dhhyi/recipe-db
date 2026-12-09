@@ -10,12 +10,14 @@ load production-k3d-backup-helpers
   prepare_grouped_backup
   prepare_monitoring_lifecycle
   jq '(.items[] | select(.metadata.name == "prometheus" or .metadata.name == "grafana")
-    | .status.readyReplicas) = 0' "$MOCK_LOG.deployments" > deployments.next
+    | .spec.replicas, .status.readyReplicas) = 0' "$MOCK_LOG.deployments" > deployments.next
   mv deployments.next "$MOCK_LOG.deployments"
+  run bash .scripts/production-k3d.sh backup-run "$VALUES" "$ARTIFACT" "$FIXTURE_ROOT/backups/unavailable-monitoring"
+  [ "$status" -eq 0 ]
   prepare_captured_release
   jq -e '.maintenanceRestored == true' "$STATE/backup-state.json"
   jq -e 'all(.items[] | select(.metadata.name == "prometheus" or .metadata.name == "grafana");
-    .spec.replicas == 1)' "$MOCK_LOG.deployments"
+    .spec.replicas == 0)' "$MOCK_LOG.deployments"
   jq -e '[.inventory[].service] | sort == ["images","recipes","tags"]' "$STATE/manifest.json"
   run ! grep -E 'patch deployment/(grafana|prometheus).*"replicas":0' "$MOCK_LOG"
   run ! grep -E 'rollout status deployment/(grafana|prometheus)' "$MOCK_LOG"

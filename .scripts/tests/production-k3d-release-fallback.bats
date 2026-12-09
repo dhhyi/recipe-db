@@ -7,6 +7,7 @@ load production-k3d-setup
 load production-k3d-backup-helpers
 
 @test "marker-only fallback stages the previous release across the checkout handoff" {
+  prepare_monitoring_lifecycle
   printf '*\n' > .gitignore
   git add -f .gitignore
   git -c user.name=Test -c user.email=test@example.invalid commit -qm 'Ignore generated fixture files'
@@ -56,7 +57,9 @@ load production-k3d-backup-helpers
     and any(.candidateHistory[]; .postCheckDisposition.choice == "temporary-fix")
     and .postCheckDisposition == null
   ' "$STATE/backup-state.json" > /dev/null
-  jq -e 'all(.items[]; .spec.replicas == 0)' "$MOCK_LOG.deployments" > /dev/null
+  jq -e 'all(.items[] | select(.metadata.name != "prometheus" and .metadata.name != "grafana");
+    .spec.replicas == 0)' "$MOCK_LOG.deployments" > /dev/null
+  run ! grep -E 'patch deployment/(grafana|prometheus).*"replicas":0' "$MOCK_LOG"
   jq -e --arg holder "$HOLDER" --arg old "$ARTIFACT" '
     .spec.holderIdentity == $holder
     and .metadata.annotations["recipe-db/release"] == $old

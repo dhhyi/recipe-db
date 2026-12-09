@@ -2179,7 +2179,8 @@ backup_preflight_replica_support() {
   jq -c 'select(.backupRole == "authoritative-read-only" or .backupRole == "cleanup-participant")' \
     "$work/projects.jsonl" > "$work/preflight-backup-participants.jsonl" || return 1
   kube get deployments -o json > "$work/preflight-backup-deployments.json" || return 1
-  jq '[.items[] | {name:.metadata.name,replicas:(.spec.replicas // 1)}]' \
+  jq '[.items[] | select(.metadata.name != "prometheus" and .metadata.name != "grafana") |
+    {name:.metadata.name,replicas:(.spec.replicas // 1)}]' \
     "$work/preflight-backup-deployments.json" > "$work/preflight-backup-workloads.json" || return 1
   backup_require_active_participants "$work/preflight-backup-workloads.json" \
     "$work/preflight-backup-participants.jsonl" || return 1
@@ -3203,8 +3204,8 @@ release_stage() {
   yq 'select(.metadata.namespace == "kube-system" and .kind != "Job" and .kind != "CronJob")' \
     "$work/rendered.yml" > "$work/infrastructure.yml"
   yq 'select(.metadata.namespace != "kube-system" and .kind != "Job" and .kind != "CronJob") |
-    if .kind == "Deployment" and .metadata.name != "prometheus" and .metadata.name != "grafana"
-      then .spec.replicas=0 else . end' \
+    select(.kind != "Deployment" or (.metadata.name != "prometheus" and .metadata.name != "grafana")) |
+    if .kind == "Deployment" then .spec.replicas=0 else . end' \
     "$work/rendered.yml" > "$work/staged-application.yml"
   candidate_workloads=$(yq -o=json -I=0 'select(.kind == "Deployment" and
     .metadata.name != "prometheus" and .metadata.name != "grafana")' "$work/rendered.yml" \
@@ -3348,7 +3349,8 @@ release_fallback_stage() {
     || production_fail "failed candidate workloads do not match the retained artifact"
   jq -e --arg candidate "$failed_candidate" --slurpfile state "$snapshot/backup-state.json" '
     . as $actual |
-    ($actual.items | length) == ($state[0].candidate.workloads | length)
+    ([$actual.items[] | select(.metadata.name != "prometheus" and .metadata.name != "grafana")] | length)
+      == ($state[0].candidate.workloads | length)
     and all($state[0].candidate.workloads[]; . as $wanted |
       any($actual.items[]; .metadata.name == $wanted.name
         and .spec.template.metadata.annotations["recipe-db/release"] == $candidate))
@@ -3361,7 +3363,7 @@ release_fallback_stage() {
       and any(.env[]?; .name == "MODE" and .value == "backup")))' \
     "$work/fallback-deployments.json" > /dev/null \
     || production_fail "GraphQL is not ready behind the maintenance barrier; keep access blocked and inspect"
-  jq -c '[.items[].metadata.name | select(. != "graphql")]' \
+  jq -c '[.items[].metadata.name | select(. != "graphql" and . != "prometheus" and . != "grafana")]' \
     "$work/fallback-deployments.json" > "$work/fallback-workloads.json" \
     || return 1
   backup_stop "$(< "$work/fallback-workloads.json")" || return 1
@@ -5450,6 +5452,17 @@ release_reopen() {
     "$(jq -cn --arg openedAt "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '{accessOpenedAt:$openedAt}')" \
     || return 1
   cluster_operation_lock_update operator-reopened || return 1
+  if ! (
+    render || exit 1
+    $monitoring_enabled || exit 0
+    yq 'select(.kind == "Deployment" and
+      (.metadata.name == "prometheus" or .metadata.name == "grafana"))' \
+      "$work/rendered.yml" > "$work/monitoring-workloads.yml" \
+      && kube apply -f "$work/monitoring-workloads.yml" > /dev/null \
+      && provision_monitoring_share false
+  ); then
+    printf 'production: warning: monitoring upgrade or sharing failed; application access remains open\n' >&2
+  fi
   if jq -e '.readOnlyCheck.outcome == "unavailable"' "$snapshot/backup-state.json" > /dev/null; then
     printf 'production: application access reopened by explicit operator sign-off without read-only verification; run write checks and record their result\n'
   else
@@ -5489,7 +5502,7 @@ release_disposition() {
     }
     kube get deployments -o json > "$work/temporary-fix-deployments.json" \
       || production_fail "cannot inspect candidate workloads before temporary-fix handoff"
-    jq -c '[.items[].metadata.name | select(. != "graphql")]' \
+    jq -c '[.items[].metadata.name | select(. != "graphql" and . != "prometheus" and . != "grafana")]' \
       "$work/temporary-fix-deployments.json" > "$work/temporary-fix-workloads.json" \
       || return 1
     backup_stop "$(< "$work/temporary-fix-workloads.json")" || return 1

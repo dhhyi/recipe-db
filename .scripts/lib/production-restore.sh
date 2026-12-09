@@ -3,6 +3,15 @@
 # SC2016: GraphQL variables and remote shell expressions must stay literal.
 # shellcheck disable=SC2034,SC2154,SC2016
 
+production_monitoring_jq='
+  def monitoring:
+    .metadata.labels["app.kubernetes.io/name"] as $name |
+    .metadata.labels["app.kubernetes.io/part-of"] == "recipe-db"
+    and ($name == "prometheus" or $name == "grafana" or $name == "grafana-public-share")
+    and all((.spec.template.spec // .spec).volumes[]?;
+      .hostPath == null and
+      (.persistentVolumeClaim == null or .persistentVolumeClaim.claimName == $name));
+'
 restore_validate_staging_limit() {
   local value=$1
   [[ $value =~ ^[0-9]+$ ]] \
@@ -551,18 +560,11 @@ restore_migration_target() {
   jq -e \
     --slurpfile barrier "$work/restore-backup-graphql-chain.json" \
     --slurpfile stopped "$work/restore-preflight-pods.json" \
-    --slurpfile guard "$work/restore-validated-guard.json" 'all(.items[];
+    --slurpfile guard "$work/restore-validated-guard.json" "$production_monitoring_jq"'all(.items[];
     . as $resource |
     if any($guard[0].items[]; . == $resource)
       or any($barrier[0].items[]; . == $resource) then true
-    elif (.kind == "Deployment" or .kind == "ReplicaSet") and
-      (.metadata.labels["app.kubernetes.io/name"] == "prometheus" or
-       .metadata.labels["app.kubernetes.io/name"] == "grafana") then
-      .metadata.labels["app.kubernetes.io/name"] as $name |
-      all(.spec.template.spec.volumes[]?; .hostPath == null and
-        (.persistentVolumeClaim == null or .persistentVolumeClaim.claimName == $name))
-    elif .kind == "Job" and .metadata.name == "grafana-public-share" then
-      all(.spec.template.spec.volumes[]?; .hostPath == null and .persistentVolumeClaim == null)
+    elif monitoring then true
     elif .kind == "Deployment" or .kind == "StatefulSet" or
          .kind == "ReplicaSet" then
       (.spec.replicas // 0) == 0 and (.status.replicas // 0) == 0
@@ -587,9 +589,10 @@ restore_migration_target() {
 
   kube get pvc -o json > "$work/restore-existing-pvcs.json"
   jq -e --arg ns "$namespace" --arg storage "$storage_class" \
-    --argjson volumes "$(jq -c '.volumes | keys' "$work/config.json")" '
-    ([.items[].metadata.name] | sort) == ($volumes | sort)
-    and all(.items[];
+    --argjson volumes "$(jq -c '.volumes | del(.prometheus,.grafana) | keys' "$work/config.json")" '
+    [.items[] | select(.metadata.name != "prometheus" and .metadata.name != "grafana")] as $application |
+    ([$application[].metadata.name] | sort) == ($volumes | sort)
+    and all($application[];
       .metadata.namespace == $ns
       and .metadata.labels["app.kubernetes.io/part-of"] == "recipe-db"
       and .status.phase == "Bound"
@@ -1018,9 +1021,10 @@ EOF
     --argjson workloads "$(jq -c '[.[].name]' "$work/prior-workloads.json")" \
     --argjson helpers "$(jq -c '[.volumes | keys[] | "restore-volume-" + .]' "$work/config.json")" \
     --slurpfile inventory "$work/recovery-controller-inventory.json" \
-    --rawfile script "$work/restore-guard.sh" '
+    --rawfile script "$work/restore-guard.sh" "$production_monitoring_jq"'
     def names($kind): [$inventory[0].items[] |
       select(.kind == $kind and .metadata.labels["app.kubernetes.io/part-of"] == "recipe-db") |
+      select(monitoring | not) |
       .metadata.name | select(type == "string" and test("^[a-z0-9][a-z0-9.-]*$"))] | unique;
     (names("Deployment") + $workloads | unique) as $allWorkloads |
     names("StatefulSet") as $statefulSets | names("ReplicaSet") as $replicaSets |
@@ -1560,7 +1564,7 @@ restore_stop_migration_recovery() {
 
 restore_workers_terminated() {
   jq -e --arg holder "$backup_id" --arg ns "$namespace" \
-    --arg guardUid "${2-${restore_guard_uid:-}}" '
+    --arg guardUid "${2-${restore_guard_uid:-}}" "$production_monitoring_jq"'
     def stopped($spec; $statuses):
       ($spec | type) == "array" and ($statuses | type) == "array"
       and ($spec | length) == ($statuses | length)
@@ -1578,11 +1582,7 @@ restore_workers_terminated() {
               and (sub("[.][0-9]+Z$"; "Z") as $finished |
                 (try ($finished | fromdateiso8601 | todateiso8601) catch "") == $finished)))));
     all(.items[];
-    (.metadata.labels["app.kubernetes.io/part-of"] == "recipe-db"
-      and (.metadata.labels["app.kubernetes.io/name"] as $name |
-        ($name == "prometheus" or $name == "grafana" or $name == "grafana-public-share")
-        and all(.spec.volumes[]?; .hostPath == null and
-          (.persistentVolumeClaim == null or .persistentVolumeClaim.claimName == $name))))
+    monitoring
     or
     ($guardUid != "" and .metadata.namespace == $ns and .metadata.deletionTimestamp == null
       and (.metadata.uid | type == "string" and length > 0)
@@ -1802,7 +1802,8 @@ restore_validate_stopped_manifest() {
 }
 
 restore_preflight_startup_inventory() {
-  yq -o=json -I=0 'select(.kind == "Deployment")' "$work/rendered.yml" \
+  yq -o=json -I=0 'select(.kind == "Deployment" and
+    .metadata.name != "prometheus" and .metadata.name != "grafana")' "$work/rendered.yml" \
     | jq -s '.' > "$work/reset-startup-rendered.json" || return 1
   jq '{items:.}' "$work/reset-startup-rendered.json" > "$work/reset-startup-prospective.json" || return 1
   lifecycle_inventory "$work/reset-startup-prospective.json" "$work/reset-startup-rendered.json" \

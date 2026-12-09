@@ -1221,7 +1221,11 @@ PY
       *"apply -f "*staged-application.yml)
         last="${*: -1}"
         yq -o=json -I=0 'select(.kind == "Deployment")' "$last" |
-          jq -s '{items:map(. + {status:{readyReplicas:.spec.replicas}})}' > "$MOCK_LOG.deployments"
+          jq -s --slurpfile existing "$MOCK_LOG.deployments" \
+            '{items:(map(. + {status:{readyReplicas:.spec.replicas}}) +
+              [$existing[0].items[] | select(.metadata.name == "prometheus" or .metadata.name == "grafana")])}' \
+            > "$MOCK_LOG.deployments.next"
+        mv "$MOCK_LOG.deployments.next" "$MOCK_LOG.deployments"
         handled=true ;;
       *" get deployment "*"-o json"*)
         name="${*: -3:1}"
