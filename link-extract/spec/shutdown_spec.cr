@@ -3,6 +3,8 @@ require "http/client"
 require "http/server"
 
 private def with_server(mode : String?, &)
+  # The application uses a fixed port; refuse to test against another listener.
+  TCPServer.new("127.0.0.1", 8081).close
   process = Process.new(
     "#{__DIR__}/../target/link-extract",
     env: {"MODE" => mode, "DATA_LOCATION" => nil},
@@ -13,8 +15,13 @@ private def with_server(mode : String?, &)
   spawn { status.send(process.wait) }
 
   begin
-    deadline = Time.monotonic + 5.seconds
+    deadline = Time.instant + 5.seconds
     loop do
+      select
+      when result = status.receive
+        fail "Link Extract exited before becoming healthy: #{result}"
+      else
+      end
       begin
         client = HTTP::Client.new("127.0.0.1", 8081)
         client.connect_timeout = 100.milliseconds
@@ -24,25 +31,26 @@ private def with_server(mode : String?, &)
       ensure
         client.try &.close
       end
-      raise "Link Extract did not become healthy" if Time.monotonic >= deadline
+      raise "Link Extract did not become healthy" if Time.instant >= deadline
       sleep 10.milliseconds
     end
     yield process, status
   ensure
     if Process.exists?(process.pid)
       process.signal(Signal::KILL)
+      status.receive
     end
-    process.wait
   end
 end
 
 private def stop_server(process, status)
-  started = Time.monotonic
+  started = Time.instant
   process.signal(Signal::TERM)
   select
   when result = status.receive
+    result.success?.should be_true
     result.exit_code.should eq(0)
-    (Time.monotonic - started).should be < 5.seconds
+    (Time.instant - started).should be < 5.seconds
   when timeout(5.seconds)
     fail "Link Extract did not exit within five seconds of SIGTERM"
   end

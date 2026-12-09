@@ -11,6 +11,7 @@ devcontainer:
       - build-essential
       - libevent-dev
       - libgc-dev
+      - libpcre2-dev
       - libssl-dev
       - libxml2-dev
       - libyaml-dev
@@ -67,4 +68,4 @@ check: |
 test: |
   mkdir -p target
   crystal build main.cr -o target/link-extract
-  crystal spec
+  crystal spec -Duse_pcre2
