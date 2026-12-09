@@ -6,6 +6,21 @@ load production-k3d-setup
 
 load production-k3d-backup-helpers
 
+@test "candidate recovery proceeds without waiting for unavailable monitoring" {
+  prepare_monitoring_lifecycle
+  prepare_candidate_release
+  complete_candidate_release no-migration-required
+  jq '(.items[] | select(.metadata.name == "prometheus" or .metadata.name == "grafana")
+    | .status.readyReplicas) = 0' "$MOCK_LOG.deployments" > deployments.next
+  mv deployments.next "$MOCK_LOG.deployments"
+  export MOCK_GRAFANA_SHARE_FAIL=true
+  run bash .scripts/production-k3d.sh release-start "$VALUES" "$STATE" "$CANDIDATE"
+  [ "$status" -eq 0 ]
+  [[ $output == *"monitoring public-share provisioning started asynchronously"* ]]
+  jq -e '.status == "release-ready" and .phase == "ready"' "$STATE/backup-state.json"
+  run ! grep -E 'rollout status deployment/(grafana|prometheus)|wait --for=condition=complete job/grafana-public-share' "$MOCK_LOG"
+}
+
 @test "grouped candidate preserves concurrent startup and the GraphQL barrier" {
   prepare_grouped_backup
   prepare_candidate_release

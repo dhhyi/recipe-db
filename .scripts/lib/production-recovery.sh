@@ -763,7 +763,7 @@ recovery_validate_pending_restore_handoff() {
     any($deployments.items[]; .metadata.name == "graphql"
       and any(.spec.template.spec.containers[];
         .name == "graphql" and any(.env[]?; .name == "MODE" and .value == "maintenance")))
-    and all($deployments.items[];
+    and all($deployments.items[] | select(.metadata.name != "prometheus" and .metadata.name != "grafana");
       .spec.template.metadata.annotations["recipe-db/release"] == $state[0].artifact
       and (if $expiredGuard then (.spec.replicas // 0) == 0 and (.status.replicas // 0) == 0
         else (.status.readyReplicas // 0) == (.spec.replicas // 1) end))

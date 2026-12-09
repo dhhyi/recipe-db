@@ -5,6 +5,21 @@
 load production-k3d-setup
 load production-k3d-restore-setup
 
+@test "monitoring provisioning failure does not block restored application recovery" {
+  prepare_monitoring_lifecycle
+  restore_fixture
+  export MOCK_GRAFANA_SHARE_APPLY_FAIL=true
+  run_restore
+  [ "$status" -eq 0 ]
+  [[ $output == *"warning: monitoring public sharing is unavailable; application recovery continues"* ]]
+  jq -e '.status == "awaiting-signoff" and .readChecks.status == "passed"' \
+    "$RESTORE_STATE/restore-state.json"
+  jq -e '[.items[] | select(.metadata.name == "prometheus" or .metadata.name == "grafana")] |
+    length == 2 and all(.[]; .spec.replicas == 1)' "$MOCK_LOG.restore-deployments"
+  run ! grep -E 'rollout status deployment/(grafana|prometheus)|wait --for=condition=complete job/grafana-public-share' "$MOCK_LOG"
+  run ! grep -E 'restore-volume-(grafana|prometheus)' "$MOCK_LOG"
+}
+
 @test "current tooling restores immutable older release sources without changing checkout" {
   restore_fixture
   export MOCK_SOURCE_REVISION="$MOCK_REVISION"

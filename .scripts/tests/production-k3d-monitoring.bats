@@ -35,10 +35,9 @@ EOF
   [ "$(grep -c 'apply -f .*grafana-public-share.yml' "$MOCK_LOG")" -eq 2 ]
   grep -q 'delete job grafana-public-share' "$MOCK_LOG"
   [ "$(grep -c 'wait --for=condition=complete job/grafana-public-share' "$MOCK_LOG")" -eq 2 ]
-  local ready share
-  ready=$(awk '/rollout status deployment\/grafana/ {print NR; exit}' "$MOCK_LOG")
-  share=$(awk '/apply -f .*grafana-public-share.yml/ {print NR; exit}' "$MOCK_LOG")
-  [ "$ready" -lt "$share" ]
+  awk '/rollout status deployment\/grafana/ {ready=NR}
+    /apply -f .*grafana-public-share.yml/ {if (!ready || ready >= NR) exit 1; ready=0; shares++}
+    END {if (shares != 2) exit 1}' "$MOCK_LOG"
 }
 
 @test "monitoring provisioning failure is not reported as a successful deployment" {
@@ -58,7 +57,11 @@ EOF
       data:{"grafana-admin-password":"not-base64"}}' > "$MOCK_LOG.runtime-secret"
     run bash .scripts/production-k3d.sh deploy "$VALUES" "$ARTIFACT"
     [ "$status" -ne 0 ]
-    [[ $output == *"unowned"* || $output == *"administrator credential is invalid"* ]]
+    if [[ $fault == owner ]]; then
+      [[ $output == *"unowned"* ]]
+    else
+      [[ $output == *"administrator credential is invalid"* ]]
+    fi
     [[ $output != *"not-base64"* ]]
   done
   run ! grep -q 'create secret generic recipe-db-runtime' "$MOCK_LOG"

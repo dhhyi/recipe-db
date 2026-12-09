@@ -117,6 +117,7 @@ release:
       - .scripts/tests/production-k3d-transition-double.bash
       - .scripts/tests/production-k3d-transition-setup.bash
       - .scripts/tests/production-k3d-backup-helpers.bash
+      - monitoring/**
       - .scripts/lib/production-config.sh
       - .scripts/lib/cluster-operation-lock.sh
       - .scripts/lib/production-storage.sh
@@ -300,6 +301,7 @@ restore:
       - .scripts/lib/production-config.sh
       - .scripts/lib/production-storage.sh
     .scripts/tests/production-k3d-restore.bats: &production-k3d-restore-inputs
+      - monitoring/**
       - .scripts/tests/production-k3d-restore-setup.bash
       - .scripts/production-k3d.sh
       - .scripts/write-backup-archive.py
