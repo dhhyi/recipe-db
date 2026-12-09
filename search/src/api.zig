@@ -477,6 +477,10 @@ test "schema endpoint projects live capabilities and sanitizes dependency failur
     };
     if (c.curl_global_init(c.CURL_GLOBAL_DEFAULT) != c.CURLE_OK) return error.CurlInit;
     defer c.curl_global_cleanup();
+    defer {
+        @import("http.zig").typesense_pool.deinit();
+        @import("http.zig").typesense_pool = .{};
+    }
     var backend = try (try std.net.Address.parseIp("127.0.0.1", 0)).listen(.{});
     defer backend.deinit();
     var frontend = try (try std.net.Address.parseIp("127.0.0.1", 0)).listen(.{});
@@ -566,6 +570,10 @@ test "stalled tag dependency does not block a recipe request" {
     };
     if (c.curl_global_init(c.CURL_GLOBAL_DEFAULT) != c.CURLE_OK) return error.CurlInit;
     defer c.curl_global_cleanup();
+    defer {
+        @import("http.zig").typesense_pool.deinit();
+        @import("http.zig").typesense_pool = .{};
+    }
     var backend = try (try std.net.Address.parseIp("127.0.0.1", 0)).listen(.{});
     defer backend.deinit();
     var frontend = try (try std.net.Address.parseIp("127.0.0.1", 0)).listen(.{});
@@ -768,6 +776,10 @@ test "inbound ready search reuses a socket across success input and dependency e
     };
     if (c.curl_global_init(c.CURL_GLOBAL_DEFAULT) != c.CURLE_OK) return error.CurlInit;
     defer c.curl_global_cleanup();
+    defer {
+        @import("http.zig").typesense_pool.deinit();
+        @import("http.zig").typesense_pool = .{};
+    }
     var backend = try (try std.net.Address.parseIp("127.0.0.1", 0)).listen(.{});
     defer backend.deinit();
     var frontend = try (try std.net.Address.parseIp("127.0.0.1", 0)).listen(.{});
