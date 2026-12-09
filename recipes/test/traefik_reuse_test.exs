@@ -1,0 +1,272 @@
+defmodule Recipes.TraefikReuseTest do
+  use ExUnit.Case, async: false
+
+  @endpoint "http://127.0.0.1:18888"
+
+  setup do
+    owner = self()
+    proxy = spawn(fn -> proxy_process(owner) end)
+
+    on_exit(fn ->
+      monitor = Process.monitor(proxy)
+      send(proxy, {:stop, self()})
+
+      receive do
+        {:proxy_stopped, ^proxy, :ok} ->
+          :ok
+
+        {:proxy_stopped, ^proxy, error} ->
+          flunk("Traefik shutdown failed: #{inspect(error)}")
+
+        {:DOWN, ^monitor, :process, ^proxy, reason} ->
+          flunk("Traefik exited unexpectedly: #{inspect(reason)}")
+      after
+        7_000 -> flunk("Traefik did not exit within 7 seconds")
+      end
+    end)
+
+    assert_receive {:proxy_started, ^proxy}, 5_000
+    wait_for_proxy(proxy, 30)
+    :ok
+  end
+
+  defp proxy_process(owner) do
+    Process.flag(:trap_exit, true)
+    monitor = Process.monitor(owner)
+
+    proxy =
+      Port.open({:spawn_executable, System.find_executable("traefik")}, [
+        :binary,
+        :exit_status,
+        :stderr_to_stdout,
+        args: [
+          "--entrypoints.test.address=127.0.0.1:18888",
+          "--ping=true",
+          "--ping.entrypoint=test",
+          "--providers.file.filename=#{Path.expand("test/support/traefik-reuse.yml")}"
+        ]
+      ])
+
+    {:os_pid, os_pid} = Port.info(proxy, :os_pid)
+    send(owner, {:proxy_started, self()})
+
+    receive do
+      {:stop, caller} ->
+        send(caller, {:proxy_stopped, self(), stop_proxy(proxy, os_pid)})
+
+      {:DOWN, ^monitor, :process, ^owner, _reason} ->
+        receive do
+          {:stop, caller} -> send(caller, {:proxy_stopped, self(), stop_proxy(proxy, os_pid)})
+        after
+          5_000 -> stop_proxy(proxy, os_pid)
+        end
+    end
+  end
+
+  defp stop_proxy(proxy, os_pid) do
+    case System.cmd("kill", ["-TERM", Integer.to_string(os_pid)], stderr_to_stdout: true) do
+      {"", 0} -> await_proxy_exit(proxy, System.monotonic_time(:millisecond) + 5_000)
+      result -> {:signal_failed, result}
+    end
+  end
+
+  defp await_proxy_exit(proxy, deadline) do
+    remaining = max(deadline - System.monotonic_time(:millisecond), 0)
+
+    receive do
+      {^proxy, {:exit_status, 0}} -> :ok
+      {^proxy, {:exit_status, status}} -> {:exit_status, status}
+      {^proxy, {:data, _data}} -> await_proxy_exit(proxy, deadline)
+      {:EXIT, ^proxy, reason} -> {:port_exit, reason}
+    after
+      remaining -> :shutdown_timeout
+    end
+  end
+
+  defp wait_for_proxy(_proxy, 0),
+    do: flunk("Traefik did not become ready; check loopback port 18888")
+
+  defp wait_for_proxy(proxy, attempts) do
+    assert Process.alive?(proxy), "Traefik supervisor exited during startup"
+
+    case System.cmd("curl", ["--silent", "--fail", "--max-time", "1", "#{@endpoint}/ping"]) do
+      {"OK", 0} ->
+        :ok
+
+      _ ->
+        Process.sleep(100)
+        wait_for_proxy(proxy, attempts - 1)
+    end
+  end
+
+  def handle_request([:bandit, :request, :start], _measurements, %{conn: conn} = metadata, owner) do
+    peer = Plug.Conn.get_peer_data(conn)
+    protocol = Plug.Conn.get_http_protocol(conn)
+
+    if conn.query_string in ["wave=1", "wave=2"] do
+      send(
+        owner,
+        {:arrived, self(), metadata.connection_telemetry_span_context, peer, protocol,
+         conn.request_path}
+      )
+
+      receive do
+        :release -> :ok
+      after
+        10_000 -> send(owner, {:barrier_timeout, self()})
+      end
+    else
+      send(owner, {:observed, self(), metadata.connection_telemetry_span_context, peer, protocol})
+    end
+  end
+
+  @tag timeout: 120_000
+  test "Traefik reuses two simultaneous HTTP/1 connections without mixing responses" do
+    previous_mode = Application.fetch_env!(:recipes, :mode)
+    on_exit(fn -> Application.put_env(:recipes, :mode, previous_mode) end)
+    Application.put_env(:recipes, :mode, :testing)
+    assert :ok = Recipes.Repository.clear()
+    {:ok, first} = Recipes.Repository.create(%{"name" => "first"})
+    {:ok, second} = Recipes.Repository.create(%{"name" => "second"})
+
+    handler = {__MODULE__, make_ref()}
+
+    assert :ok =
+             :telemetry.attach(
+               handler,
+               [:bandit, :request, :start],
+               &__MODULE__.handle_request/4,
+               self()
+             )
+
+    on_exit(fn -> :telemetry.detach(handler) end)
+
+    connections1 = wave(1, [first, second])
+    connections2 = wave(2, [first, second])
+    assert connections1 == connections2
+
+    assert {200, ^first} = request("GET", "/recipes/#{first["id"]}")
+    assert {200, ^second} = request("GET", "/recipes/#{second["id"]}")
+    sequential = observations(2)
+    assert length(Enum.uniq(sequential)) == 1
+
+    IO.puts(
+      "Traefik HTTP/1.1 wave connections: #{inspect(connections1)}; sequential: #{inspect(sequential)}"
+    )
+
+    for round <- 1..25 do
+      tasks =
+        for n <- 1..4 do
+          Task.async(fn ->
+            name = "recipe-#{round}-#{n}"
+            method = String.duplicate("#{n}-", Enum.at([4097, 8193, 16_385, 32_769], n - 1))
+
+            {201, created} =
+              request("POST", "/recipes", Jason.encode!(%{name: name, method: method}))
+
+            assert created["name"] == name
+            assert created["method"] == method
+            assert {200, ^created} = request("GET", "/recipes/#{created["id"]}")
+            assert {404, %{"code" => "not-found"}} = request("GET", "/missing-#{round}-#{n}")
+            assert {400, %{"code" => "invalid-json"}} = request("POST", "/recipes", "{")
+          end)
+        end
+
+      Enum.each(tasks, &Task.await(&1, 15_000))
+    end
+
+    frequencies = observations(400) |> Enum.frequencies()
+    assert Enum.any?(frequencies, fn {_, count} -> count > 1 end)
+    IO.puts("Traefik HTTP/1.1 workload: 400 requests, connection counts: #{inspect(frequencies)}")
+
+    assert {204, ""} = request("GET", "/health")
+    assert {404, %{"code" => "not-found"}} = request("GET", "/maintenance/status")
+
+    for mode <- [:production, :backup] do
+      Application.put_env(:recipes, :mode, mode)
+      assert {204, ""} = request("GET", "/health")
+      expected = if mode == :backup, do: 503, else: 404
+
+      for path <- ["/recipes", "/recipes/"] do
+        assert {^expected, _} = request("DELETE", path)
+      end
+
+      assert {200, ^first} = request("GET", "/recipes/#{first["id"]}")
+    end
+
+    defp observations(count) do
+      for _ <- 1..count do
+        assert_receive {:observed, pid, connection, %{address: address, port: port}, :"HTTP/1.1"},
+                       5_000
+
+        {pid, connection, address, port}
+      end
+    end
+
+    assert {200, %{"mode" => "backup", "service" => "recipes"}} =
+             request("GET", "/maintenance/status")
+
+    Application.put_env(:recipes, :mode, :testing)
+    assert {204, ""} = request("DELETE", "/recipes/")
+    assert {404, %{"code" => "recipe-not-found"}} = request("GET", "/recipes/#{first["id"]}")
+  end
+
+  defp wave(number, recipes) do
+    tasks =
+      Enum.map(recipes, fn recipe ->
+        Task.async(fn -> request("GET", "/recipes/#{recipe["id"]}?wave=#{number}") end)
+      end)
+
+    arrivals =
+      for _ <- recipes do
+        assert_receive {:arrived, pid, connection, %{address: address, port: port}, :"HTTP/1.1",
+                        path},
+                       5_000
+
+        assert is_tuple(address)
+        assert is_integer(port)
+        {pid, connection, {address, port}, path}
+      end
+
+    assert MapSet.new(arrivals, fn {_, _, _, path} -> path end) ==
+             MapSet.new(recipes, fn recipe -> "/recipes/#{recipe["id"]}" end)
+
+    ids = MapSet.new(arrivals, fn {pid, connection, peer, _} -> {pid, connection, peer} end)
+    assert MapSet.size(ids) == 2
+    assert MapSet.size(MapSet.new(arrivals, fn {_, _, peer, _} -> peer end)) == 2
+    Enum.each(arrivals, fn {pid, _, _, _} -> send(pid, :release) end)
+
+    Enum.zip(tasks, recipes)
+    |> Enum.each(fn {task, recipe} -> assert {200, ^recipe} = Task.await(task, 10_000) end)
+
+    refute_received {:barrier_timeout, _}
+    ids
+  end
+
+  defp request(method, path, body \\ nil) do
+    args = [
+      "--silent",
+      "--show-error",
+      "--retry",
+      "0",
+      "--max-time",
+      "10",
+      "--request",
+      method,
+      "--write-out",
+      "\n%{http_code}",
+      @endpoint <> path
+    ]
+
+    args =
+      if body do
+        args ++ ["--header", "Content-Type: application/json", "--data-binary", body]
+      else
+        args
+      end
+
+    {output, 0} = System.cmd("curl", args, stderr_to_stdout: true)
+    [body, status] = String.split(output, "\n", parts: 2)
+    {String.to_integer(status), if(body == "", do: "", else: Jason.decode!(body))}
+  end
+end
