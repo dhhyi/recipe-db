@@ -113,20 +113,21 @@ pub fn respond(request: *std.http.Server.Request, content: []const u8, options: 
         for (options.extra_headers) |header| try headers.writer().print("{s}: {s}\r\n", .{ header.name, header.value });
     }
     try headers.writer().writeAll("\r\n");
-    const deadline = std.time.milliTimestamp() + 5_000;
-    try writeDeadline(request.server.connection.stream, headers.getWritten(), deadline);
-    if (request.head.method != .HEAD) try writeDeadline(request.server.connection.stream, body, deadline);
+    const deadline = try Deadline.init(5_000);
+    const send_body = request.head.method != .HEAD and body.len != 0;
+    try writeDeadline(request.server.connection.stream, headers.getWritten(), deadline, if (send_body) posix.MSG.MORE else 0);
+    if (send_body) try writeDeadline(request.server.connection.stream, body, deadline, 0);
     if (!keep_alive) request.server.state = .closing;
 }
 
-fn writeDeadline(stream: std.net.Stream, bytes: []const u8, deadline: i64) !void {
+fn writeDeadline(stream: std.net.Stream, bytes: []const u8, deadline: Deadline, flags: u32) !void {
     var offset: usize = 0;
     while (offset != bytes.len) {
-        _ = try remaining(deadline);
-        const n = posix.send(stream.handle, bytes[offset..], posix.MSG.DONTWAIT | posix.MSG.NOSIGNAL) catch |err| switch (err) {
+        _ = try deadline.remaining();
+        const n = posix.send(stream.handle, bytes[offset..], posix.MSG.DONTWAIT | posix.MSG.NOSIGNAL | flags) catch |err| switch (err) {
             error.WouldBlock => {
                 var fds = [_]posix.pollfd{.{ .fd = stream.handle, .events = posix.POLL.OUT, .revents = 0 }};
-                if (try posix.poll(&fds, try remaining(deadline)) == 0) return error.Timeout;
+                if (try posix.poll(&fds, try deadline.remaining()) == 0) return error.Timeout;
                 continue;
             },
             else => return err,
@@ -141,11 +142,20 @@ fn waitReadable(stream: std.net.Stream, timeout_ms: i32) !void {
     if (try posix.poll(&fds, timeout_ms) == 0) return error.Timeout;
 }
 
-fn remaining(deadline: i64) !i32 {
-    const ms = deadline - std.time.milliTimestamp();
-    if (ms <= 0) return error.Timeout;
-    return @intCast(@min(ms, std.math.maxInt(i32)));
-}
+const Deadline = struct {
+    started: std.time.Instant,
+    limit_ns: u64,
+
+    fn init(milliseconds: i32) !Deadline {
+        return .{ .started = try std.time.Instant.now(), .limit_ns = @as(u64, @intCast(milliseconds)) * std.time.ns_per_ms };
+    }
+
+    fn remaining(self: Deadline) !i32 {
+        const elapsed = (try std.time.Instant.now()).since(self.started);
+        if (elapsed >= self.limit_ns) return error.Timeout;
+        return @intCast(std.math.divCeil(u64, self.limit_ns - elapsed, std.time.ns_per_ms) catch unreachable);
+    }
+};
 
 fn connectionLoop(connection: std.net.Server.Connection, context: *anyopaque, handler: Handler, options: Options, pool: ?*Pool, slot: ?*Slot) !void {
     const timeout = posix.timeval{ .sec = @divTrunc(options.io_ms, 1000), .usec = @mod(options.io_ms, 1000) * 1000 };
@@ -159,7 +169,7 @@ fn connectionLoop(connection: std.net.Server.Connection, context: *anyopaque, ha
             try waitReadable(connection.stream, options.idle_ms);
         }
         if (pool) |p| try p.setPhase(slot.?, true);
-        const deadline = std.time.milliTimestamp() + options.io_ms;
+        const deadline = try Deadline.init(options.io_ms);
         var request = try receiveHead(&server, deadline);
         try validateHead(&request);
         var arena = std.heap.ArenaAllocator.init(options.allocator);
@@ -180,7 +190,7 @@ fn connectionLoop(connection: std.net.Server.Connection, context: *anyopaque, ha
 
 // Buffer the complete head before invoking Zig's parser, so a trickled header
 // cannot restart a per-read timeout indefinitely.
-fn receiveHead(server: *std.http.Server, deadline: i64) !std.http.Server.Request {
+fn receiveHead(server: *std.http.Server, deadline: Deadline) !std.http.Server.Request {
     const unconsumed = server.read_buffer_len - server.next_request_start;
     std.mem.copyForwards(u8, server.read_buffer[0..unconsumed], server.read_buffer[server.next_request_start..server.read_buffer_len]);
     server.read_buffer_len = unconsumed;
@@ -191,7 +201,7 @@ fn receiveHead(server: *std.http.Server, deadline: i64) !std.http.Server.Request
         parsed += parser.feed(server.read_buffer[parsed..server.read_buffer_len]);
         if (parser.state == .finished) return server.receiveHead();
         if (server.read_buffer_len == server.read_buffer.len) return error.HttpHeadersOversize;
-        try waitReadable(server.connection.stream, try remaining(deadline));
+        try waitReadable(server.connection.stream, try deadline.remaining());
         const n = try server.connection.stream.read(server.read_buffer[server.read_buffer_len..]);
         if (n == 0) return error.HttpRequestTruncated;
         server.read_buffer_len += n;
@@ -235,13 +245,13 @@ fn validateHead(request: *std.http.Server.Request) !void {
 
 const Input = struct {
     server: *std.http.Server,
-    deadline: i64,
+    deadline: Deadline,
 
     fn take(self: *Input, maximum: usize) ![]const u8 {
         const s = self.server;
-        _ = try remaining(self.deadline);
+        _ = try self.deadline.remaining();
         if (s.next_request_start == s.read_buffer_len) {
-            try waitReadable(s.connection.stream, try remaining(self.deadline));
+            try waitReadable(s.connection.stream, try self.deadline.remaining());
             const n = try s.connection.stream.read(s.read_buffer);
             if (n == 0) return error.HttpRequestTruncated;
             s.next_request_start = 0;
@@ -276,7 +286,7 @@ const Input = struct {
 // input limit, and cap discarded bytes at 1 MiB; oversized inputs close instead
 // of allowing unbounded work. Do not use Zig 0.14's chunk reader: truncated
 // trailers can spin on EOF and incomplete Content-Length can appear complete.
-fn readBody(request: *std.http.Server.Request, allocator: Allocator, deadline: i64) !?[]const u8 {
+fn readBody(request: *std.http.Server.Request, allocator: Allocator, deadline: Deadline) !?[]const u8 {
     const s = request.server;
     request.head.target = try allocator.dupe(u8, request.head.target);
     s.next_request_start = request.head_end;
@@ -553,7 +563,7 @@ test "inbound blocked response writes have a total deadline" {
     defer std.testing.allocator.free(bytes);
     @memset(bytes, 'x');
     const started = std.time.milliTimestamp();
-    try std.testing.expectError(error.Timeout, writeDeadline(accepted.stream, bytes, started + 75));
+    try std.testing.expectError(error.Timeout, writeDeadline(accepted.stream, bytes, try Deadline.init(75), 0));
     try std.testing.expect(std.time.milliTimestamp() - started < 1500);
 }
 

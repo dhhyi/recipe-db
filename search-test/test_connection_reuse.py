@@ -2,7 +2,8 @@
 
 Run with SEARCH_REUSE_URL pointing to the isolated Traefik Search route and
 SEARCH_REUSE_DEPENDENCY_PORT set to the port used by Search's TYPESENSE_URL.
-Search must run in testing mode with an unavailable NATS_URL (no index workers).
+Search must run in testing mode with an unavailable NATS_URL so its workers
+cannot rebuild indexes or affect application data.
 Capture the Traefik-to-Search traffic separately to verify backend socket reuse;
 client-side persistence alone is not evidence of backend reuse.
 """
@@ -106,7 +107,7 @@ class ConnectionReuseTest(unittest.TestCase):
                 self.assertEqual("method-not-allowed", result["code"])
                 self.assertEqual(405, result["status"])
                 result = request(
-                    client, "GET", f"/search/reindex/{iteration + 1}", None,
+                    client, "GET", f"/search/reindex/{iteration + 2}", None,
                     f"matched-error-{iteration}", 404,
                 )
                 self.assertEqual("job-not-found", result["code"])
