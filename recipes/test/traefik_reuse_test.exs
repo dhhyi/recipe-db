@@ -4,6 +4,10 @@ defmodule Recipes.TraefikReuseTest do
   @endpoint "http://127.0.0.1:18888"
 
   setup do
+    assert {:ok, listener} = :gen_tcp.listen(18_888, ip: {127, 0, 0, 1}, active: false),
+           "Traefik test requires unused loopback port 18888"
+
+    :ok = :gen_tcp.close(listener)
     owner = self()
     proxy = spawn(fn -> proxy_process(owner) end)
 
@@ -41,18 +45,35 @@ defmodule Recipes.TraefikReuseTest do
         :stderr_to_stdout,
         args: [
           "--entrypoints.test.address=127.0.0.1:18888",
-          "--ping=true",
-          "--ping.entrypoint=test",
           "--providers.file.filename=#{Path.expand("test/support/traefik-reuse.yml")}"
         ]
       ])
 
     {:os_pid, os_pid} = Port.info(proxy, :os_pid)
     send(owner, {:proxy_started, self()})
+    proxy_loop(proxy, os_pid, owner, monitor)
+  end
 
+  defp proxy_loop(proxy, os_pid, owner, monitor) do
     receive do
       {:stop, caller} ->
         send(caller, {:proxy_stopped, self(), stop_proxy(proxy, os_pid)})
+
+      {^proxy, {:data, data}} ->
+        send(owner, {:proxy_log, data})
+        proxy_loop(proxy, os_pid, owner, monitor)
+
+      {^proxy, {:exit_status, status}} ->
+        send(owner, {:proxy_failed, status})
+
+        receive do
+          {:stop, caller} -> send(caller, {:proxy_stopped, self(), {:unexpected_exit, status}})
+        after
+          5_000 -> :ok
+        end
+
+      {:EXIT, ^proxy, _reason} ->
+        proxy_loop(proxy, os_pid, owner, monitor)
 
       {:DOWN, ^monitor, :process, ^owner, _reason} ->
         receive do
@@ -88,9 +109,18 @@ defmodule Recipes.TraefikReuseTest do
 
   defp wait_for_proxy(proxy, attempts) do
     assert Process.alive?(proxy), "Traefik supervisor exited during startup"
+    refute_received {:proxy_failed, _}
 
-    case System.cmd("curl", ["--silent", "--fail", "--max-time", "1", "#{@endpoint}/ping"]) do
-      {"OK", 0} ->
+    case System.cmd("curl", [
+           "--silent",
+           "--fail",
+           "--max-time",
+           "1",
+           "--write-out",
+           "%{http_code}",
+           "#{@endpoint}/health"
+         ]) do
+      {"204", 0} ->
         :ok
 
       _ ->
@@ -118,6 +148,12 @@ defmodule Recipes.TraefikReuseTest do
     else
       send(owner, {:observed, self(), metadata.connection_telemetry_span_context, peer, protocol})
     end
+  rescue
+    error -> send(owner, {:telemetry_error, error})
+  end
+
+  def handle_request(_event, _measurements, metadata, owner) do
+    send(owner, {:unexpected_metadata, metadata})
   end
 
   @tag timeout: 120_000
@@ -172,12 +208,40 @@ defmodule Recipes.TraefikReuseTest do
           end)
         end
 
-      Enum.each(tasks, &Task.await(&1, 15_000))
+      Enum.each(tasks, &Task.await(&1, 20_000))
     end
 
     frequencies = observations(400) |> Enum.frequencies()
     assert Enum.any?(frequencies, fn {_, count} -> count > 1 end)
     IO.puts("Traefik HTTP/1.1 workload: 400 requests, connection counts: #{inspect(frequencies)}")
+
+    assert {400, %{"code" => "invalid-json"}} = request("POST", "/recipes", "{")
+    assert {200, ^first} = request("GET", "/recipes/#{first["id"]}")
+    error_followup = observations(2)
+    assert error_followup |> Enum.uniq() |> length() == 1
+    IO.puts("Traefik HTTP/1.1 malformed body -> GET reuse: #{inspect(error_followup)}")
+
+    for {method, path, body, status, code} <- [
+          {"POST", "/recipes", ~s({"name":""}), 422, "schema-validation-failed"},
+          {"PATCH", "/recipes/missing", ~s({"name":"missing"}), 404, "recipe-not-found"}
+        ] do
+      assert {^status, %{"code" => ^code}} = request(method, path, body)
+      assert {200, ^first} = request("GET", "/recipes/#{first["id"]}")
+      identities = observations(2)
+      assert identities |> Enum.uniq() |> length() == 1
+      IO.puts("Traefik HTTP/1.1 #{status} -> GET reuse: #{inspect(identities)}")
+    end
+
+    assert {:ok, expected} = Recipes.Repository.all()
+    assert {200, ^expected} = request("GET", "/recipes")
+    assert length(expected) == 102
+    observations(1)
+
+    assert {415, %{"code" => "unsupported-media-type"}} =
+             request("POST", "/recipes", ~s({"name":"rejected"}), "text/plain")
+
+    assert {200, ^first} = request("GET", "/recipes/#{first["id"]}")
+    assert observations(2) |> Enum.uniq() |> length() == 1
 
     assert {204, ""} = request("GET", "/health")
     assert {404, %{"code" => "not-found"}} = request("GET", "/maintenance/status")
@@ -194,21 +258,31 @@ defmodule Recipes.TraefikReuseTest do
       assert {200, ^first} = request("GET", "/recipes/#{first["id"]}")
     end
 
-    defp observations(count) do
-      for _ <- 1..count do
-        assert_receive {:observed, pid, connection, %{address: address, port: port}, :"HTTP/1.1"},
-                       5_000
-
-        {pid, connection, address, port}
-      end
-    end
-
     assert {200, %{"mode" => "backup", "service" => "recipes"}} =
              request("GET", "/maintenance/status")
+
+    assert {503, %{"code" => "maintenance-mode"}} =
+             request("POST", "/recipes", ~s({"name":"rejected"}))
+
+    assert {200, ^first} = request("GET", "/recipes/#{first["id"]}")
+    assert {:ok, ^expected} = Recipes.Repository.all()
 
     Application.put_env(:recipes, :mode, :testing)
     assert {204, ""} = request("DELETE", "/recipes/")
     assert {404, %{"code" => "recipe-not-found"}} = request("GET", "/recipes/#{first["id"]}")
+    refute_received {:telemetry_error, _}
+    refute_received {:unexpected_metadata, _}
+    refute_received {:barrier_timeout, _}
+    refute_received {:proxy_failed, _}
+  end
+
+  defp observations(count) do
+    for _ <- 1..count do
+      assert_receive {:observed, pid, connection, %{address: address, port: port}, :"HTTP/1.1"},
+                     5_000
+
+      {pid, connection, address, port}
+    end
   end
 
   defp wave(number, recipes) do
@@ -217,11 +291,15 @@ defmodule Recipes.TraefikReuseTest do
         Task.async(fn -> request("GET", "/recipes/#{recipe["id"]}?wave=#{number}") end)
       end)
 
+    deadline = System.monotonic_time(:millisecond) + 5_000
+
     arrivals =
       for _ <- recipes do
+        remaining = max(deadline - System.monotonic_time(:millisecond), 0)
+
         assert_receive {:arrived, pid, connection, %{address: address, port: port}, :"HTTP/1.1",
                         path},
-                       5_000
+                       remaining
 
         assert is_tuple(address)
         assert is_integer(port)
@@ -237,20 +315,20 @@ defmodule Recipes.TraefikReuseTest do
     Enum.each(arrivals, fn {pid, _, _, _} -> send(pid, :release) end)
 
     Enum.zip(tasks, recipes)
-    |> Enum.each(fn {task, recipe} -> assert {200, ^recipe} = Task.await(task, 10_000) end)
+    |> Enum.each(fn {task, recipe} -> assert {200, ^recipe} = Task.await(task, 20_000) end)
 
     refute_received {:barrier_timeout, _}
     ids
   end
 
-  defp request(method, path, body \\ nil) do
+  defp request(method, path, body \\ nil, content_type \\ nil) do
     args = [
       "--silent",
       "--show-error",
       "--retry",
       "0",
       "--max-time",
-      "10",
+      "15",
       "--request",
       method,
       "--write-out",
@@ -260,13 +338,18 @@ defmodule Recipes.TraefikReuseTest do
 
     args =
       if body do
-        args ++ ["--header", "Content-Type: application/json", "--data-binary", body]
+        content_type =
+          content_type ||
+            if(method == "PATCH", do: "application/merge-patch+json", else: "application/json")
+
+        args ++ ["--header", "Content-Type: #{content_type}", "--data-binary", body]
       else
         args
       end
 
     {output, 0} = System.cmd("curl", args, stderr_to_stdout: true)
-    [body, status] = String.split(output, "\n", parts: 2)
+    {status, lines} = output |> String.split("\n") |> List.pop_at(-1)
+    body = Enum.join(lines, "\n")
     {String.to_integer(status), if(body == "", do: "", else: Jason.decode!(body))}
   end
 end
