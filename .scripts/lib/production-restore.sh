@@ -46,16 +46,17 @@ wait_ingress_service_convergence() {
   return 1
 }
 
-restore_remove_ingress_nodeports() {
+remove_ingress_nodeports() {
+  local unsafe_message=${1:-"ingress does not match the requested exposure without NodePorts"}
   wait_ingress_service_convergence false \
-    || production_fail "restore ingress is not a safe LoadBalancer"
+    || production_fail "$unsafe_message"
   if jq -e 'any(.spec.ports[]; .nodePort != null)' "$work/traefik-service.json" > /dev/null; then
     jq '{metadata:{resourceVersion:.metadata.resourceVersion},
       spec:{ports:[.spec.ports[] | select(.nodePort != null) | {port, nodePort:null}]}}' \
       "$work/traefik-service.json" > "$work/restore-ingress-patch.json"
     kube --namespace kube-system patch service traefik --type=strategic \
       --patch-file "$work/restore-ingress-patch.json" > /dev/null \
-      || production_fail "restore could not remove allocated ingress NodePorts"
+      || production_fail "could not remove allocated ingress NodePorts"
   fi
 }
 
@@ -818,6 +819,9 @@ restore_validate_migration_secrets() {
       "$retained" > "$work/$key" \
       || production_fail "retained runtime Secret is missing a required previous-release credential"
   done
+  if jq -e '.data | has("grafana-admin-password")' "$retained" > /dev/null; then
+    production_read_grafana_password "$retained"
+  fi
   jq -eRs 'test("^[A-Za-z0-9_-]{43}\\z")' "$work/graphql-ingress-secret" > /dev/null \
     || production_fail "retained GraphQL ingress credential is invalid"
   jq -eRs 'test("^[0-9a-f]{64}\\n?\\z")' "$work/typesense-api-key" > /dev/null \
@@ -2348,6 +2352,9 @@ restore_prepare_saved_release() {
     select(test("^[0-9a-f]{64}$"))' "$work/restore-runtime-secret.json" \
     > "$work/typesense-api-key" \
     || production_fail "retained Typesense credential is invalid; preserve the barrier and investigate"
+  if jq -e '.data | has("grafana-admin-password")' "$work/restore-runtime-secret.json" > /dev/null; then
+    production_read_grafana_password "$work/restore-runtime-secret.json"
+  fi
   render
   application_project_metadata_to_jsonl "$release_root" "$work/projects.jsonl"
   if jq -e 'has("priorWorkloads")' "$restore_state/restore-state.json" > /dev/null; then
@@ -3040,7 +3047,7 @@ restore_run() {
   restore_reload_public_routes "$work/restore-barrier-routes.json" \
     || production_fail "restore public barrier did not become active; isolate ingress immediately"
   restore_stop_forwards
-  restore_remove_ingress_nodeports
+  remove_ingress_nodeports "restore ingress is not a safe LoadBalancer"
   guard_ingress_service
   if [[ $mode != migration-recovery ]]; then
     restore_guard_start || production_fail "cannot arm recovery shutdown guard before import"
@@ -3091,7 +3098,8 @@ restore_run() {
     || production_fail "cannot prepare stopped backup-mode workloads from release metadata"
   yq 'select(.metadata.namespace == "kube-system")' "$work/restore-stopped.yml" > "$work/infrastructure.yml"
   yq 'select(.metadata.namespace != "kube-system" and .kind != "PersistentVolumeClaim"
-    and .kind != "StorageClass" and (.kind != "Job" or .metadata.name != "nats-init"))' \
+    and .kind != "StorageClass" and
+    (.kind != "Job" or (.metadata.name != "nats-init" and .metadata.name != "grafana-public-share")))' \
     "$work/restore-stopped.yml" > "$work/application.yml"
   yq 'select(.kind == "Job" and .metadata.name == "nats-init")' "$work/rendered.yml" > "$work/restore-nats-init.yml"
   local secret_args=()
@@ -3118,6 +3126,7 @@ restore_run() {
   restore_current_phase=rebuilding
   restore_phase "$restore_current_phase"
   restore_start
+  provision_monitoring_share
   restore_start_production_backends \
     || production_fail "restored backends could not be switched to production; public ingress remains blocked"
   restore_set_graphql_mode maintenance \

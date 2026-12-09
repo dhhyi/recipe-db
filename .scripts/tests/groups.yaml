@@ -155,6 +155,7 @@ deploy:
   tests:
     - .scripts/tests/kubernetes-templates.bats
     - .scripts/tests/production-k3d-deploy.bats
+    - .scripts/tests/production-k3d-monitoring.bats
     - .scripts/tests/production-smoke.bats
     - .scripts/tests/production-storage.bats
   exclusive_tests:
@@ -174,7 +175,7 @@ deploy:
       - monitoring/overview.json
       - monitoring/diagnostics.json
       - package.json
-    .scripts/tests/production-k3d-deploy.bats:
+    .scripts/tests/production-k3d-deploy.bats: &production-k3d-deploy-inputs
       - .scripts/production-k3d.sh
       - .scripts/write-backup-archive.py
       - .scripts/lib/release-data-cache.sh
@@ -200,7 +201,9 @@ deploy:
       - deploy/**
       - browse-maintenance/unavailable.html
       - design/nginx.conf
+      - monitoring/**
       - package.json
+    .scripts/tests/production-k3d-monitoring.bats: *production-k3d-deploy-inputs
     .scripts/tests/production-smoke.bats:
       - .scripts/smoke-production-k3d.sh
       - .scripts/lib/smoke-kubernetes.sh

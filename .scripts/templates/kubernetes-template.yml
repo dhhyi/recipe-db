@@ -59,6 +59,7 @@ spec:
                   http://grafana:3000/api/dashboards/uid/recipe-db-monitoring-overview/public-dashboards)"
               printf '%s' "$response" | grep -q '"isEnabled":true'
               printf '%s' "$response" | grep -q '"share":"public"'
+              printf '%s' "$response" | grep -q '"accessToken":"cb40f8af-6e73-4e64-b5cc-0b8e3e3d2357"'
               test -s /tmp/dashboard.json
           env:
             - name: GF_SECURITY_ADMIN_USER

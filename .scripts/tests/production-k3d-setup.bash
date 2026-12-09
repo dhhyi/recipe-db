@@ -268,6 +268,23 @@ default_migration_job() {
 }
 
 printf 'kubectl %s\n' "$*" >> "$MOCK_LOG"
+case "$*" in
+  *"get secret recipe-db-runtime --ignore-not-found -o json")
+    [[ ! -f $MOCK_LOG.runtime-secret ]] || cat "$MOCK_LOG.runtime-secret"
+    exit ;;
+  *"get job grafana-public-share --ignore-not-found -o json")
+    [[ ! -f $MOCK_LOG.grafana-share-job ]] || cat "$MOCK_LOG.grafana-share-job"
+    exit ;;
+  *"delete job grafana-public-share "*)
+    rm -f "$MOCK_LOG.grafana-share-job"
+    exit ;;
+  *"apply -f "*grafana-public-share.yml)
+    yq -o=json '.' "${*: -1}" > "$MOCK_LOG.grafana-share-job"
+    exit ;;
+  *"wait --for=condition=complete job/grafana-public-share "*)
+    [[ ${MOCK_GRAFANA_SHARE_FAIL:-false} != true ]]
+    exit ;;
+esac
   case "$*" in
     *" get job backup-cleanup --ignore-not-found -o json"*)
       if [[ -f $MOCK_LOG.cleanup-job ]]; then
@@ -296,11 +313,11 @@ printf 'kubectl %s\n' "$*" >> "$MOCK_LOG"
           --arg cookie "$(tr '/+' '_-' < oauth2-cookie-secret | tr -d '=' | base64 -w0)" \
           --arg graphql "$(printf '%043d' 0 | tr 0 a | base64 -w0)" \
           --arg typesense "$(printf '%064d' 0 | tr 0 a | base64 -w0)" \
-          --arg grafana "$(printf '%043d' 0 | tr 0 a | base64 -w0)" '{
+          '{
           metadata:{namespace:"recipe-db",labels:{"app.kubernetes.io/part-of":"recipe-db"}},
           data:{"auth-accounts.json":$auth,"graphql-ingress-secret":$graphql,
             "typesense-api-key":$typesense,"google-oauth-client-secret":$google,
-            "oauth2-cookie-secret":$cookie,"grafana-admin-password":$grafana}}'
+            "oauth2-cookie-secret":$cookie}}'
         exit ;;
       *"get rolebinding/recovery-guard-"*)
         exit ;;
@@ -1230,11 +1247,11 @@ PY
           --arg cookie "$(tr '/+' '_-' < oauth2-cookie-secret | tr -d '=' | base64 -w0)" \
           --arg graphql "$(printf '%043d' 0 | tr 0 a | base64 -w0)" \
           --arg typesense "$(printf '%064d' 0 | tr 0 a | base64 -w0)" \
-          --arg grafana "$(printf '%043d' 0 | tr 0 a | base64 -w0)" '{
+          '{
           metadata:{namespace:"recipe-db",labels:{"app.kubernetes.io/part-of":"recipe-db"}},
           data:{"auth-accounts.json":$auth,"graphql-ingress-secret":$graphql,
             "typesense-api-key":$typesense,"google-oauth-client-secret":$google,
-            "oauth2-cookie-secret":$cookie,"grafana-admin-password":$grafana}}'
+            "oauth2-cookie-secret":$cookie}}'
         handled=true ;;
       *" get service graphql-projection -o json"*)
         echo '{"spec":{"type":"ClusterIP","selector":{"app.kubernetes.io/name":"graphql"},"ports":[{"name":"graphql","port":4000,"targetPort":4000,"protocol":"TCP"}]}}'
@@ -1497,7 +1514,10 @@ PY
     fi
     jq -n --arg bad "$MOCK_BAD_NODES" '{items:[{metadata:{name:"k3d-recipe-db-rehearsal-server-0"},
       spec:{providerID:(if $bad == "true" then "foreign" else "k3s://k3d-recipe-db-rehearsal-server-0" end)}}]}' ;;
-  *"get deployments -o json"*) echo '{"items":[{"metadata":{"name":"nats"}},{"metadata":{"name":"recipes"}},{"metadata":{"name":"search"}}]}' ;;
+  *"get deployments -o json"*)
+    jq '{items:(["nats","recipes","search"] +
+      (if .volumes.grafana then ["prometheus","grafana"] else [] end) |
+      map({metadata:{name:.}}))}' "$VALUES" ;;
   *"get storageclass local-path "*)
     echo '{"metadata":{"name":"local-path"},"provisioner":"rancher.io/local-path","reclaimPolicy":"Delete"}' ;;
   *"get storageclass recipe-db-retained "*)
@@ -1627,6 +1647,12 @@ PY
         --from-file=graphql-ingress-secret=*)
           jq -eRs 'test("^[A-Za-z0-9_-]{43}\\z")' \
             "${argument#--from-file=graphql-ingress-secret=}" > /dev/null || exit 1 ;;
+        --from-file=grafana-admin-password=*)
+          path=${argument#--from-file=grafana-admin-password=}
+          sha256sum "$path" | cut -d ' ' -f1 >> "$MOCK_LOG.grafana-key-checksums"
+          jq -n --arg password "$(base64 -w0 "$path")" '{
+            metadata:{namespace:"recipe-db",labels:{"app.kubernetes.io/part-of":"recipe-db"}},
+            data:{"grafana-admin-password":$password}}' > "$MOCK_LOG.runtime-secret" ;;
         --from-file=typesense-api-key=*)
           path=${argument#--from-file=typesense-api-key=}
           jq -eRs 'test("^[0-9a-f]{64}\\n?\\z")' "$path" > /dev/null || exit 1
@@ -1658,7 +1684,8 @@ PY
   *"apply -f "*infrastructure.yml)
     last="${*: -1}"
     if yq -e 'select(.metadata.namespace != "kube-system")' "$last" > /dev/null; then exit 1; fi
-    yq -r '.spec.valuesContent | from_yaml | .deployment.podAnnotations."recipe-db/routes-checksum"' \
+    yq -r 'select(.kind == "HelmChartConfig").spec.valuesContent |
+      from_yaml | .deployment.podAnnotations."recipe-db/routes-checksum"' \
       "$last" > "$MOCK_LOG.route-checksum"
     yq -o=json -I=0 'select(.kind == "HelmChartConfig").spec.valuesContent | from_yaml' \
       "$last" > "$MOCK_LOG.helm-values"
@@ -1809,7 +1836,9 @@ while [[ $1 != --data-values-file ]]; do shift; done
 if jq -e 'has("artifact")' "$2" > /dev/null; then jq -r '.artifact' "$2" >> "$MOCK_LOG.rendered-artifacts"; fi
 if jq -e 'has("config")' "$2" > /dev/null; then
   jq -e 'keys == ["artifact","config","files","projects","release"]
-    and (.files | keys) == ["designNginx","maintenanceHtml","maintenanceNginx","nats","oauthConfig"]' "$2" > /dev/null || exit 1
+    and (.files | keys) == ["designNginx","grafanaDashboards","grafanaDatasources",
+      "grafanaDiagnostics","grafanaOverview","maintenanceHtml","maintenanceNginx",
+      "nats","oauthConfig","prometheusConfig"]' "$2" > /dev/null || exit 1
   if [[ $MOCK_RESTORE == true ]]; then
     jq -c '. as $input |
       (["graphql","recipes","images","tags","search","browse","nats","typesense","browse-maintenance"] +

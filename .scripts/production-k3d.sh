@@ -331,7 +331,7 @@ pull_release() {
         .scripts/templates/traefik-template.yml .scripts/templates/browse-maintenance-template.lib.yml
         .scripts/templates/service-template.lib.yml package.json
         message-bus/nats.conf browse-maintenance/nginx.conf browse-maintenance/unavailable.html
-        oauth2-proxy/oauth2-proxy.cfg design/nginx.conf ':(glob)*/.project.yaml')
+        oauth2-proxy/oauth2-proxy.cfg design/nginx.conf monitoring ':(glob)*/.project.yaml')
       git -C "$root" cat-file -e "$revision^{commit}" 2> /dev/null \
         || production_fail "backup requires the release revision in the local checkout"
       if [[ $release_sources_from_git != true ]]; then
@@ -414,6 +414,55 @@ render() {
   fi
   yq '(select(.kind == "HelmChartConfig").metadata.labels."app.kubernetes.io/part-of") = "recipe-db"' \
     "$work/rendered-base.yml" > "$work/rendered.yml"
+  monitoring_enabled=$(yq -o=json -I=0 'select(.kind == "Deployment" and .metadata.name == "grafana")' \
+    "$work/rendered.yml" | jq -s 'length > 0')
+  if $monitoring_enabled; then
+    for monitoring_file in prometheus.yml grafana-datasources.yml grafana-dashboards.yml overview.json diagnostics.json; do
+      [[ -s $work/$monitoring_file ]] \
+        || production_fail "monitoring release input is missing or empty: $monitoring_file"
+    done
+  fi
+  secret_keys=(auth-accounts.json graphql-ingress-secret typesense-api-key)
+  if $google_enabled; then secret_keys+=(google-oauth-client-secret oauth2-cookie-secret); fi
+  if $monitoring_enabled; then secret_keys+=(grafana-admin-password); fi
+}
+
+preserve_grafana_admin_password() {
+  $monitoring_enabled || return 0
+  kube get secret recipe-db-runtime --ignore-not-found -o json \
+    > "$work/existing-runtime-secret.json" 2> "$work/runtime-secret-read-error" \
+    || production_fail "could not inspect the existing Grafana administrator credential (details suppressed)"
+  [[ -s $work/existing-runtime-secret.json ]] || return 0
+  jq -e --arg ns "$namespace" '.metadata.namespace == $ns and
+    .metadata.labels["app.kubernetes.io/part-of"] == "recipe-db" and
+    (.data | type == "object")' \
+    "$work/existing-runtime-secret.json" > /dev/null \
+    || production_fail "existing runtime Secret is unowned"
+  jq -e '.data | has("grafana-admin-password")' "$work/existing-runtime-secret.json" > /dev/null || return 0
+  production_read_grafana_password "$work/existing-runtime-secret.json"
+}
+
+provision_monitoring_share() {
+  $monitoring_enabled || return 0
+  yq 'select(.kind == "Job" and .metadata.name == "grafana-public-share")' \
+    "$work/rendered.yml" > "$work/grafana-public-share.yml"
+  [[ -s $work/grafana-public-share.yml ]] \
+    || production_fail "monitoring release lacks its public-share provisioning Job"
+  kube get job grafana-public-share --ignore-not-found -o json > "$work/existing-grafana-share-job.json" \
+    || production_fail "could not inspect the existing monitoring provisioning Job"
+  if [[ -s $work/existing-grafana-share-job.json ]]; then
+    jq -e '.metadata.labels["app.kubernetes.io/part-of"] == "recipe-db"' \
+      "$work/existing-grafana-share-job.json" > /dev/null \
+      || production_fail "refusing to replace an unowned monitoring provisioning Job"
+    kube delete job grafana-public-share --wait=true --timeout="${timeout}s" > /dev/null \
+      || production_fail "could not remove the previous monitoring provisioning Job"
+  fi
+  if ! {
+    kube apply -f "$work/grafana-public-share.yml" > /dev/null \
+      && kube wait --for=condition=complete job/grafana-public-share --timeout="${timeout}s"
+  }; then
+    production_fail "monitoring public-share provisioning failed"
+  fi
 }
 
 apply_acme_contact() {
@@ -452,12 +501,13 @@ annotate_credentials() {
 routes() {
   jq -n --slurpfile projects "$work/projects.jsonl" --slurpfile config "$work/config.json" \
     '{projects:$projects,target:$config[0].target,googleOAuthClientId:($config[0].runtime.googleOAuthClientId // "")}' > "$work/route-values.json"
-  web_routers=$(jq -cs --argjson googleEnabled "$google_enabled" '
+  web_routers=$(jq -cs --argjson googleEnabled "$google_enabled" \
+    --argjson monitoringEnabled "$monitoring_enabled" '
     [.[] | (.traefik.labels.http.routers // {}) | to_entries[]
       | select((.value.entrypoints // "" | split(",") | index("web")) != null)
       | select(.key != "graphql-cookie" or $googleEnabled)
       | .key
-    ] + ["grafana-public"] | unique
+    ] + (if $monitoringEnabled then ["grafana-public"] else [] end) | unique
   ' "$work/projects.jsonl")
   ytt -f "$release_root/.scripts/templates/traefik-template.yml" \
     -f "$release_root/.scripts/templates/browse-maintenance-template.lib.yml" \
@@ -534,6 +584,7 @@ guard_helm_config() {
 }
 
 guard_ingress_service() {
+  remove_ingress_nodeports
   wait_ingress_service_convergence true \
     || production_fail "ingress does not match the requested exposure without NodePorts"
 }
@@ -3121,6 +3172,7 @@ release_stage() {
   guard_helm_config
   guard_acme_claim
   production_ephemeral_secrets
+  preserve_grafana_admin_password
   routes
   annotate_credentials
   yq 'select(.metadata.namespace == "kube-system" and .kind != "Job" and .kind != "CronJob")' \
@@ -5138,6 +5190,7 @@ release_start() {
   done < <(jq -r '.candidate.workloads[] |
     select(.name != "graphql" and .name != "nats" and .replicas > 0) | .name' \
     "$snapshot/backup-state.json")
+  provision_monitoring_share
   kube get deployments -o json > "$work/release-deployments.json" \
     || production_fail "cannot inspect candidate readiness"
   backup_validate_workload_images "$work/release-deployments.json" \
@@ -6136,10 +6189,12 @@ case "$command" in
     backup_remove_cleanup_job \
       || production_fail "existing cleanup Job could not be safely removed before deployment"
     production_ephemeral_secrets
+    preserve_grafana_admin_password
     routes
     annotate_credentials
     yq 'select(.metadata.namespace == "kube-system")' "$work/rendered.yml" > "$work/infrastructure.yml"
-    yq 'select(.metadata.namespace != "kube-system")' "$work/rendered.yml" > "$work/application.yml"
+    yq 'select(.metadata.namespace != "kube-system" and
+      (.kind != "Job" or .metadata.name != "grafana-public-share"))' "$work/rendered.yml" > "$work/application.yml"
     secret_args=()
     for key in "${secret_keys[@]}"; do
       secret_args+=("--from-file=$key=$work/$key")
@@ -6173,10 +6228,7 @@ case "$command" in
       diagnostics
       production_fail "deployment failed (secret-safe diagnostics above)"
     fi
-    if grep -q 'name: grafana-public-share' "$work/application.yml"; then
-      kube wait --for=condition=complete job/grafana-public-share --timeout="${timeout}s" \
-        || production_fail "monitoring public-share provisioning failed"
-    fi
+    provision_monitoring_share
     guard_ingress_service
     ;;
   backup-run | backup-enter)
