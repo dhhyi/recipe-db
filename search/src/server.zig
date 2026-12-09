@@ -128,6 +128,13 @@ fn expectedDisconnect(err: anyerror) bool {
         error.HttpRequestTruncated,
         error.HttpHeadersOversize,
         error.HttpHeadersInvalid,
+        error.HttpHeadersUnreadable,
+        error.UnknownHttpMethod,
+        error.HttpHeaderContinuationsUnsupported,
+        error.HttpTransferEncodingUnsupported,
+        error.HttpConnectionHeaderUnsupported,
+        error.CompressionUnsupported,
+        error.MissingFinalNewline,
         error.InvalidHeader,
         error.InvalidContentLength,
         error.AmbiguousFraming,
@@ -441,7 +448,7 @@ const TestConnection = struct {
         defer connection.stream.close();
         connectionLoop(connection, context, TestContext.handle, options, null, null) catch |err| {
             context.failure = err;
-            if (context.expected_error != err) reportFailure(err);
+            if (context.expected_error == null or context.expected_error.? != err) reportFailure(err);
         };
     }
 
@@ -723,8 +730,8 @@ test "inbound sixteen busy workers reject promptly and idle eviction admits fres
     defer queued_excess.close();
     try std.testing.expect(!try pool.admit(try listener.accept()));
     try testClosed(queued_excess);
+    for (0..clients.len) |_| context.release.post();
     for (clients) |client| {
-        context.release.post();
         const response = try testResponse(client);
         std.testing.allocator.free(response);
     }
