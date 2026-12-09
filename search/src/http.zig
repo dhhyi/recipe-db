@@ -67,7 +67,7 @@ fn request(curl: *c.CURL, h2c: bool, a: Allocator, method: [:0]const u8, url: []
     }
     const performed = c.curl_easy_perform(curl);
     if (performed != c.CURLE_OK) {
-        std.log.err("HTTP dependency request failed: {s}", .{c.curl_easy_strerror(performed)});
+        if (!@import("builtin").is_test) std.log.err("HTTP dependency request failed: {s}", .{c.curl_easy_strerror(performed)});
         return error.DependencyUnavailable;
     }
     if (h2c) {

@@ -2,9 +2,6 @@ const std = @import("std");
 const c = @import("c.zig").c;
 const Client = @import("http.zig").Client;
 
-// Transport failures are expected in the negative tests, not test-runner errors.
-pub const std_options: std.Options = .{ .logFn = std.log.defaultLog };
-
 fn waitReadable(fd: std.posix.socket_t) !void {
     var fds = [_]std.posix.pollfd{.{ .fd = fd, .events = std.posix.POLL.IN, .revents = 0 }};
     if (try std.posix.poll(&fds, 5000) == 0) return error.FixtureTimeout;
@@ -92,6 +89,12 @@ const Peer = struct {
                 body.clearRetainingCapacity();
             }
         }
+        try std.posix.shutdown(self.stream.handle, .send);
+        var remaining: [1024]u8 = undefined;
+        while (true) {
+            try waitReadable(self.stream.handle);
+            if (try self.stream.read(&remaining) == 0) break;
+        }
     }
 };
 
@@ -134,6 +137,7 @@ const Fixture = struct {
 };
 
 fn expectPost(client: *Client, url: []const u8, body: []const u8, status: c_long) !void {
+    errdefer std.debug.print("Failed HTTP request body: {s}\n", .{body});
     // Destroy the entire request arena between transfers on the same handle.
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -143,7 +147,7 @@ fn expectPost(client: *Client, url: []const u8, body: []const u8, status: c_long
 }
 
 test "h2c protocol, connection reuse, response status and reconnect" {
-    try std.testing.expectEqual(c.CURLE_OK, c.curl_global_init(c.CURL_GLOBAL_DEFAULT));
+    try std.testing.expect(c.curl_global_init(c.CURL_GLOBAL_DEFAULT) == c.CURLE_OK);
     defer c.curl_global_cleanup();
     var server = try (try std.net.Address.parseIp("127.0.0.1", 0)).listen(.{});
     defer server.deinit();
@@ -180,7 +184,7 @@ test "two worker clients overlap without sharing connections or responses" {
             }
         }
     };
-    try std.testing.expectEqual(c.CURLE_OK, c.curl_global_init(c.CURL_GLOBAL_DEFAULT));
+    try std.testing.expect(c.curl_global_init(c.CURL_GLOBAL_DEFAULT) == c.CURLE_OK);
     defer c.curl_global_cleanup();
     var server = try (try std.net.Address.parseIp("127.0.0.1", 0)).listen(.{});
     defer server.deinit();
@@ -221,7 +225,7 @@ test "HTTP1-only peer fails explicitly without fallback" {
             try connection.stream.writeAll("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}");
         }
     };
-    try std.testing.expectEqual(c.CURLE_OK, c.curl_global_init(c.CURL_GLOBAL_DEFAULT));
+    try std.testing.expect(c.curl_global_init(c.CURL_GLOBAL_DEFAULT) == c.CURLE_OK);
     defer c.curl_global_cleanup();
     var server = try (try std.net.Address.parseIp("127.0.0.1", 0)).listen(.{});
     defer server.deinit();
