@@ -42,6 +42,7 @@ pub fn worker(cfg: Config, state: *State) void {
     var bus = Bus{};
     defer bus.close();
     var index = Index{ .cfg = cfg, .checkpoint = cfg.checkpoint };
+    defer index.graphql_client.deinit();
     var next_rebuild: i64 = 0;
     var next_inspect: i64 = 0;
     var retention_gap = false;
