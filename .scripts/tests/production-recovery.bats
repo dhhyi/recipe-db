@@ -274,6 +274,9 @@ kube() {
     { [[ ${EXTRA_LIVE:-false} == true ]] ||
       { [[ ${EXTRA_LIVE_AFTER_STOP:-false} == true ]] && grep -q '^workers-stopped$' "$MOCK_LOG"; }; }; then
     echo '{"items":[{"metadata":{"name":"newer-only","labels":{"app.kubernetes.io/part-of":"recipe-db"}}}]}'
+  elif [[ $* == 'get deployments,statefulsets,replicasets,replicationcontrollers,daemonsets,jobs,cronjobs,horizontalpodautoscalers,pods -o json' &&
+    -f "$FIXTURE_ROOT/closeout-workers.json" ]]; then
+    cat "$FIXTURE_ROOT/closeout-workers.json"
   else
     echo '{"items":[]}'
   fi
@@ -2211,7 +2214,20 @@ EOF
 
 @test "terminal failed release closeout isolates and retains exact holder with durable handoff" {
   closeout_fixture
-  echo 'recovery_release_closeout "$snapshot" "$BACKUP_ID" "CLOSEOUT-$BACKUP_ID"' >> harness.sh
+  jq -n '{items:([["Deployment","grafana"],["Pod","prometheus"]] | map({
+    kind:.[0],metadata:{labels:{"app.kubernetes.io/part-of":"recipe-db",
+      "app.kubernetes.io/name":.[1]}},
+    spec:{replicas:1,template:{spec:{containers:[{name:.[1]}],
+      volumes:[{persistentVolumeClaim:{claimName:.[1]}}]}}},
+    status:{replicas:1,phase:"Running"}} |
+    if .kind == "Pod" then .spec=.spec.template.spec else . end))}' > closeout-workers.json
+  cat >> harness.sh << 'EOF'
+if [[ ${VERIFY_ONLY:-false} == true ]]; then
+  recovery_closeout_verify_isolation
+else
+  recovery_release_closeout "$snapshot" "$BACKUP_ID" "CLOSEOUT-$BACKUP_ID"
+fi
+EOF
   run bash harness.sh
   [ "$status" -eq 0 ]
   [ -f lease.json ]
@@ -2231,6 +2247,12 @@ EOF
   retained=$(grep -n '^lock-api replace .*recovery-lease-next.json' "$MOCK_LOG" | tail -1 | cut -d: -f1)
   [ "$barrier" -lt "$stop" ] && [ "$stop" -lt "$retained" ]
   run ! grep -q '^exact-lease-deleted$' "$MOCK_LOG"
+  jq '.items[0].spec.template.spec.volumes[0].persistentVolumeClaim.claimName="recipes"' \
+    closeout-workers.json > unsafe-workers.json
+  mv unsafe-workers.json closeout-workers.json
+  VERIFY_ONLY=true run bash harness.sh
+  [ "$status" -ne 0 ]
+  [[ $output == *"closeout requires all workloads stopped"* ]]
 }
 
 @test "failed closeout retains pending state and Lease while attempting isolation again" {
