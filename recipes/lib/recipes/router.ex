@@ -52,22 +52,15 @@ defmodule Recipes.Router do
   end
 
   post "/recipes" do
-    with {:ok, document, conn} <- decode_body(conn, "application/json"),
-         :ok <- Schema.validate_input(document),
-         {:ok, recipe} <- Repository.create(document) do
-      json(conn, 201, recipe)
-    else
+    case decode_body(conn, "application/json") do
+      {:ok, document, conn} ->
+        create_recipe(document, conn)
+
       {:error, conn, status, title, detail, code, errors} ->
         Problem.send(conn, status, title, detail, code, errors)
 
       {:error, conn, status, title, detail, code} ->
         Problem.send(conn, status, title, detail, code)
-
-      {:error, {:schema_validation, errors}} ->
-        Problem.schema_validation(conn, errors)
-
-      {:error, error} ->
-        database_error(conn, error)
     end
   end
 
@@ -91,25 +84,15 @@ defmodule Recipes.Router do
   end
 
   patch "/recipes/:id" do
-    with {:ok, patch, conn} <- decode_body(conn, "application/merge-patch+json"),
-         :ok <- Schema.validate_input(patch),
-         {:ok, recipe} <- Repository.patch(id, patch) do
-      json(conn, 200, recipe)
-    else
+    case decode_body(conn, "application/merge-patch+json") do
+      {:ok, patch, conn} ->
+        patch_recipe(id, patch, conn)
+
       {:error, conn, status, title, detail, code, errors} ->
         Problem.send(conn, status, title, detail, code, errors)
 
       {:error, conn, status, title, detail, code} ->
         Problem.send(conn, status, title, detail, code)
-
-      {:error, {:schema_validation, errors}} ->
-        Problem.schema_validation(conn, errors)
-
-      :not_found ->
-        recipe_not_found(conn)
-
-      {:error, error} ->
-        database_error(conn, error)
     end
   end
 
@@ -147,6 +130,27 @@ defmodule Recipes.Router do
 
       [] ->
         conn
+    end
+  end
+
+  defp create_recipe(document, conn) do
+    with :ok <- Schema.validate_input(document),
+         {:ok, recipe} <- Repository.create(document) do
+      json(conn, 201, recipe)
+    else
+      {:error, {:schema_validation, errors}} -> Problem.schema_validation(conn, errors)
+      {:error, error} -> database_error(conn, error)
+    end
+  end
+
+  defp patch_recipe(id, patch, conn) do
+    with :ok <- Schema.validate_input(patch),
+         {:ok, recipe} <- Repository.patch(id, patch) do
+      json(conn, 200, recipe)
+    else
+      {:error, {:schema_validation, errors}} -> Problem.schema_validation(conn, errors)
+      :not_found -> recipe_not_found(conn)
+      {:error, error} -> database_error(conn, error)
     end
   end
 
@@ -201,8 +205,17 @@ defmodule Recipes.Router do
   end
 
   defp parse_body(conn) do
-    with {:ok, body, conn} <- read_body(conn),
-         {:ok, document} <- Jason.decode(body),
+    case read_body(conn) do
+      {:ok, body, conn} ->
+        decode_document(body, conn)
+
+      {:more, _body, conn} ->
+        {:error, conn, 413, "Content Too Large", "Request body is too large", "content-too-large"}
+    end
+  end
+
+  defp decode_document(body, conn) do
+    with {:ok, document} <- Jason.decode(body),
          true <- is_map(document) do
       {:ok, document, conn}
     else
@@ -214,9 +227,6 @@ defmodule Recipes.Router do
 
       {:error, %Jason.DecodeError{}} ->
         {:error, conn, 400, "Bad Request", "Invalid JSON", "invalid-json"}
-
-      {:more, _body, conn} ->
-        {:error, conn, 413, "Content Too Large", "Request body is too large", "content-too-large"}
     end
   end
 
