@@ -8,9 +8,12 @@ production_monitoring_jq='
     .metadata.labels["app.kubernetes.io/name"] as $name |
     .metadata.labels["app.kubernetes.io/part-of"] == "recipe-db"
     and ($name == "prometheus" or $name == "grafana" or $name == "grafana-public-share")
-    and all((.spec.template.spec // .spec).volumes[]?;
-      .hostPath == null and
-      (.persistentVolumeClaim == null or .persistentVolumeClaim.claimName == $name));
+    and (.kind == "Pod" or .kind == "Deployment" or .kind == "ReplicaSet" or .kind == "Job")
+    and (if .kind == "Pod" then .spec else .spec.template.spec end |
+      type == "object" and (.containers | type == "array" and length > 0)
+      and all(.volumes[]?;
+        .hostPath == null and
+        (.persistentVolumeClaim == null or .persistentVolumeClaim.claimName == $name)));
 '
 restore_validate_staging_limit() {
   local value=$1

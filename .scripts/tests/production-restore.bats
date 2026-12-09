@@ -1805,7 +1805,7 @@ EOF
 }
 
 @test "recovery permits running monitoring only without application storage access" {
-  jq -n '{items:[{metadata:{labels:{"app.kubernetes.io/part-of":"recipe-db",
+  jq -n '{items:[{kind:"Pod",metadata:{labels:{"app.kubernetes.io/part-of":"recipe-db",
     "app.kubernetes.io/name":"grafana"}},spec:{containers:[{name:"grafana"}],
     volumes:[{name:"data",persistentVolumeClaim:{claimName:"grafana"}}]},
     status:{phase:"Running"}}]}' > work/monitoring-pods.json
@@ -1822,6 +1822,10 @@ EOF
   for unsafe in \
     '.items[0].spec.volumes[0].persistentVolumeClaim.claimName="recipes"' \
     '.items[0].spec.volumes += [{hostPath:{path:"/srv/recipe-db"}}]' \
+    '.items[0].kind="HorizontalPodAutoscaler"' \
+    '.items[0].kind="CronJob"' \
+    'del(.items[0].kind)' \
+    'del(.items[0].spec.containers)' \
     '.items[0].metadata.labels["app.kubernetes.io/part-of"]="foreign"'; do
     jq "$unsafe" work/monitoring-pods.json > work/unsafe-monitoring-pods.json
     run bash monitoring-workers.sh work/unsafe-monitoring-pods.json

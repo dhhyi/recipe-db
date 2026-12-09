@@ -1544,16 +1544,26 @@ EOF
         kind:.,metadata:{name:(if . == "Deployment" then "grafana" else "grafana-abc123" end),
           labels:{"app.kubernetes.io/part-of":"recipe-db",
           "app.kubernetes.io/name":"grafana"}},spec:{replicas:1,template:{spec:{
-          volumes:[{persistentVolumeClaim:{claimName:"grafana"}}]}}}}))' > workers.json
+          containers:[{name:"grafana"}],
+          volumes:[{persistentVolumeClaim:{claimName:"grafana"}}]}}}})) |
+      .items += [
+        {kind:"HorizontalPodAutoscaler",metadata:{name:"unsafe-autoscaler",
+          labels:{"app.kubernetes.io/part-of":"recipe-db","app.kubernetes.io/name":"grafana"}},
+          spec:{scaleTargetRef:{kind:"Deployment",name:"writer"}}},
+        {kind:"CronJob",metadata:{name:"unsafe-schedule",
+          labels:{"app.kubernetes.io/part-of":"recipe-db","app.kubernetes.io/name":"grafana"}},
+          spec:{jobTemplate:{spec:{template:{spec:{containers:[{name:"writer"}],
+            volumes:[{persistentVolumeClaim:{claimName:"recipes"}}]}}}}}}]' > workers.json
   cat >> harness.sh << 'EOF'
 kube() {
   if [[ $* == *horizontalpodautoscalers,pods* ]]; then cat "$FIXTURE_ROOT/workers.json"
   elif [[ $* == get\ deployments,* ]]; then
     jq '.items |= map(select(.kind != "HorizontalPodAutoscaler") |
-      if .metadata.labels["app.kubernetes.io/name"] == "grafana" then .
+      if .kind == "Deployment" or .kind == "ReplicaSet" then
+        if .metadata.labels["app.kubernetes.io/name"] == "grafana" then . else .spec.replicas=0 end
       else .spec.replicas=0 | .spec.suspend=true | .status.desiredNumberScheduled=0 end)' "$FIXTURE_ROOT/workers.json"
   elif [[ $* == 'get pods -o json' ]]; then
-    echo '{"items":[{"kind":"Pod","metadata":{"name":"unrelated"},"spec":{"volumes":[{"persistentVolumeClaim":{"claimName":"unrelated"}}]}},{"kind":"Pod","metadata":{"name":"grafana-pod","labels":{"app.kubernetes.io/part-of":"recipe-db","app.kubernetes.io/name":"grafana"}},"spec":{"volumes":[{"persistentVolumeClaim":{"claimName":"grafana"}}]}}]}'
+    echo '{"items":[{"kind":"Pod","metadata":{"name":"unrelated"},"spec":{"volumes":[{"persistentVolumeClaim":{"claimName":"unrelated"}}]}},{"kind":"Pod","metadata":{"name":"grafana-pod","labels":{"app.kubernetes.io/part-of":"recipe-db","app.kubernetes.io/name":"grafana"}},"spec":{"containers":[{"name":"grafana"}],"volumes":[{"persistentVolumeClaim":{"claimName":"grafana"}}]}}]}'
   else echo "$*" >> "$MOCK_LOG"; fi
 }
 backup_wait_pod_gone() { :; }
@@ -1568,6 +1578,8 @@ EOF
   grep -q '^patch job/worker .*suspend' "$MOCK_LOG"
   grep -q '^patch cronjob/schedule .*suspend' "$MOCK_LOG"
   grep -q '^delete horizontalpodautoscaler/autoscaler' "$MOCK_LOG"
+  grep -q '^delete horizontalpodautoscaler/unsafe-autoscaler' "$MOCK_LOG"
+  grep -q '^patch cronjob/unsafe-schedule .*suspend' "$MOCK_LOG"
   grep -q '^patch daemonset/daemon .*recovery-stopped' "$MOCK_LOG"
   run ! grep -q unrelated "$MOCK_LOG"
   run ! grep -q grafana "$MOCK_LOG"
