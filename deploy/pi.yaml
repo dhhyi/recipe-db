@@ -24,6 +24,8 @@ volumes:
   typesense: 1Gi
   search: 256Mi
   tags: 256Mi
+  prometheus: 2Gi
+  grafana: 256Mi
 resources:
   requests:
     cpu: 25m
@@ -35,6 +37,8 @@ infrastructure:
   nats: nats:2-alpine@sha256:823e7f1d6d8ffe3b30dbd73d4a06bbb939acf94929f7fdf224404da7a05bafb5
   typesense: typesense/typesense:29.0-arm64-lg-page16@sha256:ab3e3b8fc63585e8246096fc610216e12d68f1165ed02b54df35be66d8f3eaa2
   maintenance: nginx:stable-alpine@sha256:0e52bd054126cdc040b1276c0af347aeb02a41b9cfe305d6094767ac30e97949
+  prometheus: prom/prometheus:v3.15.1@sha256:13020b7e520d56fef031135b91f5635888de441d6c4cfda3608bfbf6f4916dcb
+  grafana: grafana/grafana:13.1.0@sha256:55f41cacf3e8334ea89d76ada9cc546c09473650ab48a7861743bcbd83f5ef38
 runtime:
   trustedIssuer: https://accounts.google.com
 secrets:

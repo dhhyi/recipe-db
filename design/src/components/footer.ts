@@ -21,6 +21,14 @@ export class FooterComponent extends LitElement {
           >|</span
         >
         <a href="/design/" class="secondary">Design</a>
+        <span class="px-2" style="color: var(--pico-muted-border-color);"
+          >|</span
+        >
+        <a
+          href="/public-dashboards/cb40f8af-6e73-4e64-b5cc-0b8e3e3d2357/"
+          class="secondary"
+          >Monitoring</a
+        >
       </footer>
     `;
   }

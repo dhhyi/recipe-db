@@ -186,7 +186,7 @@ production_config() {
   storage_data_root=$(jq -r '.piStorage.dataRoot // empty' "$work/config.json")
   rehearsal_id=$(jq -r '.rehearsalId // ""' "$work/config.json")
   acme_email_path=$(jq -r '.secrets["acme-account-email"] // empty' "$work/config.json")
-  secret_keys=(auth-accounts.json graphql-ingress-secret typesense-api-key)
+  secret_keys=(auth-accounts.json graphql-ingress-secret typesense-api-key grafana-admin-password)
   operator_secret_keys=(auth-accounts.json)
   if $google_enabled; then
     secret_keys+=(google-oauth-client-secret oauth2-cookie-secret)
@@ -264,6 +264,8 @@ production_ephemeral_secrets() {
     || production_fail "could not generate the deployment ingress credential"
   openssl rand -hex 32 > "$work/typesense-api-key" \
     || production_fail "could not generate the deployment Typesense credential"
+  openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n' > "$work/grafana-admin-password" \
+    || production_fail "could not generate the Grafana administrator credential"
   jq -eRs 'test("^[A-Za-z0-9_-]{43}\\z")' "$work/graphql-ingress-secret" > /dev/null \
     || production_fail "generated deployment ingress credential is invalid"
   jq -eRs 'test("^[0-9a-f]{64}\\n?\\z")' "$work/typesense-api-key" > /dev/null \

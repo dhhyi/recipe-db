@@ -295,11 +295,12 @@ printf 'kubectl %s\n' "$*" >> "$MOCK_LOG"
           --arg google "$(base64 -w0 google-oauth-client-secret)" \
           --arg cookie "$(tr '/+' '_-' < oauth2-cookie-secret | tr -d '=' | base64 -w0)" \
           --arg graphql "$(printf '%043d' 0 | tr 0 a | base64 -w0)" \
-          --arg typesense "$(printf '%064d' 0 | tr 0 a | base64 -w0)" '{
+          --arg typesense "$(printf '%064d' 0 | tr 0 a | base64 -w0)" \
+          --arg grafana "$(printf '%043d' 0 | tr 0 a | base64 -w0)" '{
           metadata:{namespace:"recipe-db",labels:{"app.kubernetes.io/part-of":"recipe-db"}},
           data:{"auth-accounts.json":$auth,"graphql-ingress-secret":$graphql,
             "typesense-api-key":$typesense,"google-oauth-client-secret":$google,
-            "oauth2-cookie-secret":$cookie}}'
+            "oauth2-cookie-secret":$cookie,"grafana-admin-password":$grafana}}'
         exit ;;
       *"get rolebinding/recovery-guard-"*)
         exit ;;
@@ -1228,11 +1229,12 @@ PY
           --arg google "$(base64 -w0 google-oauth-client-secret)" \
           --arg cookie "$(tr '/+' '_-' < oauth2-cookie-secret | tr -d '=' | base64 -w0)" \
           --arg graphql "$(printf '%043d' 0 | tr 0 a | base64 -w0)" \
-          --arg typesense "$(printf '%064d' 0 | tr 0 a | base64 -w0)" '{
+          --arg typesense "$(printf '%064d' 0 | tr 0 a | base64 -w0)" \
+          --arg grafana "$(printf '%043d' 0 | tr 0 a | base64 -w0)" '{
           metadata:{namespace:"recipe-db",labels:{"app.kubernetes.io/part-of":"recipe-db"}},
           data:{"auth-accounts.json":$auth,"graphql-ingress-secret":$graphql,
             "typesense-api-key":$typesense,"google-oauth-client-secret":$google,
-            "oauth2-cookie-secret":$cookie}}'
+            "oauth2-cookie-secret":$cookie,"grafana-admin-password":$grafana}}'
         handled=true ;;
       *" get service graphql-projection -o json"*)
         echo '{"spec":{"type":"ClusterIP","selector":{"app.kubernetes.io/name":"graphql"},"ports":[{"name":"graphql","port":4000,"targetPort":4000,"protocol":"TCP"}]}}'

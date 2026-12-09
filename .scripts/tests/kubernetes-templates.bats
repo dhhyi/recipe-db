@@ -50,6 +50,37 @@ render() {
   ' manifests.json
 }
 
+@test "monitoring foundation deploys private storage-backed Prometheus and Grafana with a public overview route" {
+  render values.json
+  jq -e '
+    any(.items[]; .kind == "PersistentVolumeClaim" and .metadata.name == "prometheus"
+      and .spec.resources.requests.storage == "2Gi")
+    and any(.items[]; .kind == "PersistentVolumeClaim" and .metadata.name == "grafana"
+      and .spec.resources.requests.storage == "256Mi")
+    and any(.items[]; .kind == "Deployment" and .metadata.name == "prometheus"
+      and any(.spec.template.spec.containers[0].args[];
+        contains("--storage.tsdb.retention.time=7d"))
+      and any(.spec.template.spec.containers[0].args[];
+        contains("--storage.tsdb.retention.size=1536MB")))
+    and any(.items[]; .kind == "Deployment" and .metadata.name == "grafana"
+      and any(.spec.template.spec.containers[0].env[];
+        .name == "GF_AUTH_ANONYMOUS_ENABLED" and .value == "false")
+      and any(.spec.template.spec.containers[0].volumeMounts[];
+        .name == "grafana-dashboard-overview")
+      and any(.spec.template.spec.containers[0].volumeMounts[];
+        .name == "grafana-dashboard-diagnostics"))
+    and any(.items[]; .kind == "Service" and .metadata.name == "prometheus")
+    and any(.items[]; .kind == "Service" and .metadata.name == "grafana")
+    and any(.items[]; .kind == "Job" and .metadata.name == "grafana-public-share"
+      and any(.spec.template.spec.containers[0].args[];
+        contains("cb40f8af-6e73-4e64-b5cc-0b8e3e3d2357"))
+      and any(.spec.template.spec.containers[0].args[];
+        contains("recipe-db-monitoring-overview")))
+    and any(.items[]; .kind == "ConfigMap" and .metadata.name == "grafana-dashboard-overview")
+    and any(.items[]; .kind == "ConfigMap" and .metadata.name == "grafana-dashboard-diagnostics")
+  ' manifests.json
+}
+
 @test "local, Pi and Compose use the same pinned Traefik image" {
   local image
   image=$(yq -r '.infrastructure.traefik' "$ROOT/deploy/local.yaml")

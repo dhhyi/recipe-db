@@ -1,0 +1,62 @@
+{
+  "annotations": { "list": [] },
+  "editable": false,
+  "graphTooltip": 1,
+  "panels": [
+    {
+      "type": "text",
+      "title": "Monitoring overview",
+      "gridPos": { "h": 5, "w": 24, "x": 0, "y": 0 },
+      "options": {
+        "mode": "markdown",
+        "content": "# Recipe DB monitoring\n\nThis page shows collection health for Prometheus and Grafana only. It does not independently prove that the website or application APIs are available."
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Prometheus scrape targets",
+      "gridPos": { "h": 5, "w": 8, "x": 0, "y": 5 },
+      "targets": [{ "refId": "A", "expr": "count(up)" }],
+      "fieldConfig": { "defaults": { "unit": "short" } }
+    },
+    {
+      "type": "stat",
+      "title": "Targets up",
+      "gridPos": { "h": 5, "w": 8, "x": 8, "y": 5 },
+      "targets": [{ "refId": "A", "expr": "count(up == 1)" }],
+      "fieldConfig": { "defaults": { "unit": "short" } }
+    },
+    {
+      "type": "stat",
+      "title": "Targets down",
+      "gridPos": { "h": 5, "w": 8, "x": 16, "y": 5 },
+      "targets": [{ "refId": "A", "expr": "count(up == 0)" }],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "red", "value": 1 }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Recent scrape success",
+      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 10 },
+      "targets": [{ "refId": "A", "expr": "up", "legendFormat": "{{job}}" }],
+      "fieldConfig": { "defaults": { "unit": "short", "min": 0, "max": 1 } }
+    }
+  ],
+  "schemaVersion": 39,
+  "tags": ["recipe-db", "monitoring", "public"],
+  "templating": { "list": [] },
+  "time": { "from": "now-1h", "to": "now" },
+  "title": "Recipe DB Monitoring",
+  "uid": "recipe-db-monitoring-overview",
+  "version": 1
+}

@@ -245,6 +245,25 @@
 #@   typesense = deployment("typesense", images["typesense"], 8108, durable=True, command=["/bin/sh", "-ec"], args=['export TYPESENSE_API_KEY="$(cat /run/secrets/typesense-api-key)"; exec /opt/typesense-server --data-dir=/data'], secrets=["typesense-api-key"])
 #@   maintenance = deployment("browse-maintenance", images["maintenance"], 80, mounts=[config_mount("maintenance-config", "/etc/nginx/conf.d"), config_mount("maintenance-html", "/usr/share/nginx/html")], volumes=[config_volume("maintenance-config"), config_volume("maintenance-html")], readiness={"tcpSocket": {"port": 80}, "periodSeconds": 5}, liveness={"tcpSocket": {"port": 80}, "periodSeconds": 10})
 #@   workloads = [nats, typesense, maintenance]
+#@   if "prometheus" in images and "grafana" in images:
+#@     prometheus = deployment("prometheus", images["prometheus"], 9090, {"PROMETHEUS_RETENTION_TIME": "7d", "PROMETHEUS_RETENTION_SIZE": "1536MB"}, True, args=["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.path=/data", "--storage.tsdb.retention.time=7d", "--storage.tsdb.retention.size=1536MB"], mounts=[config_mount("prometheus-config", "/etc/prometheus")], volumes=[config_volume("prometheus-config")], readiness=probe(9090, "/-/ready"), liveness=probe(9090, "/-/healthy"))
+#@     prometheus["spec"]["template"]["spec"]["containers"][0]["resources"] = {"requests": {"cpu": "100m", "memory": "128Mi"}, "limits": {"memory": "512Mi"}}
+#@     prometheus["metadata"]["labels"]["recipe-db.io/startup-group"] = "foundation"
+#@     grafana = deployment("grafana", images["grafana"], 3000, {"GF_SECURITY_ADMIN_USER": "admin", "GF_SECURITY_ADMIN_PASSWORD__FILE": "/run/secrets/grafana-admin-password", "GF_AUTH_ANONYMOUS_ENABLED": "false", "GF_FEATURE_TOGGLES_ENABLE": "publicDashboards", "GF_DASHBOARDS_MIN_REFRESH_INTERVAL": "30s"}, True, args=["run"], secrets=["grafana-admin-password"], mounts=[
+#@     config_mount("grafana-datasources", "/etc/grafana/provisioning/datasources"),
+#@     config_mount("grafana-dashboards", "/etc/grafana/provisioning/dashboards"),
+#@     config_mount("grafana-dashboard-overview", "/var/lib/grafana/dashboards/overview"),
+#@     config_mount("grafana-dashboard-diagnostics", "/var/lib/grafana/dashboards/diagnostics")
+#@     ], volumes=[
+#@     config_volume("grafana-datasources"),
+#@     config_volume("grafana-dashboards"),
+#@     config_volume("grafana-dashboard-overview"),
+#@     config_volume("grafana-dashboard-diagnostics")
+#@     ], readiness=probe(3000, "/api/health"), liveness=probe(3000, "/api/health"))
+#@     grafana["spec"]["template"]["spec"]["containers"][0]["resources"] = {"requests": {"cpu": "50m", "memory": "128Mi"}, "limits": {"memory": "512Mi"}}
+#@     grafana["metadata"]["labels"]["recipe-db.io/startup-group"] = "gateway"
+#@     workloads.extend([prometheus, grafana])
+#@   end
 #@   nats["metadata"]["labels"]["recipe-db.io/startup-group"] = "foundation"
 #@   typesense["metadata"]["labels"]["recipe-db.io/startup-group"] = "foundation"
 #@   maintenance["metadata"]["labels"]["recipe-db.io/startup-group"] = "gateway"
@@ -268,6 +287,11 @@
 
 #@ def config_maps():
 #@   entries = {"nats-config": {"nats.conf": files["nats"]}, "maintenance-config": {"default.conf": files["maintenanceNginx"]}, "maintenance-html": {"unavailable.html": files["maintenanceHtml"]}, "recipe-db-release": {"artifact": data.values.artifact, "revision": inventory["revision"]}}
+#@   entries["prometheus-config"] = {"prometheus.yml": files.get("prometheusConfig", "")}
+#@   entries["grafana-datasources"] = {"datasources.yml": files.get("grafanaDatasources", "")}
+#@   entries["grafana-dashboards"] = {"dashboards.yml": files.get("grafanaDashboards", "")}
+#@   entries["grafana-dashboard-overview"] = {"overview.json": files.get("grafanaOverview", "{}")}
+#@   entries["grafana-dashboard-diagnostics"] = {"diagnostics.json": files.get("grafanaDiagnostics", "{}")}
 #@   entries["design-config"] = {"default.conf": files["designNginx"]}
 #@   if google_enabled:
 #@     entries["oauth-config"] = {"oauth2-proxy.cfg": files["oauthConfig"], "alpha.yaml": yaml.encode(oauth_alpha())}

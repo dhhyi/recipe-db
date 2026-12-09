@@ -108,6 +108,13 @@
 #@     routers.pop("graphql-cookie", None)
 #@     middlewares.pop("oauth2-forward-auth", None)
 #@   end
+#@   routers["grafana-public"] = {
+#@     "rule": "PathPrefix(`/public-dashboards/`)",
+#@     "entrypoints": ["web"],
+#@     "priority": 500,
+#@     "service": "grafana",
+#@   }
+#@   services["grafana"] = {"loadBalancer": {"servers": [{"url": "http://grafana:3000"}]}}
 #@   return {"http": {"routers": routers, "middlewares": middlewares, "services": services}}
 #@ end
 http: #@ traefik_config()["http"]

@@ -374,6 +374,15 @@ pull_release() {
 
 render() {
   application_project_metadata_to_jsonl "$release_root" "$work/projects.jsonl"
+  local monitoring_file monitoring_output
+  for monitoring_file in prometheus.yml grafana-datasources.yml grafana-dashboards.yml overview.json diagnostics.json; do
+    monitoring_output=$work/$monitoring_file
+    if [[ -f $release_root/monitoring/$monitoring_file ]]; then
+      cp -- "$release_root/monitoring/$monitoring_file" "$monitoring_output"
+    else
+      : > "$monitoring_output"
+    fi
+  done
   jq -n --slurpfile config "$work/config.json" --slurpfile projects "$work/projects.jsonl" \
     --slurpfile release "$work/pulled/release.json" --arg artifact "$artifact" \
     --rawfile nats "$release_root/message-bus/nats.conf" \
@@ -381,8 +390,13 @@ render() {
     --rawfile maintenanceHtml "$release_root/browse-maintenance/unavailable.html" \
     --rawfile oauthConfig "$release_root/oauth2-proxy/oauth2-proxy.cfg" \
     --rawfile designNginx "$release_root/design/nginx.conf" \
+    --rawfile prometheusConfig "$work/prometheus.yml" \
+    --rawfile grafanaDatasources "$work/grafana-datasources.yml" \
+    --rawfile grafanaDashboards "$work/grafana-dashboards.yml" \
+    --rawfile grafanaOverview "$work/overview.json" \
+    --rawfile grafanaDiagnostics "$work/diagnostics.json" \
     '{config:$config[0],projects:$projects,release:$release[0],artifact:$artifact,
-      files:{nats:$nats,maintenanceNginx:$maintenanceNginx,maintenanceHtml:$maintenanceHtml,oauthConfig:$oauthConfig,designNginx:$designNginx}}' \
+      files:{nats:$nats,maintenanceNginx:$maintenanceNginx,maintenanceHtml:$maintenanceHtml,oauthConfig:$oauthConfig,designNginx:$designNginx,prometheusConfig:$prometheusConfig,grafanaDatasources:$grafanaDatasources,grafanaDashboards:$grafanaDashboards,grafanaOverview:$grafanaOverview,grafanaDiagnostics:$grafanaDiagnostics}}' \
     > "$work/template-values.json"
   local storage_input
   local storage_inputs=()

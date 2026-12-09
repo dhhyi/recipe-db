@@ -632,7 +632,7 @@ legacy_pi_claims() {
 }
 
 @test "render needs no secret files or cluster and prints only nonsecret YAML" {
-  rm -f auth-accounts.json graphql-ingress-secret typesense-api-key google-oauth-client-secret oauth2-cookie-secret
+  rm -f auth-accounts.json graphql-ingress-secret typesense-api-key grafana-admin-password google-oauth-client-secret oauth2-cookie-secret
   run bash .scripts/production-k3d.sh render "$VALUES" "$ARTIFACT"
   [ "$status" -eq 0 ]
   [[ $output == "apiVersion: v1"* ]]
