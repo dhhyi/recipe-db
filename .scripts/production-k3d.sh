@@ -457,7 +457,7 @@ routes() {
       | select((.value.entrypoints // "" | split(",") | index("web")) != null)
       | select(.key != "graphql-cookie" or $googleEnabled)
       | .key
-    ] | unique
+    ] + ["grafana-public"] | unique
   ' "$work/projects.jsonl")
   ytt -f "$release_root/.scripts/templates/traefik-template.yml" \
     -f "$release_root/.scripts/templates/browse-maintenance-template.lib.yml" \
