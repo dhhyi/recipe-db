@@ -18,20 +18,11 @@ if (mode is not ("production" or "testing" or "backup"))
 }
 
 builder.Services.AddHttpContextAccessor();
-builder.Services.AddTransient<ForwardAuthorizationHandler>();
 
 builder.Services.AddHttpClient(ImageSource.ClientName)
     .ConfigurePrimaryHttpMessageHandler(() => ImageSource.CreateHandler(mode == "testing"));
 
-builder.Services.AddMcpClient()
-    .ConfigureHttpClient(
-        client => client.BaseAddress = new Uri("http://traefik/graphql"),
-        client => client
-            .AddHttpMessageHandler<ForwardAuthorizationHandler>()
-            .ConfigurePrimaryHttpMessageHandler(
-                () => new HttpClientHandler { UseCookies = false, AllowAutoRedirect = false }
-            )
-    );
+builder.Services.AddRecipeGraphQL();
 
 builder.Services.AddMcpServer()
     .WithHttpTransport(options => options.SessionMode = HttpServerSessionMode.Stateless)
