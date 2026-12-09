@@ -21,6 +21,7 @@ const Slot = struct {
 
 pub const Pool = struct {
     mutex: std.Thread.Mutex = .{},
+    // Admission changes must also revisit the Typesense handle budget in http.Pool.
     slots: [16]Slot = .{Slot{}} ** 16,
     context: *anyopaque,
     handler: Handler,
