@@ -66,6 +66,10 @@ render() {
       and any(.spec.template.spec.containers[0].env[];
         .name == "GF_AUTH_ANONYMOUS_ENABLED" and .value == "false")
       and any(.spec.template.spec.containers[0].volumeMounts[];
+        .name == "data" and .mountPath == "/var/lib/grafana")
+      and any(.spec.template.spec.volumes[];
+        .name == "data" and .persistentVolumeClaim.claimName == "grafana")
+      and any(.spec.template.spec.containers[0].volumeMounts[];
         .name == "grafana-dashboard-overview")
       and any(.spec.template.spec.containers[0].volumeMounts[];
         .name == "grafana-dashboard-diagnostics"))

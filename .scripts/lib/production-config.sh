@@ -134,6 +134,7 @@ production_config() {
       (if has("prometheus") then ["prometheus"] else [] end) +
       (if has("grafana") then ["grafana"] else [] end))
       and all(.[]; quantity))
+    and ((.volumes | has("prometheus")) == (.volumes | has("grafana")))
     and (.resources | objectkeys(["requests","limits"])
       and (.requests | objectkeys(["cpu","memory"])
         and (.cpu | type == "string" and test("^[1-9][0-9]*m$"))
@@ -145,6 +146,7 @@ production_config() {
       (if has("grafana") then ["grafana"] else [] end))
       and all(.[]; image)
       and (.traefik | test("^traefik:v3([.]([7-9]|[1-9][0-9])([.][0-9]+)?)?@sha256:[0-9a-f]{64}$")))
+    and ((.infrastructure | has("prometheus")) == (.infrastructure | has("grafana")))
     and (.runtime | objectkeys(["trustedIssuer"] +
       (if $googleEnabled then ["googleOAuthClientId"] else [] end))
       and .trustedIssuer == "https://accounts.google.com")
