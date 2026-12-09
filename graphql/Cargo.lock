@@ -795,6 +795,7 @@ dependencies = [
  "async-nats",
  "axum",
  "futures",
+ "h2",
  "hyper",
  "reqwest",
  "serde",

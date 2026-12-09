@@ -31,6 +31,7 @@ subtle = "2.6.1"
 async-nats = "0.47"
 time = { version = "0.3", features = ["formatting"] }
 uuid = { version = "1", features = ["v4"] }
+h2 = "0.4.21"
 
 [dev-dependencies]
 axum = { version = "0.8", features = ["http2"] }

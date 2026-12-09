@@ -195,6 +195,12 @@ fn is_in_flight_connection_failure(error: &reqwest::Error) -> bool {
             return true;
         }
         if source
+            .downcast_ref::<h2::Error>()
+            .is_some_and(|error| error.is_reset() || error.is_go_away() || error.is_io())
+        {
+            return true;
+        }
+        if source
             .downcast_ref::<std::io::Error>()
             .is_some_and(|error| {
                 matches!(
@@ -649,6 +655,44 @@ mod tests {
             None => std::env::remove_var("REST_ENDPOINT"),
         }
         assert!(result.is_err());
+    }
+
+    #[tokio::test]
+    async fn h2_experiment_write_stream_failure_has_unknown_outcome() {
+        let _lock = crate::REST_ENDPOINT_TEST_MUTEX.lock().await;
+        let app = Router::new().route(
+            "/recipes",
+            post(
+                |version: Version, Json(body): Json<serde_json::Value>| async move {
+                    assert_eq!(version, Version::HTTP_2);
+                    assert_eq!(body["name"], "pasta");
+                    panic!("simulate a failed response after receiving the write");
+                    #[allow(unreachable_code)]
+                    Json(json!({}))
+                },
+            ),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let previous = std::env::var_os("REST_ENDPOINT");
+        std::env::set_var(
+            "REST_ENDPOINT",
+            format!("http://{}", listener.local_addr().unwrap()),
+        );
+        let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let result = experimental_h2_client("recipes")
+            .post::<_, serde_json::Value>("", &json!({"name": "pasta"}))
+            .await;
+        task.abort();
+        match previous {
+            Some(value) => std::env::set_var("REST_ENDPOINT", value),
+            None => std::env::remove_var("REST_ENDPOINT"),
+        }
+        let error = result.unwrap_err().into_error();
+        assert_eq!(
+            extension(&error, "code"),
+            Some(&Value::from("service-unavailable"))
+        );
+        assert_eq!(extension(&error, "outcome"), Some(&Value::from("unknown")));
     }
 
     fn extension<'a>(error: &'a async_graphql::Error, key: &str) -> Option<&'a Value> {
