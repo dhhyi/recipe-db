@@ -1531,7 +1531,7 @@ recovery_closeout_verify_isolation() {
   restore_verify_installed_public_barrier
   kube get deployments,statefulsets,replicasets,replicationcontrollers,daemonsets,jobs,cronjobs,horizontalpodautoscalers,pods \
     -o json > "$work/closeout-stopped.json"
-  jq -e 'all(.items[];
+  jq -e "$production_monitoring_jq"'all(.items[] | select(monitoring | not);
     if .kind == "Deployment" or .kind == "StatefulSet" or .kind == "ReplicaSet" or .kind == "ReplicationController"
     then (.spec.replicas // 1) == 0 and (.status.replicas // 0) == 0
     elif .kind == "Job" then .spec.suspend == true and (.status.active // 0) == 0
