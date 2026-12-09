@@ -1,3 +1,7 @@
+if Enum.any?(Application.started_applications(), fn {name, _, _} -> name == :recipes end) do
+  raise "Recipes already started before test storage isolation. Run mise run --raw in-devcontainer recipes test or mix test --no-start."
+end
+
 previous_data_location = System.get_env("DATA_LOCATION")
 
 directory =
