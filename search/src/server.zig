@@ -4,7 +4,8 @@ const Allocator = std.mem.Allocator;
 
 pub const Handler = *const fn (*anyopaque, *std.http.Server.Request, Allocator, ?[]const u8) anyerror!void;
 pub const Options = struct {
-    // Longer than ordinary proxy reuse gaps; idle sockets are also immediately evictable.
+    // Cover ordinary bursts and multiple 10s health-probe intervals without
+    // retaining sockets for Traefik's default 90s. All 16 idle slots are evictable.
     idle_ms: i32 = 30_000,
     io_ms: i32 = 5_000,
     allocator: Allocator = std.heap.page_allocator,
@@ -99,6 +100,42 @@ pub fn handleConnection(connection: std.net.Server.Connection, context: *anyopaq
     connectionLoop(connection, context, handler, options, null, null) catch {};
 }
 
+pub fn respond(request: *std.http.Server.Request, content: []const u8, options: std.http.Server.Request.RespondOptions) !void {
+    const expecting = request.head.expect != null;
+    const status = if (expecting) .expectation_failed else options.status;
+    const body = if (expecting) "" else content;
+    const keep_alive = !expecting and options.keep_alive and request.head.keep_alive and request.server.state == .ready;
+    var buffer: [4096]u8 = undefined;
+    var headers = std.io.fixedBufferStream(&buffer);
+    try headers.writer().print("HTTP/1.1 {d} {s}\r\ncontent-length: {d}\r\n", .{ @intFromEnum(status), status.phrase() orelse "", body.len });
+    if (!keep_alive) try headers.writer().writeAll("connection: close\r\n");
+    if (!expecting) {
+        for (options.extra_headers) |header| try headers.writer().print("{s}: {s}\r\n", .{ header.name, header.value });
+    }
+    try headers.writer().writeAll("\r\n");
+    const deadline = std.time.milliTimestamp() + 5_000;
+    try writeDeadline(request.server.connection.stream, headers.getWritten(), deadline);
+    if (request.head.method != .HEAD) try writeDeadline(request.server.connection.stream, body, deadline);
+    if (!keep_alive) request.server.state = .closing;
+}
+
+fn writeDeadline(stream: std.net.Stream, bytes: []const u8, deadline: i64) !void {
+    var offset: usize = 0;
+    while (offset != bytes.len) {
+        _ = try remaining(deadline);
+        const n = posix.send(stream.handle, bytes[offset..], posix.MSG.DONTWAIT | posix.MSG.NOSIGNAL) catch |err| switch (err) {
+            error.WouldBlock => {
+                var fds = [_]posix.pollfd{.{ .fd = stream.handle, .events = posix.POLL.OUT, .revents = 0 }};
+                if (try posix.poll(&fds, try remaining(deadline)) == 0) return error.Timeout;
+                continue;
+            },
+            else => return err,
+        };
+        if (n == 0) return error.ConnectionClosed;
+        offset += n;
+    }
+}
+
 fn waitReadable(stream: std.net.Stream, timeout_ms: i32) !void {
     var fds = [_]posix.pollfd{.{ .fd = stream.handle, .events = posix.POLL.IN, .revents = 0 }};
     if (try posix.poll(&fds, timeout_ms) == 0) return error.Timeout;
@@ -117,8 +154,10 @@ fn connectionLoop(connection: std.net.Server.Connection, context: *anyopaque, ha
     var buffer: [32768]u8 = undefined;
     var server = std.http.Server.init(connection, &buffer);
     while (true) {
-        if (pool) |p| try p.setPhase(slot.?, false);
-        if (server.read_buffer_len == server.next_request_start) try waitReadable(connection.stream, options.idle_ms);
+        if (server.read_buffer_len == server.next_request_start) {
+            if (pool) |p| try p.setPhase(slot.?, false);
+            try waitReadable(connection.stream, options.idle_ms);
+        }
         if (pool) |p| try p.setPhase(slot.?, true);
         const deadline = std.time.milliTimestamp() + options.io_ms;
         var request = try receiveHead(&server, deadline);
@@ -127,7 +166,8 @@ fn connectionLoop(connection: std.net.Server.Connection, context: *anyopaque, ha
         defer arena.deinit();
         const body = readBody(&request, arena.allocator(), deadline) catch {
             request.head.keep_alive = false;
-            try request.respond(
+            try respond(
+                &request,
                 "{\"type\":\"about:blank\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"Could not read a complete, bounded request body.\",\"code\":\"invalid-search-options\"}",
                 .{ .status = .bad_request, .keep_alive = false, .extra_headers = &.{.{ .name = "Content-Type", .value = "application/problem+json" }} },
             );
@@ -161,19 +201,36 @@ fn receiveHead(server: *std.http.Server, deadline: i64) !std.http.Server.Request
 fn validateHead(request: *std.http.Server.Request) !void {
     // Zig 0.14 accepts ambiguous TE+CL and only recognizes a bare "close".
     if (request.head.transfer_encoding != .none and request.head.content_length != null) return error.AmbiguousFraming;
-    var headers = request.iterateHeaders();
-    while (headers.next()) |header| {
-        if (std.ascii.eqlIgnoreCase(header.name, "connection")) {
-            var tokens = std.mem.splitScalar(u8, header.value, ',');
+    var lines = std.mem.splitSequence(u8, request.server.read_buffer[0..request.head_end], "\r\n");
+    _ = lines.next();
+    var close = false;
+    var keep_alive = request.head.version == .@"HTTP/1.1";
+    while (lines.next()) |line| {
+        if (line.len == 0) break;
+        const colon = std.mem.indexOfScalar(u8, line, ':') orelse return error.InvalidHeader;
+        if (colon == 0) return error.InvalidHeader;
+        const name = line[0..colon];
+        for (name) |ch| {
+            if (!std.ascii.isAlphanumeric(ch) and std.mem.indexOfScalar(u8, "!#$%&'*+-.^_`|~", ch) == null) return error.InvalidHeader;
+        }
+        const value = std.mem.trim(u8, line[colon + 1 ..], " \t");
+        for (value) |ch| if ((ch < 32 and ch != '\t') or ch == 127) return error.InvalidHeader;
+        if (std.ascii.eqlIgnoreCase(name, "connection")) {
+            var tokens = std.mem.splitScalar(u8, value, ',');
             while (tokens.next()) |token| {
-                if (std.ascii.eqlIgnoreCase(std.mem.trim(u8, token, " \t"), "close")) request.head.keep_alive = false;
+                const trimmed = std.mem.trim(u8, token, " \t");
+                if (std.ascii.eqlIgnoreCase(trimmed, "close")) close = true;
+                if (std.ascii.eqlIgnoreCase(trimmed, "keep-alive")) keep_alive = true;
             }
         }
-        if (std.ascii.eqlIgnoreCase(header.name, "content-length")) {
-            if (header.value.len == 0) return error.InvalidContentLength;
-            for (header.value) |ch| if (!std.ascii.isDigit(ch)) return error.InvalidContentLength;
+        if (std.ascii.eqlIgnoreCase(name, "content-length")) {
+            if (value.len == 0) return error.InvalidContentLength;
+            for (value) |ch| if (!std.ascii.isDigit(ch)) return error.InvalidContentLength;
         }
+        if (std.ascii.eqlIgnoreCase(name, "transfer-encoding") and
+            (!std.ascii.eqlIgnoreCase(value, "chunked") or request.head.content_length != null)) return error.AmbiguousFraming;
     }
+    request.head.keep_alive = keep_alive and !close;
 }
 
 const Input = struct {
@@ -182,6 +239,7 @@ const Input = struct {
 
     fn take(self: *Input, maximum: usize) ![]const u8 {
         const s = self.server;
+        _ = try remaining(self.deadline);
         if (s.next_request_start == s.read_buffer_len) {
             try waitReadable(s.connection.stream, try remaining(self.deadline));
             const n = try s.connection.stream.read(s.read_buffer);
@@ -257,6 +315,8 @@ fn readBody(request: *std.http.Server.Request, allocator: Allocator, deadline: i
                 if (line.len == 0) break;
                 const colon = std.mem.indexOfScalar(u8, line, ':') orelse return error.InvalidTrailer;
                 if (colon == 0 or line[0] == ' ' or line[0] == '\t') return error.InvalidTrailer;
+                if (std.ascii.eqlIgnoreCase(line[0..colon], "content-length") or
+                    std.ascii.eqlIgnoreCase(line[0..colon], "transfer-encoding")) return error.InvalidTrailer;
             }
             break;
         }
@@ -264,4 +324,314 @@ fn readBody(request: *std.http.Server.Request, allocator: Allocator, deadline: i
     }
     s.state = .ready;
     return if (total > 16384) null else body.items;
+}
+
+const TestContext = struct {
+    calls: std.atomic.Value(usize) = std.atomic.Value(usize).init(0),
+    started: std.Thread.Semaphore = .{},
+    release: std.Thread.Semaphore = .{},
+    memory: ?*std.heap.DebugAllocator(.{ .enable_memory_limit = true }) = null,
+    previous_bytes: usize = 0,
+
+    fn handle(context: *anyopaque, request: *std.http.Server.Request, a: Allocator, body: ?[]const u8) !void {
+        const self: *@This() = @ptrCast(@alignCast(context));
+        if (self.memory) |memory| {
+            // Each request deliberately allocates 64 KiB. No previous request's
+            // arena may still be live when the next handler starts.
+            const current = memory.total_requested_bytes;
+            if (self.previous_bytes != 0) try std.testing.expect(current < self.previous_bytes);
+            _ = try a.alloc(u8, 65536);
+            self.previous_bytes = memory.total_requested_bytes;
+        }
+        _ = self.calls.fetchAdd(1, .seq_cst);
+        if (std.mem.eql(u8, request.head.target, "/block")) {
+            self.started.post();
+            self.release.wait();
+        }
+        const output = try std.fmt.allocPrint(a, "{s}:{s}", .{ request.head.target, body orelse "too-large" });
+        try respond(request, output, .{});
+    }
+};
+
+const TestConnection = struct {
+    stream: std.net.Stream,
+    thread: std.Thread,
+
+    fn start(context: *TestContext, options: Options) !TestConnection {
+        var listener = try (try std.net.Address.parseIp("127.0.0.1", 0)).listen(.{});
+        defer listener.deinit();
+        const client = try testConnect(listener.listen_address);
+        errdefer client.close();
+        const accepted = try listener.accept();
+        return .{ .stream = client, .thread = try std.Thread.spawn(.{}, handleConnection, .{ accepted, context, TestContext.handle, options }) };
+    }
+
+    fn deinit(self: *TestConnection) void {
+        posix.shutdown(self.stream.handle, .both) catch {};
+        self.stream.close();
+        self.thread.join();
+    }
+};
+
+fn testConnect(address: std.net.Address) !std.net.Stream {
+    const stream = try std.net.tcpConnectToAddress(address);
+    errdefer stream.close();
+    const timeout = posix.timeval{ .sec = 2, .usec = 0 };
+    try posix.setsockopt(stream.handle, posix.SOL.SOCKET, posix.SO.RCVTIMEO, std.mem.asBytes(&timeout));
+    try posix.setsockopt(stream.handle, posix.SOL.SOCKET, posix.SO.SNDTIMEO, std.mem.asBytes(&timeout));
+    return stream;
+}
+
+fn testResponse(stream: std.net.Stream) ![]u8 {
+    var response = try testResponseHead(stream);
+    errdefer response.deinit();
+    const start = (std.mem.indexOf(u8, response.items, "content-length: ") orelse return error.MissingLength) + "content-length: ".len;
+    const end = std.mem.indexOfPos(u8, response.items, start, "\r\n").?;
+    const length = try std.fmt.parseInt(usize, response.items[start..end], 10);
+    const head_length = response.items.len;
+    try response.resize(head_length + length);
+    try stream.reader().readNoEof(response.items[head_length..]);
+    return response.toOwnedSlice();
+}
+
+fn testResponseHead(stream: std.net.Stream) !std.ArrayList(u8) {
+    var response = std.ArrayList(u8).init(std.testing.allocator);
+    errdefer response.deinit();
+    while (!std.mem.endsWith(u8, response.items, "\r\n\r\n")) {
+        try response.append(try stream.reader().readByte());
+        if (response.items.len > 8192) return error.ResponseTooLarge;
+    }
+    return response;
+}
+
+fn testClosed(stream: std.net.Stream) !void {
+    var bytes: [1024]u8 = undefined;
+    while (true) {
+        const n = stream.read(&bytes) catch |err| switch (err) {
+            error.ConnectionResetByPeer => return,
+            else => return err,
+        };
+        if (n == 0) return;
+    }
+}
+
+test "inbound sequential reuse frees every request arena and preserves request data" {
+    var memory = std.heap.DebugAllocator(.{ .enable_memory_limit = true }){};
+    defer std.testing.expect(memory.deinit() == .ok) catch @panic("request memory leaked");
+    var context = TestContext{ .memory = &memory };
+    var client = try TestConnection.start(&context, .{ .allocator = memory.allocator() });
+    defer client.deinit();
+    for (0..256) |i| {
+        const raw = try std.fmt.allocPrint(std.testing.allocator, "POST /request-{d} HTTP/1.1\r\nHost: localhost\r\nContent-Length: 4\r\n\r\ndata", .{i});
+        defer std.testing.allocator.free(raw);
+        try client.stream.writeAll(raw);
+        const response = try testResponse(client.stream);
+        defer std.testing.allocator.free(response);
+        const expected = try std.fmt.allocPrint(std.testing.allocator, "/request-{d}:data", .{i});
+        defer std.testing.allocator.free(expected);
+        try std.testing.expect(std.mem.endsWith(u8, response, expected));
+        try std.testing.expect(std.mem.indexOf(u8, response, "connection: close") == null);
+    }
+    try std.testing.expectEqual(@as(usize, 256), context.calls.load(.seq_cst));
+}
+
+test "inbound pipelines content length and chunked bodies with extensions and trailers" {
+    var context = TestContext{};
+    var client = try TestConnection.start(&context, .{ .allocator = std.testing.allocator });
+    defer client.deinit();
+    try client.stream.writeAll("POST /one HTTP/1.1\r\nHost: localhost\r\nContent-Length: 3\r\n\r\none" ++
+        "POST /two HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n2;name=value\r\ntw\r\n1\r\no\r\n0\r\nX-Trace: yes\r\n\r\n" ++
+        "GET /three HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive, Close\r\n\r\n");
+    for ([_][]const u8{ "/one:one", "/two:two", "/three:" }) |expected| {
+        const response = try testResponse(client.stream);
+        defer std.testing.allocator.free(response);
+        try std.testing.expect(std.mem.endsWith(u8, response, expected));
+    }
+    try testClosed(client.stream);
+    try std.testing.expectEqual(@as(usize, 3), context.calls.load(.seq_cst));
+}
+
+test "inbound malformed ambiguous and incomplete bodies never execute a following request" {
+    for ([_][]const u8{
+        "Content-Length: 0\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+        "Content-Length: 1\r\nContent-Length: 2\r\n\r\nx",
+        "Content-Length: +1\r\n\r\nx",
+        "Content-Length: 9\r\n\r\nshort",
+        "Transfer-Encoding: chunked\r\n\r\nZ\r\nx\r\n0\r\n\r\n",
+        "Transfer-Encoding: chunked\r\n\r\n1\r\nxBAD\r\n0\r\n\r\n",
+        "Transfer-Encoding: chunked\r\n\r\n1\r\nx\r\n",
+        "Transfer-Encoding: chunked\r\n\r\n0\r\nX-Trailer: truncated",
+        "Transfer-Encoding: chunked\r\n\r\n0\r\nContent-Length: 1\r\n\r\n",
+        "Transfer-Encoding: chunked\r\n\r\n",
+        "Content-Length: 1048577\r\n\r\n",
+    }) |framing| {
+        var context = TestContext{};
+        var client = try TestConnection.start(&context, .{ .allocator = std.testing.allocator, .io_ms = 100 });
+        defer client.deinit();
+        try client.stream.writeAll("POST /bad HTTP/1.1\r\nHost: localhost\r\n");
+        try client.stream.writeAll(framing);
+        try posix.shutdown(client.stream.handle, .send);
+        try testClosed(client.stream);
+        try std.testing.expectEqual(@as(usize, 0), context.calls.load(.seq_cst));
+    }
+}
+
+test "inbound oversized retained body is drained before the next request" {
+    var context = TestContext{};
+    var client = try TestConnection.start(&context, .{ .allocator = std.testing.allocator });
+    defer client.deinit();
+    try client.stream.writeAll("POST /large HTTP/1.1\r\nContent-Length: 40000\r\n\r\n");
+    const body = [_]u8{'a'} ** 40000;
+    try client.stream.writeAll(&body);
+    try client.stream.writeAll("GET /next HTTP/1.1\r\nConnection: close\r\n\r\n");
+    for ([_][]const u8{ "/large:too-large", "/next:" }) |expected| {
+        const response = try testResponse(client.stream);
+        defer std.testing.allocator.free(response);
+        try std.testing.expect(std.mem.endsWith(u8, response, expected));
+    }
+    try testClosed(client.stream);
+}
+
+test "inbound idle partial headers and partial bodies time out and reclaim connection" {
+    for ([_][]const u8{
+        "",
+        "GET /partial HTTP/1.1\r\nHost:",
+        "POST /partial HTTP/1.1\r\nContent-Length: 100\r\n\r\nx",
+    }) |raw| {
+        var context = TestContext{};
+        var client = try TestConnection.start(&context, .{ .allocator = std.testing.allocator, .idle_ms = 50, .io_ms = 50 });
+        defer client.deinit();
+        if (raw.len != 0) try client.stream.writeAll(raw);
+        const started = std.time.milliTimestamp();
+        try testClosed(client.stream);
+        try std.testing.expect(std.time.milliTimestamp() - started < 1500);
+        try std.testing.expectEqual(@as(usize, 0), context.calls.load(.seq_cst));
+    }
+}
+
+test "inbound allocation failure closes without retaining partial request memory" {
+    var empty: [0]u8 = .{};
+    var allocator = std.heap.FixedBufferAllocator.init(&empty);
+    var context = TestContext{};
+    var client = try TestConnection.start(&context, .{ .allocator = allocator.allocator() });
+    defer client.deinit();
+    try client.stream.writeAll("GET /oom HTTP/1.1\r\n\r\n");
+    try testClosed(client.stream);
+    try std.testing.expectEqual(@as(usize, 0), context.calls.load(.seq_cst));
+}
+
+test "inbound malformed headers cannot frame a pipelined request" {
+    for ([_][]const u8{
+        "Content-Length: 0\r\nTransfer-Encoding: chunked",
+        "Content-Length: 0\r\nContent-Length: 0",
+        "Content-Length : 0",
+        "Transfer-Encoding: identity\r\nContent-Length: 0",
+        "Missing-Colon",
+        "Bad Header: value",
+    }) |headers| {
+        var context = TestContext{};
+        var client = try TestConnection.start(&context, .{ .allocator = std.testing.allocator });
+        defer client.deinit();
+        const raw = try std.fmt.allocPrint(std.testing.allocator, "POST /bad HTTP/1.1\r\n{s}\r\n\r\nGET /following HTTP/1.1\r\nConnection: close\r\n\r\n", .{headers});
+        defer std.testing.allocator.free(raw);
+        try client.stream.writeAll(raw);
+        try testClosed(client.stream);
+        try std.testing.expectEqual(@as(usize, 0), context.calls.load(.seq_cst));
+    }
+}
+
+test "inbound blocked response writes have a total deadline" {
+    var listener = try (try std.net.Address.parseIp("127.0.0.1", 0)).listen(.{});
+    defer listener.deinit();
+    const client = try testConnect(listener.listen_address);
+    defer client.close();
+    const accepted = try listener.accept();
+    defer accepted.stream.close();
+    const small: c_int = 4096;
+    try posix.setsockopt(accepted.stream.handle, posix.SOL.SOCKET, posix.SO.SNDBUF, std.mem.asBytes(&small));
+    const bytes = try std.testing.allocator.alloc(u8, 8 * 1024 * 1024);
+    defer std.testing.allocator.free(bytes);
+    @memset(bytes, 'x');
+    const started = std.time.milliTimestamp();
+    try std.testing.expectError(error.Timeout, writeDeadline(accepted.stream, bytes, started + 75));
+    try std.testing.expect(std.time.milliTimestamp() - started < 1500);
+}
+
+test "inbound HEAD and Expect preserve HTTP response framing" {
+    var context = TestContext{};
+    var client = try TestConnection.start(&context, .{ .allocator = std.testing.allocator });
+    defer client.deinit();
+    try client.stream.writeAll("HEAD /head HTTP/1.1\r\nContent-Length: 4\r\n\r\ndata");
+    var head = try testResponseHead(client.stream);
+    defer head.deinit();
+    try std.testing.expect(std.mem.indexOf(u8, head.items, "content-length: 10\r\n") != null);
+    try client.stream.writeAll("POST /expect HTTP/1.1\r\nExpect: 100-continue\r\nContent-Length: 4\r\n\r\n");
+    var interim: ["HTTP/1.1 100 Continue\r\n\r\n".len]u8 = undefined;
+    try client.stream.reader().readNoEof(&interim);
+    try std.testing.expectEqualStrings("HTTP/1.1 100 Continue\r\n\r\n", &interim);
+    try client.stream.writeAll("data");
+    const response = try testResponse(client.stream);
+    defer std.testing.allocator.free(response);
+    try std.testing.expect(std.mem.endsWith(u8, response, "/expect:data"));
+    try client.stream.writeAll("POST /unsupported HTTP/1.1\r\nExpect: unsupported\r\nContent-Length: 4\r\n\r\n");
+    const rejected = try testResponse(client.stream);
+    defer std.testing.allocator.free(rejected);
+    try std.testing.expect(std.mem.indexOf(u8, rejected, "417 Expectation Failed") != null);
+    try std.testing.expect(std.mem.indexOf(u8, rejected, "content-length: 0") != null);
+    try std.testing.expect(std.mem.indexOf(u8, rejected, "Content-Type") == null);
+    try testClosed(client.stream);
+    try std.testing.expectEqual(@as(usize, 2), context.calls.load(.seq_cst));
+}
+
+test "inbound sixteen busy workers reject promptly and idle eviction admits fresh work" {
+    var listener = try (try std.net.Address.parseIp("127.0.0.1", 0)).listen(.{});
+    defer listener.deinit();
+    var context = TestContext{};
+    var pool = Pool{ .context = &context, .handler = TestContext.handle, .options = .{ .allocator = std.testing.allocator } };
+    defer pool.deinit();
+    var clients: [16]std.net.Stream = undefined;
+    var count: usize = 0;
+    defer for (clients[0..count]) |client| client.close();
+    // Release barriers on assertion failures too, before pool.deinit joins.
+    defer for (0..16) |_| context.release.post();
+    for (&clients) |*client| {
+        client.* = try testConnect(listener.listen_address);
+        count += 1;
+        try std.testing.expect(try pool.admit(try listener.accept()));
+        try client.writeAll("GET /block HTTP/1.1\r\n\r\n");
+        context.started.wait();
+    }
+    const excess = try testConnect(listener.listen_address);
+    defer excess.close();
+    const started = std.time.milliTimestamp();
+    try std.testing.expect(!try pool.admit(try listener.accept()));
+    try testClosed(excess);
+    try std.testing.expect(std.time.milliTimestamp() - started < 500);
+    for (clients) |client| {
+        context.release.post();
+        const response = try testResponse(client);
+        std.testing.allocator.free(response);
+    }
+    // Synchronize with the workers returning to idle, without a timing sleep.
+    const deadline = std.time.milliTimestamp() + 2000;
+    while (true) {
+        pool.mutex.lock();
+        var idle: usize = 0;
+        for (pool.slots) |slot| if (slot.phase == .idle) {
+            idle += 1;
+        };
+        pool.mutex.unlock();
+        if (idle == 16) break;
+        if (std.time.milliTimestamp() > deadline) return error.WorkersNotIdle;
+        std.Thread.yield() catch {};
+    }
+    const fresh = try testConnect(listener.listen_address);
+    defer fresh.close();
+    try std.testing.expect(try pool.admit(try listener.accept()));
+    try fresh.writeAll("GET /health HTTP/1.1\r\nConnection: close\r\n\r\n");
+    const response = try testResponse(fresh);
+    defer std.testing.allocator.free(response);
+    try std.testing.expect(std.mem.endsWith(u8, response, "/health:"));
+    try testClosed(clients[0]);
+    try std.testing.expectEqual(@as(usize, 17), context.calls.load(.seq_cst));
 }
