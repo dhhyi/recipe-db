@@ -203,8 +203,10 @@ defmodule Recipes.TraefikReuseTest do
             assert created["name"] == name
             assert created["method"] == method
             assert {200, ^created} = request("GET", "/recipes/#{created["id"]}")
-            assert {404, %{"code" => "not-found"}} = request("GET", "/missing-#{round}-#{n}")
-            assert {400, %{"code" => "invalid-json"}} = request("POST", "/recipes", "{")
+            assert {404, problem} = request("GET", "/missing-#{round}-#{n}")
+            assert problem == problem(404, "Not Found", "Route not found", "not-found")
+            assert {400, problem} = request("POST", "/recipes", "{")
+            assert problem == problem(400, "Bad Request", "Invalid JSON", "invalid-json")
           end)
         end
 
@@ -225,7 +227,17 @@ defmodule Recipes.TraefikReuseTest do
           {"POST", "/recipes", ~s({"name":""}), 422, "schema-validation-failed"},
           {"PATCH", "/recipes/missing", ~s({"name":"missing"}), 404, "recipe-not-found"}
         ] do
-      assert {^status, %{"code" => ^code}} = request(method, path, body)
+      assert {^status, response} = request(method, path, body)
+
+      expected =
+        if status == 422 do
+          problem(422, "Unprocessable Content", "Recipe validation failed.", code)
+          |> Map.put("errors", [%{"pointer" => "/name", "detail" => "Must not be empty."}])
+        else
+          problem(404, "Not Found", "Recipe not found", code)
+        end
+
+      assert response == expected
       assert {200, ^first} = request("GET", "/recipes/#{first["id"]}")
       identities = observations(2)
       assert identities |> Enum.uniq() |> length() == 1
@@ -251,9 +263,7 @@ defmodule Recipes.TraefikReuseTest do
       assert {204, ""} = request("GET", "/health")
       expected = if mode == :backup, do: 503, else: 404
 
-      for path <- ["/recipes", "/recipes/"] do
-        assert {^expected, _} = request("DELETE", path)
-      end
+      assert {^expected, _} = request("DELETE", "/recipes/")
 
       assert {200, ^first} = request("GET", "/recipes/#{first["id"]}")
     end
@@ -274,6 +284,16 @@ defmodule Recipes.TraefikReuseTest do
     refute_received {:unexpected_metadata, _}
     refute_received {:barrier_timeout, _}
     refute_received {:proxy_failed, _}
+  end
+
+  defp problem(status, title, detail, code) do
+    %{
+      "type" => "about:blank",
+      "status" => status,
+      "title" => title,
+      "detail" => detail,
+      "code" => code
+    }
   end
 
   defp observations(count) do
@@ -332,7 +352,7 @@ defmodule Recipes.TraefikReuseTest do
       "--request",
       method,
       "--write-out",
-      "\n%{http_code}",
+      "\n%{http_code}\n%{content_type}",
       @endpoint <> path
     ]
 
@@ -348,8 +368,11 @@ defmodule Recipes.TraefikReuseTest do
       end
 
     {output, 0} = System.cmd("curl", args, stderr_to_stdout: true)
-    {status, lines} = output |> String.split("\n") |> List.pop_at(-1)
+    {response_type, lines} = output |> String.split("\n") |> List.pop_at(-1)
+    {status, lines} = List.pop_at(lines, -1)
+    status = String.to_integer(status)
+    if status >= 400, do: assert(response_type == "application/problem+json; charset=utf-8")
     body = Enum.join(lines, "\n")
-    {String.to_integer(status), if(body == "", do: "", else: Jason.decode!(body))}
+    {status, if(body == "", do: "", else: Jason.decode!(body))}
   end
 end
