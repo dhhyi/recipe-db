@@ -243,4 +243,5 @@ server = HTTP::Server.new do |context|
 end
 
 server.bind_tcp "0.0.0.0", 8081
+Signal::TERM.trap { server.close unless server.closed? }
 server.listen

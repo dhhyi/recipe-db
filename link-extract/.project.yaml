@@ -64,3 +64,7 @@ check: |
   crystal --version
   mkdir -p target
   crystal build main.cr -o target/precommit.out
+test: |
+  mkdir -p target
+  crystal build main.cr -o target/link-extract
+  crystal spec
