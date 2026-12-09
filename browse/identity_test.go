@@ -42,7 +42,7 @@ func TestIdentityLookup(t *testing.T) {
 				enabled = "configured"
 			}
 			t.Setenv("GOOGLE_OAUTH_CLIENT_ID", enabled)
-			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			upstream := graphqlTestServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if got := r.Header.Get("Cookie"); got != "_oauth2_proxy=session; recipe_db_test_auth=token" {
 					t.Errorf("unexpected forwarded cookies: %q", got)
 				}

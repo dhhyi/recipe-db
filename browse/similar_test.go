@@ -36,7 +36,7 @@ type similarTestBackend struct {
 
 func similarTestHandler(t *testing.T, backend *similarTestBackend) http.Handler {
 	t.Helper()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := graphqlTestServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var request struct {
 			OperationName string            `json:"operationName"`
 			Variables     map[string]string `json:"variables"`

@@ -237,7 +237,7 @@ func testTagsJSON(tags []testTag) []any {
 
 func newTagHandlerTest(t *testing.T, state *tagHandlerState, cache *pageCache) (http.Handler, *httptest.Server) {
 	t.Helper()
-	upstream := httptest.NewServer(http.HandlerFunc(state.graphqlHandler))
+	upstream := graphqlTestServer(http.HandlerFunc(state.graphqlHandler))
 	t.Cleanup(upstream.Close)
 	return newHandlerWithEndpoint(graphql.NewClient(upstream.URL, upstream.Client()), cache, upstream.URL), upstream
 }
