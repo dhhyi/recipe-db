@@ -40,6 +40,12 @@ pub const Pool = struct {
         if (selected == null) {
             for (&self.slots) |*slot| {
                 if (slot.phase == .idle) {
+                    // The worker may still be waking up from poll. Queued bytes
+                    // belong to a request even before it acquires this mutex.
+                    if (hasPendingInput(slot.connection.stream)) {
+                        slot.phase = .busy;
+                        continue;
+                    }
                     selected = slot;
                     slot.phase = .stopping;
                     posix.shutdown(slot.connection.stream.handle, .both) catch {};
@@ -86,7 +92,7 @@ pub const Pool = struct {
             slot.phase = .finished;
             self.mutex.unlock();
         }
-        connectionLoop(slot.connection, self.context, self.handler, self.options, self, slot) catch {};
+        connectionLoop(slot.connection, self.context, self.handler, self.options, self, slot) catch |err| reportFailure(err);
     }
 
     fn setPhase(self: *Pool, slot: *Slot, busy: bool) !void {
@@ -99,7 +105,45 @@ pub const Pool = struct {
 
 pub fn handleConnection(connection: std.net.Server.Connection, context: *anyopaque, handler: Handler, options: Options) void {
     defer connection.stream.close();
-    connectionLoop(connection, context, handler, options, null, null) catch {};
+    connectionLoop(connection, context, handler, options, null, null) catch |err| reportFailure(err);
+}
+
+fn hasPendingInput(stream: std.net.Stream) bool {
+    var byte: [1]u8 = undefined;
+    return (posix.recv(stream.handle, &byte, posix.MSG.PEEK | posix.MSG.DONTWAIT) catch |err| switch (err) {
+        error.WouldBlock, error.ConnectionResetByPeer => return false,
+        else => return true,
+    }) != 0;
+}
+
+fn expectedDisconnect(err: anyerror) bool {
+    return switch (err) {
+        error.Timeout,
+        error.WouldBlock,
+        error.ConnectionEvicted,
+        error.ConnectionClosed,
+        error.ConnectionResetByPeer,
+        error.BrokenPipe,
+        error.HttpConnectionClosing,
+        error.HttpRequestTruncated,
+        error.HttpHeadersOversize,
+        error.HttpHeadersInvalid,
+        error.InvalidHeader,
+        error.InvalidContentLength,
+        error.AmbiguousFraming,
+        error.InvalidChunk,
+        error.InvalidTrailer,
+        error.TrailersTooLarge,
+        error.HttpExpectationFailed,
+        error.InvalidCharacter,
+        error.Overflow,
+        => true,
+        else => false,
+    };
+}
+
+fn reportFailure(err: anyerror) void {
+    if (!expectedDisconnect(err)) std.log.err("HTTP connection failed: {s}", .{@errorName(err)});
 }
 
 pub const RespondOptions = struct {
@@ -182,8 +226,13 @@ fn connectionLoop(connection: std.net.Server.Connection, context: *anyopaque, ha
         try validateHead(&request);
         var arena = std.heap.ArenaAllocator.init(options.allocator);
         defer arena.deinit();
-        const body = readBody(&request, arena.allocator(), deadline) catch {
+        const body = readBody(&request, arena.allocator(), deadline) catch |err| body: {
             request.head.keep_alive = false;
+            if (err == error.BodyTooLarge) {
+                server.state = .closing;
+                break :body null;
+            }
+            if (!expectedDisconnect(err)) return err;
             try respond(
                 &request,
                 "{\"type\":\"about:blank\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"Could not read a complete, bounded request body.\",\"code\":\"invalid-search-options\"}",
@@ -351,6 +400,8 @@ const TestContext = struct {
     release: std.Thread.Semaphore = .{},
     memory: ?*std.heap.DebugAllocator(.{ .enable_memory_limit = true }) = null,
     previous_bytes: usize = 0,
+    expected_error: ?anyerror = null,
+    failure: ?anyerror = null,
 
     fn handle(context: *anyopaque, request: *std.http.Server.Request, a: Allocator, body: ?[]const u8) !void {
         const self: *@This() = @ptrCast(@alignCast(context));
@@ -366,7 +417,7 @@ const TestContext = struct {
         _ = self.calls.fetchAdd(1, .seq_cst);
         if (std.mem.eql(u8, request.head.target, "/block")) {
             self.started.post();
-            self.release.wait();
+            try self.release.timedWait(2 * std.time.ns_per_s);
         }
         const output = try std.fmt.allocPrint(a, "{s}:{s}", .{ request.head.target, body orelse "too-large" });
         try respond(request, output, .{});
@@ -383,7 +434,15 @@ const TestConnection = struct {
         const client = try testConnect(listener.listen_address);
         errdefer client.close();
         const accepted = try listener.accept();
-        return .{ .stream = client, .thread = try std.Thread.spawn(.{}, handleConnection, .{ accepted, context, TestContext.handle, options }) };
+        return .{ .stream = client, .thread = try std.Thread.spawn(.{}, run, .{ accepted, context, options }) };
+    }
+
+    fn run(connection: std.net.Server.Connection, context: *TestContext, options: Options) void {
+        defer connection.stream.close();
+        connectionLoop(connection, context, TestContext.handle, options, null, null) catch |err| {
+            context.failure = err;
+            if (context.expected_error != err) reportFailure(err);
+        };
     }
 
     fn deinit(self: *TestConnection) void {
@@ -483,7 +542,6 @@ test "inbound malformed ambiguous and incomplete bodies never execute a followin
         "Transfer-Encoding: chunked\r\n\r\n0\r\nX-Trailer: truncated",
         "Transfer-Encoding: chunked\r\n\r\n0\r\nContent-Length: 1\r\n\r\n",
         "Transfer-Encoding: chunked\r\n\r\n",
-        "Content-Length: 1048577\r\n\r\n",
     }) |framing| {
         var context = TestContext{};
         var client = try TestConnection.start(&context, .{ .allocator = std.testing.allocator, .io_ms = 100 });
@@ -532,7 +590,7 @@ test "inbound idle partial headers and partial bodies time out and reclaim conne
 test "inbound allocation failure closes without retaining partial request memory" {
     var empty: [0]u8 = .{};
     var allocator = std.heap.FixedBufferAllocator.init(&empty);
-    var context = TestContext{};
+    var context = TestContext{ .expected_error = error.OutOfMemory };
     var client = try TestConnection.start(&context, .{ .allocator = allocator.allocator() });
     defer client.deinit();
     try client.stream.writeAll("GET /oom HTTP/1.1\r\n\r\n");
@@ -558,6 +616,30 @@ test "inbound malformed headers cannot frame a pipelined request" {
         try testClosed(client.stream);
         try std.testing.expectEqual(@as(usize, 0), context.calls.load(.seq_cst));
     }
+}
+
+test "inbound malformed chunks cannot execute a valid pipelined request" {
+    for ([_][]const u8{
+        "Z\r\nx\r\n0\r\n\r\n",
+        "1\r\nxBAD\r\n0\r\n\r\n",
+        "0\r\nContent-Length: 1\r\n\r\n",
+    }) |body| {
+        var context = TestContext{};
+        var client = try TestConnection.start(&context, .{ .allocator = std.testing.allocator });
+        defer client.deinit();
+        const raw = try std.fmt.allocPrint(std.testing.allocator, "POST /bad HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n{s}GET /following HTTP/1.1\r\nConnection: close\r\n\r\n", .{body});
+        defer std.testing.allocator.free(raw);
+        try client.stream.writeAll(raw);
+        try testClosed(client.stream);
+        try std.testing.expectEqual(@as(usize, 0), context.calls.load(.seq_cst));
+    }
+}
+
+test "inbound unexpected failures remain distinguishable from ordinary disconnects" {
+    try std.testing.expect(!expectedDisconnect(error.OutOfMemory));
+    try std.testing.expect(!expectedDisconnect(error.Unexpected));
+    try std.testing.expect(expectedDisconnect(error.HttpRequestTruncated));
+    try std.testing.expect(expectedDisconnect(error.Timeout));
 }
 
 test "inbound blocked response writes have a total deadline" {
@@ -619,7 +701,7 @@ test "inbound sixteen busy workers reject promptly and idle eviction admits fres
         count += 1;
         try std.testing.expect(try pool.admit(try listener.accept()));
         try client.writeAll("GET /block HTTP/1.1\r\n\r\n");
-        context.started.wait();
+        try context.started.timedWait(2 * std.time.ns_per_s);
     }
     const excess = try testConnect(listener.listen_address);
     defer excess.close();
@@ -627,11 +709,28 @@ test "inbound sixteen busy workers reject promptly and idle eviction admits fres
     try std.testing.expect(!try pool.admit(try listener.accept()));
     try testClosed(excess);
     try std.testing.expect(std.time.milliTimestamp() - started < 500);
+    // Freeze a worker in the exact phase visible between poll readability and
+    // claiming the mutex. Its handler barrier prevents scheduling from hiding
+    // the queued bytes before the seventeenth arrival inspects the slot.
+    {
+        pool.mutex.lock();
+        defer pool.mutex.unlock();
+        pool.slots[0].phase = .idle;
+        try clients[0].writeAll("GET /queued HTTP/1.1\r\n\r\n");
+        try waitReadable(pool.slots[0].connection.stream, 1000);
+    }
+    const queued_excess = try testConnect(listener.listen_address);
+    defer queued_excess.close();
+    try std.testing.expect(!try pool.admit(try listener.accept()));
+    try testClosed(queued_excess);
     for (clients) |client| {
         context.release.post();
         const response = try testResponse(client);
         std.testing.allocator.free(response);
     }
+    const queued_response = try testResponse(clients[0]);
+    defer std.testing.allocator.free(queued_response);
+    try std.testing.expect(std.mem.endsWith(u8, queued_response, "/queued:"));
     // Synchronize with the workers returning to idle, without a timing sleep.
     const deadline = std.time.milliTimestamp() + 2000;
     while (true) {
@@ -653,5 +752,5 @@ test "inbound sixteen busy workers reject promptly and idle eviction admits fres
     defer std.testing.allocator.free(response);
     try std.testing.expect(std.mem.endsWith(u8, response, "/health:"));
     try testClosed(clients[0]);
-    try std.testing.expectEqual(@as(usize, 17), context.calls.load(.seq_cst));
+    try std.testing.expectEqual(@as(usize, 18), context.calls.load(.seq_cst));
 }

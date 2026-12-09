@@ -614,6 +614,55 @@ test "stalled tag dependency does not block a recipe request" {
     try std.testing.expectEqual(@as(usize, 0), ctx.tag_active.load(.monotonic));
 }
 
+fn testClient(address: std.net.Address) !std.net.Stream {
+    const stream = try std.net.tcpConnectToAddress(address);
+    errdefer stream.close();
+    const timeout = std.posix.timeval{ .sec = 3, .usec = 0 };
+    try std.posix.setsockopt(stream.handle, std.posix.SOL.SOCKET, std.posix.SO.RCVTIMEO, std.mem.asBytes(&timeout));
+    try std.posix.setsockopt(stream.handle, std.posix.SOL.SOCKET, std.posix.SO.SNDTIMEO, std.mem.asBytes(&timeout));
+    return stream;
+}
+
+fn testAccept(server: *std.net.Server) !std.net.Server.Connection {
+    var fds = [_]std.posix.pollfd{.{ .fd = server.stream.handle, .events = std.posix.POLL.IN, .revents = 0 }};
+    if (try std.posix.poll(&fds, 3000) == 0) return error.FixtureAcceptTimeout;
+    const connection = try server.accept();
+    errdefer connection.stream.close();
+    const timeout = std.posix.timeval{ .sec = 3, .usec = 0 };
+    try std.posix.setsockopt(connection.stream.handle, std.posix.SOL.SOCKET, std.posix.SO.RCVTIMEO, std.mem.asBytes(&timeout));
+    try std.posix.setsockopt(connection.stream.handle, std.posix.SOL.SOCKET, std.posix.SO.SNDTIMEO, std.mem.asBytes(&timeout));
+    return connection;
+}
+
+fn testResponse(stream: std.net.Stream, status: u16, marker: []const u8, head_only: bool, closing: bool) !void {
+    var headers = std.ArrayList(u8).init(std.testing.allocator);
+    defer headers.deinit();
+    while (!std.mem.endsWith(u8, headers.items, "\r\n\r\n")) {
+        try headers.append(try stream.reader().readByte());
+        if (headers.items.len > 8192) return error.ResponseTooLarge;
+    }
+    try std.testing.expectEqual(status, try std.fmt.parseInt(u16, headers.items[9..12], 10));
+    try std.testing.expectEqual(closing, std.mem.indexOf(u8, headers.items, "connection: close\r\n") != null);
+    if (head_only) return;
+    const start = (std.mem.indexOf(u8, headers.items, "content-length: ") orelse return error.MissingLength) + "content-length: ".len;
+    const end = std.mem.indexOfPos(u8, headers.items, start, "\r\n").?;
+    const length = try std.fmt.parseInt(usize, headers.items[start..end], 10);
+    if (length > 16384) return error.ResponseTooLarge;
+    const body = try std.testing.allocator.alloc(u8, length);
+    defer std.testing.allocator.free(body);
+    try stream.reader().readNoEof(body);
+    try std.testing.expect(std.mem.indexOf(u8, body, marker) != null);
+}
+
+fn testClosed(stream: std.net.Stream) !void {
+    var byte: [1]u8 = undefined;
+    const n = stream.read(&byte) catch |err| switch (err) {
+        error.ConnectionResetByPeer => return,
+        else => return err,
+    };
+    try std.testing.expectEqual(@as(usize, 0), n);
+}
+
 test "inbound API reuse drains early errors without leaking mode or rebuild state" {
     for (0..3) |mode| {
         var frontend = try (try std.net.Address.parseIp("127.0.0.1", 0)).listen(.{});
@@ -627,9 +676,9 @@ test "inbound API reuse drains early errors without leaking mode or rebuild stat
             .backup_mode = mode == 2,
             .testing_mode = mode == 1,
         };
-        const client = try std.net.tcpConnectToAddress(frontend.listen_address);
+        const client = try testClient(frontend.listen_address);
         defer client.close();
-        const handler = try std.Thread.spawn(.{}, handleConnection, .{ &ctx, try frontend.accept() });
+        const handler = try std.Thread.spawn(.{}, handleConnection, .{ &ctx, try testAccept(&frontend) });
         defer handler.join();
         // The ignored bodies look like valid requests, but must never execute.
         const ignored = "POST /search/reindex HTTP/1.1\r\n\r\n";
@@ -651,22 +700,18 @@ test "inbound API reuse drains early errors without leaking mode or rebuild stat
             try client.writeAll(raw);
         }
 
-        const response = try client.reader().readAllAlloc(std.testing.allocator, 16384);
-        defer std.testing.allocator.free(response);
-        try std.testing.expectEqual(@as(usize, 9), std.mem.count(u8, response, "HTTP/1.1 "));
-        try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, response, "connection: close"));
+        const statuses = [_]u16{ 405, 404, 503, 503, 200, 202, 202, 202, if (mode == 1) 204 else 405 };
+        const markers = [_][]const u8{ "method-not-allowed", "route-not-found", "index-not-ready", "tag-index-not-ready", "\"ready\":false", "\"jobId\":1", "\"jobId\":1", "\"status\":\"pending\"", "" };
+        for (statuses, markers, 0..) |status, marker, i| {
+            try testResponse(client, if (mode == 2 and i != 4) 503 else status, if (mode == 2) (if (i == 4) "\"ready\":true" else "maintenance-mode") else marker, i == 8, i == 8);
+        }
+        try testClosed(client);
         if (mode == 2) {
-            try std.testing.expectEqual(@as(usize, 8), std.mem.count(u8, response, "503 Service Unavailable"));
             try std.testing.expectEqual(@as(u64, 0), recipe_state.requested);
             try std.testing.expectEqual(@as(u64, 0), tag_state.requested);
         } else {
-            try std.testing.expect(std.mem.indexOf(u8, response, "405 Method Not Allowed") != null);
-            try std.testing.expect(std.mem.indexOf(u8, response, "route-not-found") != null);
-            try std.testing.expect(std.mem.indexOf(u8, response, "index-not-ready") != null);
-            try std.testing.expect(std.mem.indexOf(u8, response, "tag-index-not-ready") != null);
             try std.testing.expectEqual(@as(u64, 1), recipe_state.requested);
             try std.testing.expectEqual(@as(u64, 1), tag_state.requested);
-            try std.testing.expectEqual(mode == 1, std.mem.indexOf(u8, response, "204 No Content") != null);
         }
     }
 }
@@ -684,7 +729,7 @@ test "inbound ready search reuses a socket across success input and dependency e
 
         fn serve(self: *@This()) !void {
             for ([_][]const u8{ "first", "second", "rejected" }, 0..) |query, i| {
-                const connection = try self.server.accept();
+                const connection = try testAccept(self.server);
                 defer connection.stream.close();
                 var buffer: [8192]u8 = undefined;
                 var server = std.http.Server.init(connection, &buffer);
@@ -723,26 +768,67 @@ test "inbound ready search reuses a socket across success input and dependency e
     var fixture = Fixture{ .server = &backend };
     const dependency = try std.Thread.spawn(.{}, Fixture.run, .{&fixture});
     defer dependency.join();
-    const client = try std.net.tcpConnectToAddress(frontend.listen_address);
+    var pool = transport.Pool{ .context = &ctx, .handler = handleRequest, .options = .{ .allocator = std.testing.allocator } };
+    defer pool.deinit();
+    var idle: [16]std.net.Stream = undefined;
+    var idle_count: usize = 0;
+    defer for (idle[0..idle_count]) |stream| stream.close();
+    for (&idle) |*stream| {
+        stream.* = try testClient(frontend.listen_address);
+        idle_count += 1;
+        try std.testing.expect(try pool.admit(try testAccept(&frontend)));
+        try stream.writeAll("GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        try testResponse(stream.*, 200, "\"ready\":true", false, false);
+    }
+    // Both health and ready search must be admitted with all sixteen slots held
+    // by idle API clients, not just by the generic transport fixture.
+    const client = try testClient(frontend.listen_address);
     defer client.close();
-    const handler = try std.Thread.spawn(.{}, handleConnection, .{ &ctx, try frontend.accept() });
-    defer handler.join();
+    try std.testing.expect(try pool.admit(try testAccept(&frontend)));
+    try client.writeAll("GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    try testResponse(client, 200, "\"ready\":true", false, false);
     // Pipelining forces all results to share exactly one accepted connection.
     for ([_][]const u8{ "{\"q\":\"first\"}", "not-json", "{\"q\":[]}", "{\"q\":\"second\"}", "{\"q\":\"rejected\"}" }) |body| {
         var buffer: [256]u8 = undefined;
         try client.writeAll(try std.fmt.bufPrint(&buffer, "POST /search HTTP/1.1\r\nHost: localhost\r\nContent-Length: {d}\r\n\r\n{s}", .{ body.len, body }));
     }
     try client.writeAll("GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
-    const response = try client.reader().readAllAlloc(std.testing.allocator, 16384);
-    defer std.testing.allocator.free(response);
-    try std.testing.expectEqual(@as(usize, 6), std.mem.count(u8, response, "HTTP/1.1 "));
-    try std.testing.expectEqual(@as(usize, 3), std.mem.count(u8, response, "200 OK"));
-    try std.testing.expectEqual(@as(usize, 3), std.mem.count(u8, response, "400 Bad Request"));
-    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, response, "connection: close"));
-    const first = std.mem.indexOf(u8, response, "\"id\":\"first\"") orelse return error.MissingFirstResult;
-    const second = std.mem.indexOf(u8, response, "\"id\":\"second\"") orelse return error.MissingSecondResult;
-    try std.testing.expect(first < second);
-    try std.testing.expect(std.mem.indexOf(u8, response, "invalid-search-options") != null);
-    try std.testing.expect(std.mem.indexOf(u8, response, "invalid query option") != null);
+    for ([_]u16{ 200, 400, 400, 200, 400, 200 }, [_][]const u8{
+        "\"id\":\"first\"", "Invalid JSON", "invalid-search-options", "\"id\":\"second\"", "invalid query option", "\"ready\":true",
+    }, 0..) |status, marker, i| try testResponse(client, status, marker, false, i == 5);
+    try testClosed(client);
     try std.testing.expectEqual(@as(u64, 1), recipe_state.requested);
+}
+
+test "inbound oversized announcements preserve API mode route and method errors then close" {
+    for (0..3) |mode| {
+        for ([_][]const u8{
+            "Content-Length: 1048577\r\n\r\n",
+            "Transfer-Encoding: chunked\r\n\r\n100001\r\n",
+        }) |framing| {
+            for ([_][]const u8{ "POST /search/schema", "GET /unknown", "POST /search", "POST /search/tags" }, 0..) |route, i| {
+                var frontend = try (try std.net.Address.parseIp("127.0.0.1", 0)).listen(.{});
+                defer frontend.deinit();
+                var recipe_state = State{ .ready = true };
+                var tag_state = State{ .ready = true };
+                var ctx = ServerContext{
+                    .cfg = .{ .graphql = "", .typesense = "", .key = "", .nats = "", .port = 0, .state_dir = "", .checkpoint = 0 },
+                    .state = &recipe_state,
+                    .tag_state = &tag_state,
+                    .backup_mode = mode == 2,
+                    .testing_mode = mode == 1,
+                };
+                const client = try testClient(frontend.listen_address);
+                defer client.close();
+                const handler = try std.Thread.spawn(.{}, handleConnection, .{ &ctx, try testAccept(&frontend) });
+                defer handler.join();
+                var raw: [512]u8 = undefined;
+                try client.writeAll(try std.fmt.bufPrint(&raw, "{s} HTTP/1.1\r\nHost: localhost\r\n{s}GET /health HTTP/1.1\r\n\r\n", .{ route, framing }));
+                const statuses = [_]u16{ 405, 404, 400, 400 };
+                const codes = [_][]const u8{ "method-not-allowed", "route-not-found", "invalid-search-options", "invalid-search-options" };
+                try testResponse(client, if (mode == 2) 503 else statuses[i], if (mode == 2) "maintenance-mode" else codes[i], false, true);
+                try testClosed(client);
+            }
+        }
+    }
 }
