@@ -650,6 +650,8 @@ Local rehearsals remain HTTP-only and use target `local` with `deploy/local.yaml
 
 Prometheus and Grafana are deployed in the application namespace with cluster-local Services. Prometheus retains 7 days and 30-second scrapes, with a 1536 MB TSDB size target inside a 2 GiB PVC. Grafana data has a separate 256 MiB PVC. These limits bind recent operational data, not application resources or the host filesystem.
 
+Private diagnostics show CPU and resident memory for both monitoring processes, not whole-host resource use. CPU at 100% means one CPU core. The Prometheus storage panel sums persisted blocks, the write-ahead log and memory-mapped head chunks; it does not measure total PVC or filesystem usage.
+
 Prometheus metrics endpoints and Grafana's ordinary UI remain private. The public overview is at `/monitoring/public-dashboards/cb40f8af-6e73-4e64-b5cc-0b8e3e3d2357/`. Traefik allows only the dashboard page, required static assets and public dashboard API methods under `/monitoring/`, then strips `/monitoring` before forwarding. It does not expose the whole prefix. Only dashboards explicitly shared through Grafana are accessible through that API. The overview contains no private diagnostics or arbitrary-query interface.
 
 Grafana's external root URL is the deployment's `origin` plus `/monitoring/`; Grafana's own subpath serving is disabled. Internal share-job calls, health probes and Prometheus scrapes keep their unprefixed paths. The old site-root dashboard and Grafana asset/API routes are not retained.
