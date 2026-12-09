@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -9,6 +10,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
+
+	"github.com/Khan/genqlient/graphql"
 )
 
 func TestSameOriginRequestRequiresExactBrowserOrigin(t *testing.T) {
@@ -148,7 +152,15 @@ func TestRequestTransportForwardsOnlyTrustedIdentityAndRelaysCookies(t *testing.
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
-func TestRequestTransportClosesTraefikConnections(t *testing.T) {
+func h2cTestServer(handler http.Handler) *httptest.Server {
+	server := httptest.NewUnstartedServer(handler)
+	server.Config.Protocols = new(http.Protocols)
+	server.Config.Protocols.SetUnencryptedHTTP2(true)
+	server.Start()
+	return server
+}
+
+func TestGraphQLClientsUseH2CAndReuseConnections(t *testing.T) {
 	for _, testCase := range []struct {
 		name            string
 		public, testing bool
@@ -161,39 +173,80 @@ func TestRequestTransportClosesTraefikConnections(t *testing.T) {
 			var mu sync.Mutex
 			addresses := make(map[string]bool)
 			payload := strings.Repeat("complete response ", 2000)
-			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if !r.Close || r.Header.Get("Connection") != "close" {
-					t.Error("Traefik-bound request did not disable HTTP/1 reuse")
+			upstream := h2cTestServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.ProtoMajor != 2 || r.TLS != nil || r.Close || r.Header.Get("Connection") != "" {
+					t.Errorf("expected reusable h2c request, got %s TLS=%v Close=%v", r.Proto, r.TLS != nil, r.Close)
+				}
+				if r.Header.Get("Origin") != "http://traefik" {
+					t.Error("lost trusted ingress origin")
+				}
+				wantAuth, wantCookie := "******", ""
+				if testCase.public {
+					wantAuth = ""
+				}
+				if testCase.testing {
+					wantCookie = "recipe_db_mock_session=session"
+				}
+				if r.Header.Get("Authorization") != wantAuth || r.Header.Get("Cookie") != wantCookie {
+					t.Errorf("unexpected credentials: Authorization=%q Cookie=%q", r.Header.Get("Authorization"), r.Header.Get("Cookie"))
 				}
 				mu.Lock()
-				if addresses[r.RemoteAddr] {
-					t.Error("request reused an HTTP/1 connection")
-				}
 				addresses[r.RemoteAddr] = true
 				mu.Unlock()
-				io.WriteString(w, payload)
+				fmt.Fprintf(w, `{"data":{"value":%q}}`, payload)
 			}))
 			defer upstream.Close()
-			client := &http.Client{Transport: requestTransport{
-				public: testCase.public, testing: testCase.testing,
-			}}
-			for range 2 {
-				response, err := client.Post(upstream.URL, "application/json", strings.NewReader("{}"))
-				if err != nil {
-					t.Fatal(err)
+			send := func() {
+				request := httptest.NewRequest(http.MethodGet, "http://browse/", nil)
+				request.Header.Set("Authorization", "******")
+				request.Header.Set("Cookie", "_oauth2_proxy=private; recipe_db_mock_session=session")
+				var client graphql.Client
+				if testCase.public {
+					client = graphql.NewClient(upstream.URL, &http.Client{Transport: requestTransport{public: true}})
+					client = publicClient(client, upstream.URL, request, testCase.testing)
+				} else {
+					client, _ = requestScopedClient(upstream.URL, request, httptest.NewRecorder())
 				}
-				body, err := io.ReadAll(response.Body)
-				response.Body.Close()
-				if err != nil || string(body) != payload {
-					t.Fatalf("incomplete response: bytes=%d error=%v", len(body), err)
+				var data struct{ Value string }
+				err := client.MakeRequest(context.Background(), &graphql.Request{Query: "query Test { value }"}, &graphql.Response{Data: &data})
+				if err != nil || data.Value != payload {
+					t.Errorf("incomplete response: bytes=%d error=%v", len(data.Value), err)
 				}
+			}
+			send()
+			send()
+			var workers sync.WaitGroup
+			for range 16 {
+				workers.Go(send)
+			}
+			workers.Wait()
+			if len(addresses) != 1 {
+				t.Errorf("new request-scoped clients used %d connections, want one shared connection", len(addresses))
 			}
 		})
 	}
 }
 
-func TestRequestTransportPreservesTrailingCookieWhitespaceOnWire(t *testing.T) {
+func TestRequestTransportRejectsHTTP1OnlyPeer(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.ProtoMajor == 1 && r.Method != "PRI" {
+			t.Errorf("silently fell back to HTTP/1: %s %s", r.Method, r.URL)
+		}
+		http.Error(w, "HTTP/1 only", http.StatusHTTPVersionNotSupported)
+	}))
+	defer upstream.Close()
+	client := &http.Client{Timeout: 2 * time.Second, Transport: requestTransport{}}
+	response, err := client.Post(upstream.URL, "application/json", strings.NewReader("{}"))
+	if response != nil {
+		response.Body.Close()
+	}
+	if err == nil {
+		t.Fatal("HTTP/1-only peer must fail, not return a response")
+	}
+}
+
+func TestRequestTransportPreservesTrailingCookieWhitespaceOnWire(t *testing.T) {
+	upstream := h2cTestServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if got := r.Header.Get("Cookie"); got != "recipe_db_test_auth=token ;" {
 			t.Errorf("cookie on wire = %q, want trailing value whitespace preserved", got)
 		}
@@ -242,6 +295,34 @@ func TestMalformedOAuthSelectorCannotFallBackToTestingCookie(t *testing.T) {
 }
 
 func TestConcurrentRequestTransportsIsolateCookiesAndCredentials(t *testing.T) {
+	upstream := h2cTestServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var index int
+		if _, err := fmt.Sscanf(r.URL.Path, "/%d", &index); err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		value := fmt.Sprintf("fixture-%d", index)
+		wantAuth, wantCookie := "", "_oauth2_proxy="+value+"; recipe_db_test_auth="+value
+		if index%3 == 0 {
+			wantAuth, wantCookie = "Bearer "+value, ""
+		} else if index%3 == 2 {
+			wantCookie = ""
+		}
+		if r.Header.Get("Authorization") != wantAuth || r.Header.Get("Cookie") != wantCookie {
+			t.Errorf("request %d received another identity's credentials", index)
+		}
+		for _, header := range []string{"X-Auth-Request-Email", "X-Internal-Ingress-Token"} {
+			if r.Header.Get(header) != "" {
+				t.Errorf("request forwarded untrusted %s", header)
+			}
+		}
+		w.Header().Add("Set-Cookie", "_oauth2_proxy="+value+"-renewed; Path=/; HttpOnly")
+		w.Header().Add("Set-Cookie", "_oauth2_proxy_0=; Max-Age=0; Path=/")
+		w.WriteHeader(http.StatusUnauthorized + index%2)
+		io.WriteString(w, `{"data":null}`)
+	}))
+	defer upstream.Close()
 	var workers sync.WaitGroup
 	for index := range 32 {
 		workers.Add(1)
@@ -254,42 +335,21 @@ func TestConcurrentRequestTransportsIsolateCookiesAndCredentials(t *testing.T) {
 				"X-Internal-Ingress-Token": []string{"spoof"},
 			}
 			headers.Add("Cookie", "recipe_db_test_auth="+value)
-			wantAuth, wantCookie := "", "_oauth2_proxy="+value+"; recipe_db_test_auth="+value
 			if index%3 == 0 {
-				wantAuth, wantCookie = "Bearer "+value, ""
-				headers.Set("Authorization", wantAuth)
+				headers.Set("Authorization", "Bearer "+value)
 			} else if index%3 == 2 {
 				headers.Del("Cookie")
-				wantCookie = ""
 			}
 			writer := httptest.NewRecorder()
 			renewal := "_oauth2_proxy=" + value + "-renewed; Path=/; HttpOnly"
 			clearing := "_oauth2_proxy_0=; Max-Age=0; Path=/"
-			transport := requestTransport{
-				headers: headers,
-				writer:  writer,
-				next: roundTripFunc(func(request *http.Request) (*http.Response, error) {
-					if request.Header.Get("Authorization") != wantAuth || request.Header.Get("Cookie") != wantCookie {
-						t.Errorf("request %d received another identity's credentials", index)
-					}
-					for _, header := range []string{"X-Auth-Request-Email", "X-Internal-Ingress-Token"} {
-						if request.Header.Get(header) != "" {
-							t.Errorf("request forwarded untrusted %s", header)
-						}
-					}
-					return &http.Response{
-						StatusCode: http.StatusOK,
-						Header:     http.Header{"Set-Cookie": []string{renewal, clearing}},
-						Body:       io.NopCloser(strings.NewReader("ok")),
-					}, nil
-				}),
+			request := httptest.NewRequest(http.MethodGet, "http://browse/", nil)
+			request.Header = headers
+			client, status := requestScopedClient(fmt.Sprintf("%s/%d", upstream.URL, index), request, writer)
+			err := client.MakeRequest(context.Background(), &graphql.Request{Query: "query Test { value }"}, &graphql.Response{})
+			if err == nil || *status != http.StatusUnauthorized+index%2 {
+				t.Errorf("request %d lost upstream failure: status=%d error=%v", index, *status, err)
 			}
-			response, err := transport.RoundTrip(httptest.NewRequest("POST", "http://traefik/graphql", nil))
-			if err != nil {
-				t.Error(err)
-				return
-			}
-			response.Body.Close()
 			cookies := writer.Header().Values("Set-Cookie")
 			if len(cookies) != 2 || cookies[0] != renewal || cookies[1] != clearing {
 				t.Errorf("request %d did not relay its own renewal and clearing cookies", index)

@@ -142,10 +142,16 @@ type requestTransport struct {
 	public  bool
 }
 
+var graphqlTransport = func() *http.Transport {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Protocols = new(http.Protocols)
+	transport.Protocols.SetUnencryptedHTTP2(true)
+	return transport
+}()
+
 func (transport requestTransport) RoundTrip(request *http.Request) (*http.Response, error) {
 	request = request.Clone(request.Context())
 	request.Header = request.Header.Clone()
-	request.Close = true
 	values, present := transport.headers[http.CanonicalHeaderKey("Authorization")]
 	if present && !transport.public {
 		for _, value := range values {
@@ -174,7 +180,7 @@ func (transport requestTransport) RoundTrip(request *http.Request) (*http.Respon
 
 	next := transport.next
 	if next == nil {
-		next = http.DefaultTransport
+		next = graphqlTransport
 	}
 	response, err := next.RoundTrip(request)
 	if response != nil {
