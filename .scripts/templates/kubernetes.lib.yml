@@ -245,7 +245,7 @@
 #@   typesense = deployment("typesense", images["typesense"], 8108, durable=True, command=["/bin/sh", "-ec"], args=['export TYPESENSE_API_KEY="$(cat /run/secrets/typesense-api-key)"; exec /opt/typesense-server --data-dir=/data'], secrets=["typesense-api-key"])
 #@   maintenance = deployment("browse-maintenance", images["maintenance"], 80, mounts=[config_mount("maintenance-config", "/etc/nginx/conf.d"), config_mount("maintenance-html", "/usr/share/nginx/html")], volumes=[config_volume("maintenance-config"), config_volume("maintenance-html")], readiness={"tcpSocket": {"port": 80}, "periodSeconds": 5}, liveness={"tcpSocket": {"port": 80}, "periodSeconds": 10})
 #@   workloads = [nats, typesense, maintenance]
-#@   if images.get("prometheus") != None and images.get("grafana") != None:
+#@   if "prometheus" in cfg["volumes"] and "grafana" in cfg["volumes"] and "prometheus" in images and "grafana" in images:
 #@     prometheus = deployment("prometheus", images["prometheus"], 9090, {"PROMETHEUS_RETENTION_TIME": "7d", "PROMETHEUS_RETENTION_SIZE": "1536MB"}, True, args=["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.path=/data", "--storage.tsdb.retention.time=7d", "--storage.tsdb.retention.size=1536MB"], mounts=[config_mount("prometheus-config", "/etc/prometheus")], volumes=[config_volume("prometheus-config")], readiness=probe(9090, "/-/ready"), liveness=probe(9090, "/-/healthy"))
 #@     prometheus["spec"]["template"]["spec"]["containers"][0]["resources"] = {"requests": {"cpu": "100m", "memory": "128Mi"}, "limits": {"memory": "512Mi"}}
 #@     prometheus["metadata"]["labels"]["recipe-db.io/startup-group"] = "foundation"
