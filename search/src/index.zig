@@ -91,6 +91,7 @@ fn serviceName(source: OptionalSource) []const u8 {
 
 pub const Index = struct {
     cfg: Config,
+    graphql_client: @import("http.zig").Client = .{},
     message: ?*c.natsMsg = null,
     checkpoint: u64 = 0,
 
@@ -117,7 +118,7 @@ pub const Index = struct {
     }
     fn gql(self: *Index, a: Allocator, query: []const u8, variables: Value, allow_optional_errors: bool) !GraphqlResponse {
         try self.progress();
-        const response = try http(a, "POST", self.cfg.graphql, try encode(a, .{ .query = query, .variables = variables }), null);
+        const response = try self.graphql_client.post(a, self.cfg.graphql, try encode(a, .{ .query = query, .variables = variables }));
         if (response.status != 200) return error.GraphqlUnavailable;
         return graphqlResponse(try parse(a, response.body), allow_optional_errors);
     }
@@ -682,7 +683,7 @@ test "recoverable image outage preserves the thumbnail until a later reload with
     defer arena.deinit();
     const a = arena.allocator();
     const base = try std.fmt.allocPrint(a, "http://127.0.0.1:{d}", .{server.listen_address.getPort()});
-    var index = Index{ .cfg = .{
+    var index = Index{ .graphql_client = .{ .h2c = false }, .cfg = .{
         .graphql = try std.mem.concat(a, u8, &.{ base, "/graphql" }),
         .typesense = base,
         .key = "",
@@ -692,6 +693,7 @@ test "recoverable image outage preserves the thumbnail until a later reload with
         .checkpoint = 0,
     } };
     const thread = try std.Thread.spawn(.{}, Fixture.run, .{&fixture});
+    defer index.graphql_client.deinit();
     const result = index.reload(a, "r1");
     const unrelated = index.reload(a, "r2");
     const deleted = index.reload(a, "r3");
@@ -752,7 +754,7 @@ test "startup rebuild creates the recipe collection from the current schema" {
     defer arena.deinit();
     const a = arena.allocator();
     const base = try std.fmt.allocPrint(a, "http://127.0.0.1:{d}", .{server.listen_address.getPort()});
-    var index = Index{ .cfg = .{
+    var index = Index{ .graphql_client = .{ .h2c = false }, .cfg = .{
         .graphql = try std.mem.concat(a, u8, &.{ base, "/graphql" }),
         .typesense = base,
         .key = "",
@@ -763,6 +765,7 @@ test "startup rebuild creates the recipe collection from the current schema" {
     } };
     var fixture = Fixture{ .server = &server };
     const thread = try std.Thread.spawn(.{}, Fixture.run, .{&fixture});
+    defer index.graphql_client.deinit();
     const result = index.rebuild(a);
     thread.join();
     if (fixture.failure) |err| return err;
@@ -857,7 +860,7 @@ test "thumbnail migration retries an image outage without a previous document" {
     defer arena.deinit();
     const a = arena.allocator();
     const base = try std.fmt.allocPrint(a, "http://127.0.0.1:{d}", .{server.listen_address.getPort()});
-    var index = Index{ .cfg = .{
+    var index = Index{ .graphql_client = .{ .h2c = false }, .cfg = .{
         .graphql = try std.mem.concat(a, u8, &.{ base, "/graphql" }),
         .typesense = base,
         .key = "",
@@ -868,6 +871,7 @@ test "thumbnail migration retries an image outage without a previous document" {
     } };
     var fixture = Fixture{ .server = &server };
     const thread = try std.Thread.spawn(.{}, Fixture.run, .{&fixture});
+    defer index.graphql_client.deinit();
     const first = index.rebuild(a);
     var state = @import("state.zig").State{};
     state.complete(1, if (first) null else |err| @errorName(err));
@@ -987,10 +991,12 @@ test "legacy migration retries across restart and manual rebuild clears a privat
     };
     var fixture = Fixture{ .server = &server };
     const thread = try std.Thread.spawn(.{}, Fixture.run, .{&fixture});
-    var index = Index{ .cfg = cfg };
+    var index = Index{ .cfg = cfg, .graphql_client = .{ .h2c = false } };
+    defer index.graphql_client.deinit();
     const first = index.rebuild(a);
     const retry = index.rebuild(a);
-    var restarted = Index{ .cfg = cfg };
+    var restarted = Index{ .cfg = cfg, .graphql_client = .{ .h2c = false } };
+    defer restarted.graphql_client.deinit();
     const restart = restarted.rebuild(a);
     const reset_recovery = restarted.rebuild(a);
     thread.join();

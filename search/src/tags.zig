@@ -4,7 +4,7 @@ const Config = @import("config.zig").Config;
 const Index = @import("index.zig").Index;
 const escape = @import("index.zig").escape;
 const State = @import("state.zig").State;
-const http = @import("http.zig").http;
+const Client = @import("http.zig").Client;
 const json = @import("json.zig");
 const operations = @import("operations.zig");
 const name_sort = @import("name_sort.zig");
@@ -24,9 +24,9 @@ fn inventory(root: json.Value) ![]json.Value {
     return json.array(try json.get(try json.get(root, "data"), "tags"));
 }
 
-fn rebuild(cfg: Config, a: Allocator) !void {
+fn rebuild(cfg: Config, client: *Client, a: Allocator) !void {
     var index = Index{ .cfg = cfg };
-    const source = try http(a, "POST", cfg.graphql, try json.encode(a, .{ .query = operations.IndexTags, .variables = json.object(a) }), null);
+    const source = try client.post(a, cfg.graphql, try json.encode(a, .{ .query = operations.IndexTags, .variables = json.object(a) }));
     if (source.status != 200) return error.GraphqlUnavailable;
     const items = try inventory(try json.parse(a, source.body));
     var ids = std.StringHashMap(void).init(a);
@@ -73,6 +73,8 @@ fn rebuild(cfg: Config, a: Allocator) !void {
 }
 
 pub fn worker(cfg: Config, state: *State) void {
+    var client = Client{};
+    defer client.deinit();
     var next_rebuild: i64 = 0;
     while (true) {
         const now = std.time.timestamp();
@@ -86,7 +88,7 @@ pub fn worker(cfg: Config, state: *State) void {
         state.mutex.unlock();
         if (job != 0) {
             var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
-            const result = rebuild(cfg, arena.allocator());
+            const result = rebuild(cfg, &client, arena.allocator());
             arena.deinit();
             state.mutex.lock();
             if (result) {
