@@ -225,6 +225,7 @@ impl RestClient {
             client: Client::builder()
                 .connect_timeout(Duration::from_secs(5))
                 .timeout(Duration::from_secs(30))
+                .http2_prior_knowledge()
                 .build()
                 .expect("valid REST client configuration"),
             base_path: base_path.to_string(),
@@ -534,7 +535,7 @@ mod tests {
     use super::{LocationMapping, RestClient, RestError};
     use async_graphql::Value;
     use axum::{
-        extract::{ConnectInfo, Path},
+        extract::{ConnectInfo, Path, State},
         http::Version,
         routing::{get, post},
         Json, Router,
@@ -543,21 +544,20 @@ mod tests {
     use serde_json::json;
     use std::io::{Read, Write};
     use std::net::SocketAddr;
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    };
     use std::time::Duration;
 
-    fn experimental_h2_client(base_path: &str) -> RestClient {
+    fn http1_test_client(base_path: &str) -> RestClient {
         let mut client = RestClient::new(base_path);
-        client.client = Client::builder()
-            .connect_timeout(Duration::from_secs(5))
-            .timeout(Duration::from_secs(30))
-            .http2_prior_knowledge()
-            .build()
-            .unwrap();
+        client.client = Client::new();
         client
     }
 
     #[tokio::test]
-    async fn h2_experiment_reuses_connections_and_matches_concurrent_responses() {
+    async fn h2_reuses_connections_and_matches_concurrent_responses() {
         let _lock = crate::REST_ENDPOINT_TEST_MUTEX.lock().await;
         let app = Router::new()
             .route(
@@ -598,7 +598,7 @@ mod tests {
             .unwrap()
         });
 
-        let recipes = experimental_h2_client("recipes");
+        let recipes = RestClient::new("recipes");
         let first: serde_json::Value = recipes.get("first").await.unwrap();
         let second: serde_json::Value = recipes.get("second").await.unwrap();
         assert_eq!(first["peer"], second["peer"]);
@@ -614,7 +614,7 @@ mod tests {
         .await;
         assert!(results.iter().all(|result| result["peer"] == first["peer"]));
 
-        let discovery = experimental_h2_client("api/http");
+        let discovery = RestClient::new("api/http");
         let services: serde_json::Value = discovery.get("services").await.unwrap();
         let routers: serde_json::Value = discovery.get("routers").await.unwrap();
         assert_eq!(services["resource"], "services");
@@ -629,7 +629,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn h2_experiment_does_not_fall_back_to_http1() {
+    async fn h2_does_not_fall_back_to_http1() {
         let _lock = crate::REST_ENDPOINT_TEST_MUTEX.lock().await;
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let previous = std::env::var_os("REST_ENDPOINT");
@@ -646,7 +646,7 @@ mod tests {
                 .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
                 .unwrap();
         });
-        let result = experimental_h2_client("recipes")
+        let result = RestClient::new("recipes")
             .get::<serde_json::Value>("")
             .await;
         backend.await.unwrap();
@@ -658,20 +658,26 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn h2_experiment_write_stream_failure_has_unknown_outcome() {
+    async fn h2_write_stream_failure_has_unknown_outcome() {
         let _lock = crate::REST_ENDPOINT_TEST_MUTEX.lock().await;
-        let app = Router::new().route(
-            "/recipes",
-            post(
-                |version: Version, Json(body): Json<serde_json::Value>| async move {
-                    assert_eq!(version, Version::HTTP_2);
-                    assert_eq!(body["name"], "pasta");
-                    panic!("simulate a failed response after receiving the write");
-                    #[allow(unreachable_code)]
-                    Json(json!({}))
-                },
-            ),
-        );
+        let received = Arc::new(AtomicBool::new(false));
+        let app = Router::new()
+            .route(
+                "/recipes",
+                post(
+                    |State(received): State<Arc<AtomicBool>>,
+                     version: Version,
+                     Json(body): Json<serde_json::Value>| async move {
+                        assert_eq!(version, Version::HTTP_2);
+                        assert_eq!(body["name"], "pasta");
+                        received.store(true, Ordering::SeqCst);
+                        panic!("simulate a failed response after receiving the write");
+                        #[allow(unreachable_code)]
+                        Json(json!({}))
+                    },
+                ),
+            )
+            .with_state(received.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let previous = std::env::var_os("REST_ENDPOINT");
         std::env::set_var(
@@ -679,7 +685,7 @@ mod tests {
             format!("http://{}", listener.local_addr().unwrap()),
         );
         let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let result = experimental_h2_client("recipes")
+        let result = RestClient::new("recipes")
             .post::<_, serde_json::Value>("", &json!({"name": "pasta"}))
             .await;
         task.abort();
@@ -687,6 +693,7 @@ mod tests {
             Some(value) => std::env::set_var("REST_ENDPOINT", value),
             None => std::env::remove_var("REST_ENDPOINT"),
         }
+        assert!(received.load(Ordering::SeqCst));
         let error = result.unwrap_err().into_error();
         assert_eq!(
             extension(&error, "code"),
@@ -1018,7 +1025,7 @@ mod tests {
         });
         let previous = std::env::var_os("REST_ENDPOINT");
         std::env::set_var("REST_ENDPOINT", endpoint);
-        let result = RestClient::new("recipes")
+        let result = http1_test_client("recipes")
             .post::<_, serde_json::Value>("", &json!({"name": "pasta"}))
             .await;
         let backend_result = backend.await;
@@ -1077,7 +1084,7 @@ mod tests {
         });
         let previous = std::env::var_os("REST_ENDPOINT");
         std::env::set_var("REST_ENDPOINT", endpoint);
-        let result = RestClient::new("recipes")
+        let result = http1_test_client("recipes")
             .post::<_, serde_json::Value>("", &json!({"name": "pasta"}))
             .await;
         let backend_result = backend.await;
