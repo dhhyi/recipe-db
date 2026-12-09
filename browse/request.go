@@ -90,7 +90,9 @@ func mockSessionCookies(headers http.Header) []string {
 func cookieHeader(cookies []string) string {
 	value := strings.Join(cookies, "; ")
 	if strings.HasSuffix(value, " ") || strings.HasSuffix(value, "\t") {
-		value += ";"
+		// HTTP/2 splits Cookie fields at semicolons and drops the final delimiter.
+		// Keep an empty part so a later HTTP/1 hop cannot trim value whitespace.
+		value += ";;"
 	}
 	return value
 }

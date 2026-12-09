@@ -235,7 +235,7 @@ func TestInstallMetadata(t *testing.T) {
 
 func TestRatingRouteRejectsCrossOriginBeforeGraphQL(t *testing.T) {
 	var calls atomic.Int32
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	upstream := graphqlTestServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		var request struct {
 			OperationName string
@@ -303,7 +303,7 @@ func TestRatingRouteRejectsCrossOriginBeforeGraphQL(t *testing.T) {
 
 func TestRatingWithTestingCookieRequiresSameOrigin(t *testing.T) {
 	var calls atomic.Int32
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	upstream := graphqlTestServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		if r.Header.Get("Cookie") != "recipe_db_test_auth=member" ||
 			r.Header.Get("Authorization") != "" || r.Header.Get("Origin") != "http://traefik" ||
@@ -351,7 +351,7 @@ func TestDetailHTTPAndLiveWidgets(t *testing.T) {
 	var imagesOnline atomic.Bool
 	canRate.Store(true)
 	hasImage.Store(true)
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	upstream := graphqlTestServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var request struct{ OperationName string }
 		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 			t.Error(err)

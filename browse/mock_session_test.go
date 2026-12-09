@@ -21,7 +21,7 @@ func TestMockSessionPropagationAndModeGate(t *testing.T) {
 			t.Setenv("MODE", mode)
 			var mu sync.Mutex
 			operations := map[string]int{}
-			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			upstream := graphqlTestServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				var request struct{ OperationName string }
 				if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 					t.Error(err)
@@ -115,7 +115,7 @@ func TestTestingCacheBypassConcurrentSessionsAndExistingCache(t *testing.T) {
 	var calls atomic.Int32
 	started := make(chan string, 2)
 	release := make(chan struct{})
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	upstream := graphqlTestServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var request struct{ OperationName string }
 		_ = json.NewDecoder(r.Body).Decode(&request)
 		calls.Add(1)
@@ -219,7 +219,7 @@ func TestMockSessionWithCookieAuthentication(t *testing.T) {
 		t.Run("mode="+mode, func(t *testing.T) {
 			t.Setenv("MODE", mode)
 			var calls atomic.Int32
-			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			upstream := graphqlTestServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls.Add(1)
 				var request struct{ OperationName string }
 				if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
