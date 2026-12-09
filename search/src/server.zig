@@ -2,12 +2,14 @@ const std = @import("std");
 const posix = std.posix;
 const Allocator = std.mem.Allocator;
 
+// Body framing is already consumed. The target/content_type and body live until
+// the handler returns; raw headers/iterateHeaders are not retained after reads.
 pub const Handler = *const fn (*anyopaque, *std.http.Server.Request, Allocator, ?[]const u8) anyerror!void;
 pub const Options = struct {
     // Cover ordinary bursts and multiple 10s health-probe intervals without
     // retaining sockets for Traefik's default 90s. All 16 idle slots are evictable.
     idle_ms: i32 = 30_000,
-    io_ms: i32 = 5_000,
+    io_ms: i32 = 5_000, // Total head/body read deadline and fallback socket timeout.
     allocator: Allocator = std.heap.page_allocator,
 };
 
@@ -100,7 +102,13 @@ pub fn handleConnection(connection: std.net.Server.Connection, context: *anyopaq
     connectionLoop(connection, context, handler, options, null, null) catch {};
 }
 
-pub fn respond(request: *std.http.Server.Request, content: []const u8, options: std.http.Server.Request.RespondOptions) !void {
+pub const RespondOptions = struct {
+    status: std.http.Status = .ok,
+    keep_alive: bool = true,
+    extra_headers: []const std.http.Header = &.{},
+};
+
+pub fn respond(request: *std.http.Server.Request, content: []const u8, options: RespondOptions) !void {
     const expecting = request.head.expect != null;
     const status = if (expecting) .expectation_failed else options.status;
     const body = if (expecting) "" else content;
@@ -113,7 +121,7 @@ pub fn respond(request: *std.http.Server.Request, content: []const u8, options: 
         for (options.extra_headers) |header| try headers.writer().print("{s}: {s}\r\n", .{ header.name, header.value });
     }
     try headers.writer().writeAll("\r\n");
-    const deadline = try Deadline.init(5_000);
+    const deadline = try Deadline.init(5_000); // A total response deadline, including backpressure.
     const send_body = request.head.method != .HEAD and body.len != 0;
     try writeDeadline(request.server.connection.stream, headers.getWritten(), deadline, if (send_body) posix.MSG.MORE else 0);
     if (send_body) try writeDeadline(request.server.connection.stream, body, deadline, 0);
@@ -289,6 +297,7 @@ const Input = struct {
 fn readBody(request: *std.http.Server.Request, allocator: Allocator, deadline: Deadline) !?[]const u8 {
     const s = request.server;
     request.head.target = try allocator.dupe(u8, request.head.target);
+    if (request.head.content_type) |value| request.head.content_type = try allocator.dupe(u8, value);
     s.next_request_start = request.head_end;
     if (request.head.expect) |expect| {
         if (!std.ascii.eqlIgnoreCase(expect, "100-continue")) return error.HttpExpectationFailed;
@@ -345,6 +354,7 @@ const TestContext = struct {
 
     fn handle(context: *anyopaque, request: *std.http.Server.Request, a: Allocator, body: ?[]const u8) !void {
         const self: *@This() = @ptrCast(@alignCast(context));
+        if (request.head.content_type) |value| try std.testing.expectEqualStrings("application/json", value);
         if (self.memory) |memory| {
             // Each request deliberately allocates 64 KiB. No previous request's
             // arena may still be live when the next handler starts.
@@ -490,7 +500,7 @@ test "inbound oversized retained body is drained before the next request" {
     var context = TestContext{};
     var client = try TestConnection.start(&context, .{ .allocator = std.testing.allocator });
     defer client.deinit();
-    try client.stream.writeAll("POST /large HTTP/1.1\r\nContent-Length: 40000\r\n\r\n");
+    try client.stream.writeAll("POST /large HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: 40000\r\n\r\n");
     const body = [_]u8{'a'} ** 40000;
     try client.stream.writeAll(&body);
     try client.stream.writeAll("GET /next HTTP/1.1\r\nConnection: close\r\n\r\n");
