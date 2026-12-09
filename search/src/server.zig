@@ -40,8 +40,9 @@ pub const Pool = struct {
         if (selected == null) {
             for (&self.slots) |*slot| {
                 if (slot.phase == .idle) {
-                    // The worker may still be waking up from poll. Queued bytes
-                    // belong to a request even before it acquires this mutex.
+                    // This peek under the mutex linearizes the idle decision:
+                    // protect already queued bytes even before poll's worker
+                    // claims busy; bytes arriving after this decision may close.
                     if (hasPendingInput(slot.connection.stream)) {
                         slot.phase = .busy;
                         continue;
@@ -281,14 +282,9 @@ fn validateHead(request: *std.http.Server.Request) !void {
     var keep_alive = request.head.version == .@"HTTP/1.1";
     while (lines.next()) |line| {
         if (line.len == 0) break;
-        const colon = std.mem.indexOfScalar(u8, line, ':') orelse return error.InvalidHeader;
-        if (colon == 0) return error.InvalidHeader;
+        const colon = try validateField(line);
         const name = line[0..colon];
-        for (name) |ch| {
-            if (!std.ascii.isAlphanumeric(ch) and std.mem.indexOfScalar(u8, "!#$%&'*+-.^_`|~", ch) == null) return error.InvalidHeader;
-        }
         const value = std.mem.trim(u8, line[colon + 1 ..], " \t");
-        for (value) |ch| if ((ch < 32 and ch != '\t') or ch == 127) return error.InvalidHeader;
         if (std.ascii.eqlIgnoreCase(name, "connection")) {
             var tokens = std.mem.splitScalar(u8, value, ',');
             while (tokens.next()) |token| {
@@ -305,6 +301,16 @@ fn validateHead(request: *std.http.Server.Request) !void {
             (!std.ascii.eqlIgnoreCase(value, "chunked") or request.head.content_length != null)) return error.AmbiguousFraming;
     }
     request.head.keep_alive = keep_alive and !close;
+}
+
+fn validateField(line: []const u8) !usize {
+    const colon = std.mem.indexOfScalar(u8, line, ':') orelse return error.InvalidHeader;
+    if (colon == 0) return error.InvalidHeader;
+    for (line[0..colon]) |ch| {
+        if (!std.ascii.isAlphanumeric(ch) and std.mem.indexOfScalar(u8, "!#$%&'*+-.^_`|~", ch) == null) return error.InvalidHeader;
+    }
+    for (line[colon + 1 ..]) |ch| if ((ch < 32 and ch != '\t') or ch == 127) return error.InvalidHeader;
+    return colon;
 }
 
 const Input = struct {
@@ -388,8 +394,7 @@ fn readBody(request: *std.http.Server.Request, allocator: Allocator, deadline: D
                 trailer_bytes += line.len + 2;
                 if (trailer_bytes > 16384) return error.TrailersTooLarge;
                 if (line.len == 0) break;
-                const colon = std.mem.indexOfScalar(u8, line, ':') orelse return error.InvalidTrailer;
-                if (colon == 0 or line[0] == ' ' or line[0] == '\t') return error.InvalidTrailer;
+                const colon = validateField(line) catch return error.InvalidTrailer;
                 if (std.ascii.eqlIgnoreCase(line[0..colon], "content-length") or
                     std.ascii.eqlIgnoreCase(line[0..colon], "transfer-encoding")) return error.InvalidTrailer;
             }
@@ -598,10 +603,13 @@ test "inbound allocation failure closes without retaining partial request memory
     var empty: [0]u8 = .{};
     var allocator = std.heap.FixedBufferAllocator.init(&empty);
     var context = TestContext{ .expected_error = error.OutOfMemory };
-    var client = try TestConnection.start(&context, .{ .allocator = allocator.allocator() });
-    defer client.deinit();
-    try client.stream.writeAll("GET /oom HTTP/1.1\r\n\r\n");
-    try testClosed(client.stream);
+    {
+        var client = try TestConnection.start(&context, .{ .allocator = allocator.allocator() });
+        defer client.deinit();
+        try client.stream.writeAll("GET /oom HTTP/1.1\r\n\r\n");
+        try testClosed(client.stream);
+    }
+    try std.testing.expectEqual(error.OutOfMemory, context.failure.?);
     try std.testing.expectEqual(@as(usize, 0), context.calls.load(.seq_cst));
 }
 
@@ -630,6 +638,9 @@ test "inbound malformed chunks cannot execute a valid pipelined request" {
         "Z\r\nx\r\n0\r\n\r\n",
         "1\r\nxBAD\r\n0\r\n\r\n",
         "0\r\nContent-Length: 1\r\n\r\n",
+        "0\r\nBad Header: value\r\n\r\n",
+        "0\r\nX-Trace: bad\x01value\r\n\r\n",
+        "0\r\nX-Trace: bad\x7fvalue\r\n\r\n",
     }) |body| {
         var context = TestContext{};
         var client = try TestConnection.start(&context, .{ .allocator = std.testing.allocator });

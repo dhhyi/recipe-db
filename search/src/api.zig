@@ -663,6 +663,21 @@ fn testClosed(stream: std.net.Stream) !void {
     try std.testing.expectEqual(@as(usize, 0), n);
 }
 
+fn testWaitIdle(pool: *transport.Pool, expected: usize) !void {
+    var timer = try std.time.Timer.start();
+    while (timer.read() < 3 * std.time.ns_per_s) {
+        pool.mutex.lock();
+        var idle: usize = 0;
+        for (pool.slots) |slot| {
+            if (slot.phase == .idle) idle += 1;
+        }
+        pool.mutex.unlock();
+        if (idle == expected) return;
+        std.Thread.yield() catch {};
+    }
+    return error.FixtureIdleTimeout;
+}
+
 test "inbound API reuse drains early errors without leaking mode or rebuild state" {
     for (0..3) |mode| {
         var frontend = try (try std.net.Address.parseIp("127.0.0.1", 0)).listen(.{});
@@ -679,7 +694,10 @@ test "inbound API reuse drains early errors without leaking mode or rebuild stat
         const client = try testClient(frontend.listen_address);
         defer client.close();
         const handler = try std.Thread.spawn(.{}, handleConnection, .{ &ctx, try testAccept(&frontend) });
-        defer handler.join();
+        defer {
+            std.posix.shutdown(client.handle, .both) catch {};
+            handler.join();
+        }
         // The ignored bodies look like valid requests, but must never execute.
         const ignored = "POST /search/reindex HTTP/1.1\r\n\r\n";
         for ([_][]const u8{
@@ -782,11 +800,16 @@ test "inbound ready search reuses a socket across success input and dependency e
     }
     // Both health and ready search must be admitted with all sixteen slots held
     // by idle API clients, not just by the generic transport fixture.
+    try testWaitIdle(&pool, 16);
+    const health = try testClient(frontend.listen_address);
+    defer health.close();
+    try std.testing.expect(try pool.admit(try testAccept(&frontend)));
+    try health.writeAll("GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    try testResponse(health, 200, "\"ready\":true", false, false);
+    try testWaitIdle(&pool, 16);
     const client = try testClient(frontend.listen_address);
     defer client.close();
     try std.testing.expect(try pool.admit(try testAccept(&frontend)));
-    try client.writeAll("GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n");
-    try testResponse(client, 200, "\"ready\":true", false, false);
     // Pipelining forces all results to share exactly one accepted connection.
     for ([_][]const u8{ "{\"q\":\"first\"}", "not-json", "{\"q\":[]}", "{\"q\":\"second\"}", "{\"q\":\"rejected\"}" }) |body| {
         var buffer: [256]u8 = undefined;
@@ -821,7 +844,10 @@ test "inbound oversized announcements preserve API mode route and method errors 
                 const client = try testClient(frontend.listen_address);
                 defer client.close();
                 const handler = try std.Thread.spawn(.{}, handleConnection, .{ &ctx, try testAccept(&frontend) });
-                defer handler.join();
+                defer {
+                    std.posix.shutdown(client.handle, .both) catch {};
+                    handler.join();
+                }
                 var raw: [512]u8 = undefined;
                 try client.writeAll(try std.fmt.bufPrint(&raw, "{s} HTTP/1.1\r\nHost: localhost\r\n{s}GET /health HTTP/1.1\r\n\r\n", .{ route, framing }));
                 const statuses = [_]u16{ 405, 404, 400, 400 };
