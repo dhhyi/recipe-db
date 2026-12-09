@@ -263,6 +263,7 @@ backup:
     .scripts/tests/backup-recovery-k3d.bats:
       - .scripts/backup-recovery-k3d.sh
       - .scripts/lib/production-config.sh
+      - .scripts/lib/production-restore.sh
       - .scripts/lib/rehearsal-k3d.sh
       - .scripts/tests/fixtures/rclone-local
       - deploy/local.yaml

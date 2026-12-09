@@ -7,7 +7,8 @@ load test_helper
 setup() {
   setup_fixture backup-recovery-k3d.sh
   mkdir -p .scripts/lib
-  cp "$BATS_TEST_DIRNAME/../lib/rehearsal-k3d.sh" .scripts/lib/
+  cp "$BATS_TEST_DIRNAME/../lib/rehearsal-k3d.sh" \
+    "$BATS_TEST_DIRNAME/../lib/production-restore.sh" .scripts/lib/
   export FAKE_RCLONE_ROOT="$FIXTURE_ROOT/fake-remote"
   export result_directory="$FIXTURE_ROOT/results"
   sed -n '/^release_lifecycle() {/,/^}/p' .scripts/backup-recovery-k3d.sh > release-lifecycle-function.sh
@@ -1156,6 +1157,8 @@ SH
 
 @test "recovery isolation requires retained holder, stopped workers and every public barrier route" {
   use_mise_tools
+  # shellcheck source=.scripts/lib/production-restore.sh
+  source .scripts/lib/production-restore.sh
   mkdir -p "$result_directory/state" "$result_directory/logs"
   export target_values="$FIXTURE_ROOT/target.json" driver=driver.sh
   printf '{"origin":"http://127.0.0.1:22000"}\n' > "$target_values"
@@ -1220,6 +1223,18 @@ SH
     > "$result_directory/pods.json"
   run verify_recovery_isolation "$result_directory/state"
   [ "$status" -ne 0 ]
+  jq -n '{items:(["grafana","prometheus"] | map({
+    kind:"Pod",metadata:{labels:{"app.kubernetes.io/part-of":"recipe-db",
+      "app.kubernetes.io/name":.}},status:{phase:"Running"},
+    spec:{containers:[{name:.}],volumes:[{persistentVolumeClaim:{claimName:.}}]}}))}' \
+    > "$result_directory/pods.json"
+  run verify_recovery_isolation "$result_directory/state"
+  [ "$status" -eq 0 ]
+  jq '.items[0].spec.volumes[0].persistentVolumeClaim.claimName="recipes"' \
+    "$result_directory/pods.json" > "$result_directory/unsafe-pods.json"
+  mv "$result_directory/unsafe-pods.json" "$result_directory/pods.json"
+  run verify_recovery_isolation "$result_directory/state"
+  [ "$status" -ne 0 ]
 }
 
 @test "reset-again rehearsals refresh the consumed discard preview before every retry" {
@@ -1245,7 +1260,7 @@ SH
 @test "retained release captures maintenance and checks read-only data before reopening" {
   use_mise_tools
   mkdir -p "$result_directory/logs" "$result_directory/state"
-  sed -n '/^phase=retained-release-preparation$/,/^phase=retained-failed-release$/p' \
+  sed -n '/^phase="retained-release-preparation"$/,/^phase="retained-failed-release"$/p' \
     .scripts/backup-recovery-k3d.sh | sed '$d' > retained-release-steps.sh
   cat > retained-release-test.sh << 'SH'
 set -e
@@ -1394,7 +1409,7 @@ SH
     > "$release_state/backup-state.json"
   printf 'job\tsmoke-aaaaaaaaaaaaaaaaaaaaaaaa\nconfigmap\tsmoke-aaaaaaaaaaaaaaaaaaaaaaaa-input\npvc\tsmoke-bbbbbbbbbbbbbbbbbbbbbbbb-manifest\n' \
     > "$smoke_verifier_resources_file"
-  sed -n '/^phase=retained-failed-release-closeout$/,/^phase=after-closeout-reset$/p' \
+  sed -n '/^phase="retained-failed-release-closeout"$/,/^phase=after-closeout-reset$/p' \
     .scripts/backup-recovery-k3d.sh | sed '$d' > closeout-steps.sh
   sed -n '/^smoke_verifier_cleanup_retained_workloads() {/,/^}/p' \
     .scripts/backup-recovery-k3d.sh > cleanup-workloads-function.sh
@@ -1508,7 +1523,7 @@ SH
   local preservation_manifest=manifest.json manifest_seeded=true verifier_last_status=''
   local release_state="$result_directory/release-state" release_holder=original-holder
   preservation_manifest_argument() { printf '%s' "$preservation_manifest"; }
-  sed -n '/^phase=retained-failed-release$/,/^phase=retained-failed-release-closeout$/p' \
+  sed -n '/^phase="retained-failed-release"$/,/^phase="retained-failed-release-closeout"$/p' \
     .scripts/backup-recovery-k3d.sh | sed '$d' > failed-release-steps.sh
   run_faulted_recovery() {
     printf 'failure\n' >> "$result_directory/order"

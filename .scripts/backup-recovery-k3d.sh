@@ -10,6 +10,8 @@ driver="$root/.scripts/production-k3d.sh"
 upload="$root/provisioning/files/backup-upload.py"
 # shellcheck source=.scripts/lib/rehearsal-k3d.sh
 source "$root/.scripts/lib/rehearsal-k3d.sh"
+# shellcheck source=.scripts/lib/production-restore.sh
+source "$root/.scripts/lib/production-restore.sh"
 result_directory=${2:-}
 release=${1:-}
 candidate_release=${3:-}
@@ -666,7 +668,8 @@ verify_recovery_barrier() {
   local state=$1 origin status
   bash "$driver" kubectl "$target_values" get pods -o json \
     > "$result_directory/recovery-pods.json"
-  jq -e 'all(.items[];
+  jq -e "$production_monitoring_jq"'all(.items[];
+    monitoring or
     (.status.phase == "Succeeded" or .status.phase == "Failed") or
     (.metadata.labels["app.kubernetes.io/part-of"] != "recipe-db"
       and all(.spec.volumes[]?; .persistentVolumeClaim == null)))' \
@@ -869,7 +872,7 @@ run_logged "$result_directory/logs/reset-again-recovery-read-write.log" \
 verify_preserved_storage reset-again-restored
 mark
 
-phase=retained-release-preparation
+phase="retained-release-preparation"
 release_state="$result_directory/state/maintenance"
 run_logged "$result_directory/logs/release-enter.log" \
   release_lifecycle maintenance-enter "$target_values" "$release" "$release_state"
@@ -965,7 +968,7 @@ if [[ $candidate_read_write_status == unavailable ]]; then
 fi
 mark
 
-phase=retained-failed-release
+phase="retained-failed-release"
 run_faulted_recovery backup fail "$result_directory/logs/post-release-capture-failure.log" \
   release-backup-capture "$target_values" "$release_state" "$candidate_release"
 jq -e '.status == "recovery-required" and
@@ -981,7 +984,7 @@ run_logged "$result_directory/logs/failed-candidate-read-only.log" \
   "$(preservation_manifest_argument)" retained-failed-candidate-read-only
 mark
 
-phase=retained-failed-release-closeout
+phase="retained-failed-release-closeout"
 configure_smoke_verifier_cluster "$target_values" target
 run_logged "$result_directory/logs/pre-closeout-verifier-cleanup.log" \
   smoke_verifier_cleanup_retained_workloads
