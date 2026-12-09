@@ -129,7 +129,10 @@ production_config() {
       else true end)
     and (if $action == "storage-reattach" then .target == "pi" else true end)
     and (.volumes | objectkeys(["recipes","images","ratings","inspirations","image-inline","link-extract",
-      "nats","typesense","search","tags"] + (if $googleEnabled then ["redis"] else [] end))
+      "nats","typesense","search","tags"] +
+      (if $googleEnabled then ["redis"] else [] end) +
+      (if has("prometheus") then ["prometheus"] else [] end) +
+      (if has("grafana") then ["grafana"] else [] end))
       and all(.[]; quantity))
     and (.resources | objectkeys(["requests","limits"])
       and (.requests | objectkeys(["cpu","memory"])
@@ -137,7 +140,9 @@ production_config() {
         and (.memory | quantity))
       and (.limits | objectkeys(["memory"]) and (.memory | quantity)))
     and (.infrastructure | objectkeys(["traefik","nats","typesense","maintenance"] +
-      (if $googleEnabled then ["oauth2Proxy","redis"] else [] end))
+      (if $googleEnabled then ["oauth2Proxy","redis"] else [] end) +
+      (if has("prometheus") then ["prometheus"] else [] end) +
+      (if has("grafana") then ["grafana"] else [] end))
       and all(.[]; image)
       and (.traefik | test("^traefik:v3([.]([7-9]|[1-9][0-9])([.][0-9]+)?)?@sha256:[0-9a-f]{64}$")))
     and (.runtime | objectkeys(["trustedIssuer"] +

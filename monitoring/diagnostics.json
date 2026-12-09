@@ -1,6 +1,6 @@
 {
   "annotations": { "list": [] },
-  "editable": false,
+  "editable": true,
   "graphTooltip": 1,
   "panels": [
     {
@@ -23,8 +23,8 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "rate(scrape_samples_scraped[5m])",
-          "legendFormat": "{{job}}"
+          "expr": "count(up == 0)",
+          "legendFormat": "Targets down"
         }
       ],
       "fieldConfig": { "defaults": { "unit": "ops" } }

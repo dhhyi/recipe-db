@@ -451,7 +451,7 @@ annotate_credentials() {
 
 routes() {
   jq -n --slurpfile projects "$work/projects.jsonl" --slurpfile config "$work/config.json" \
-    '{projects:$projects,googleOAuthClientId:($config[0].runtime.googleOAuthClientId // "")}' > "$work/route-values.json"
+    '{projects:$projects,target:$config[0].target,googleOAuthClientId:($config[0].runtime.googleOAuthClientId // "")}' > "$work/route-values.json"
   web_routers=$(jq -cs --argjson googleEnabled "$google_enabled" '
     [.[] | (.traefik.labels.http.routers // {}) | to_entries[]
       | select((.value.entrypoints // "" | split(",") | index("web")) != null)
@@ -6172,6 +6172,10 @@ case "$command" in
     }; then
       diagnostics
       production_fail "deployment failed (secret-safe diagnostics above)"
+    fi
+    if grep -q 'name: grafana-public-share' "$work/application.yml"; then
+      kube wait --for=condition=complete job/grafana-public-share --timeout="${timeout}s" \
+        || production_fail "monitoring public-share provisioning failed"
     fi
     guard_ingress_service
     ;;

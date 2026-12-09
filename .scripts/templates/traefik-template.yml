@@ -110,7 +110,7 @@
 #@   end
 #@   routers["grafana-public"] = {
 #@     "rule": "PathPrefix(`/public-dashboards/`)",
-#@     "entrypoints": ["web"],
+#@     "entrypoints": ["websecure" if data.values.target == "pi" else "web"],
 #@     "priority": 500,
 #@     "service": "grafana",
 #@   }
