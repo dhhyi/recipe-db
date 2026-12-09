@@ -36,6 +36,7 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(
             json.dumps(
                 {
+                    "path": self.path,
                     "ingress": bool(token),
                     "user": self.headers.get("X-Auth-Request-User"),
                     "authorization": self.headers.get("Authorization"),

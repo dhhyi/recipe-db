@@ -109,10 +109,19 @@
 #@     middlewares.pop("oauth2-forward-auth", None)
 #@   end
 #@   routers["grafana-public"] = {
-#@     "rule": "((Method(`GET`) || Method(`HEAD`)) && (PathPrefix(`/public-dashboards/`) || PathPrefix(`/public/build/`) || PathPrefix(`/public/img/`) || PathPrefix(`/public/fonts/`) || PathPrefix(`/public/plugins/`))) || ((Method(`GET`) || Method(`POST`)) && PathPrefix(`/api/public/dashboards/`))",
+#@     "rule": "((Method(`GET`) || Method(`HEAD`)) && (PathPrefix(`/monitoring/public-dashboards/`) || PathPrefix(`/monitoring/public/build/`) || PathPrefix(`/monitoring/public/img/`) || PathPrefix(`/monitoring/public/fonts/`) || PathPrefix(`/monitoring/public/plugins/`))) || ((Method(`GET`) || Method(`POST`)) && PathPrefix(`/monitoring/api/public/dashboards/`))",
 #@     "entrypoints": ["web"],
 #@     "priority": 500,
 #@     "service": "grafana",
+#@     "middlewares": ["grafana-strip"],
+#@   }
+#@   middlewares["grafana-strip"] = {"stripPrefix": {"prefixes": ["/monitoring"]}}
+#@   routers["grafana-private"] = {
+#@     "rule": "PathPrefix(`/monitoring/`)",
+#@     "entrypoints": ["rest-internal"],
+#@     "priority": 500,
+#@     "service": "grafana",
+#@     "middlewares": ["grafana-strip"],
 #@   }
 #@   services["grafana"] = {"loadBalancer": {"servers": [{"url": "http://grafana:3000"}]}}
 #@   return {"http": {"routers": routers, "middlewares": middlewares, "services": services}}

@@ -65,6 +65,10 @@ render() {
     and any(.items[]; .kind == "Deployment" and .metadata.name == "grafana"
       and any(.spec.template.spec.containers[0].env[];
         .name == "GF_AUTH_ANONYMOUS_ENABLED" and .value == "false")
+      and any(.spec.template.spec.containers[0].env[];
+        .name == "GF_SERVER_ROOT_URL" and .value == "http://127.0.0.1:8080/monitoring/")
+      and any(.spec.template.spec.containers[0].env[];
+        .name == "GF_SERVER_SERVE_FROM_SUB_PATH" and .value == "false")
       and any(.spec.template.spec.containers[0].volumeMounts[];
         .name == "data" and .mountPath == "/var/lib/grafana")
       and any(.spec.template.spec.volumes[];
@@ -154,6 +158,10 @@ render() {
   jq -r '.items[] | select(.kind == "HelmChartConfig").spec.valuesContent' manifests.json > helm-values.yaml
   yq -o=json '.' helm-values.yaml | jq -e '.ports["rest-internal"].observability == {}'
   jq -e '
+    any(.items[]; .kind == "Deployment" and .metadata.name == "grafana"
+      and any(.spec.template.spec.containers[0].env[];
+        .name == "GF_SERVER_ROOT_URL" and .value == "https://recipes.example.org/monitoring/"))
+    and
     all(.items[]; .metadata.name != "oauth2-proxy" and .metadata.name != "oauth-config")
     and all(.items[]; .metadata.name != "redis")
     and any(.items[]; .kind == "Deployment" and .metadata.name == "browse" and

@@ -144,15 +144,21 @@ teardown() {
     public/build/app.js public/img/logo.svg public/fonts/font.woff2 public/plugins/plugin.js \
     api/public/dashboards/cb40f8af-6e73-4e64-b5cc-0b8e3e3d2357 \
     api/public/dashboards/cb40f8af-6e73-4e64-b5cc-0b8e3e3d2357/panels/1/query; do
-    [ "$(curl -sS -o response.json -w '%{http_code}' "$web/$path")" = 200 ]
+    [ "$(curl -sS -o response.json -w '%{http_code}' "$web/monitoring/$path")" = 200 ]
   done
-  [ "$(curl -sS -X POST -o response.json -w '%{http_code}' "$web/api/public/dashboards/cb40f8af-6e73-4e64-b5cc-0b8e3e3d2357/panels/1/query")" = 501 ]
-  for path in login api/health api/datasources; do
+  curl -fsS "$web/monitoring/public/build/app.js" -o response.json
+  jq -e '.path == "/public/build/app.js"' response.json
+  [ "$(curl -sS -I -o response.json -w '%{http_code}' "$web/monitoring/public/build/app.js")" = 501 ]
+  [ "$(curl -sS -X POST -o response.json -w '%{http_code}' "$web/monitoring/api/public/dashboards/cb40f8af-6e73-4e64-b5cc-0b8e3e3d2357/panels/1/query")" = 501 ]
+  for path in login api/health api/datasources monitoring/login monitoring/api/datasources \
+    monitoring/api/ds/query public/build/app.js api/public/dashboards/another-token; do
     [ "$(curl -sS -o response.json -w '%{http_code}' "$web/$path")" = 404 ]
   done
-  [ "$(curl -sS -o response.json -w '%{http_code}' "$web/api/public/dashboards/another-token")" = 200 ]
-  [ "$(curl -sS -X POST -o response.json -w '%{http_code}' "$web/public/build/app.js")" = 404 ]
-  [ "$(curl -sS -X DELETE -o response.json -w '%{http_code}' "$web/api/public/dashboards/cb40f8af-6e73-4e64-b5cc-0b8e3e3d2357")" = 404 ]
+  [ "$(curl -sS -o response.json -w '%{http_code}' "$web/monitoring/api/public/dashboards/another-token")" = 200 ]
+  [ "$(curl -sS -X POST -o response.json -w '%{http_code}' "$web/monitoring/public/build/app.js")" = 404 ]
+  [ "$(curl -sS -X DELETE -o response.json -w '%{http_code}' "$web/monitoring/api/public/dashboards/cb40f8af-6e73-4e64-b5cc-0b8e3e3d2357")" = 404 ]
+  curl -fsS "$internal/monitoring/api/datasources" -o response.json
+  jq -e '.path == "/api/datasources"' response.json
 
   for path in routers services; do
     curl -fsS "$internal/api/http/$path" -o response.json

@@ -31,7 +31,7 @@ export const ProjectReadme: Story = {
     });
     expect(monitoringLink).toHaveAttribute(
       "href",
-      "/public-dashboards/cb40f8af-6e73-4e64-b5cc-0b8e3e3d2357/",
+      "/monitoring/public-dashboards/cb40f8af-6e73-4e64-b5cc-0b8e3e3d2357/",
     );
   },
   render: () => html`<footer-component></footer-component>`,

@@ -132,10 +132,10 @@ setup() {
 }
 
 @test "Docker Desktop translated bind sources are accepted through the original source label" {
-  export CONTAINER_MOUNTS='[{"Type":"bind","Source":"/run/desktop/mapped-source","Destination":"/home/vscode/.config/recipe-db"}]'
-  export CONTAINER_LABELS="{\"recipe-db.private-config-source\":\"$config\"}"
-
-  run sh .scripts/run-provisioning.sh
+  run env \
+    CONTAINER_MOUNTS='[{"Type":"bind","Source":"/run/desktop/mapped-source","Destination":"/home/vscode/.config/recipe-db"}]' \
+    CONTAINER_LABELS="{\"recipe-db.private-config-source\":\"$config\"}" \
+    sh .scripts/run-provisioning.sh
 
   [ "$status" -eq 0 ]
   grep -F 'devcontainer exec' "$MOCK_LOG"
