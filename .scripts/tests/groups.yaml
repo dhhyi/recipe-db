@@ -171,6 +171,8 @@ deploy:
       - deploy/**
       - browse-maintenance/unavailable.html
       - design/nginx.conf
+      - monitoring/overview.json
+      - monitoring/diagnostics.json
       - package.json
     .scripts/tests/production-k3d-deploy.bats:
       - .scripts/production-k3d.sh

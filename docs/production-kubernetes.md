@@ -650,7 +650,7 @@ Local rehearsals remain HTTP-only and use target `local` with `deploy/local.yaml
 
 Prometheus and Grafana are deployed in the application namespace with cluster-local Services. Prometheus retains 7 days and 30-second scrapes, with a 1536 MB TSDB size target inside a 2 GiB PVC. Grafana data has a separate 256 MiB PVC. These limits bind recent operational data, not application resources or the host filesystem.
 
-Prometheus metrics endpoints and Grafana's ordinary UI remain private. Operator access to Grafana uses an explicitly established private tunnel. The public overview is reachable only through Grafana's `/public-dashboards/` route and contains no private diagnostics or arbitrary-query interface.
+Prometheus metrics endpoints and Grafana's ordinary UI remain private. Operator access to Grafana uses an explicitly established private tunnel. The public overview uses Grafana's `/public-dashboards/` route, static assets and public dashboard API; only dashboards explicitly shared through Grafana are accessible through that API. The overview contains no private diagnostics or arbitrary-query interface.
 
 Dashboard JSON and provisioning are rendered from Git and deployed through normal releases. Rebuilds may discard monitoring history, but they recreate provisioning and dashboard definitions. Monitoring is excluded from application snapshots. Grafana's public-share Job restores the fixed externally shared overview after rebuild; if external sharing is rejected or unavailable in the selected Grafana image, stop and review the limitation instead of opening anonymous Grafana access.
 

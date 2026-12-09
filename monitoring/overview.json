@@ -4,6 +4,7 @@
   "graphTooltip": 1,
   "panels": [
     {
+      "id": 1,
       "type": "text",
       "title": "Monitoring overview",
       "gridPos": { "h": 5, "w": 24, "x": 0, "y": 0 },
@@ -13,24 +14,30 @@
       }
     },
     {
+      "id": 2,
       "type": "stat",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
       "title": "Prometheus scrape targets",
       "gridPos": { "h": 5, "w": 8, "x": 0, "y": 5 },
-      "targets": [{ "refId": "A", "expr": "count(up)" }],
+      "targets": [{ "refId": "A", "expr": "count(up) or vector(0)" }],
       "fieldConfig": { "defaults": { "unit": "short" } }
     },
     {
+      "id": 3,
       "type": "stat",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
       "title": "Targets up",
       "gridPos": { "h": 5, "w": 8, "x": 8, "y": 5 },
-      "targets": [{ "refId": "A", "expr": "count(up == 1)" }],
+      "targets": [{ "refId": "A", "expr": "count(up == 1) or vector(0)" }],
       "fieldConfig": { "defaults": { "unit": "short" } }
     },
     {
+      "id": 4,
       "type": "stat",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
       "title": "Targets down",
       "gridPos": { "h": 5, "w": 8, "x": 16, "y": 5 },
-      "targets": [{ "refId": "A", "expr": "count(up == 0)" }],
+      "targets": [{ "refId": "A", "expr": "count(up == 0) or vector(0)" }],
       "fieldConfig": {
         "defaults": {
           "unit": "short",
@@ -45,7 +52,9 @@
       }
     },
     {
+      "id": 5,
       "type": "timeseries",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
       "title": "Recent scrape success",
       "gridPos": { "h": 8, "w": 24, "x": 0, "y": 10 },
       "targets": [{ "refId": "A", "expr": "up", "legendFormat": "{{job}}" }],

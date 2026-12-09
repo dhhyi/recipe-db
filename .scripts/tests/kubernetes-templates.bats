@@ -85,6 +85,18 @@ render() {
   ' manifests.json
 }
 
+@test "provisioned Grafana panels have distinct identities and query Prometheus" {
+  for dashboard in "$ROOT"/monitoring/overview.json "$ROOT"/monitoring/diagnostics.json; do
+    jq -e '
+      [.panels[].id] | all(.[]; type == "number") and length == (unique | length)
+    ' "$dashboard"
+    jq -e '
+      any(.panels[]; has("targets"))
+      and all(.panels[] | select(has("targets")); .datasource == {type:"prometheus",uid:"prometheus"})
+    ' "$dashboard"
+  done
+}
+
 @test "local, Pi and Compose use the same pinned Traefik image" {
   local image
   image=$(yq -r '.infrastructure.traefik' "$ROOT/deploy/local.yaml")

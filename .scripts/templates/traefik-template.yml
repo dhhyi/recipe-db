@@ -109,7 +109,7 @@
 #@     middlewares.pop("oauth2-forward-auth", None)
 #@   end
 #@   routers["grafana-public"] = {
-#@     "rule": "PathPrefix(`/public-dashboards/`)",
+#@     "rule": "((Method(`GET`) || Method(`HEAD`)) && (PathPrefix(`/public-dashboards/`) || PathPrefix(`/public/build/`) || PathPrefix(`/public/img/`) || PathPrefix(`/public/fonts/`) || PathPrefix(`/public/plugins/`))) || ((Method(`GET`) || Method(`POST`)) && PathPrefix(`/api/public/dashboards/`))",
 #@     "entrypoints": ["web"],
 #@     "priority": 500,
 #@     "service": "grafana",
