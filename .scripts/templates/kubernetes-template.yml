@@ -22,7 +22,7 @@ metadata:
 --- #@ workload
 --- #@ service(workload["metadata"]["name"], workload["spec"]["template"]["spec"]["containers"][0]["ports"][0]["containerPort"])
 #@ end
-#@ if "prometheus" in cfg["volumes"] and "grafana" in cfg["volumes"] and "prometheus" in cfg["infrastructure"] and "grafana" in cfg["infrastructure"]:
+#@ if "prometheus" in cfg["volumes"] and "grafana" in cfg["volumes"]:
 ---
 apiVersion: batch/v1
 kind: Job
