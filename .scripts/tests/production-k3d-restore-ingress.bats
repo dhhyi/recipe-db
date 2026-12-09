@@ -39,7 +39,7 @@ load production-k3d-restore-setup
   export MOCK_NODEPORT=true MOCK_INGRESS_PATCH_FAIL=true
   run_restore
   [ "$status" -ne 0 ]
-  [[ $output == *"restore could not remove allocated ingress NodePorts"* ]]
+  [[ $output == *"could not remove allocated ingress NodePorts"* ]]
   [ -e "$MOCK_LOG.lease" ]
   jq -e '.status == "recovery-required"' "$RESTORE_STATE/restore-state.json"
   jq -e '.http.routers["restore-public-barrier"] != null' "$MOCK_LOG.restore-routes"

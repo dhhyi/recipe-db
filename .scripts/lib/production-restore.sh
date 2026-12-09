@@ -3,6 +3,18 @@
 # SC2016: GraphQL variables and remote shell expressions must stay literal.
 # shellcheck disable=SC2034,SC2154,SC2016
 
+production_monitoring_jq='
+  def monitoring:
+    .metadata.labels["app.kubernetes.io/name"] as $name |
+    .metadata.labels["app.kubernetes.io/part-of"] == "recipe-db"
+    and ($name == "prometheus" or $name == "grafana" or $name == "grafana-public-share")
+    and (.kind == "Pod" or .kind == "Deployment" or .kind == "ReplicaSet" or .kind == "Job")
+    and (if .kind == "Pod" then .spec else .spec.template.spec end |
+      type == "object" and (.containers | type == "array" and length > 0)
+      and all(.volumes[]?;
+        .hostPath == null and
+        (.persistentVolumeClaim == null or .persistentVolumeClaim.claimName == $name)));
+'
 restore_validate_staging_limit() {
   local value=$1
   [[ $value =~ ^[0-9]+$ ]] \
@@ -46,16 +58,17 @@ wait_ingress_service_convergence() {
   return 1
 }
 
-restore_remove_ingress_nodeports() {
+remove_ingress_nodeports() {
+  local unsafe_message=${1:-"ingress does not match the requested exposure without NodePorts"}
   wait_ingress_service_convergence false \
-    || production_fail "restore ingress is not a safe LoadBalancer"
+    || production_fail "$unsafe_message"
   if jq -e 'any(.spec.ports[]; .nodePort != null)' "$work/traefik-service.json" > /dev/null; then
     jq '{metadata:{resourceVersion:.metadata.resourceVersion},
       spec:{ports:[.spec.ports[] | select(.nodePort != null) | {port, nodePort:null}]}}' \
       "$work/traefik-service.json" > "$work/restore-ingress-patch.json"
     kube --namespace kube-system patch service traefik --type=strategic \
       --patch-file "$work/restore-ingress-patch.json" > /dev/null \
-      || production_fail "restore could not remove allocated ingress NodePorts"
+      || production_fail "could not remove allocated ingress NodePorts"
   fi
 }
 
@@ -550,10 +563,11 @@ restore_migration_target() {
   jq -e \
     --slurpfile barrier "$work/restore-backup-graphql-chain.json" \
     --slurpfile stopped "$work/restore-preflight-pods.json" \
-    --slurpfile guard "$work/restore-validated-guard.json" 'all(.items[];
+    --slurpfile guard "$work/restore-validated-guard.json" "$production_monitoring_jq"'all(.items[];
     . as $resource |
     if any($guard[0].items[]; . == $resource)
       or any($barrier[0].items[]; . == $resource) then true
+    elif monitoring then true
     elif .kind == "Deployment" or .kind == "StatefulSet" or
          .kind == "ReplicaSet" then
       (.spec.replicas // 0) == 0 and (.status.replicas // 0) == 0
@@ -578,9 +592,10 @@ restore_migration_target() {
 
   kube get pvc -o json > "$work/restore-existing-pvcs.json"
   jq -e --arg ns "$namespace" --arg storage "$storage_class" \
-    --argjson volumes "$(jq -c '.volumes | keys' "$work/config.json")" '
-    ([.items[].metadata.name] | sort) == ($volumes | sort)
-    and all(.items[];
+    --argjson volumes "$(jq -c '.volumes | del(.prometheus,.grafana) | keys' "$work/config.json")" '
+    [.items[] | select(.metadata.name != "prometheus" and .metadata.name != "grafana")] as $application |
+    ([$application[].metadata.name] | sort) == ($volumes | sort)
+    and all($application[];
       .metadata.namespace == $ns
       and .metadata.labels["app.kubernetes.io/part-of"] == "recipe-db"
       and .status.phase == "Bound"
@@ -623,10 +638,10 @@ restore_migration_target() {
       production_storage_validate_existing_claim "$name" "$pvc" \
         || production_fail "migration recovery cannot verify Pi storage identity for $name"
     fi
-  done < <(jq -r '.volumes | keys[]' "$work/config.json")
+  done < <(jq -r '.volumes | keys[] | select(. != "prometheus" and . != "grafana")' "$work/config.json")
 
   kube get pods -o json > "$work/restore-mounted-pods.json"
-  jq -e --argjson volumes "$(jq -c '.volumes | keys' "$work/config.json")" '
+  jq -e --argjson volumes "$(jq -c '.volumes | del(.prometheus,.grafana) | keys' "$work/config.json")" '
     all(.items[];
       all(.spec.volumes[]? | .persistentVolumeClaim.claimName // empty;
         . as $claim | ($volumes | index($claim)) == null))
@@ -818,6 +833,9 @@ restore_validate_migration_secrets() {
       "$retained" > "$work/$key" \
       || production_fail "retained runtime Secret is missing a required previous-release credential"
   done
+  if jq -e '.data | has("grafana-admin-password")' "$retained" > /dev/null; then
+    production_read_grafana_password "$retained"
+  fi
   jq -eRs 'test("^[A-Za-z0-9_-]{43}\\z")' "$work/graphql-ingress-secret" > /dev/null \
     || production_fail "retained GraphQL ingress credential is invalid"
   jq -eRs 'test("^[0-9a-f]{64}\\n?\\z")' "$work/typesense-api-key" > /dev/null \
@@ -1006,9 +1024,10 @@ EOF
     --argjson workloads "$(jq -c '[.[].name]' "$work/prior-workloads.json")" \
     --argjson helpers "$(jq -c '[.volumes | keys[] | "restore-volume-" + .]' "$work/config.json")" \
     --slurpfile inventory "$work/recovery-controller-inventory.json" \
-    --rawfile script "$work/restore-guard.sh" '
+    --rawfile script "$work/restore-guard.sh" "$production_monitoring_jq"'
     def names($kind): [$inventory[0].items[] |
       select(.kind == $kind and .metadata.labels["app.kubernetes.io/part-of"] == "recipe-db") |
+      select(monitoring | not) |
       .metadata.name | select(type == "string" and test("^[a-z0-9][a-z0-9.-]*$"))] | unique;
     (names("Deployment") + $workloads | unique) as $allWorkloads |
     names("StatefulSet") as $statefulSets | names("ReplicaSet") as $replicaSets |
@@ -1389,7 +1408,7 @@ restore_clear_migration_target() {
     [[ -n $name ]] || continue
     restore_volume_pod "$name" true \
       || production_fail "could not validate and mount every recovery destination before clearing storage"
-  done < <(jq -r '.volumes | keys[]' "$work/config.json")
+  done < <(jq -r '.volumes | keys[] | select(. != "prometheus" and . != "grafana")' "$work/config.json")
   restore_assert_recovery_mounts
   restore_phase clearing-application-data
   while IFS= read -r name; do
@@ -1403,7 +1422,7 @@ restore_clear_migration_target() {
        entries=$(find /data -mindepth 1 -maxdepth 1 -print -quit) || exit 1
        test -z "$entries"' \
       || production_fail "recovery destination $name is not empty after clearing"
-  done < <(jq -r '.volumes | keys[]' "$work/config.json")
+  done < <(jq -r '.volumes | keys[] | select(. != "prometheus" and . != "grafana")' "$work/config.json")
   restore_remove_recovery_helpers
   restore_assert_empty_volumes
   : > "$work/restore-pvc-identities.jsonl"
@@ -1413,7 +1432,7 @@ restore_assert_recovery_mounts() {
   local name pod
   kube get pods -o json > "$work/restore-mounted-pods.json" \
     || production_fail "cannot verify recovery storage mounts"
-  jq -e --arg holder "$lock_holder" --argjson volumes "$(jq -c '.volumes | keys' "$work/config.json")" '
+  jq -e --arg holder "$lock_holder" --argjson volumes "$(jq -c '.volumes | del(.prometheus,.grafana) | keys' "$work/config.json")" '
     .items as $pods |
     all($volumes[];
       . as $claim |
@@ -1432,7 +1451,7 @@ restore_assert_recovery_mounts() {
   while IFS= read -r name; do
     restore_verify_volume_identity "$name" \
       || production_fail "recovery destination identity changed for $name"
-  done < <(jq -r '.volumes | keys[]' "$work/config.json")
+  done < <(jq -r '.volumes | keys[] | select(. != "prometheus" and . != "grafana")' "$work/config.json")
 }
 
 restore_assert_empty_volumes() {
@@ -1447,7 +1466,7 @@ restore_assert_empty_volumes() {
       || production_fail "could not unmount verified empty recovery destination $name"
     backup_wait_pod_gone "$pod" \
       || production_fail "empty recovery destination $name remains mounted"
-  done < <(jq -r '.volumes | keys[]' "$work/config.json")
+  done < <(jq -r '.volumes | keys[] | select(. != "prometheus" and . != "grafana")' "$work/config.json")
 }
 
 restore_remove_recovery_helpers() {
@@ -1471,7 +1490,8 @@ restore_stop_migration_recovery() {
     while IFS= read -r name; do
       [[ -n $name ]] || continue
       kube scale "deployment/$name" --replicas=0 > /dev/null || return 1
-    done < <(jq -r '.items[].metadata.name' "$work/recovery-stop-deployments.json")
+    done < <(jq -r '.items[].metadata.name | select(. != "prometheus" and . != "grafana")' \
+      "$work/recovery-stop-deployments.json")
   else
     return 1
   fi
@@ -1547,7 +1567,7 @@ restore_stop_migration_recovery() {
 
 restore_workers_terminated() {
   jq -e --arg holder "$backup_id" --arg ns "$namespace" \
-    --arg guardUid "${2-${restore_guard_uid:-}}" '
+    --arg guardUid "${2-${restore_guard_uid:-}}" "$production_monitoring_jq"'
     def stopped($spec; $statuses):
       ($spec | type) == "array" and ($statuses | type) == "array"
       and ($spec | length) == ($statuses | length)
@@ -1565,6 +1585,8 @@ restore_workers_terminated() {
               and (sub("[.][0-9]+Z$"; "Z") as $finished |
                 (try ($finished | fromdateiso8601 | todateiso8601) catch "") == $finished)))));
     all(.items[];
+    monitoring
+    or
     ($guardUid != "" and .metadata.namespace == $ns and .metadata.deletionTimestamp == null
       and (.metadata.uid | type == "string" and length > 0)
       and .metadata.labels["recipe-db/recovery-guard"] == $holder
@@ -1664,12 +1686,13 @@ restore_import() {
     restore_verify_volume_identity "$name" || return 1
     kube delete pod "restore-volume-$name" --wait=true --timeout="${timeout}s" > /dev/null || return 1
     backup_wait_pod_gone "restore-volume-$name" || return 1
-  done < <(jq -r '.volumes | keys[]' "$work/config.json")
+  done < <(jq -r '.volumes | keys[] | select(. != "prometheus" and . != "grafana")' "$work/config.json")
 }
 
 restore_prepare_workloads() {
   local saved=${1:-}
-  yq -o=json -I=0 'select(.kind == "Deployment")' "$work/rendered.yml" | jq -s \
+  yq -o=json -I=0 'select(.kind == "Deployment" and
+    .metadata.name != "prometheus" and .metadata.name != "grafana")' "$work/rendered.yml" | jq -s \
     '[.[] | .metadata.name as $name | {name:$name,replicas:(.spec.replicas // 1),
       release:.spec.template.metadata.annotations["recipe-db/release"],
       mode:([.spec.template.spec.containers[]? | select(.name == $name) |
@@ -1731,7 +1754,8 @@ restore_build_stopped_manifest() {
   restore_validate_backup_roles || return 1
   participants=$(jq -sr '[.[] | select(.backupRole == "authoritative-read-only" or
     .backupRole == "cleanup-participant") | .name] | join(",")' "$work/projects.jsonl") || return 1
-  RESTORE_BACKENDS="$participants" yq '(select(.kind == "Deployment").spec.replicas) = 0 |
+  RESTORE_BACKENDS="$participants" yq '(select(.kind == "Deployment" and
+    .metadata.name != "prometheus" and .metadata.name != "grafana").spec.replicas) = 0 |
     (select(.kind == "Deployment" and
       (.metadata.name as $name | strenv(RESTORE_BACKENDS) | split(",") | contains([$name])) and
       .spec.template.spec.initContainers != null and
@@ -1762,7 +1786,8 @@ restore_validate_stopped_manifest() {
     def backupcontainer($name):
       [.spec.template.spec.containers[]? | select(.name == $name) | mode] == [["backup"]];
     ($deployments[0] | type == "array" and length > 0) and
-    all($deployments[0][]; (.spec.replicas // 1) == 0) and
+    all($deployments[0][] | select(.metadata.name != "prometheus" and .metadata.name != "grafana");
+      (.spec.replicas // 1) == 0) and
     ([$deployments[0][] | select(.metadata.name == "graphql")] | length) == 1 and
     all($deployments[0][] | select(.metadata.name == "graphql"); backupcontainer("graphql")) and
     all($projects[] | select(.backupRole == "authoritative-read-only" or .backupRole == "cleanup-participant");
@@ -1780,7 +1805,8 @@ restore_validate_stopped_manifest() {
 }
 
 restore_preflight_startup_inventory() {
-  yq -o=json -I=0 'select(.kind == "Deployment")' "$work/rendered.yml" \
+  yq -o=json -I=0 'select(.kind == "Deployment" and
+    .metadata.name != "prometheus" and .metadata.name != "grafana")' "$work/rendered.yml" \
     | jq -s '.' > "$work/reset-startup-rendered.json" || return 1
   jq '{items:.}' "$work/reset-startup-rendered.json" > "$work/reset-startup-prospective.json" || return 1
   lifecycle_inventory "$work/reset-startup-prospective.json" "$work/reset-startup-rendered.json" \
@@ -1838,7 +1864,8 @@ restore_validate_startup_inventory() {
   restore_load_startup_inventory || return 1
   yq -o=json -I=0 'select(.kind == "Deployment")' "$work/restore-stopped.yml" \
     | jq -s '.' > "$work/restore-startup-stopped.json" || return 1
-  jq -e 'all(.items[]; (.spec.replicas // 1) == 0 and (.status.replicas // 0) == 0)
+  jq -e 'all(.items[] | select(.metadata.name != "prometheus" and .metadata.name != "grafana");
+    (.spec.replicas // 1) == 0 and (.status.replicas // 0) == 0)
     and any(.items[]; .metadata.name == "graphql" and
       ([.spec.template.spec.containers[] | select(.name == "graphql") |
         .env[]? | select(.name == "MODE") | .value] == ["backup"]))' \
@@ -1953,7 +1980,8 @@ restore_start() {
   kube rollout status deployment/graphql --timeout="${timeout}s" || return 1
   backup_projection_route 4001 || return 1
   jq -r '.[] | select(.name != "graphql" and .name != "search" and .name != "browse"
-    and .name != "nats" and .name != "typesense" and .name != "redis" and .name != "browse-maintenance") | .name' \
+    and .name != "nats" and .name != "typesense" and .name != "redis" and .name != "browse-maintenance"
+    and .name != "prometheus" and .name != "grafana") | .name' \
     "$work/prior-workloads.json" > "$work/restore-legacy-workloads" || return 1
   while IFS= read -r name; do
     replicas=$(jq -er --arg name "$name" '.[] | select(.name == $name) | .replicas' "$work/prior-workloads.json") || return 1
@@ -2348,6 +2376,9 @@ restore_prepare_saved_release() {
     select(test("^[0-9a-f]{64}$"))' "$work/restore-runtime-secret.json" \
     > "$work/typesense-api-key" \
     || production_fail "retained Typesense credential is invalid; preserve the barrier and investigate"
+  if jq -e '.data | has("grafana-admin-password")' "$work/restore-runtime-secret.json" > /dev/null; then
+    production_read_grafana_password "$work/restore-runtime-secret.json"
+  fi
   render
   application_project_metadata_to_jsonl "$release_root" "$work/projects.jsonl"
   if jq -e 'has("priorWorkloads")' "$restore_state/restore-state.json" > /dev/null; then
@@ -3040,7 +3071,7 @@ restore_run() {
   restore_reload_public_routes "$work/restore-barrier-routes.json" \
     || production_fail "restore public barrier did not become active; isolate ingress immediately"
   restore_stop_forwards
-  restore_remove_ingress_nodeports
+  remove_ingress_nodeports "restore ingress is not a safe LoadBalancer"
   guard_ingress_service
   if [[ $mode != migration-recovery ]]; then
     restore_guard_start || production_fail "cannot arm recovery shutdown guard before import"
@@ -3082,7 +3113,7 @@ restore_run() {
     done < <(jq -r '.volumes | keys[]' "$work/config.json")
     : > "$work/restore-pvc-identities.jsonl"
     while IFS= read -r name; do restore_volume_pod "$name"; done \
-      < <(jq -r '.volumes | keys[]' "$work/config.json")
+      < <(jq -r '.volumes | keys[] | select(. != "prometheus" and . != "grafana")' "$work/config.json")
   fi
   # Standalone restore checks empty volumes; recovery has verified every cleared destination.
   restore_current_phase=installing-stopped-workloads
@@ -3091,7 +3122,8 @@ restore_run() {
     || production_fail "cannot prepare stopped backup-mode workloads from release metadata"
   yq 'select(.metadata.namespace == "kube-system")' "$work/restore-stopped.yml" > "$work/infrastructure.yml"
   yq 'select(.metadata.namespace != "kube-system" and .kind != "PersistentVolumeClaim"
-    and .kind != "StorageClass" and (.kind != "Job" or .metadata.name != "nats-init"))' \
+    and .kind != "StorageClass" and
+    (.kind != "Job" or (.metadata.name != "nats-init" and .metadata.name != "grafana-public-share")))' \
     "$work/restore-stopped.yml" > "$work/application.yml"
   yq 'select(.kind == "Job" and .metadata.name == "nats-init")' "$work/rendered.yml" > "$work/restore-nats-init.yml"
   local secret_args=()
@@ -3110,7 +3142,7 @@ restore_run() {
     while IFS= read -r name; do
       restore_volume_pod "$name" \
         || production_fail "could not prepare cleared recovery destination $name for the complete import"
-    done < <(jq -r '.volumes | keys[]' "$work/config.json")
+    done < <(jq -r '.volumes | keys[] | select(. != "prometheus" and . != "grafana")' "$work/config.json")
   fi
   restore_import || production_fail "complete backup import failed; partial data must be cleared before retry"
   restore_record_import_complete \
@@ -3118,6 +3150,9 @@ restore_run() {
   restore_current_phase=rebuilding
   restore_phase "$restore_current_phase"
   restore_start
+  if ! provision_monitoring_share false; then
+    printf 'production: warning: monitoring public sharing is unavailable; application recovery continues\n' >&2
+  fi
   restore_start_production_backends \
     || production_fail "restored backends could not be switched to production; public ingress remains blocked"
   restore_set_graphql_mode maintenance \
@@ -3146,7 +3181,7 @@ restore_run() {
       || production_fail "restored workloads do not match the previous immutable release"
     jq -e --slurpfile workloads "$work/prior-workloads.json" '
       . as $actual |
-      all($workloads[0][]; . as $expected |
+      all($workloads[0][] | select(.name != "prometheus" and .name != "grafana"); . as $expected |
         any($actual.items[]; .metadata.name == $expected.name
           and .spec.template.metadata.annotations["recipe-db/release"] == $expected.release
           and (.status.readyReplicas // 0) == (.spec.replicas // 1)))

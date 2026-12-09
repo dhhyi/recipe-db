@@ -129,17 +129,26 @@ production_config() {
       else true end)
     and (if $action == "storage-reattach" then .target == "pi" else true end)
     and (.volumes | objectkeys(["recipes","images","ratings","inspirations","image-inline","link-extract",
-      "nats","typesense","search","tags"] + (if $googleEnabled then ["redis"] else [] end))
+      "nats","typesense","search","tags"] +
+      (if $googleEnabled then ["redis"] else [] end) +
+      (if has("prometheus") then ["prometheus"] else [] end) +
+      (if has("grafana") then ["grafana"] else [] end))
       and all(.[]; quantity))
+    and ((.volumes | has("prometheus")) == (.volumes | has("grafana")))
     and (.resources | objectkeys(["requests","limits"])
       and (.requests | objectkeys(["cpu","memory"])
         and (.cpu | type == "string" and test("^[1-9][0-9]*m$"))
         and (.memory | quantity))
       and (.limits | objectkeys(["memory"]) and (.memory | quantity)))
     and (.infrastructure | objectkeys(["traefik","nats","typesense","maintenance"] +
-      (if $googleEnabled then ["oauth2Proxy","redis"] else [] end))
+      (if $googleEnabled then ["oauth2Proxy","redis"] else [] end) +
+      (if has("prometheus") then ["prometheus"] else [] end) +
+      (if has("grafana") then ["grafana"] else [] end))
       and all(.[]; image)
       and (.traefik | test("^traefik:v3([.]([7-9]|[1-9][0-9])([.][0-9]+)?)?@sha256:[0-9a-f]{64}$")))
+    and ((.infrastructure | has("prometheus")) == (.infrastructure | has("grafana")))
+    and ((.volumes | has("prometheus")) == (.infrastructure | has("prometheus")))
+    and ((.volumes | has("grafana")) == (.infrastructure | has("grafana")))
     and (.runtime | objectkeys(["trustedIssuer"] +
       (if $googleEnabled then ["googleOAuthClientId"] else [] end))
       and .trustedIssuer == "https://accounts.google.com")
@@ -186,10 +195,8 @@ production_config() {
   storage_data_root=$(jq -r '.piStorage.dataRoot // empty' "$work/config.json")
   rehearsal_id=$(jq -r '.rehearsalId // ""' "$work/config.json")
   acme_email_path=$(jq -r '.secrets["acme-account-email"] // empty' "$work/config.json")
-  secret_keys=(auth-accounts.json graphql-ingress-secret typesense-api-key)
   operator_secret_keys=(auth-accounts.json)
   if $google_enabled; then
-    secret_keys+=(google-oauth-client-secret oauth2-cookie-secret)
     operator_secret_keys+=(google-oauth-client-secret oauth2-cookie-secret)
   fi
 }
@@ -264,8 +271,17 @@ production_ephemeral_secrets() {
     || production_fail "could not generate the deployment ingress credential"
   openssl rand -hex 32 > "$work/typesense-api-key" \
     || production_fail "could not generate the deployment Typesense credential"
+  openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n' > "$work/grafana-admin-password" \
+    || production_fail "could not generate the Grafana administrator credential"
   jq -eRs 'test("^[A-Za-z0-9_-]{43}\\z")' "$work/graphql-ingress-secret" > /dev/null \
     || production_fail "generated deployment ingress credential is invalid"
   jq -eRs 'test("^[0-9a-f]{64}\\n?\\z")' "$work/typesense-api-key" > /dev/null \
     || production_fail "generated deployment Typesense credential is invalid"
+}
+
+production_read_grafana_password() {
+  jq -jer '.data["grafana-admin-password"] | @base64d |
+    select(test("^[A-Za-z0-9_-]{43}\\z"))' "$1" > "$work/grafana-admin-password" \
+    2> "$work/grafana-password-error" \
+    || production_fail "existing Grafana administrator credential is invalid"
 }

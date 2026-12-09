@@ -19,6 +19,7 @@ This guide is the technical reference for maintainers and operators using Recipe
   - [Production HTTPS on the Pi](#production-https-on-the-pi)
     - [Google sign-in on the existing HTTPS application](#google-sign-in-on-the-existing-https-application)
   - [Local HTTP rehearsal](#local-http-rehearsal)
+  - [Monitoring](#monitoring)
   - [Bundled Traefik configuration](#bundled-traefik-configuration)
   - [Check Traefik after a K3s upgrade](#check-traefik-after-a-k3s-upgrade)
   - [Deployment behavior](#deployment-behavior)
@@ -644,6 +645,28 @@ For private ACME recovery, copy `/data/acme-production.json` from the owned PVC 
 ### Local HTTP rehearsal
 
 Local rehearsals remain HTTP-only and use target `local` with `deploy/local.yaml`; do not add `https` or Pi HTTPS settings to local values. The production configuration validator rejects those settings on local targets. Continue to use the managed local k3d workflows for isolated rehearsals and interactive inspection; Pi application access uses its configured public HTTPS hostname.
+
+### Monitoring
+
+Prometheus and Grafana are deployed in the application namespace with cluster-local Services. Prometheus retains 7 days and 30-second scrapes, with a 1536 MB TSDB size target inside a 2 GiB PVC. Grafana data has a separate 256 MiB PVC. These limits bind recent operational data, not application resources or the host filesystem.
+
+Private diagnostics show CPU and resident memory for both monitoring processes, not whole-host resource use. CPU at 100% means one CPU core. The Prometheus storage panel sums persisted blocks, the write-ahead log and memory-mapped head chunks; it does not measure total PVC or filesystem usage.
+
+Prometheus metrics endpoints and Grafana's ordinary UI remain private. The public overview is at `/monitoring/public-dashboards/cb40f8af-6e73-4e64-b5cc-0b8e3e3d2357/`. Traefik allows only the dashboard page, required static assets and public dashboard API methods under `/monitoring/`, then strips `/monitoring` before forwarding. It does not expose the whole prefix. Only dashboards explicitly shared through Grafana are accessible through that API. The overview contains no private diagnostics or arbitrary-query interface.
+
+Grafana's external root URL is the deployment's `origin` plus `/monitoring/`; Grafana's own subpath serving is disabled. Internal share-job calls, health probes and Prometheus scrapes keep their unprefixed paths. The old site-root dashboard and Grafana asset/API routes are not retained.
+
+For private browser access, use an authenticated Kubernetes port-forward to Traefik's internal listener, whose private `/monitoring/` router strips the prefix for all Grafana UI/API requests. On the workstation, using the intended cluster context:
+
+```fish
+kubectl --context <context> --namespace kube-system port-forward --address 127.0.0.1 deployment/traefik 3002:3000
+```
+
+Open `http://127.0.0.1:3002/monitoring/login` and sign in with Grafana credentials. Keep this tunnel loopback-only: the internal listener also routes private application APIs. A direct Grafana Service port-forward still supports unprefixed internal API calls, but not subpath browser navigation. The public page must work without Grafana login, while `/monitoring/login`, ordinary dashboard APIs and datasource-query APIs remain inaccessible through public ingress.
+
+Dashboard JSON and provisioning are rendered from Git and deployed through normal releases. Rebuilds may discard monitoring history, but they recreate provisioning and dashboard definitions. Monitoring is excluded from application snapshots and is not stopped for application maintenance or release staging; monitoring workload upgrades are deferred until the operator reopens application access. Normal deployments wait for Grafana's public-share Job; release/restore startup starts provisioning asynchronously so a monitoring outage does not block application recovery. Inspect `job/grafana-public-share` separately for completion. Repeated deployments preserve the existing owned administrator credential because Grafana's database retains its initial password. If external sharing is rejected or unavailable in the selected Grafana image, report and review the limitation instead of opening anonymous Grafana access.
+
+Local rehearsal allows Grafana UI edits. Edit a local dashboard, export its JSON from Grafana, replace the committed JSON in `monitoring/`, and redeploy/reprovision. Production-provisioned dashboards are read-only; UI saving is disabled. For production-data editing, establish an authenticated private tunnel to production Grafana and Prometheus, make and review the proposed changes, export the resulting JSON manually, commit it, and deploy normally. Do not copy credentials or private dashboard data into Git.
 
 ### Bundled Traefik configuration
 

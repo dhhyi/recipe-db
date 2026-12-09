@@ -108,6 +108,25 @@ load production-k3d-setup
   [ "$(cat "$MOCK_LOG.service-check-count")" -ge 3 ]
 }
 
+@test "deployment removes previously allocated NodePorts and fails closed if removal fails" {
+  export MOCK_NODEPORT=true
+  for mode in local https; do
+    if [[ $mode == https ]]; then no_google_values; fi
+    rm -f "$MOCK_LOG.ingress-nodeports-removed"
+    : > "$MOCK_LOG"
+    run bash .scripts/production-k3d.sh deploy "$VALUES" "$ARTIFACT"
+    [ "$status" -eq 0 ]
+    grep -q 'patch service traefik --type=strategic --patch-file' "$MOCK_LOG"
+
+    rm -f "$MOCK_LOG.ingress-nodeports-removed"
+    export MOCK_INGRESS_PATCH_FAIL=true
+    run bash .scripts/production-k3d.sh deploy "$VALUES" "$ARTIFACT"
+    [ "$status" -ne 0 ]
+    [[ $output == *"could not remove allocated ingress NodePorts"* ]]
+    export MOCK_INGRESS_PATCH_FAIL=false
+  done
+}
+
 no_google_values() {
   export MOCK_PI=true
   export MOCK_LAN=true MOCK_HTTPS=true
@@ -218,11 +237,8 @@ google_https_values() {
   google_https_values
   set_value '.timeoutSeconds=5'
   export MOCK_LAN=true
-  for combination in nodeport missing-https private-http wrong-target wrong-protocol; do
-    if [[ $combination = nodeport ]]; then
-      export MOCK_HTTPS=true MOCK_NODEPORT=true MOCK_PRIVATE_HTTP=false
-      export MOCK_TARGET_DRIFT=false MOCK_PROTOCOL_DRIFT=false
-    elif [[ $combination = private-http ]]; then
+  for combination in missing-https private-http wrong-target wrong-protocol; do
+    if [[ $combination = private-http ]]; then
       export MOCK_HTTPS=true MOCK_NODEPORT=false MOCK_PRIVATE_HTTP=true
       export MOCK_TARGET_DRIFT=false MOCK_PROTOCOL_DRIFT=false
     elif [[ $combination = wrong-target ]]; then
@@ -423,11 +439,10 @@ legacy_pi_claims() {
   run bash .scripts/production-k3d.sh deploy "$VALUES" "$ARTIFACT"
   [ "$status" -eq 0 ]
   set_value '.timeoutSeconds=5'
-  for fault in type nodeport allocate external; do
+  for fault in type allocate external; do
     export MOCK_SERVICE_TYPE=auto MOCK_NODEPORT=false MOCK_ALLOCATE_NODEPORT=false MOCK_EXTERNAL_IP=false
     case "$fault" in
       type) export MOCK_SERVICE_TYPE=ClusterIP ;;
-      nodeport) export MOCK_NODEPORT=true ;;
       allocate) export MOCK_ALLOCATE_NODEPORT=true ;;
       external) export MOCK_EXTERNAL_IP=true ;;
     esac
@@ -632,7 +647,7 @@ legacy_pi_claims() {
 }
 
 @test "render needs no secret files or cluster and prints only nonsecret YAML" {
-  rm -f auth-accounts.json graphql-ingress-secret typesense-api-key google-oauth-client-secret oauth2-cookie-secret
+  rm -f auth-accounts.json graphql-ingress-secret typesense-api-key grafana-admin-password google-oauth-client-secret oauth2-cookie-secret
   run bash .scripts/production-k3d.sh render "$VALUES" "$ARTIFACT"
   [ "$status" -eq 0 ]
   [[ $output == "apiVersion: v1"* ]]

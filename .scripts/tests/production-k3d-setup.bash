@@ -268,6 +268,24 @@ default_migration_job() {
 }
 
 printf 'kubectl %s\n' "$*" >> "$MOCK_LOG"
+case "$*" in
+  *"get secret recipe-db-runtime --ignore-not-found -o json")
+    [[ ! -f $MOCK_LOG.runtime-secret ]] || cat "$MOCK_LOG.runtime-secret"
+    exit ;;
+  *"get job grafana-public-share --ignore-not-found -o json")
+    [[ ! -f $MOCK_LOG.grafana-share-job ]] || cat "$MOCK_LOG.grafana-share-job"
+    exit ;;
+  *"delete job grafana-public-share "*)
+    rm -f "$MOCK_LOG.grafana-share-job"
+    exit ;;
+  *"apply -f "*grafana-public-share.yml)
+    [[ ${MOCK_GRAFANA_SHARE_APPLY_FAIL:-false} != true ]] || exit 1
+    yq -o=json '.' "${*: -1}" > "$MOCK_LOG.grafana-share-job"
+    exit ;;
+  *"wait --for=condition=complete job/grafana-public-share "*)
+    [[ ${MOCK_GRAFANA_SHARE_FAIL:-false} != true ]]
+    exit ;;
+esac
   case "$*" in
     *" get job backup-cleanup --ignore-not-found -o json"*)
       if [[ -f $MOCK_LOG.cleanup-job ]]; then
@@ -295,11 +313,14 @@ printf 'kubectl %s\n' "$*" >> "$MOCK_LOG"
           --arg google "$(base64 -w0 google-oauth-client-secret)" \
           --arg cookie "$(tr '/+' '_-' < oauth2-cookie-secret | tr -d '=' | base64 -w0)" \
           --arg graphql "$(printf '%043d' 0 | tr 0 a | base64 -w0)" \
-          --arg typesense "$(printf '%064d' 0 | tr 0 a | base64 -w0)" '{
+          --arg typesense "$(printf '%064d' 0 | tr 0 a | base64 -w0)" \
+          --arg grafana "${MOCK_MONITORING_PASSWORD:-}" \
+          '{
           metadata:{namespace:"recipe-db",labels:{"app.kubernetes.io/part-of":"recipe-db"}},
           data:{"auth-accounts.json":$auth,"graphql-ingress-secret":$graphql,
             "typesense-api-key":$typesense,"google-oauth-client-secret":$google,
-            "oauth2-cookie-secret":$cookie}}'
+            "oauth2-cookie-secret":$cookie} +
+            (if $grafana == "" then {} else {"grafana-admin-password":$grafana} end)}'
         exit ;;
       *"get rolebinding/recovery-guard-"*)
         exit ;;
@@ -1200,7 +1221,11 @@ PY
       *"apply -f "*staged-application.yml)
         last="${*: -1}"
         yq -o=json -I=0 'select(.kind == "Deployment")' "$last" |
-          jq -s '{items:map(. + {status:{readyReplicas:.spec.replicas}})}' > "$MOCK_LOG.deployments"
+          jq -s --slurpfile existing "$MOCK_LOG.deployments" \
+            '{items:(map(. + {status:{readyReplicas:.spec.replicas}}) +
+              [$existing[0].items[] | select(.metadata.name == "prometheus" or .metadata.name == "grafana")])}' \
+            > "$MOCK_LOG.deployments.next"
+        mv "$MOCK_LOG.deployments.next" "$MOCK_LOG.deployments"
         handled=true ;;
       *" get deployment "*"-o json"*)
         name="${*: -3:1}"
@@ -1228,11 +1253,14 @@ PY
           --arg google "$(base64 -w0 google-oauth-client-secret)" \
           --arg cookie "$(tr '/+' '_-' < oauth2-cookie-secret | tr -d '=' | base64 -w0)" \
           --arg graphql "$(printf '%043d' 0 | tr 0 a | base64 -w0)" \
-          --arg typesense "$(printf '%064d' 0 | tr 0 a | base64 -w0)" '{
+          --arg typesense "$(printf '%064d' 0 | tr 0 a | base64 -w0)" \
+          --arg grafana "${MOCK_MONITORING_PASSWORD:-}" \
+          '{
           metadata:{namespace:"recipe-db",labels:{"app.kubernetes.io/part-of":"recipe-db"}},
           data:{"auth-accounts.json":$auth,"graphql-ingress-secret":$graphql,
             "typesense-api-key":$typesense,"google-oauth-client-secret":$google,
-            "oauth2-cookie-secret":$cookie}}'
+            "oauth2-cookie-secret":$cookie} +
+            (if $grafana == "" then {} else {"grafana-admin-password":$grafana} end)}'
         handled=true ;;
       *" get service graphql-projection -o json"*)
         echo '{"spec":{"type":"ClusterIP","selector":{"app.kubernetes.io/name":"graphql"},"ports":[{"name":"graphql","port":4000,"targetPort":4000,"protocol":"TCP"}]}}'
@@ -1495,7 +1523,10 @@ PY
     fi
     jq -n --arg bad "$MOCK_BAD_NODES" '{items:[{metadata:{name:"k3d-recipe-db-rehearsal-server-0"},
       spec:{providerID:(if $bad == "true" then "foreign" else "k3s://k3d-recipe-db-rehearsal-server-0" end)}}]}' ;;
-  *"get deployments -o json"*) echo '{"items":[{"metadata":{"name":"nats"}},{"metadata":{"name":"recipes"}},{"metadata":{"name":"search"}}]}' ;;
+  *"get deployments -o json"*)
+    jq '{items:(["nats","recipes","search"] +
+      (if .volumes.grafana then ["prometheus","grafana"] else [] end) |
+      map({metadata:{name:.}}))}' "$VALUES" ;;
   *"get storageclass local-path "*)
     echo '{"metadata":{"name":"local-path"},"provisioner":"rancher.io/local-path","reclaimPolicy":"Delete"}' ;;
   *"get storageclass recipe-db-retained "*)
@@ -1625,6 +1656,12 @@ PY
         --from-file=graphql-ingress-secret=*)
           jq -eRs 'test("^[A-Za-z0-9_-]{43}\\z")' \
             "${argument#--from-file=graphql-ingress-secret=}" > /dev/null || exit 1 ;;
+        --from-file=grafana-admin-password=*)
+          path=${argument#--from-file=grafana-admin-password=}
+          sha256sum "$path" | cut -d ' ' -f1 >> "$MOCK_LOG.grafana-key-checksums"
+          jq -n --arg password "$(base64 -w0 "$path")" '{
+            metadata:{namespace:"recipe-db",labels:{"app.kubernetes.io/part-of":"recipe-db"}},
+            data:{"grafana-admin-password":$password}}' > "$MOCK_LOG.runtime-secret" ;;
         --from-file=typesense-api-key=*)
           path=${argument#--from-file=typesense-api-key=}
           jq -eRs 'test("^[0-9a-f]{64}\\n?\\z")' "$path" > /dev/null || exit 1
@@ -1656,7 +1693,8 @@ PY
   *"apply -f "*infrastructure.yml)
     last="${*: -1}"
     if yq -e 'select(.metadata.namespace != "kube-system")' "$last" > /dev/null; then exit 1; fi
-    yq -r '.spec.valuesContent | from_yaml | .deployment.podAnnotations."recipe-db/routes-checksum"' \
+    yq -r 'select(.kind == "HelmChartConfig").spec.valuesContent |
+      from_yaml | .deployment.podAnnotations."recipe-db/routes-checksum"' \
       "$last" > "$MOCK_LOG.route-checksum"
     yq -o=json -I=0 'select(.kind == "HelmChartConfig").spec.valuesContent | from_yaml' \
       "$last" > "$MOCK_LOG.helm-values"
@@ -1807,7 +1845,9 @@ while [[ $1 != --data-values-file ]]; do shift; done
 if jq -e 'has("artifact")' "$2" > /dev/null; then jq -r '.artifact' "$2" >> "$MOCK_LOG.rendered-artifacts"; fi
 if jq -e 'has("config")' "$2" > /dev/null; then
   jq -e 'keys == ["artifact","config","files","projects","release"]
-    and (.files | keys) == ["designNginx","maintenanceHtml","maintenanceNginx","nats","oauthConfig"]' "$2" > /dev/null || exit 1
+    and (.files | keys) == ["designNginx","grafanaDashboards","grafanaDatasources",
+      "grafanaDiagnostics","grafanaOverview","maintenanceHtml","maintenanceNginx",
+      "nats","oauthConfig","prometheusConfig"]' "$2" > /dev/null || exit 1
   if [[ $MOCK_RESTORE == true ]]; then
     jq -c '. as $input |
       (["graphql","recipes","images","tags","search","browse","nats","typesense","browse-maintenance"] +
@@ -1960,6 +2000,17 @@ if jq -e 'has("config")' "$2" > /dev/null; then
       '{apiVersion:"v1",kind:"ConfigMap",metadata:{name:"release"},data:{config:$config}}' | yq -P
     printf '%s\n' '---'
     printf 'apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: recipes\nspec:\n  template:\n    metadata:\n      annotations: {}\n'
+  fi
+  if jq -e '.config.volumes | has("grafana")' "$2" > /dev/null; then
+    printf '\n---\n'
+    jq -c '. as $input | ["prometheus","grafana"][] as $name |
+      {apiVersion:"apps/v1",kind:"Deployment",
+        metadata:{name:$name,namespace:"recipe-db",labels:{"app.kubernetes.io/part-of":"recipe-db",
+          "recipe-db.io/startup-group":"foundation"}},
+        spec:{replicas:1,template:{metadata:{annotations:{"recipe-db/release":$input.artifact}},
+          spec:{containers:[{name:$name,image:"infrastructure"}],volumes:[]}}}}' "$2" |
+      while IFS= read -r doc; do printf '%s\n---\n' "$doc"; done
+    printf 'apiVersion: batch/v1\nkind: Job\nmetadata:\n  name: grafana-public-share\n  namespace: recipe-db\n  labels:\n    app.kubernetes.io/part-of: recipe-db\nspec:\n  template:\n    spec:\n      containers: []\n---\n'
   fi
   if [[ ${MOCK_PI:-false} = true ]]; then
     while IFS= read -r name; do
@@ -2203,4 +2254,26 @@ EOF
 set_value() {
   jq "$1" "$VALUES" > values.next
   mv values.next "$VALUES"
+}
+
+prepare_monitoring_lifecycle() {
+  set_value '.volumes.prometheus="2Gi" | .volumes.grafana="256Mi" |
+    .infrastructure.prometheus="prom/prometheus:v3.15.1" |
+    .infrastructure.grafana="grafana/grafana:13.1.0"'
+  mkdir monitoring
+  cp "$BATS_TEST_DIRNAME/../../monitoring/"* monitoring/
+  git add monitoring
+  git -c user.name=Test -c user.email=test@example.invalid commit -qm 'Monitoring release inputs'
+  MOCK_REVISION=$(git rev-parse HEAD)
+  export MOCK_MONITORING_PASSWORD
+  MOCK_MONITORING_PASSWORD=$(printf '%043d' 0 | tr 0 a | base64 -w0)
+  jq -n --arg password "$MOCK_MONITORING_PASSWORD" '{
+    metadata:{namespace:"recipe-db",labels:{"app.kubernetes.io/part-of":"recipe-db"}},
+    data:{"grafana-admin-password":$password}}' > "$MOCK_LOG.runtime-secret"
+  jq '.items += ["prometheus","grafana"] | .items[-2:] |= map({
+    metadata:{name:.,labels:{"recipe-db.io/startup-group":"foundation"}},
+    spec:{replicas:1,template:{metadata:{annotations:{"recipe-db/release":env.ARTIFACT}},
+      spec:{containers:[{name:.,image:"infrastructure"}],volumes:[]}}},status:{readyReplicas:1}})' \
+    "$MOCK_LOG.deployments" > deployments.next
+  mv deployments.next "$MOCK_LOG.deployments"
 }

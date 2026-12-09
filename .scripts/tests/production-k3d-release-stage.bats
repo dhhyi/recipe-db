@@ -6,6 +6,16 @@ load production-k3d-setup
 
 load production-k3d-backup-helpers
 
+@test "candidate staging preserves monitoring while application workloads are stopped" {
+  prepare_monitoring_lifecycle
+  prepare_candidate_release
+  jq -e --arg old "$ARTIFACT" '[.items[] | select(.metadata.name == "prometheus" or .metadata.name == "grafana")] |
+    length == 2 and all(.[]; .spec.replicas == 1 and .status.readyReplicas == 1 and
+      .spec.template.metadata.annotations["recipe-db/release"] == $old)' \
+    "$MOCK_LOG.deployments"
+  run ! grep -E 'patch deployment/(grafana|prometheus).*"replicas":0' "$MOCK_LOG"
+}
+
 @test "candidate staging refuses cluster mutation when Pi credential retention fails" {
   prepare_captured_release
   local python

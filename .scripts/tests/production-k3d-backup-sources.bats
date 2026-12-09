@@ -187,6 +187,28 @@ load production-k3d-backup-helpers
   run ! grep -Eq '^(kubectl|k3d|docker)' "$MOCK_LOG"
 }
 
+@test "backup refuses changed or untracked monitoring release inputs before connecting" {
+  export MOCK_BACKUP=true
+  mkdir monitoring
+  printf '{}\n' > monitoring/overview.json
+  git add monitoring/overview.json
+  git -c user.name=Test -c user.email=test@example.invalid commit -qm 'Monitoring release inputs'
+  export MOCK_REVISION
+  MOCK_REVISION=$(git rev-parse HEAD)
+  printf '{"title":"Changed"}\n' > monitoring/overview.json
+  run bash .scripts/production-k3d.sh backup-run "$VALUES" "$ARTIFACT" "$FIXTURE_ROOT/backups/monitoring-drift"
+  [ "$status" -ne 0 ]
+  [[ $output == *"metadata and templates must match"* ]]
+  run ! grep -Eq '^(kubectl|k3d|docker)' "$MOCK_LOG"
+
+  printf '{}\n' > monitoring/overview.json
+  printf '{}\n' > monitoring/diagnostics.json
+  run bash .scripts/production-k3d.sh backup-run "$VALUES" "$ARTIFACT" "$FIXTURE_ROOT/backups/monitoring-drift"
+  [ "$status" -ne 0 ]
+  [[ $output == *"untracked metadata or template inputs"* ]]
+  run ! grep -Eq '^(kubectl|k3d|docker)' "$MOCK_LOG"
+}
+
 @test "backup permits unrelated checkout changes when release inputs are unchanged" {
   export MOCK_BACKUP=true
   printf 'unrelated documentation\n' > note.txt

@@ -1580,7 +1580,8 @@ EOF
 }
 
 @test "initial and interrupted recovery preflight requires stopped proof except explicit backup GraphQL" {
-  printf '{"volumes":{}}\n' > work/config.json
+  printf '{"volumes":{"prometheus":"2Gi","grafana":"256Mi"}}\n' > work/config.json
+  printf '{"items":[]}\n' > work/monitoring-pvcs.json
   printf '[{"name":"graphql","replicas":1}]\n' > work/prior-workloads.json
   : > work/backup-pvcs.jsonl
   cat > preflight-harness.sh << 'EOF'
@@ -1595,7 +1596,8 @@ kube() {
   case "$*" in
     "get namespace "*) printf '{"metadata":{"labels":{"app.kubernetes.io/part-of":"recipe-db"}}}\n' ;;
     "get deployments,statefulsets,"*) cat "$work/preflight-chain.json" ;;
-    "get pvc "* | "get pods "*) printf '{"items":[]}\n' ;;
+    "get pvc "*) cat "$work/monitoring-pvcs.json" ;;
+    "get pods "*) printf '{"items":[]}\n' ;;
     *) return 1 ;;
   esac
 }
@@ -1675,6 +1677,10 @@ EOF
   run bash preflight-harness.sh
   [ "$status" -eq 0 ]
   [ -e work/preflight-passed ]
+  printf '{"items":[{"metadata":{"name":"grafana","namespace":"fixture"},"status":{"phase":"Pending"}}]}\n' \
+    > work/monitoring-pvcs.json
+  run bash preflight-harness.sh
+  [ "$status" -eq 0 ]
 }
 
 @test "interrupted cleanup keeps the guard armed while application workers remain" {
@@ -1796,6 +1802,35 @@ EOF
   [ "$status" -eq 0 ]
   grep -q guard-stopped "$MOCK_LOG"
   [ "$(grep -c '^get pods -o json' "$MOCK_LOG")" -eq 4 ]
+}
+
+@test "recovery permits running monitoring only without application storage access" {
+  jq -n '{items:[{kind:"Pod",metadata:{labels:{"app.kubernetes.io/part-of":"recipe-db",
+    "app.kubernetes.io/name":"grafana"}},spec:{containers:[{name:"grafana"}],
+    volumes:[{name:"data",persistentVolumeClaim:{claimName:"grafana"}}]},
+    status:{phase:"Running"}}]}' > work/monitoring-pods.json
+  cat > monitoring-workers.sh << 'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+source "$FIXTURE_ROOT/.scripts/production-restore.sh"
+backup_id=backup-1
+namespace=recipe-db
+restore_workers_terminated "$1"
+EOF
+  run bash monitoring-workers.sh work/monitoring-pods.json
+  [ "$status" -eq 0 ]
+  for unsafe in \
+    '.items[0].spec.volumes[0].persistentVolumeClaim.claimName="recipes"' \
+    '.items[0].spec.volumes += [{hostPath:{path:"/srv/recipe-db"}}]' \
+    '.items[0].kind="HorizontalPodAutoscaler"' \
+    '.items[0].kind="CronJob"' \
+    'del(.items[0].kind)' \
+    'del(.items[0].spec.containers)' \
+    '.items[0].metadata.labels["app.kubernetes.io/part-of"]="foreign"'; do
+    jq "$unsafe" work/monitoring-pods.json > work/unsafe-monitoring-pods.json
+    run bash monitoring-workers.sh work/unsafe-monitoring-pods.json
+    [ "$status" -ne 0 ]
+  done
 }
 
 @test "worker termination requires named completed evidence for every specified container" {

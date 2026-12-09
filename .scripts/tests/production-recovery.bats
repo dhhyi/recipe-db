@@ -1539,15 +1539,31 @@ EOF
   jq -n '{items:([["Deployment","writer"],["StatefulSet","stateful"],["ReplicaSet","replica"],
     ["ReplicationController","legacy"],["Job","worker"],["CronJob","schedule"],
     ["HorizontalPodAutoscaler","autoscaler"],["DaemonSet","daemon"]] |
-      map({kind:.[0],metadata:{name:.[1],labels:{"app.kubernetes.io/part-of":"recipe-db"}}}))}' > workers.json
+      map({kind:.[0],metadata:{name:.[1],labels:{"app.kubernetes.io/part-of":"recipe-db"}}}))} |
+      .items += (["Deployment","ReplicaSet"] | map({
+        kind:.,metadata:{name:(if . == "Deployment" then "grafana" else "grafana-abc123" end),
+          labels:{"app.kubernetes.io/part-of":"recipe-db",
+          "app.kubernetes.io/name":"grafana"}},spec:{replicas:1,template:{spec:{
+          containers:[{name:"grafana"}],
+          volumes:[{persistentVolumeClaim:{claimName:"grafana"}}]}}}})) |
+      .items += [
+        {kind:"HorizontalPodAutoscaler",metadata:{name:"unsafe-autoscaler",
+          labels:{"app.kubernetes.io/part-of":"recipe-db","app.kubernetes.io/name":"grafana"}},
+          spec:{scaleTargetRef:{kind:"Deployment",name:"writer"}}},
+        {kind:"CronJob",metadata:{name:"unsafe-schedule",
+          labels:{"app.kubernetes.io/part-of":"recipe-db","app.kubernetes.io/name":"grafana"}},
+          spec:{jobTemplate:{spec:{template:{spec:{containers:[{name:"writer"}],
+            volumes:[{persistentVolumeClaim:{claimName:"recipes"}}]}}}}}}]' > workers.json
   cat >> harness.sh << 'EOF'
 kube() {
   if [[ $* == *horizontalpodautoscalers,pods* ]]; then cat "$FIXTURE_ROOT/workers.json"
   elif [[ $* == get\ deployments,* ]]; then
     jq '.items |= map(select(.kind != "HorizontalPodAutoscaler") |
-      .spec.replicas=0 | .spec.suspend=true | .status.desiredNumberScheduled=0)' "$FIXTURE_ROOT/workers.json"
+      if .kind == "Deployment" or .kind == "ReplicaSet" then
+        if .metadata.labels["app.kubernetes.io/name"] == "grafana" then . else .spec.replicas=0 end
+      else .spec.replicas=0 | .spec.suspend=true | .status.desiredNumberScheduled=0 end)' "$FIXTURE_ROOT/workers.json"
   elif [[ $* == 'get pods -o json' ]]; then
-    echo '{"items":[{"kind":"Pod","metadata":{"name":"unrelated"},"spec":{"volumes":[{"persistentVolumeClaim":{"claimName":"unrelated"}}]}}]}'
+    echo '{"items":[{"kind":"Pod","metadata":{"name":"unrelated"},"spec":{"volumes":[{"persistentVolumeClaim":{"claimName":"unrelated"}}]}},{"kind":"Pod","metadata":{"name":"grafana-pod","labels":{"app.kubernetes.io/part-of":"recipe-db","app.kubernetes.io/name":"grafana"}},"spec":{"containers":[{"name":"grafana"}],"volumes":[{"persistentVolumeClaim":{"claimName":"grafana"}}]}}]}'
   else echo "$*" >> "$MOCK_LOG"; fi
 }
 backup_wait_pod_gone() { :; }
@@ -1562,8 +1578,11 @@ EOF
   grep -q '^patch job/worker .*suspend' "$MOCK_LOG"
   grep -q '^patch cronjob/schedule .*suspend' "$MOCK_LOG"
   grep -q '^delete horizontalpodautoscaler/autoscaler' "$MOCK_LOG"
+  grep -q '^delete horizontalpodautoscaler/unsafe-autoscaler' "$MOCK_LOG"
+  grep -q '^patch cronjob/unsafe-schedule .*suspend' "$MOCK_LOG"
   grep -q '^patch daemonset/daemon .*recovery-stopped' "$MOCK_LOG"
   run ! grep -q unrelated "$MOCK_LOG"
+  run ! grep -q grafana "$MOCK_LOG"
 }
 
 @test "shutdown retry skips already-stopped deployments with the same UID" {
@@ -2243,6 +2262,7 @@ EOF
   printf '{"name":"images","devcontainer":{"ports":[8082]}}\n' > work/projects.jsonl
   cat >> harness.sh << 'EOF'
 google_enabled=false
+monitoring_enabled=false
 release_root=$root
 ytt() {
   printf '{"http":{"routers":{"graphql":{"entrypoints":["web"],"rule":"PathPrefix(`/graphql`)","service":"graphql"}},"services":{},"middlewares":{}}}\n'
