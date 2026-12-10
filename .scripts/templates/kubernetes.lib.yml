@@ -250,15 +250,15 @@
 #@     prometheus = deployment("prometheus", images["prometheus"], 9090, {"PROMETHEUS_RETENTION_TIME": "7d", "PROMETHEUS_RETENTION_SIZE": "1536MB"}, True, args=["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.path=/data", "--storage.tsdb.retention.time=7d", "--storage.tsdb.retention.size=1536MB"], mounts=[config_mount("prometheus-config", "/etc/prometheus")], volumes=[config_volume("prometheus-config")], readiness=probe(9090, "/-/ready"), liveness=probe(9090, "/-/healthy"))
 #@     prometheus["spec"]["template"]["spec"]["containers"][0]["resources"] = {"requests": {"cpu": "100m", "memory": "128Mi"}, "limits": {"memory": "512Mi"}}
 #@     prometheus["metadata"]["labels"]["recipe-db.io/startup-group"] = "foundation"
-#@     metric_allowlist = "--metric-allowlist=kube_endpointslice_endpoints,kube_endpointslice_labels,kube_deployment_spec_replicas,kube_deployment_status_replicas_ready,kube_node_status_condition,kube_pod_status_phase,kube_pod_container_status_restarts_total"
+#@     metric_allowlist = "--metric-allowlist=kube_endpointslice_endpoints,kube_endpointslice_labels,kube_service_info,kube_deployment_spec_replicas,kube_deployment_status_replicas_ready,kube_node_status_condition,kube_pod_status_phase,kube_pod_container_status_restarts_total"
 #@     metric_labels_allowlist = "--metric-labels-allowlist=endpointslices=[kubernetes.io/service-name]"
-#@     kube_state_metrics = deployment("kube-state-metrics", kube_state_metrics_image, 8080, args=["--namespaces=" + ns, "--resources=endpointslices,services,nodes,pods,deployments", metric_allowlist, metric_labels_allowlist], readiness=probe(8081, "/readyz"), liveness=probe(8080, "/livez"))
+#@     kube_state_metrics = deployment("kube-state-metrics", kube_state_metrics_image, 8080, {"KUBE_FEATURE_WatchListClient": "false"}, args=["--namespaces=" + ns, "--resources=endpointslices,services,nodes,pods,deployments", metric_allowlist, metric_labels_allowlist], readiness=probe(8081, "/readyz"), liveness=probe(8080, "/livez"))
 #@     kube_state_metrics["spec"]["template"]["spec"]["serviceAccountName"] = "kube-state-metrics"
 #@     kube_state_metrics["spec"]["template"]["spec"]["automountServiceAccountToken"] = True
 #@     kube_state_metrics["spec"]["template"]["spec"]["containers"][0]["ports"].append({"name": "telemetry", "containerPort": 8081})
 #@     kube_state_metrics["spec"]["template"]["spec"]["containers"][0]["resources"] = {"requests": {"cpu": "20m", "memory": "64Mi"}, "limits": {"cpu": "100m", "memory": "128Mi"}}
 #@     kube_state_metrics["spec"]["template"]["spec"]["containers"][0]["securityContext"] = {"allowPrivilegeEscalation": False, "readOnlyRootFilesystem": True, "runAsNonRoot": True, "runAsUser": 65534, "capabilities": {"drop": ["ALL"]}}
-#@     kube_state_metrics_system = deployment("kube-state-metrics-system", kube_state_metrics_image, 8082, args=["--port=8082", "--telemetry-port=8083", "--namespaces=kube-system", "--resources=endpointslices,services,pods,deployments", metric_allowlist, metric_labels_allowlist], readiness=probe(8083, "/readyz"), liveness=probe(8082, "/livez"))["spec"]["template"]["spec"]["containers"][0]
+#@     kube_state_metrics_system = deployment("kube-state-metrics-system", kube_state_metrics_image, 8082, {"KUBE_FEATURE_WatchListClient": "false"}, args=["--port=8082", "--telemetry-port=8083", "--namespaces=kube-system", "--resources=endpointslices,services,pods,deployments", metric_allowlist, metric_labels_allowlist], readiness=probe(8083, "/readyz"), liveness=probe(8082, "/livez"))["spec"]["template"]["spec"]["containers"][0]
 #@     kube_state_metrics_system["ports"][0]["name"] = "system-http"
 #@     kube_state_metrics_system["ports"].append({"name": "system-telemetry", "containerPort": 8083})
 #@     kube_state_metrics_system["resources"] = {"requests": {"cpu": "20m", "memory": "64Mi"}, "limits": {"cpu": "100m", "memory": "128Mi"}}
@@ -386,15 +386,17 @@
 #@       and on(scope) (count by(scope) (increase(kube_state_metrics_watch_total{job="kube-state-metrics-self",result="success"}[12m]) >= 1) == on(scope) recipe_db:expected_watch_resources
 #@         or on(scope) (time() - min by(scope) (process_start_time_seconds{job="kube-state-metrics-self"}) < 720))
 #@       and on(scope) ((sum by(scope) (increase(kube_state_metrics_watch_total{job="kube-state-metrics-self",result="error"}[5m])) or on(scope) (0 * recipe_db:expected_watch_resources)) == 0)
-#@       and on(scope) ((sum by(scope) (increase(kube_state_metrics_list_total{job="kube-state-metrics-self",result="error"}[5m])) or on(scope) (0 * recipe_db:expected_watch_resources)) == 0)"""},
+#@       and on(scope) ((sum by(scope) (increase(kube_state_metrics_list_total{job="kube-state-metrics-self",result="error"}[5m])) or on(scope) (0 * recipe_db:expected_watch_resources)) == 0)
+#@       and on(scope) ((count by(scope) (kube_state_metrics_watch_total{job="kube-state-metrics-self",result="error"} unless kube_state_metrics_watch_total{job="kube-state-metrics-self",result="error"} offset 5m) or on(scope) (0 * recipe_db:expected_watch_resources)) == 0)
+#@       and on(scope) ((count by(scope) (kube_state_metrics_list_total{job="kube-state-metrics-self",result="error"} unless kube_state_metrics_list_total{job="kube-state-metrics-self",result="error"} offset 5m) or on(scope) (0 * recipe_db:expected_watch_resources)) == 0)"""},
 #@     {"record": "recipe_db:kubernetes_collection_reliable", "expr": """label_replace(
 #@       ((1 + 0 * recipe_db:expected_watch_resources) and on(scope) (recipe_db:collection_ok == 1))
 #@       or (0 * recipe_db:expected_watch_resources unless on(scope) recipe_db:collection_ok),
 #@       "namespace", "$1", "scope", "(.+)"
 #@     )"""},
 #@     {"record": "recipe_db:ready_endpoints", "expr": """sum by(namespace, service_name) (
-#@       label_replace(kube_endpointslice_endpoints{job="kube-state-metrics",ready="true"} * on(namespace,endpointslice) group_left(label_kubernetes_io_service_name) kube_endpointslice_labels{job="kube-state-metrics"}, "service_name", "$1", "label_kubernetes_io_service_name", "(.+)")
-#@     )"""},
+#@       label_replace(kube_endpointslice_endpoints{job="kube-state-metrics",ready=~"true|"} * on(namespace,endpointslice) group_left(label_kubernetes_io_service_name) kube_endpointslice_labels{job="kube-state-metrics"}, "service_name", "$1", "label_kubernetes_io_service_name", "(.+)")
+#@     ) and on(namespace,service_name) label_replace(kube_service_info{job="kube-state-metrics"}, "service_name", "$1", "service", "(.+)")"""},
 #@     {"record": "recipe_db:service_readiness", "expr": """(recipe_db:expected_service * on(namespace) group_left() (recipe_db:kubernetes_collection_reliable == 1) * on(namespace,service_name) group_left() (recipe_db:ready_endpoints > bool 0))
 #@       or (0 * recipe_db:expected_service * on(namespace) group_left() (recipe_db:kubernetes_collection_reliable == 1) unless on(namespace,service_name) (recipe_db:ready_endpoints > 0))
 #@       or (2 * recipe_db:expected_service unless on(namespace) (recipe_db:kubernetes_collection_reliable == 1))"""},

@@ -51,6 +51,8 @@ telemetry_rules() {
     and ($ksm[0].spec.template.spec.containers[0].resources.limits.memory != null)
     and ($ksm[0].spec.template.spec.containers[1].args | index("--port=8082") != null)
     and ($ksm[0].spec.template.spec.containers[1].args | index("--telemetry-port=8083") != null)
+    and all($ksm[0].spec.template.spec.containers[];
+      any(.env[]; .name == "KUBE_FEATURE_WatchListClient" and .value == "false"))
     and any(.[]; .kind == "Service" and .metadata.name == "kube-state-metrics"
       and .spec.type == "ClusterIP")
     and any(.[]; .kind == "NetworkPolicy" and .metadata.name == "kube-state-metrics-ingress"
@@ -142,8 +144,10 @@ telemetry_rules() {
       interval:"30s",
       input_series:[
         {series:"recipe_db:kubernetes_collection_reliable{namespace=\"recipe-db\"}",values:"1 1 1 1 0 0"},
-        {series:"kube_endpointslice_labels{job=\"kube-state-metrics\",namespace=\"recipe-db\",endpointslice=\"recipes-1\",label_kubernetes_io_service_name=\"recipes\"}",values:"1 1 1 stale 1 1"},
-        {series:"kube_endpointslice_endpoints{job=\"kube-state-metrics\",namespace=\"recipe-db\",endpointslice=\"recipes-1\",address=\"192.0.2.1\",ready=\"true\"}",values:"1 0 1 stale 1 1"},
+        {series:"kube_endpointslice_labels{job=\"kube-state-metrics\",namespace=\"recipe-db\",endpointslice=\"recipes-1\",label_kubernetes_io_service_name=\"recipes\"}",values:"1+0x5"},
+        {series:"kube_service_info{job=\"kube-state-metrics\",namespace=\"recipe-db\",service=\"recipes\"}",values:"1 1 1 stale 1 1"},
+        {series:"kube_endpointslice_endpoints{job=\"kube-state-metrics\",namespace=\"recipe-db\",endpointslice=\"recipes-1\",address=\"192.0.2.1\",ready=\"true\"}",values:"1 0 0 1 1 1"},
+        {series:"kube_endpointslice_endpoints{job=\"kube-state-metrics\",namespace=\"recipe-db\",endpointslice=\"recipes-1\",address=\"192.0.2.3\",ready=\"\"}",values:"0 0 1 0 0 0"},
         {series:"kube_endpointslice_endpoints{job=\"kube-state-metrics\",namespace=\"recipe-db\",endpointslice=\"recipes-1\",address=\"192.0.2.2\",ready=\"false\"}",values:"1 1 1 stale 1 1"}
       ],
       promql_expr_test: ([{t:"0s",v:1},{t:"30s",v:0},{t:"1m",v:1},
@@ -174,6 +178,7 @@ telemetry_rules() {
       series("up{job=\"kube-state-metrics-self\",scope=\"kube-system\"}";"1+0x30"),
       series("process_start_time_seconds{job=\"kube-state-metrics-self\",scope=\"kube-system\"}";"0+0x30"),
       series("kube_endpointslice_labels{job=\"kube-state-metrics\",namespace=\"recipe-db\",endpointslice=\"recipes-1\",label_kubernetes_io_service_name=\"recipes\"}";"1+0x30"),
+      series("kube_service_info{job=\"kube-state-metrics\",namespace=\"recipe-db\",service=\"recipes\"}";"1+0x30"),
       series("kube_endpointslice_endpoints{job=\"kube-state-metrics\",namespace=\"recipe-db\",endpointslice=\"recipes-1\",ready=\"true\"}";"1+0x30")
     ] + (["Deployment","EndpointSlice","Node","Pod","Service"] | map(. as $resource | [
       series("kube_state_metrics_list_total{job=\"kube-state-metrics-self\",scope=\"recipe-db\",result=\"success\",resource=\"*v1.\($resource)\"}";"2+0x30"),
@@ -192,6 +197,10 @@ telemetry_rules() {
         {name:"stale-scrape",input:($base | map(if .series == "up{job=\"kube-state-metrics\",scope=\"recipe-db\"}" then .values="1 1 stale" else . end)),t:"2m",v:2},
         {name:"list-error",input:($base + [series("kube_state_metrics_list_total{job=\"kube-state-metrics-self\",scope=\"recipe-db\",result=\"error\",resource=\"*v1.Service\"}";"0 0 1+0x28")]),t:"2m",v:2},
         {name:"watch-error",input:($base + [series("kube_state_metrics_watch_total{job=\"kube-state-metrics-self\",scope=\"recipe-db\",result=\"error\",resource=\"*v1.EndpointSlice\"}";"0 0 1+0x28")]),t:"2m",v:2},
+        {name:"first-list-error",input:($base + [series("kube_state_metrics_list_total{job=\"kube-state-metrics-self\",scope=\"recipe-db\",result=\"error\",resource=\"*v1.Service\"}";"_ _ 1+0x28")]),t:"2m",v:2},
+        {name:"first-watch-error",input:($base + [series("kube_state_metrics_watch_total{job=\"kube-state-metrics-self\",scope=\"recipe-db\",result=\"error\",resource=\"*v1.EndpointSlice\"}";"_ _ 1+0x28")]),t:"2m",v:2},
+        {name:"old-first-list-error",input:($base + [series("kube_state_metrics_list_total{job=\"kube-state-metrics-self\",scope=\"recipe-db\",result=\"error\",resource=\"*v1.Service\"}";"_ _ 1+0x28")]),t:"8m",v:1},
+        {name:"old-first-watch-error",input:($base + [series("kube_state_metrics_watch_total{job=\"kube-state-metrics-self\",scope=\"recipe-db\",result=\"error\",resource=\"*v1.EndpointSlice\"}";"_ _ 1+0x28")]),t:"8m",v:1},
         {name:"unobserved-resource",input:($base | map(select(.series | contains("resource=\"*v1.Service\"") | not))),t:"2m",v:2},
         {name:"expired-watch-freshness",input:$base,t:"13m",v:2}
       ] | map({
