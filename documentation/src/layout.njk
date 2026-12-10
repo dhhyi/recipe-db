@@ -5,6 +5,20 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>{{ eleventyNavigation.key }} | Recipe DB documentation</title>
     <link rel="stylesheet" href="/design/styles.css">
+    <style>
+      nav[aria-label="Documentation"] {
+        flex-wrap: wrap;
+      }
+
+      nav[aria-label="Documentation"] .dropdown > summary::after {
+        display: none;
+      }
+
+      nav[aria-label="Documentation"] .dropdown > ul {
+        inset-inline-start: auto;
+        inset-inline-end: 0;
+      }
+    </style>
     <script defer src="/documentation/assets/mermaid-lib.js"></script>
     <script type="module" src="/documentation/assets/mermaid.js"></script>
   </head>
@@ -17,7 +31,7 @@
             {% if item.children.length %}
               <li>
                 <details class="dropdown">
-                  <summary>{{ item.title }}</summary>
+                  <summary role="link">{{ item.title }}</summary>
                   <ul>
                     <li><a href="/documentation{{ item.url }}"{% if page.url == item.url %} aria-current="page"{% endif %}>Overview</a></li>
                     {% for child in item.children %}
