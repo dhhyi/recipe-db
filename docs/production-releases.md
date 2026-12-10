@@ -38,6 +38,8 @@ Published migrator indexes include the repository source and full revision metad
 
 Housekeeping requires the `GHCR_INVENTORY_TOKEN` Actions secret: a classic personal access token belonging to the package owner with `read:packages` access. It uses this token only to inventory packages; the repository's `GITHUB_TOKEN` retains responsibility for version access and deletion. Manual workflow runs, including runs from branches, perform real deletions under the same retention policy.
 
+Release protection verifies up to six image manifest graphs concurrently and reuses registry pull tokens. Registry reads retry transient failures at most twice; persistent failures still disable the affected deletions. If publishing moves a cache's `latest` reference after inventory, housekeeping refreshes that package's complete version inventory once and requires the active reference to match before deleting anything in that package. Progress is streamed to the Actions log.
+
 The workflow publishes the artifact only after validating every application, migrator, and smoke verifier image and platform. The equivalent ORAS push is:
 
 ```sh

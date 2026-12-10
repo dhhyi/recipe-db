@@ -22,4 +22,4 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           GHCR_INVENTORY_TOKEN: ${{ secrets.GHCR_INVENTORY_TOKEN }}
-        run: python3 .scripts/ghcr-housekeeping.py
+        run: python3 -u .scripts/ghcr-housekeeping.py

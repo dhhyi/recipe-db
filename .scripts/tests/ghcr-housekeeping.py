@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 import importlib.util
+import io
 import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import sys
+import threading
 import unittest
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -454,6 +457,103 @@ class GhcrHousekeepingTests(unittest.TestCase):
         self.assertIn(("recipe-db-recipes-cache", 4003), api.deleted)
         self.assertTrue(any("could not inventory recipe-db-recipes" in line for line in messages))
 
+    def test_cache_inventory_refresh_protects_new_latest_and_its_children(self):
+        api, registry = build_fixture()
+        messages = []
+        housekeeper = HOUSEKEEPING.Housekeeper(
+            api, registry, "dhhyi", "recipe-db", now=NOW, output=messages.append
+        )
+        housekeeper._record_package_inventory(api.packages)
+        name = "recipe-db-recipes-cache"
+        image_graph(registry, f"dhhyi/{name}", 803, 804, 805)
+        registry.tags[(f"dhhyi/{name}", "latest")] = digest(803)
+        api.versions[name] = [
+            {**row, "metadata": {"container": {"tags": []}}}
+            for row in api.versions[name]
+        ] + [
+            version(4004, 803, NOW, ["latest"]),
+            version(4005, 804, NOW - timedelta(days=30)),
+            version(4006, 805, NOW - timedelta(days=30)),
+        ]
+
+        housekeeper._clean_cache(housekeeper.packages[name])
+
+        self.assertEqual(housekeeper.failures, [])
+        self.assertIn((name, 4003), api.deleted)
+        for identifier in (4002, 4004, 4005, 4006):
+            self.assertNotIn((name, identifier), api.deleted)
+        self.assertTrue(any("REFRESH package=" in message for message in messages))
+
+    def test_cache_refresh_failure_or_persistent_mismatch_prevents_deletion(self):
+        for unavailable in (False, True):
+            with self.subTest(unavailable=unavailable):
+                api, registry = build_fixture()
+                housekeeper = HOUSEKEEPING.Housekeeper(
+                    api, registry, "dhhyi", "recipe-db", now=NOW, output=lambda _: None
+                )
+                housekeeper._record_package_inventory(api.packages)
+                name = "recipe-db-recipes-cache"
+                registry.add_manifest(f"dhhyi/{name}", 803, {"manifests": []})
+                registry.tags[(f"dhhyi/{name}", "latest")] = digest(803)
+                if unavailable:
+                    api.fail_versions.add(name)
+
+                housekeeper._clean_cache(housekeeper.packages[name])
+
+                self.assertEqual(api.deleted, [])
+                self.assertEqual(len(housekeeper.failures), 1)
+
+    def test_release_graph_reads_are_bounded_parallel_and_deduplicated(self):
+        api, registry = build_fixture()
+        api.releases = []
+        api.versions["recipe-db-releases"] = api.versions["recipe-db-releases"][-2:]
+        images = {}
+        for index in range(7):
+            root, _, _ = image_graph(
+                registry, "dhhyi/recipe-db-recipes",
+                10000 + index, 11000 + index, 12000 + index,
+            )
+            api.versions["recipe-db-recipes"].append(
+                version(10000 + index, 10000 + index, NOW)
+            )
+            images[str(index)] = f"ghcr.io/dhhyi/recipe-db-recipes@{root}"
+        images["duplicate"] = images["0"]
+        for blob in (505, 506):
+            registry.blobs[("dhhyi/recipe-db-releases", digest(blob))] = json.dumps({
+                "schemaVersion": 2, "images": images, "migrations": [],
+            }).encode()
+        housekeeper = HOUSEKEEPING.Housekeeper(
+            api, registry, "dhhyi", "recipe-db", now=NOW, output=lambda _: None
+        )
+        housekeeper._record_package_inventory(api.packages)
+        protect = housekeeper._protect_image_reference
+        barrier = threading.Barrier(6, timeout=5)
+        lock = threading.Lock()
+        active = maximum = calls = 0
+
+        def verify(*reference):
+            nonlocal active, maximum, calls
+            with lock:
+                active += 1
+                calls += 1
+                current = calls
+                maximum = max(maximum, active)
+            try:
+                if current <= 6:
+                    barrier.wait()
+                return protect(*reference)
+            finally:
+                with lock:
+                    active -= 1
+
+        with patch.object(housekeeper, "_protect_image_reference", side_effect=verify):
+            housekeeper._protect_release_inventories(housekeeper.packages)
+
+        self.assertEqual(housekeeper.failures, [])
+        self.assertEqual(calls, 7)
+        self.assertEqual(maximum, 6)
+        self.assertEqual(len(housekeeper.protected["recipe-db-recipes"]), 21)
+
     def test_malformed_package_inventory_prevents_all_deletion(self):
         api, registry = build_fixture()
         api.packages.append({"repository": {"full_name": "dhhyi/recipe-db"}})
@@ -551,6 +651,66 @@ class GhcrHousekeepingTests(unittest.TestCase):
         api = HOUSEKEEPING.GitHubAPI("workflow-token")
         with self.assertRaisesRegex(HOUSEKEEPING.HousekeepingError, "GHCR_INVENTORY_TOKEN"):
             api.list_packages("dhhyi")
+
+    def test_registry_reuses_bearer_token_and_refreshes_after_expiry(self):
+        registry = HOUSEKEEPING.Registry()
+        challenge = 'Bearer realm="https://ghcr.io/token",scope="repository:dhhyi/test:pull"'
+
+        def response(body):
+            result = io.BytesIO(body)
+            result.headers = {}
+            return result
+
+        def unauthorized():
+            return HTTPError(
+                "https://ghcr.io/v2/dhhyi/test/manifests/latest", 401, "unauthorized",
+                {"WWW-Authenticate": challenge}, io.BytesIO(),
+            )
+
+        with patch.object(HOUSEKEEPING, "urlopen", side_effect=[
+            unauthorized(), response(b'{"token":"first"}'), response(b"one"),
+            response(b"two"), unauthorized(), response(b'{"token":"second"}'),
+            response(b"three"),
+        ]) as opened:
+            for reference in ("one", "two", "three"):
+                body, _ = registry._request(
+                    f"https://ghcr.io/v2/dhhyi/test/manifests/{reference}", "dhhyi/test"
+                )
+                self.assertEqual(body.decode(), reference)
+
+        requests = [call.args[0] for call in opened.call_args_list]
+        self.assertEqual(requests[3].get_header("Authorization"), "Bearer first")
+        self.assertEqual(requests[6].get_header("Authorization"), "Bearer second")
+
+    def test_registry_retries_body_timeout_and_transient_http_error(self):
+        broken = io.BytesIO()
+        broken.headers = {}
+        recovered = io.BytesIO(b"ok")
+        recovered.headers = {}
+        with patch.object(broken, "read", side_effect=TimeoutError("body timed out")), \
+                patch.object(HOUSEKEEPING, "urlopen", side_effect=[
+            broken,
+            HTTPError("https://ghcr.io/test", 503, "unavailable", {}, io.BytesIO()),
+            recovered,
+        ]) as opened, patch.object(HOUSEKEEPING.time, "sleep") as sleep:
+            body, _ = HOUSEKEEPING.Registry()._request("https://ghcr.io/test", "test")
+
+        self.assertEqual(body, b"ok")
+        self.assertEqual(opened.call_count, 3)
+        self.assertEqual(sleep.call_count, 2)
+
+    def test_registry_stops_after_bounded_retries_and_does_not_retry_not_found(self):
+        for status, attempts in ((503, 3), (404, 1)):
+            with self.subTest(status=status):
+                errors = [
+                    HTTPError("https://ghcr.io/test", status, "failure", {}, io.BytesIO())
+                    for _ in range(attempts)
+                ]
+                with patch.object(HOUSEKEEPING, "urlopen", side_effect=errors) as opened, \
+                        patch.object(HOUSEKEEPING.time, "sleep"):
+                    with self.assertRaisesRegex(HOUSEKEEPING.HousekeepingError, f"HTTP {status}"):
+                        HOUSEKEEPING.Registry()._request("https://ghcr.io/test", "test")
+                self.assertEqual(opened.call_count, attempts)
 
     def test_package_version_digest_is_kept_even_without_tags(self):
         result = HOUSEKEEPING.parse_versions(
