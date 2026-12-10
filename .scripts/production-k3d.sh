@@ -375,7 +375,7 @@ pull_release() {
 render() {
   application_project_metadata_to_jsonl "$release_root" "$work/projects.jsonl"
   local monitoring_file monitoring_output
-  for monitoring_file in prometheus.yml grafana-datasources.yml grafana-dashboards.yml overview.json diagnostics.json; do
+  for monitoring_file in prometheus.yml grafana-datasources.yml grafana-dashboards.yml overview.json diagnostics.json traefik.json; do
     monitoring_output=$work/$monitoring_file
     if [[ -f $release_root/monitoring/$monitoring_file ]]; then
       cp -- "$release_root/monitoring/$monitoring_file" "$monitoring_output"
@@ -383,6 +383,14 @@ render() {
       : > "$monitoring_output"
     fi
   done
+  if [[ -s $work/traefik.json && -s $work/overview.json ]]; then
+    jq -e '[.panels[] | select(.id == 6)] | length == 1 and
+      (.[0].targets | length == 1) and
+      (.[0].targets[0].expr | type == "string" and
+        (split("entrypoint=~\"__PUBLIC_ENTRYPOINTS__\"") | length == 3))' \
+      "$work/overview.json" > /dev/null \
+      || production_fail "monitoring overview must retain both public entrypoint markers"
+  fi
   jq -n --slurpfile config "$work/config.json" --slurpfile projects "$work/projects.jsonl" \
     --slurpfile release "$work/pulled/release.json" --arg artifact "$artifact" \
     --rawfile nats "$release_root/message-bus/nats.conf" \
@@ -393,10 +401,11 @@ render() {
     --rawfile prometheusConfig "$work/prometheus.yml" \
     --rawfile grafanaDatasources "$work/grafana-datasources.yml" \
     --rawfile grafanaDashboards "$work/grafana-dashboards.yml" \
+    --rawfile grafanaTraefik "$work/traefik.json" \
     --rawfile grafanaOverview "$work/overview.json" \
     --rawfile grafanaDiagnostics "$work/diagnostics.json" \
     '{config:$config[0],projects:$projects,release:$release[0],artifact:$artifact,
-      files:{nats:$nats,maintenanceNginx:$maintenanceNginx,maintenanceHtml:$maintenanceHtml,oauthConfig:$oauthConfig,designNginx:$designNginx,prometheusConfig:$prometheusConfig,grafanaDatasources:$grafanaDatasources,grafanaDashboards:$grafanaDashboards,grafanaOverview:$grafanaOverview,grafanaDiagnostics:$grafanaDiagnostics}}' \
+      files:({nats:$nats,maintenanceNginx:$maintenanceNginx,maintenanceHtml:$maintenanceHtml,oauthConfig:$oauthConfig,designNginx:$designNginx,prometheusConfig:$prometheusConfig,grafanaDatasources:$grafanaDatasources,grafanaDashboards:$grafanaDashboards,grafanaOverview:($grafanaOverview | gsub("__PUBLIC_ENTRYPOINTS__"; if $config[0].target == "pi" then "websecure|public-http" else "web" end)),grafanaDiagnostics:$grafanaDiagnostics} + (if $grafanaTraefik == "" then {} else {grafanaTraefik:$grafanaTraefik} end))}' \
     > "$work/template-values.json"
   local storage_input
   local storage_inputs=()
