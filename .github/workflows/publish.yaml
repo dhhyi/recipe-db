@@ -138,7 +138,6 @@ jobs:
         id: checks
         env:
           BAZEL_DIAGNOSTICS_DIR: ${{ runner.temp }}/bazel-diagnostics
-          BUILDKIT_PROGRESS: plain
         run: |
           mise run --raw generate-bazel-build
           mise run --raw bazel build \
@@ -151,13 +150,6 @@ jobs:
             --action_env=DEVCONTAINER_KEEP_RUNNING \
             --execution_log_json_file="$RUNNER_TEMP/bazel-check-execution.json" \
             --jobs=1 --disk_cache="$HOME/.cache/bazel-disk" //:all
-
-      - name: Diagnose GraphQL devcontainer build failure
-        if: failure() && steps.checks.outcome == 'failure'
-        continue-on-error: true
-        env:
-          BUILDKIT_PROGRESS: plain
-        run: devcontainer build --workspace-folder graphql --log-level debug
 
       - name: Bazel script test suites
         id: script-tests
