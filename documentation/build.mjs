@@ -232,7 +232,7 @@ async function target(page, raw, image = false) {
       `${page.source}: ignored or private local target ${raw} (${relative})`,
     );
   }
-  if (checkLinks) {
+  if (checkLinks || /\.md$/i.test(relative)) {
     const absolute = path.join(root, relative);
     let info;
     let resolved;
@@ -277,6 +277,21 @@ async function target(page, raw, image = false) {
   return `${github}${repositoryPath}${query}${hash}`;
 }
 
+async function checkSrcset(page, value) {
+  let rest = value;
+  while (rest) {
+    rest = rest.replace(/^[\s,]+/, "");
+    if (!rest) break;
+    const token = /^\S+/.exec(rest)[0];
+    rest = rest.slice(token.length);
+    await target(page, token.replace(/,+$/, ""), true);
+    if (!token.endsWith(",")) {
+      const separator = rest.indexOf(",");
+      rest = separator < 0 ? "" : rest.slice(separator + 1);
+    }
+  }
+}
+
 for (const page of pages.values()) {
   const html = parseHtml(page.html, { decodeEntities: true });
   const nodes = [];
@@ -286,10 +301,24 @@ for (const page of pages.values()) {
       node.attribs.href = await target(page, node.attribs.href);
     }
     if (
-      ["img", "source", "video", "audio"].includes(node.name) &&
+      ["img", "source", "video", "audio", "iframe", "embed", "track"].includes(
+        node.name,
+      ) &&
       node.attribs.src !== undefined
     ) {
       node.attribs.src = await target(page, node.attribs.src, true);
+    }
+    if (
+      ["img", "source"].includes(node.name) &&
+      node.attribs.srcset !== undefined
+    ) {
+      await checkSrcset(page, node.attribs.srcset);
+    }
+    if (node.name === "video" && node.attribs.poster !== undefined) {
+      node.attribs.poster = await target(page, node.attribs.poster, true);
+    }
+    if (node.name === "object" && node.attribs.data !== undefined) {
+      node.attribs.data = await target(page, node.attribs.data, true);
     }
     if (node.name === "pre" && node.attribs.class === "mermaid") {
       const links = JSON.parse(node.attribs["data-links"]);
