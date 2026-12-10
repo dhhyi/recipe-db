@@ -201,7 +201,7 @@ telemetry_rules() {
         {name:"first-watch-error",input:($base + [series("kube_state_metrics_watch_total{job=\"kube-state-metrics-self\",scope=\"recipe-db\",result=\"error\",resource=\"*v1.EndpointSlice\"}";"_ _ 1+0x28")]),t:"2m",v:2},
         {name:"old-first-list-error",input:($base + [series("kube_state_metrics_list_total{job=\"kube-state-metrics-self\",scope=\"recipe-db\",result=\"error\",resource=\"*v1.Service\"}";"_ _ 1+0x28")]),t:"8m",v:1},
         {name:"old-first-watch-error",input:($base + [series("kube_state_metrics_watch_total{job=\"kube-state-metrics-self\",scope=\"recipe-db\",result=\"error\",resource=\"*v1.EndpointSlice\"}";"_ _ 1+0x28")]),t:"8m",v:1},
-        {name:"first-error-after-restart",input:(($base | map(if .series == "process_start_time_seconds{job=\"kube-state-metrics-self\",scope=\"recipe-db\"}" then .values="0+0x13 420+0x16" else . end)) + [series("kube_state_metrics_list_total{job=\"kube-state-metrics-self\",scope=\"recipe-db\",result=\"error\",resource=\"*v1.Service\"}";"1+0x30")]),t:"8m",v:2},
+        {name:"error-counter-after-restart",input:(($base | map(if .series == "process_start_time_seconds{job=\"kube-state-metrics-self\",scope=\"recipe-db\"}" then .values="0+0x13 420+0x16" else . end)) + [series("kube_state_metrics_list_total{job=\"kube-state-metrics-self\",scope=\"recipe-db\",result=\"error\",resource=\"*v1.Service\"}";"1+0x30")]),t:"8m",v:2},
         {name:"unobserved-resource",input:($base | map(select(.series | contains("resource=\"*v1.Service\"") | not))),t:"2m",v:2},
         {name:"expired-watch-freshness",input:$base,t:"13m",v:2}
       ] | map({
