@@ -1,3 +1,10 @@
+---
+publish: true
+eleventyNavigation:
+  key: Recipes
+  parent: Projects
+---
+
 # Recipes
 
 Recipe storage service implemented in [Elixir](https://elixir-lang.org/) with [Plug](https://hexdocs.pm/plug/), [Bandit](https://hexdocs.pm/bandit/), and [SQLite](https://sqlite.org/) through [Exqlite](https://hexdocs.pm/exqlite/).
