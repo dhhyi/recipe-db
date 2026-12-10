@@ -1845,9 +1845,12 @@ while [[ $1 != --data-values-file ]]; do shift; done
 if jq -e 'has("artifact")' "$2" > /dev/null; then jq -r '.artifact' "$2" >> "$MOCK_LOG.rendered-artifacts"; fi
 if jq -e 'has("config")' "$2" > /dev/null; then
   jq -e 'keys == ["artifact","config","files","projects","release"]
-    and (.files | keys) == ["designNginx","grafanaDashboards","grafanaDatasources",
+    and (.files | del(.grafanaTraefik) | keys) == ["designNginx","grafanaDashboards","grafanaDatasources",
       "grafanaDiagnostics","grafanaOverview","maintenanceHtml","maintenanceNginx",
-      "nats","oauthConfig","prometheusConfig"]' "$2" > /dev/null || exit 1
+      "nats","oauthConfig","prometheusConfig"]
+    and (if .files | has("grafanaTraefik") then
+      .files.grafanaTraefik | type == "string" and length > 0
+      else true end)' "$2" > /dev/null || exit 1
   if [[ $MOCK_RESTORE == true ]]; then
     jq -c '. as $input |
       (["graphql","recipes","images","tags","search","browse","nats","typesense","browse-maintenance"] +
