@@ -20,7 +20,7 @@ mise exec -- jq -n --args '
     "runOnSave.commands": ([
       {
         match: "(^|/)\\.gitignore$",
-        command: "cd ${workspaceFolder} && mise run sync-ignore-files",
+        command: "cd ${workspaceFolder} && mise run sync-files",
         runningStatusMessage: "synchronizing...",
         finishStatusMessage: "synchronizing ✔"
       },

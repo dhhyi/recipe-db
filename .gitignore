@@ -33,6 +33,7 @@ recipe-db.graphqls
 /*/playwright-profiles.js
 .dockerignore
 /design/Dockerfile.dockerignore
+/documentation/Dockerfile.dockerignore
 *.log*
 traefik.yml
 oauth2-proxy-alpha.yml

@@ -19,7 +19,8 @@ setup() {
   export MISE_STATE_DIR="$BATS_TEST_TMPDIR/mise-state"
   export MISE_CONFIG_DIR="$BATS_TEST_TMPDIR/mise-config"
   export MISE_TASK_RUN_AUTO_INSTALL=false
-  mkdir -p example design/src
+  mkdir -p example design/src documentation
+  printf '%s\n' 'FROM scratch' > documentation/Dockerfile
   git init -q
   printf '%s\n' '*.tmp' > .gitignore
   printf '%s\n' 'name: example' '---' 'category: backend' > example/.project.yaml
@@ -490,6 +491,7 @@ EOF
   run sh .scripts/sync-vscode-settings.sh
   [ "$status" -eq 0 ]
   jq -e '.["runOnSave.commands"] | any(.[]; .command == "cd ${workspaceFolder} && mise run sync-files && mise run sync-devcontainer:example")' .vscode/settings.json
+  jq -e '.["runOnSave.commands"] | any(.[]; .match == "(^|/)\\.gitignore$" and .command == "cd ${workspaceFolder} && mise run sync-files")' .vscode/settings.json
 }
 
 mock_devcontainer_generator() {
@@ -879,12 +881,13 @@ mock_sync_steps() {
 description = "Mock devcontainer synchronization"
 run = """
 test -f sync-tailwind.done
+test -f sync-documentation-context.done
 test -f sync-ignore-files.done
 test -f sync-vscode-settings.done
 touch sync-devcontainers.done
 """
 EOF
-  for script in check-forbidden-files sync-tailwind sync-ignore-files sync-vscode-settings \
+  for script in check-forbidden-files sync-tailwind sync-documentation-context sync-ignore-files sync-vscode-settings \
     export-graphql-schema merge-graphql-schemas generate-bazel-build generate-docker-compose; do
     mock_task_body ".scripts/$script.sh" << 'EOF'
 set -eu
@@ -1037,6 +1040,7 @@ EOF
 
   [ "$status" -eq 19 ]
   [ ! -f sync-tailwind.done ]
+  [ ! -f sync-documentation-context.done ]
   [ ! -f sync-ignore-files.done ]
   [ ! -f sync-vscode-settings.done ]
 }
