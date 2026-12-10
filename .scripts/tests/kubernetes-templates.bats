@@ -280,7 +280,7 @@ render() {
     and all(.items[]; .kind != "Secret")
     and all(.items[] | select(.kind == "Deployment");
       .spec.replicas == 1 and .spec.strategy.type == "Recreate"
-      and .spec.template.spec.automountServiceAccountToken == false
+      and .spec.template.spec.automountServiceAccountToken == (.metadata.name == "kube-state-metrics")
       and (.spec.template.spec.containers[0].readinessProbe != null)
       and (.spec.template.spec.containers[0].startupProbe != null))
   ' manifests.json
