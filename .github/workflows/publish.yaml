@@ -138,6 +138,7 @@ jobs:
         id: checks
         env:
           BAZEL_DIAGNOSTICS_DIR: ${{ runner.temp }}/bazel-diagnostics
+          BUILDKIT_PROGRESS: plain
         run: |
           mise run --raw generate-bazel-build
           mise run --raw bazel build \
