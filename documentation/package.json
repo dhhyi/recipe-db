@@ -12,7 +12,7 @@
     "globby": "14.1.0",
     "htmlparser2": "10.0.0",
     "dom-serializer": "2.0.0",
-    "markdown-it": "14.1.1",
+    "markdown-it": "14.3.3",
     "markdown-it-anchor": "10.1.0",
     "mermaid": "12.4.1",
     "yaml": "2.8.3"
