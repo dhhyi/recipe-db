@@ -50,6 +50,28 @@ EOF
     END {if (shares != 2) exit 1}' "$MOCK_LOG"
 }
 
+@test "changing Prometheus configuration changes its deployed pod checksum" {
+  monitoring_release
+  mv bin/kubectl bin/kubectl-double
+  cat > bin/kubectl << 'EOF'
+#!/usr/bin/env bash
+if [[ $* == *"apply -f "*application.yml ]]; then
+  yq -r 'select(.kind == "Deployment" and .metadata.name == "prometheus") |
+    .spec.template.metadata.annotations."recipe-db/secrets-checksum"' "${@: -1}" >> "$MOCK_LOG.prometheus-checksums"
+fi
+exec "$(dirname "$0")/kubectl-double" "$@"
+EOF
+  chmod +x bin/kubectl
+  run bash .scripts/production-k3d.sh deploy "$VALUES" "$ARTIFACT"
+  [ "$status" -eq 0 ]
+  printf '\n# changed scrape configuration\n' >> monitoring/prometheus.yml
+  run bash .scripts/production-k3d.sh deploy "$VALUES" "$ARTIFACT"
+  [ "$status" -eq 0 ]
+  [ "$(wc -l < "$MOCK_LOG.prometheus-checksums")" -eq 2 ]
+  [ "$(grep -Ec '^[0-9a-f]{64}$' "$MOCK_LOG.prometheus-checksums")" -eq 2 ]
+  [ "$(sort -u "$MOCK_LOG.prometheus-checksums" | wc -l)" -eq 2 ]
+}
+
 @test "monitoring provisioning failure is not reported as a successful deployment" {
   monitoring_release
   export MOCK_GRAFANA_SHARE_FAIL=true
@@ -96,11 +118,14 @@ EOF
     and any(.[]; .kind == "Deployment" and .metadata.name == "grafana"
       and any(.spec.template.spec.containers[0].volumeMounts[];
         .name == "grafana-dashboard-traefik" and .mountPath == "/var/lib/grafana/dashboards/traefik")
-      and any(.spec.template.spec.volumes[]; .configMap.name == "grafana-dashboard-traefik"))
+      and any(.spec.template.spec.volumes[];
+        .name == "grafana-dashboard-traefik" and .configMap.name == "grafana-dashboard-traefik"))
     and all(.[] | select(.kind == "Job" and .metadata.name == "grafana-public-share");
       (.spec.template.spec.containers[0].args | tostring | contains("recipe-db-traefik") | not))
   '
   rm monitoring/traefik.json
+  jq 'del(.panels[] | select(.id == 6))' monitoring/overview.json > old-overview.json
+  mv old-overview.json monitoring/overview.json
   run bash .scripts/production-k3d.sh render "$VALUES" "$ARTIFACT"
   [ "$status" -eq 0 ]
   printf '%s\n' "$output" | yq -o=json -I=0 '.' | jq -s -e '
@@ -115,6 +140,20 @@ EOF
     .targets[0].expr == "min by (job) (up)")' "$BATS_TEST_DIRNAME/../../monitoring/overview.json"
 }
 
+@test "new releases reject an exported overview with substituted entrypoints" {
+  monitoring_release
+  cp monitoring/overview.json original-overview.json
+  for substitution in sub gsub; do
+    jq --arg substitution "$substitution" '(.panels[] | select(.id == 6) | .targets[0].expr) |=
+      if $substitution == "sub" then sub("__PUBLIC_ENTRYPOINTS__"; "web")
+      else gsub("__PUBLIC_ENTRYPOINTS__"; "web") end' original-overview.json > monitoring/overview.json
+    run bash .scripts/production-k3d.sh render "$VALUES" "$ARTIFACT"
+    [ "$status" -ne 0 ]
+    [[ $output == *"monitoring overview must retain both public entrypoint markers"* ]]
+  done
+  run ! grep -Eq '^(kubectl|k3d|docker)' "$MOCK_LOG"
+}
+
 @test "public traffic selects only externally exposed entrypoints for each target" {
   monitoring_release
   run bash .scripts/production-k3d.sh render "$VALUES" "$ARTIFACT"
@@ -122,7 +161,7 @@ EOF
   printf '%s\n' "$output" | yq -o=json -I=0 '.' | jq -s -e '
     any(.[]; .kind == "ConfigMap" and .metadata.name == "grafana-dashboard-overview"
       and (.data["overview.json"] | fromjson | .panels[] | select(.id == 6) |
-        .targets[0].expr | contains("entrypoint=~\"web\"")))'
+        .targets[0].expr | split("entrypoint=~\"web\"") | length == 3))'
   set_value '.target="pi" | .cluster="recipe-db-pi" | .context="explicit-pi" |
     .origin="https://recipes.example.org" | .storageClass="recipe-db-retained" |
     .https={hostname:"recipes.example.org"} |
@@ -135,5 +174,5 @@ EOF
   printf '%s\n' "$output" | yq -o=json -I=0 '.' | jq -s -e '
     any(.[]; .kind == "ConfigMap" and .metadata.name == "grafana-dashboard-overview"
       and (.data["overview.json"] | fromjson | .panels[] | select(.id == 6) |
-        .targets[0].expr | contains("entrypoint=~\"websecure|public-http\"")))'
+        .targets[0].expr | split("entrypoint=~\"websecure|public-http\"") | length == 3))'
 }

@@ -383,6 +383,14 @@ render() {
       : > "$monitoring_output"
     fi
   done
+  if [[ -s $work/traefik.json && -s $work/overview.json ]]; then
+    jq -e '[.panels[] | select(.id == 6)] | length == 1 and
+      (.[0].targets | length == 1) and
+      (.[0].targets[0].expr | type == "string" and
+        (split("entrypoint=~\"__PUBLIC_ENTRYPOINTS__\"") | length == 3))' \
+      "$work/overview.json" > /dev/null \
+      || production_fail "monitoring overview must retain both public entrypoint markers"
+  fi
   jq -n --slurpfile config "$work/config.json" --slurpfile projects "$work/projects.jsonl" \
     --slurpfile release "$work/pulled/release.json" --arg artifact "$artifact" \
     --rawfile nats "$release_root/message-bus/nats.conf" \
