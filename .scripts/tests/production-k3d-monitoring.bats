@@ -114,7 +114,8 @@ EOF
   [ "$status" -eq 0 ]
   printf '%s\n' "$output" | yq -o=json -I=0 '.' | jq -s --rawfile dashboard monitoring/traefik.json -e '
     any(.[]; .kind == "ConfigMap" and .metadata.name == "grafana-dashboard-traefik"
-      and .data["traefik.json"] == $dashboard)
+      and .data["traefik.json"] == $dashboard
+      and (.data["traefik.json"] | fromjson | .editable == true))
     and any(.[]; .kind == "Deployment" and .metadata.name == "grafana"
       and any(.spec.template.spec.containers[0].volumeMounts[];
         .name == "grafana-dashboard-traefik" and .mountPath == "/var/lib/grafana/dashboards/traefik")
@@ -154,7 +155,8 @@ EOF
   run ! grep -Eq '^(kubectl|k3d|docker)' "$MOCK_LOG"
 }
 
-@test "public traffic selects only externally exposed entrypoints for each target" {
+@test "target-specific traffic and dashboard edit policies are rendered" {
+  set -o pipefail
   monitoring_release
   run bash .scripts/production-k3d.sh render "$VALUES" "$ARTIFACT"
   [ "$status" -eq 0 ]
@@ -162,6 +164,10 @@ EOF
     any(.[]; .kind == "ConfigMap" and .metadata.name == "grafana-dashboard-overview"
       and (.data["overview.json"] | fromjson | .panels[] | select(.id == 6) |
         .targets[0].expr | split("entrypoint=~\"web\"") | length == 3))'
+  printf '%s\n' "$output" | yq -o=json -I=0 '.' \
+    | jq -sr '[.[] | select(.kind == "ConfigMap" and .metadata.name == "grafana-dashboards") |
+      .data["dashboards.yml"]] | if length == 1 then .[0] else error("missing provider") end' \
+    | yq -o=json '.' | jq -e '.providers | length == 1 and .[0].allowUiUpdates == true'
   set_value '.target="pi" | .cluster="recipe-db-pi" | .context="explicit-pi" |
     .origin="https://recipes.example.org" | .storageClass="recipe-db-retained" |
     .https={hostname:"recipes.example.org"} |
@@ -175,4 +181,8 @@ EOF
     any(.[]; .kind == "ConfigMap" and .metadata.name == "grafana-dashboard-overview"
       and (.data["overview.json"] | fromjson | .panels[] | select(.id == 6) |
         .targets[0].expr | split("entrypoint=~\"websecure|public-http\"") | length == 3))'
+  printf '%s\n' "$output" | yq -o=json -I=0 '.' \
+    | jq -sr '[.[] | select(.kind == "ConfigMap" and .metadata.name == "grafana-dashboards") |
+      .data["dashboards.yml"]] | if length == 1 then .[0] else error("missing provider") end' \
+    | yq -o=json '.' | jq -e '.providers | length == 1 and .[0].allowUiUpdates == false'
 }

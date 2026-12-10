@@ -54,7 +54,7 @@
     ]
   },
   "description": "Adapted from the Traefik Official Kubernetes Dashboard, Grafana dashboard 17347 revision 9 (https://grafana.com/grafana/dashboards/17347/), https://github.com/traefik/traefik/tree/master/contrib/grafana. Copyright 2016–2020 Containous SAS; 2020–2025 Traefik Labs; MIT license, see monitoring/traefik.LICENSE.",
-  "editable": false,
+  "editable": true,
   "fiscalYearStartMonth": 0,
   "gnetId": 17347,
   "graphTooltip": 0,
