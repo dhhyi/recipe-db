@@ -158,6 +158,8 @@ project_default_docker_ignores > "$temporary_directory/project-default-ignores"
   }' "$entries"
   echo
   root_docker_ignores
+  # This generated stylesheet is an intentional Design build input.
+  echo '!/design/src/tailwind-sources.css'
   echo
   prefix_ignore_rules design docker < "$temporary_directory/project-root-ignores"
   echo

@@ -1,3 +1,10 @@
+---
+publish: true
+eleventyNavigation:
+  key: Testing
+  order: 2
+---
+
 # Testing guide
 
 This guide helps contributors and AI agents choose where behavior should be tested and keep script tests targeted. Use it when adding tests or reviewing existing coverage.

@@ -55,5 +55,7 @@ check: |
 integration: pnpm test
 integrationDependencies:
   - browse
+  - documentation
+  - design
   - recipes-edit
   - images-edit

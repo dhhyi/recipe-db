@@ -26,6 +26,7 @@ depends = ["check-forbidden-files"]
 run = [
   { tasks = [
     "sync-tailwind",
+    "sync-documentation-context",
     "sync-ignore-files",
     "sync-vscode-settings",
     "sync-playwright-profiles"
@@ -42,6 +43,7 @@ file = ".scripts/sync-ignore-files.sh"
 sources = [
   ".gitignore",
   ".scripts/lib/ignore-rules.sh",
+  "**/.gitignore",
   "*/{.project.yaml,.gitignore,Dockerfile,.prettierignore}"
 ]
 outputs = [".dockerignore", ".prettierignore", "*/.dockerignore"]
@@ -53,6 +55,7 @@ file = ".scripts/sync-tailwind.sh"
 sources = [
   ".gitignore",
   ".scripts/lib/ignore-rules.sh",
+  "**/.gitignore",
   "*/.project.yaml",
   "design/Dockerfile"
 ]
@@ -61,6 +64,18 @@ outputs = [
   "design/Dockerfile",
   "design/Dockerfile.dockerignore"
 ]
+
+[sync-documentation-context]
+description = "Generate the repository Markdown Docker build context"
+file = ".scripts/sync-documentation-context.sh"
+sources = [
+  ".gitignore",
+  ".scripts/sync-documentation-context.sh",
+  ".scripts/lib/ignore-rules.sh",
+  "**/.gitignore",
+  "documentation/Dockerfile"
+]
+outputs = ["documentation/Dockerfile.dockerignore"]
 
 [sync-vscode-settings]
 description = "Generate repository VS Code settings"

@@ -4,6 +4,7 @@ load test_helper
 
 setup() {
   setup_fixture sync-tailwind.sh
+  git init -q
   mkdir -p .scripts/lib
   cp "$BATS_TEST_DIRNAME/../lib/ignore-rules.sh" .scripts/lib/
   use_mise_tools
@@ -74,7 +75,10 @@ EOF
   grep -Fx '/design/.gitignore' design/Dockerfile.dockerignore
   grep -Fx '/design/README.md' design/Dockerfile.dockerignore
   grep -Fx '/design/Dockerfile' design/Dockerfile.dockerignore
-  run -1 grep -Fx '/design/src/tailwind-sources.css' design/Dockerfile.dockerignore
+  grep -Fx '/design/src/tailwind-sources.css' design/Dockerfile.dockerignore
+  grep -Fx '!/design/src/tailwind-sources.css' design/Dockerfile.dockerignore
+  [ "$(grep -n -Fx '/design/src/tailwind-sources.css' design/Dockerfile.dockerignore | cut -d: -f1)" \
+    -lt "$(grep -n -Fx '!/design/src/tailwind-sources.css' design/Dockerfile.dockerignore | cut -d: -f1)" ]
 }
 
 @test "rejects source paths escaping the project without changing outputs" {

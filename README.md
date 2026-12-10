@@ -1,3 +1,10 @@
+---
+publish: true
+eleventyNavigation:
+  key: Home
+  order: 1
+---
+
 # Recipe DB
 
 [Visit the live Recipe DB](https://rezept-db.freeddns.org/)
@@ -19,7 +26,7 @@ There are really just three rules:
 - **Deploy a release:** [Production release cookbook](docs/production-release-cookbook.md) and [Kubernetes operations reference](docs/production-kubernetes.md).
 - **Configure and recover production:** [Private configuration and recovery](docs/production-configuration.md) and [clean Raspberry Pi rebuild](docs/raspberry-pi-rebuild.md).
 
-Individual service documentation is linked under [Technologies / Building Blocks](#technologies--building-blocks).
+Individual service documentation is linked from the [project overview](docs/projects.md).
 
 # Getting Started
 
@@ -52,60 +59,6 @@ mise run integration-tests -- --development
 ```
 
 The browser-based end-to-end suite is in [`e2e-test`](./e2e-test/).
-
-# Technologies / Building Blocks
-
-The project is organized in a mono repo. All individual projects provide docker images that can be built independently.
-
-## General Architecture
-
-Every aspect in the Recipe DB is bundled in a microservice. [Traefik](https://traefik.io/) is used to glue everything together. All individual backend services are made available to the frontend via [Apollo GraphQL](https://www.apollographql.com/). For building all of the projects in the mono repo, [Docker](https://www.docker.com/) is used as a programming language agnostic builder.
-
-## Frontend
-
-Even though the frontend parts have access to a unified GraphQL API, I want to implement the different parts with different solutions.
-
-### Parts with limited interaction — see [`browse`](./browse/README.md)
-
-### Heavy interaction
-
-Pages for adding and editing recipes and images are implemented as dedicated frontends.
-
-#### Recipe Adding and Editing — see [`recipes-edit`](./recipes-edit/README.md)
-
-#### Image Adding and Editing — see [`images-edit`](./images-edit/README.md)
-
-### Style
-
-Consistent styling including shared Web Components, see [`design`](./design/README.md)
-
-### Agent Integration
-
-Adding recipes and images from an AI agent via an [MCP](https://modelcontextprotocol.io/) server, see [`mcp`](./mcp/README.md) ([`mcp-test`](./mcp-test/README.md))
-
-## Backend
-
-The backend is organized in a variety of services where the only one _actually_ necessary is the one holding recipe data. Each service exposes a REST API which is tested with a different integration testing framework.
-
-A GraphQL gateway is used to combine all backend REST services into a single API. (see [`graphql`](./graphql/README.md) and [`graphql-test`](./graphql-test/README.md))
-
-### Recipes — see [`recipes`](./recipes/README.md) ([`recipes-test`](./recipes-test/README.md))
-
-### Ratings — see [`ratings`](./ratings/README.md) ([`ratings-test`](./ratings-test/README.md))
-
-### Images — see [`images`](./images/README.md) ([`images-test`](./images-test/README.md))
-
-### Inspiration — see [`inspirations`](./inspirations/README.md) ([`inspirations-test`](./inspirations-test/README.md))
-
-### Search — see [`search`](./search/README.md) ([`search-test`](./search-test/))
-
-### Utility Services
-
-Services with utility character.
-
-#### Link Extract — see [`link-extract`](./link-extract/README.md) ([`link-extract-test`](./link-extract-test/README.md))
-
-#### Image Inline — see [`image-inline`](./image-inline/README.md) ([`image-inline-test`](./image-inline-test/README.md))
 
 ## Dev Support
 

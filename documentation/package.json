@@ -1,0 +1,27 @@
+{
+  "name": "documentation",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "dependencies": {
+    "@11ty/eleventy": "3.1.8",
+    "@11ty/eleventy-navigation": "1.0.4",
+    "github-slugger": "2.0.0",
+    "globby": "14.1.0",
+    "htmlparser2": "10.0.0",
+    "dom-serializer": "2.0.0",
+    "markdown-it": "14.1.1",
+    "markdown-it-anchor": "10.1.0",
+    "mermaid": "12.4.1",
+    "yaml": "2.8.2"
+  },
+  "devEngines": {
+    "packageManager": {
+      "name": "pnpm",
+      "version": "12.6.0",
+      "onFail": "error"
+    }
+  }
+}

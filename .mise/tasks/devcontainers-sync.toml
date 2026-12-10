@@ -51,6 +51,17 @@ outputs = [
   "design/.update_devcontainer.sh",
 ]
 
+["sync-devcontainer:documentation"]
+description = "Synchronize the documentation devcontainer"
+shell = "bash -o pipefail -c"
+run = "curl -fsSL https://raw.githubusercontent.com/dhhyi/devcontainer-creator/dist/bundle.js | node - documentation/.project.yaml documentation"
+sources = ["documentation/.project.yaml"]
+outputs = [
+  "documentation/.devcontainer/devcontainer.json",
+  "documentation/.devcontainer/Dockerfile",
+  "documentation/.update_devcontainer.sh",
+]
+
 ["sync-devcontainer:e2e-test"]
 description = "Synchronize the e2e-test devcontainer"
 shell = "bash -o pipefail -c"

@@ -399,6 +399,57 @@ EOF
   cmp original-migrator-tests-rule migrator-tests-rule
 }
 
+@test "documentation project and link validation track distinct repository inputs" {
+  mkdir -p documentation/.devcontainer docs private
+  cat > documentation/.project.yaml << 'EOF'
+name: documentation
+---
+check: echo checked
+EOF
+  printf '%s\n' '.devcontainer/' 'private/' > .gitignore
+  printf '%s\n' 'ignored.md' > docs/.gitignore
+  touch documentation/.devcontainer/devcontainer.json documentation/.devcontainer/Dockerfile \
+    documentation/site.js docs/page.MD docs/ignored.md private/secret.md example/asset.svg
+  git add -f docs/ignored.md private/secret.md
+
+  run bash .scripts/generate-bazel-build.sh
+  [ "$status" -eq 0 ]
+  for target in documentation_check documentation_precommit documentation_links_validation; do
+    sed -n "/name = \"$target\"/,/^)/p" BUILD.bazel > "$BATS_TEST_TMPDIR/$target"
+    for file in documentation/.project.yaml documentation/site.js \
+      documentation/.devcontainer/devcontainer.json documentation/.devcontainer/Dockerfile \
+      docs/page.MD docs/.gitignore .gitignore .scripts/run-in-devcontainer.sh; do
+      [ "$(grep -Fxc "        \"$file\"," "$BATS_TEST_TMPDIR/$target")" -eq 1 ]
+    done
+    run -1 grep -E 'docs/ignored.md|private/secret.md|BUILD.bazel' "$BATS_TEST_TMPDIR/$target"
+  done
+  for target in documentation_check documentation_precommit; do
+    run -1 grep -F 'example/asset.svg' "$BATS_TEST_TMPDIR/$target"
+  done
+  grep -Fx '        "example/asset.svg",' "$BATS_TEST_TMPDIR/documentation_links_validation"
+  grep -Fx '        ".scripts/run-bazel-validation.sh",' "$BATS_TEST_TMPDIR/documentation_links_validation"
+  grep -Fx '    cmd = "sh .scripts/run-bazel-validation.sh check-documentation-links && touch $@",' "$BATS_TEST_TMPDIR/documentation_links_validation"
+  grep -Fx '    tags = ["no-sandbox", "no-remote"],' "$BATS_TEST_TMPDIR/documentation_links_validation"
+
+  touch docs/new.md example/new.svg
+  run bash .scripts/generate-bazel-build.sh
+  [ "$status" -eq 0 ]
+  sed -n '/name = "documentation_check"/,/^)/p' BUILD.bazel > "$BATS_TEST_TMPDIR/check-added"
+  sed -n '/name = "documentation_links_validation"/,/^)/p' BUILD.bazel > "$BATS_TEST_TMPDIR/links-added"
+  grep -Fx '        "docs/new.md",' "$BATS_TEST_TMPDIR/check-added"
+  run -1 grep -F 'example/new.svg' "$BATS_TEST_TMPDIR/check-added"
+  grep -Fx '        "docs/new.md",' "$BATS_TEST_TMPDIR/links-added"
+  grep -Fx '        "example/new.svg",' "$BATS_TEST_TMPDIR/links-added"
+
+  rm docs/new.md example/new.svg
+  run bash .scripts/generate-bazel-build.sh
+  [ "$status" -eq 0 ]
+  sed -n '/name = "documentation_check"/,/^)/p' BUILD.bazel > "$BATS_TEST_TMPDIR/check-removed"
+  sed -n '/name = "documentation_links_validation"/,/^)/p' BUILD.bazel > "$BATS_TEST_TMPDIR/links-removed"
+  cmp "$BATS_TEST_TMPDIR/documentation_check" "$BATS_TEST_TMPDIR/check-removed"
+  cmp "$BATS_TEST_TMPDIR/documentation_links_validation" "$BATS_TEST_TMPDIR/links-removed"
+}
+
 @test "includes new untracked tests but excludes ignored files" {
   printf '%s\n' '.scripts/tests/ignored.bats' > .gitignore
   touch .scripts/tests/ignored.bats .scripts/tests/new.bats
@@ -524,14 +575,14 @@ EOF
   run bash .scripts/generate-bazel-build.sh
 
   [ "$status" -eq 0 ]
-  cp BUILD.bazel expected.BUILD
-  sed -n '/name = "example_precommit"/,/^)/p' BUILD.bazel > precommit-rule
-  grep -Fx '        ":example_format_check",' precommit-rule
+  cp BUILD.bazel "$BATS_TEST_TMPDIR/expected.BUILD"
+  sed -n '/name = "example_precommit"/,/^)/p' BUILD.bazel > "$BATS_TEST_TMPDIR/precommit-rule"
+  grep -Fx '        ":example_format_check",' "$BATS_TEST_TMPDIR/precommit-rule"
 
   run bash .scripts/generate-bazel-build.sh
 
   [ "$status" -eq 0 ]
-  cmp expected.BUILD BUILD.bazel
+  cmp "$BATS_TEST_TMPDIR/expected.BUILD" BUILD.bazel
 }
 
 @test "missing generated schemas fail without replacing the existing build file" {

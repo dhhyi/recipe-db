@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{{ eleventyNavigation.key }} | Recipe DB documentation</title>
+    <link rel="stylesheet" href="/design/styles.css">
+    <style>
+      nav[aria-label="Documentation"] {
+        flex-wrap: wrap;
+      }
+
+      nav[aria-label="Documentation"] .dropdown > summary::after {
+        display: none;
+      }
+
+      nav[aria-label="Documentation"] .dropdown > ul {
+        inset-inline-start: auto;
+        inset-inline-end: 0;
+      }
+    </style>
+    <script defer src="/documentation/assets/mermaid-lib.js"></script>
+    <script type="module" src="/documentation/assets/mermaid.js"></script>
+  </head>
+  <body>
+    <header class="container">
+      <nav aria-label="Documentation">
+        <ul><li><strong>Recipe DB documentation</strong></li></ul>
+        <ul>
+          {% for item in collections.all | eleventyNavigation %}
+            {% if item.children.length %}
+              <li>
+                <details class="dropdown">
+                  <summary role="link">{{ item.title }}</summary>
+                  <ul>
+                    <li><a href="/documentation{{ item.url }}"{% if page.url == item.url %} aria-current="page"{% endif %}>Overview</a></li>
+                    {% for child in item.children %}
+                      <li><a href="/documentation{{ child.url }}"{% if page.url == child.url %} aria-current="page"{% endif %}>{{ child.title }}</a></li>
+                    {% endfor %}
+                  </ul>
+                </details>
+              </li>
+            {% else %}
+              <li><a href="/documentation{{ item.url }}"{% if page.url == item.url %} aria-current="page"{% endif %}>{{ item.title }}</a></li>
+            {% endif %}
+          {% endfor %}
+        </ul>
+      </nav>
+    </header>
+    <main class="container">
+      {{ content | safe }}
+    </main>
+  </body>
+</html>

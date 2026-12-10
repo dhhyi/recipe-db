@@ -31,7 +31,7 @@ metadata_file() {
     cat << 'EOF'
 {
   "browse-test": ["browse"],
-  "e2e-test": ["browse", "recipes-edit", "images-edit"],
+  "e2e-test": ["browse", "documentation", "design", "recipes-edit", "images-edit"],
   "graphql-test": ["graphql", "fixtures"],
   "image-inline-test": ["image-inline", "fixtures"],
   "images-test": ["images"],

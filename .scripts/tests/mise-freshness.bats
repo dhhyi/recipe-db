@@ -23,7 +23,8 @@ setup() {
 
   git init -q
   printf '%s\n' '*.tmp' > .gitignore
-  mkdir -p fixtures graphql/src mcp design/src
+  mkdir -p fixtures graphql/src mcp design/src documentation
+  printf '%s\n' 'FROM scratch' > documentation/Dockerfile
   printf '%s\n' 'devcontainer: {}' 'traefik: {}' '---' 'category: frontend' > design/.project.yaml
   cat > design/Dockerfile << 'EOF'
 # BEGIN generated Tailwind Docker inputs
