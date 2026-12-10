@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 import hashlib
+import http.client
 import json
 import os
 import re
 import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -250,14 +253,37 @@ class GitHubAPI:
 class Registry:
     def __init__(self):
         self.tokens = {}
+        self.repository_tokens = {}
         self.manifests = {}
         self.blobs = {}
+
+    @staticmethod
+    def _read(request):
+        for attempt in range(3):
+            try:
+                with urlopen(request, timeout=30) as response:
+                    return response.read(), response.headers
+            except HTTPError as error:
+                if error.code not in (429, 500, 502, 503, 504) or attempt == 2:
+                    raise
+                error.close()
+                reason = f"HTTP {error.code}"
+            except (URLError, TimeoutError, http.client.HTTPException, ConnectionError) as error:
+                if attempt == 2:
+                    raise
+                reason = str(error)
+            print(
+                f"RETRY GHCR GET {urlparse(request.full_url).path}: {reason}",
+                file=sys.stderr,
+                flush=True,
+            )
+            time.sleep(0.2 * (2 ** attempt))
 
     @staticmethod
     def _challenge_parameters(header):
         return dict(re.findall(r'(\w+)="([^"]*)"', header or ""))
 
-    def _anonymous_token(self, challenge, repository):
+    def _anonymous_token(self, challenge, repository, refresh=False):
         parameters = self._challenge_parameters(challenge)
         realm = parameters.get("realm", "")
         parsed = urlparse(realm)
@@ -267,7 +293,7 @@ class Registry:
         if not scope.endswith(":pull"):
             raise HousekeepingError("GHCR requested a non-pull registry token")
         key = (realm, scope)
-        if key in self.tokens:
+        if key in self.tokens and not refresh:
             return self.tokens[key]
         query = urlencode(
             {
@@ -279,12 +305,12 @@ class Registry:
         )
         token_url = parsed._replace(query=query).geturl()
         try:
-            with urlopen(
-                Request(token_url, headers={"User-Agent": "recipe-db-ghcr-housekeeping"}),
-                timeout=30,
-            ) as response:
-                payload = json.loads(response.read())
-        except (HTTPError, URLError, TimeoutError, json.JSONDecodeError) as error:
+            body, _ = self._read(
+                Request(token_url, headers={"User-Agent": "recipe-db-ghcr-housekeeping"})
+            )
+            payload = json.loads(body)
+        except (HTTPError, URLError, TimeoutError, http.client.HTTPException,
+                ConnectionError, json.JSONDecodeError) as error:
             raise HousekeepingError(f"could not obtain anonymous GHCR pull token: {error}") from error
         token = payload.get("token") or payload.get("access_token")
         if not isinstance(token, str) or not token:
@@ -296,9 +322,12 @@ class Registry:
         headers = {"User-Agent": "recipe-db-ghcr-housekeeping"}
         if accept:
             headers["Accept"] = accept
+        token = self.repository_tokens.get(repository)
+        if token:
+            headers["Authorization"] = "Bearer " + token
         request = Request(url, headers=headers)
         try:
-            response = urlopen(request, timeout=30)
+            return self._read(request)
         except HTTPError as error:
             if error.code != 401:
                 detail = error.read().decode("utf-8", errors="replace")[:300]
@@ -306,29 +335,26 @@ class Registry:
                     f"GHCR GET {urlparse(url).path} returned HTTP {error.code}: {detail}"
                 ) from error
             token = self._anonymous_token(
-                error.headers.get("WWW-Authenticate"), repository
+                error.headers.get("WWW-Authenticate"), repository, refresh=bool(token)
             )
+            error.close()
+            self.repository_tokens[repository] = token
             request.add_header("Authorization", "Bearer " + token)
             try:
-                response = urlopen(request, timeout=30)
+                return self._read(request)
             except HTTPError as retry_error:
                 detail = retry_error.read().decode("utf-8", errors="replace")[:300]
                 raise HousekeepingError(
                     f"GHCR GET {urlparse(url).path} returned HTTP "
                     f"{retry_error.code}: {detail}"
                 ) from retry_error
-            except (URLError, TimeoutError) as retry_error:
+            except (URLError, TimeoutError, http.client.HTTPException, ConnectionError) as retry_error:
                 raise HousekeepingError(
                     f"GHCR GET {urlparse(url).path} failed after authentication: "
                     f"{retry_error}"
                 ) from retry_error
-        except (URLError, TimeoutError) as error:
+        except (URLError, TimeoutError, http.client.HTTPException, ConnectionError) as error:
             raise HousekeepingError(f"GHCR GET {urlparse(url).path} failed: {error}") from error
-        try:
-            with response:
-                return response.read(), response.headers
-        except (URLError, TimeoutError) as error:
-            raise HousekeepingError(f"GHCR response failed: {error}") from error
 
     @staticmethod
     def _registry_path(repository, category, reference):
@@ -672,10 +698,9 @@ class Housekeeper:
                 f"release reference {package_name}@{digest} is absent from the complete "
                 "package-version inventory"
             )
-        graph = collect_manifest_graph(
+        return collect_manifest_graph(
             self.registry, f"{self.owner}/{package_name}", digest, require_multiarch=True
         )
-        self.protected.setdefault(package_name.lower(), set()).update(graph)
 
     def _protect_release_inventories(self, records):
         release_package = records.get("recipe-db-releases")
@@ -729,25 +754,38 @@ class Housekeeper:
                     continue
                 retained_release_digests.update(unique_references)
 
-        for digest in sorted(retained_release_digests):
-            if digest not in release_package.versions_by_digest:
-                self.fail(
-                    f"protected release inventory {digest} is absent from the complete "
-                    "release package inventory",
-                    production=True,
+        verified_references = set()
+        with ThreadPoolExecutor(max_workers=6) as executor:
+            for index, digest in enumerate(sorted(retained_release_digests), start=1):
+                self.output(
+                    f"PROTECTING release={digest} progress={index}/{len(retained_release_digests)}"
                 )
-                continue
-            try:
-                references = inventory_references(release_inventory(self.registry, digest))
-                self.protected.setdefault("recipe-db-releases", set()).add(digest)
-                for package_name, image_digest in references:
-                    self._protect_image_reference(package_name, image_digest)
-            except HousekeepingError as error:
-                self.fail(
-                    f"could not identify references in protected release inventory "
-                    f"{digest}: {error}; production deletion is disabled",
-                    production=True,
-                )
+                if digest not in release_package.versions_by_digest:
+                    self.fail(
+                        f"protected release inventory {digest} is absent from the complete "
+                        "release package inventory",
+                        production=True,
+                    )
+                    continue
+                try:
+                    references = inventory_references(release_inventory(self.registry, digest))
+                    self.protected.setdefault("recipe-db-releases", set()).add(digest)
+                    pending = {
+                        reference: executor.submit(self._protect_image_reference, *reference)
+                        for reference in dict.fromkeys(references)
+                        if reference not in verified_references
+                    }
+                    for reference, future in pending.items():
+                        package_name, _ = reference
+                        graph = future.result()
+                        self.protected.setdefault(package_name.lower(), set()).update(graph)
+                        verified_references.add(reference)
+                except HousekeepingError as error:
+                    self.fail(
+                        f"could not identify references in protected release inventory "
+                        f"{digest}: {error}; production deletion is disabled",
+                        production=True,
+                    )
 
     def _delete_versions(self, record, retained, reasons):
         deleted = 0
@@ -791,6 +829,15 @@ class Housekeeper:
                 f"{self.owner}/{record.name}", "latest"
             )
             active_version = record.versions_by_digest.get(digest)
+            if active_version is None or "latest" not in active_version.tags:
+                self.output(f"REFRESH package={record.name} reason=active-cache-reference-moved")
+                record.versions = parse_versions(
+                    self.api.list_versions(self.owner, record.name)
+                )
+                record.versions_by_digest = {
+                    version.digest: version for version in record.versions
+                }
+                active_version = record.versions_by_digest.get(digest)
             if active_version is None or "latest" not in active_version.tags:
                 raise HousekeepingError(
                     "active latest cache reference is absent from the complete version inventory"
