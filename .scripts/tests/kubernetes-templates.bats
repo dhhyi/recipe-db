@@ -950,6 +950,29 @@ for stop_signal in (signal.SIGTERM, signal.SIGQUIT):
   ' manifests.json
 }
 
+@test "Traefik metrics use a private service and bounded histograms on local and Pi" {
+  for target in local pi; do
+    yq -o=json '.' "$ROOT/deploy/$target.yaml" > target.json
+    jq --slurpfile target target.json '.config = $target[0]' values.json > target-values.json
+    render target-values.json
+    jq -er '.items[] | select(.kind == "HelmChartConfig") | .spec.valuesContent' manifests.json > helm.yaml
+    yq -o=json '.' helm.yaml | jq -e '
+      .ports.metrics == {port:9100,expose:{default:false},exposedPort:9100,protocol:"TCP"}
+      and .metrics.addInternals == true
+      and .metrics.prometheus.entryPoint == "metrics"
+      and .metrics.prometheus.service.enabled == true
+      and .metrics.prometheus.serviceMonitor.enabled == false
+      and .metrics.prometheus.manualRouting == false
+      and .metrics.prometheus.addEntryPointsLabels == true
+      and .metrics.prometheus.addServicesLabels == true
+      and .metrics.prometheus.addRoutersLabels == false
+      and .metrics.prometheus.headerLabels == {}
+      and .metrics.prometheus.buckets == "0.025,0.05,0.1,0.2,0.3,0.5,0.8,1.2,2.5,5,10,30"
+      and .service.type == "LoadBalancer"
+    '
+  done
+}
+
 @test "Pi and local values share identical application definitions and storage layout" {
   render values.json
   cp manifests.json local.json

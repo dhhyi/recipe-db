@@ -255,13 +255,13 @@
 #@     config_mount("grafana-dashboard-overview", "/var/lib/grafana/dashboards/overview"),
 #@     config_mount("grafana-dashboard-diagnostics", "/var/lib/grafana/dashboards/diagnostics"),
 #@     {"name": "data", "mountPath": "/var/lib/grafana"}
-#@     ], volumes=[
+#@     ] + ([config_mount("grafana-dashboard-traefik", "/var/lib/grafana/dashboards/traefik")] if files.get("grafanaTraefik", "") else []), volumes=[
 #@     config_volume("grafana-datasources"),
 #@     config_volume("grafana-dashboards"),
 #@     config_volume("grafana-dashboard-overview"),
 #@     config_volume("grafana-dashboard-diagnostics"),
 #@     {"name": "data", "persistentVolumeClaim": {"claimName": "grafana"}}
-#@     ], readiness=probe(3000, "/api/health"), liveness=probe(3000, "/api/health"))
+#@     ] + ([config_volume("grafana-dashboard-traefik")] if files.get("grafanaTraefik", "") else []), readiness=probe(3000, "/api/health"), liveness=probe(3000, "/api/health"))
 #@     grafana["spec"]["template"]["spec"]["containers"][0]["resources"] = {"requests": {"cpu": "50m", "memory": "128Mi"}, "limits": {"memory": "512Mi"}}
 #@     grafana["metadata"]["labels"]["recipe-db.io/startup-group"] = "gateway"
 #@     workloads.extend([prometheus, grafana])
@@ -294,6 +294,9 @@
 #@   entries["grafana-dashboards"] = {"dashboards.yml": yaml.encode({"apiVersion": 1, "providers": [{"name": "Recipe DB", "orgId": 1, "folder": "Recipe DB", "type": "file", "disableDeletion": False, "updateIntervalSeconds": 30, "allowUiUpdates": cfg["target"] == "local", "options": {"path": "/var/lib/grafana/dashboards"}}]})}
 #@   entries["grafana-dashboard-overview"] = {"overview.json": files.get("grafanaOverview", "{}")}
 #@   entries["grafana-dashboard-diagnostics"] = {"diagnostics.json": files.get("grafanaDiagnostics", "{}")}
+#@   if files.get("grafanaTraefik", ""):
+#@     entries["grafana-dashboard-traefik"] = {"traefik.json": files["grafanaTraefik"]}
+#@   end
 #@   entries["design-config"] = {"default.conf": files["designNginx"]}
 #@   if google_enabled:
 #@     entries["oauth-config"] = {"oauth2-proxy.cfg": files["oauthConfig"], "alpha.yaml": yaml.encode(oauth_alpha())}
@@ -305,6 +308,9 @@
 #@   image = cfg["infrastructure"]["traefik"].split(":", 1)
 #@   values = {"image": {"registry": "docker.io", "repository": image[0], "tag": image[1]}, "deployment": {"replicas": 1}, "api": {"dashboard": True}, "providers": {"kubernetesCRD": {"enabled": False}, "kubernetesIngress": {"enabled": False}}, "volumes": [{"name": "recipe-db-routes", "mountPath": "/etc/recipe-db", "type": "secret"}], "ports": {"websecure": {"expose": {"default": False}}, "rest-internal": {"port": 3000, "expose": {"default": False}, "exposedPort": 3000, "protocol": "TCP"}, "web-internal": {"port": 3001, "expose": {"default": False}, "exposedPort": 3001, "protocol": "TCP"}}, "additionalArguments": ["--providers.file.filename=/etc/recipe-db/routes.yml", "--providers.file.watch=true", "--entrypoints.web.http.middlewares=identity-strip@file", "--entrypoints.rest-internal.http.middlewares=identity-strip@file", "--entrypoints.web-internal.http.middlewares=identity-strip@file", "--entrypoints.web.http.aliasHeadersStrategy=delete", "--entrypoints.rest-internal.http.aliasHeadersStrategy=delete", "--entrypoints.web-internal.http.aliasHeadersStrategy=delete"]}
 #@   values["ports"]["rest-internal"]["observability"] = {}
+#@   values["ports"]["metrics"] = {"port": 9100, "expose": {"default": False}, "exposedPort": 9100, "protocol": "TCP"}
+#@   # Entrypoint redirects use noop@internal and require internal metrics to be counted.
+#@   values["metrics"] = {"addInternals": True, "prometheus": {"entryPoint": "metrics", "addEntryPointsLabels": True, "addRoutersLabels": False, "addServicesLabels": True, "buckets": "0.025,0.05,0.1,0.2,0.3,0.5,0.8,1.2,2.5,5,10,30", "manualRouting": False, "headerLabels": {}, "service": {"enabled": True}, "serviceMonitor": {"enabled": False}}}
 #@   values["service"] = {"type": "LoadBalancer", "spec": {"allocateLoadBalancerNodePorts": False}}
 #@   if https_config != None:
 #@     ca = "https://acme-v02.api.letsencrypt.org/directory"

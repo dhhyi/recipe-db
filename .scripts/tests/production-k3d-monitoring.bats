@@ -24,6 +24,16 @@ EOF
   chmod +x bin/ytt
 }
 
+@test "Prometheus scrapes Traefik exactly once through its private service" {
+  yq -o=json '.' "$BATS_TEST_DIRNAME/../../monitoring/prometheus.yml" | jq -e '
+    [.scrape_configs[] | select(.job_name == "traefik")] as $jobs
+    | ($jobs | length == 1)
+    and $jobs[0].static_configs == [{targets:["traefik-metrics.kube-system.svc.cluster.local:9100"]}]
+    and ([.scrape_configs[].static_configs[]?.targets[]?
+      | select(. == "traefik-metrics.kube-system.svc.cluster.local:9100")] | length == 1)
+  '
+}
+
 @test "monitoring redeployment preserves the administrator credential and recreates the public share" {
   monitoring_release
   run bash .scripts/production-k3d.sh deploy "$VALUES" "$ARTIFACT"
@@ -74,4 +84,56 @@ EOF
   [ "$status" -ne 0 ]
   [[ $output == *"monitoring release input is missing or empty: prometheus.yml"* ]]
   run ! grep -Eq '^(kubectl|k3d|docker)' "$MOCK_LOG"
+}
+
+@test "Traefik dashboard is provisioned privately from the release and older releases still render" {
+  monitoring_release
+  run bash .scripts/production-k3d.sh render "$VALUES" "$ARTIFACT"
+  [ "$status" -eq 0 ]
+  printf '%s\n' "$output" | yq -o=json -I=0 '.' | jq -s --rawfile dashboard monitoring/traefik.json -e '
+    any(.[]; .kind == "ConfigMap" and .metadata.name == "grafana-dashboard-traefik"
+      and .data["traefik.json"] == $dashboard)
+    and any(.[]; .kind == "Deployment" and .metadata.name == "grafana"
+      and any(.spec.template.spec.containers[0].volumeMounts[];
+        .name == "grafana-dashboard-traefik" and .mountPath == "/var/lib/grafana/dashboards/traefik")
+      and any(.spec.template.spec.volumes[]; .configMap.name == "grafana-dashboard-traefik"))
+    and all(.[] | select(.kind == "Job" and .metadata.name == "grafana-public-share");
+      (.spec.template.spec.containers[0].args | tostring | contains("recipe-db-traefik") | not))
+  '
+  rm monitoring/traefik.json
+  run bash .scripts/production-k3d.sh render "$VALUES" "$ARTIFACT"
+  [ "$status" -eq 0 ]
+  printf '%s\n' "$output" | yq -o=json -I=0 '.' | jq -s -e '
+    all(.[]; .metadata.name != "grafana-dashboard-traefik")
+    and all(.[] | select(.kind == "Deployment" and .metadata.name == "grafana");
+      all(.spec.template.spec.volumes[]; .name != "grafana-dashboard-traefik"))
+  '
+}
+
+@test "public overview aggregates scrape status without exposing instance labels" {
+  jq -e 'any(.panels[]; .title == "Recent scrape success" and
+    .targets[0].expr == "min by (job) (up)")' "$BATS_TEST_DIRNAME/../../monitoring/overview.json"
+}
+
+@test "public traffic selects only externally exposed entrypoints for each target" {
+  monitoring_release
+  run bash .scripts/production-k3d.sh render "$VALUES" "$ARTIFACT"
+  [ "$status" -eq 0 ]
+  printf '%s\n' "$output" | yq -o=json -I=0 '.' | jq -s -e '
+    any(.[]; .kind == "ConfigMap" and .metadata.name == "grafana-dashboard-overview"
+      and (.data["overview.json"] | fromjson | .panels[] | select(.id == 6) |
+        .targets[0].expr | contains("entrypoint=~\"web\"")))'
+  set_value '.target="pi" | .cluster="recipe-db-pi" | .context="explicit-pi" |
+    .origin="https://recipes.example.org" | .storageClass="recipe-db-retained" |
+    .https={hostname:"recipes.example.org"} |
+    .piStorage={node:"recipe-db-pi",expectedRootUuid:"02f61d5e-92cb-4f9c-a781-099d97795020",dataRoot:"/srv/recipe-db"} |
+    .secrets."acme-account-email"=(.secrets."auth-accounts.json" | sub("auth-accounts.json$"; "acme-account-email")) |
+    del(.runtime.googleOAuthClientId, .volumes.redis, .infrastructure.oauth2Proxy,
+      .infrastructure.redis, .secrets."google-oauth-client-secret", .secrets."oauth2-cookie-secret")'
+  run bash .scripts/production-k3d.sh render "$VALUES" "$ARTIFACT"
+  [ "$status" -eq 0 ]
+  printf '%s\n' "$output" | yq -o=json -I=0 '.' | jq -s -e '
+    any(.[]; .kind == "ConfigMap" and .metadata.name == "grafana-dashboard-overview"
+      and (.data["overview.json"] | fromjson | .panels[] | select(.id == 6) |
+        .targets[0].expr | contains("entrypoint=~\"websecure|public-http\"")))'
 }

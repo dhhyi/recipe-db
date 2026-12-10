@@ -11,3 +11,7 @@ scrape_configs:
     static_configs:
       - targets:
           - grafana:3000
+  - job_name: traefik
+    static_configs:
+      - targets:
+          - traefik-metrics.kube-system.svc.cluster.local:9100
