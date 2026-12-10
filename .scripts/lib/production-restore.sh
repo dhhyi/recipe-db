@@ -7,7 +7,7 @@ production_monitoring_jq='
   def monitoring:
     .metadata.labels["app.kubernetes.io/name"] as $name |
     .metadata.labels["app.kubernetes.io/part-of"] == "recipe-db"
-    and ($name == "prometheus" or $name == "grafana" or $name == "grafana-public-share")
+    and ($name == "prometheus" or $name == "grafana" or $name == "kube-state-metrics" or $name == "grafana-public-share")
     and (.kind == "Pod" or .kind == "Deployment" or .kind == "ReplicaSet" or .kind == "Job")
     and (if .kind == "Pod" then .spec else .spec.template.spec end |
       type == "object" and (.containers | type == "array" and length > 0)
@@ -593,7 +593,7 @@ restore_migration_target() {
   kube get pvc -o json > "$work/restore-existing-pvcs.json"
   jq -e --arg ns "$namespace" --arg storage "$storage_class" \
     --argjson volumes "$(jq -c '.volumes | del(.prometheus,.grafana) | keys' "$work/config.json")" '
-    [.items[] | select(.metadata.name != "prometheus" and .metadata.name != "grafana")] as $application |
+    [.items[] | select(.metadata.name != "prometheus" and .metadata.name != "grafana" and .metadata.name != "kube-state-metrics")] as $application |
     ([$application[].metadata.name] | sort) == ($volumes | sort)
     and all($application[];
       .metadata.namespace == $ns
@@ -1692,7 +1692,7 @@ restore_import() {
 restore_prepare_workloads() {
   local saved=${1:-}
   yq -o=json -I=0 'select(.kind == "Deployment" and
-    .metadata.name != "prometheus" and .metadata.name != "grafana")' "$work/rendered.yml" | jq -s \
+    .metadata.name != "prometheus" and .metadata.name != "grafana" and .metadata.name != "kube-state-metrics")' "$work/rendered.yml" | jq -s \
     '[.[] | .metadata.name as $name | {name:$name,replicas:(.spec.replicas // 1),
       release:.spec.template.metadata.annotations["recipe-db/release"],
       mode:([.spec.template.spec.containers[]? | select(.name == $name) |
@@ -1755,7 +1755,7 @@ restore_build_stopped_manifest() {
   participants=$(jq -sr '[.[] | select(.backupRole == "authoritative-read-only" or
     .backupRole == "cleanup-participant") | .name] | join(",")' "$work/projects.jsonl") || return 1
   RESTORE_BACKENDS="$participants" yq '(select(.kind == "Deployment" and
-    .metadata.name != "prometheus" and .metadata.name != "grafana").spec.replicas) = 0 |
+    .metadata.name != "prometheus" and .metadata.name != "grafana" and .metadata.name != "kube-state-metrics").spec.replicas) = 0 |
     (select(.kind == "Deployment" and
       (.metadata.name as $name | strenv(RESTORE_BACKENDS) | split(",") | contains([$name])) and
       .spec.template.spec.initContainers != null and
@@ -1786,7 +1786,7 @@ restore_validate_stopped_manifest() {
     def backupcontainer($name):
       [.spec.template.spec.containers[]? | select(.name == $name) | mode] == [["backup"]];
     ($deployments[0] | type == "array" and length > 0) and
-    all($deployments[0][] | select(.metadata.name != "prometheus" and .metadata.name != "grafana");
+    all($deployments[0][] | select(.metadata.name != "prometheus" and .metadata.name != "grafana" and .metadata.name != "kube-state-metrics");
       (.spec.replicas // 1) == 0) and
     ([$deployments[0][] | select(.metadata.name == "graphql")] | length) == 1 and
     all($deployments[0][] | select(.metadata.name == "graphql"); backupcontainer("graphql")) and
@@ -1806,7 +1806,7 @@ restore_validate_stopped_manifest() {
 
 restore_preflight_startup_inventory() {
   yq -o=json -I=0 'select(.kind == "Deployment" and
-    .metadata.name != "prometheus" and .metadata.name != "grafana")' "$work/rendered.yml" \
+    .metadata.name != "prometheus" and .metadata.name != "grafana" and .metadata.name != "kube-state-metrics")' "$work/rendered.yml" \
     | jq -s '.' > "$work/reset-startup-rendered.json" || return 1
   jq '{items:.}' "$work/reset-startup-rendered.json" > "$work/reset-startup-prospective.json" || return 1
   lifecycle_inventory "$work/reset-startup-prospective.json" "$work/reset-startup-rendered.json" \
@@ -1864,7 +1864,7 @@ restore_validate_startup_inventory() {
   restore_load_startup_inventory || return 1
   yq -o=json -I=0 'select(.kind == "Deployment")' "$work/restore-stopped.yml" \
     | jq -s '.' > "$work/restore-startup-stopped.json" || return 1
-  jq -e 'all(.items[] | select(.metadata.name != "prometheus" and .metadata.name != "grafana");
+  jq -e 'all(.items[] | select(.metadata.name != "prometheus" and .metadata.name != "grafana" and .metadata.name != "kube-state-metrics");
     (.spec.replicas // 1) == 0 and (.status.replicas // 0) == 0)
     and any(.items[]; .metadata.name == "graphql" and
       ([.spec.template.spec.containers[] | select(.name == "graphql") |
@@ -1981,7 +1981,7 @@ restore_start() {
   backup_projection_route 4001 || return 1
   jq -r '.[] | select(.name != "graphql" and .name != "search" and .name != "browse"
     and .name != "nats" and .name != "typesense" and .name != "redis" and .name != "browse-maintenance"
-    and .name != "prometheus" and .name != "grafana") | .name' \
+    and .name != "prometheus" and .name != "grafana" and .name != "kube-state-metrics") | .name' \
     "$work/prior-workloads.json" > "$work/restore-legacy-workloads" || return 1
   while IFS= read -r name; do
     replicas=$(jq -er --arg name "$name" '.[] | select(.name == $name) | .replicas' "$work/prior-workloads.json") || return 1
@@ -3181,7 +3181,7 @@ restore_run() {
       || production_fail "restored workloads do not match the previous immutable release"
     jq -e --slurpfile workloads "$work/prior-workloads.json" '
       . as $actual |
-      all($workloads[0][] | select(.name != "prometheus" and .name != "grafana"); . as $expected |
+      all($workloads[0][] | select(.name != "prometheus" and .name != "grafana" and .name != "kube-state-metrics"); . as $expected |
         any($actual.items[]; .metadata.name == $expected.name
           and .spec.template.metadata.annotations["recipe-db/release"] == $expected.release
           and (.status.readyReplicas // 0) == (.spec.replicas // 1)))

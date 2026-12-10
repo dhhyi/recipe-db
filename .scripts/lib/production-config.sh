@@ -131,8 +131,7 @@ production_config() {
     and (.volumes | objectkeys(["recipes","images","ratings","inspirations","image-inline","link-extract",
       "nats","typesense","search","tags"] +
       (if $googleEnabled then ["redis"] else [] end) +
-      (if has("prometheus") then ["prometheus"] else [] end) +
-      (if has("grafana") then ["grafana"] else [] end))
+      (if has("prometheus") then ["prometheus","grafana","kubeStateMetrics"] else [] end))
       and all(.[]; quantity))
     and ((.volumes | has("prometheus")) == (.volumes | has("grafana")))
     and (.resources | objectkeys(["requests","limits"])
@@ -147,6 +146,7 @@ production_config() {
       and all(.[]; image)
       and (.traefik | test("^traefik:v3([.]([7-9]|[1-9][0-9])([.][0-9]+)?)?@sha256:[0-9a-f]{64}$")))
     and ((.infrastructure | has("prometheus")) == (.infrastructure | has("grafana")))
+    and ((.infrastructure | has("prometheus")) == (.infrastructure | has("kubeStateMetrics")))
     and ((.volumes | has("prometheus")) == (.infrastructure | has("prometheus")))
     and ((.volumes | has("grafana")) == (.infrastructure | has("grafana")))
     and (.runtime | objectkeys(["trustedIssuer"] +

@@ -7,6 +7,61 @@ metadata:
   name: #@ ns
   labels:
     app.kubernetes.io/part-of: recipe-db
+#@ if cfg["volumes"].get("prometheus") != None and cfg["volumes"].get("grafana") != None:
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: #@ metadata("kube-state-metrics")
+automountServiceAccountToken: true
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: #@ metadata("kube-state-metrics-node-reader")
+rules:
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: #@ metadata("kube-state-metrics-node-reader")
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: kube-state-metrics-node-reader
+subjects:
+  - kind: ServiceAccount
+    name: kube-state-metrics
+    namespace: #@ ns
+#@ for role_namespace in [ns, "kube-system"]:
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: #@ metadata("kube-state-metrics-reader", role_namespace)
+rules:
+  - apiGroups: ["discovery.k8s.io"]
+    resources: ["endpointslices"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["services", "pods"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: #@ metadata("kube-state-metrics-reader", role_namespace)
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: kube-state-metrics-reader
+subjects:
+  - kind: ServiceAccount
+    name: kube-state-metrics
+    namespace: #@ ns
+#@ end
+#@ end
 #@ if cfg["target"] == "pi" and cfg.get("piStorage") != None:
 --- #@ storage_class()
 #@ end
