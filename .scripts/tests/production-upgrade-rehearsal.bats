@@ -810,6 +810,41 @@ YAML
   ' "$work/config.json"
 }
 
+@test "rehearsal values omit monitoring infrastructure when source has no monitoring volumes" {
+  use_mise_tools
+  mkdir -p work secrets
+  cp "$BATS_TEST_DIRNAME/../lib/production-config.sh" .scripts/
+  local root="$FIXTURE_ROOT" work="$FIXTURE_ROOT/work"
+  local accounts_file="$FIXTURE_ROOT/secrets/auth-accounts.json"
+  local source_values="$FIXTURE_ROOT/source-values.yaml"
+  local rehearsal_values="$FIXTURE_ROOT/values.yaml"
+  printf '{"anonymous":{"role":"anonymous"},"tokens":[{"id":"owner","secret":"synthetic-token","role":"owner"}],"googleAccounts":{}}\n' \
+    > "$accounts_file"
+  chmod 600 "$accounts_file"
+  # shellcheck disable=SC1091
+  yq() {
+    local original_path=$PATH
+    PATH=${PATH#"$FIXTURE_ROOT/bin:"}
+    command yq "$@"
+    local status=$?
+    PATH=$original_path
+    return "$status"
+  }
+  yq 'del(.volumes.prometheus, .volumes.grafana,
+    .infrastructure.prometheus, .infrastructure.grafana, .infrastructure.kubeStateMetrics)' \
+    deploy/pi-values.yaml > "$source_values"
+  # shellcheck source=.scripts/lib/rehearsal-k3d.sh
+  source .scripts/lib/rehearsal-k3d.sh
+  # shellcheck source=.scripts/lib/production-config.sh
+  source .scripts/production-config.sh
+  rehearsal_write_values "$root" recipe-db-rehearsal 22001 22002 "$accounts_file" "$rehearsal_values" "$source_values"
+  run production_config "$rehearsal_values" restore
+  [ "$status" -eq 0 ]
+  jq -e '.infrastructure | has("prometheus") | not' "$work/config.json"
+  jq -e '.infrastructure | has("grafana") | not' "$work/config.json"
+  jq -e '.infrastructure | has("kubeStateMetrics") | not' "$work/config.json"
+}
+
 @test "representative restore sample requires populated cross-service relations" {
   local response="$FIXTURE_ROOT/response.json"
   local source_sample_file="$FIXTURE_ROOT/source-sample.json"
