@@ -388,7 +388,10 @@
 #@       and on(scope) ((sum by(scope) (increase(kube_state_metrics_watch_total{job="kube-state-metrics-self",result="error"}[5m])) or on(scope) (0 * recipe_db:expected_watch_resources)) == 0)
 #@       and on(scope) ((sum by(scope) (increase(kube_state_metrics_list_total{job="kube-state-metrics-self",result="error"}[5m])) or on(scope) (0 * recipe_db:expected_watch_resources)) == 0)
 #@       and on(scope) ((count by(scope) (kube_state_metrics_watch_total{job="kube-state-metrics-self",result="error"} unless kube_state_metrics_watch_total{job="kube-state-metrics-self",result="error"} offset 5m) or on(scope) (0 * recipe_db:expected_watch_resources)) == 0)
-#@       and on(scope) ((count by(scope) (kube_state_metrics_list_total{job="kube-state-metrics-self",result="error"} unless kube_state_metrics_list_total{job="kube-state-metrics-self",result="error"} offset 5m) or on(scope) (0 * recipe_db:expected_watch_resources)) == 0)"""},
+#@       and on(scope) ((count by(scope) (kube_state_metrics_list_total{job="kube-state-metrics-self",result="error"} unless kube_state_metrics_list_total{job="kube-state-metrics-self",result="error"} offset 5m) or on(scope) (0 * recipe_db:expected_watch_resources)) == 0)
+#@       and on(scope) ((time() - min by(scope) (process_start_time_seconds{job="kube-state-metrics-self"}) >= 300)
+#@         or on(scope) (((sum by(scope) (kube_state_metrics_watch_total{job="kube-state-metrics-self",result="error"}) or on(scope) (0 * recipe_db:expected_watch_resources))
+#@           + on(scope) (sum by(scope) (kube_state_metrics_list_total{job="kube-state-metrics-self",result="error"}) or on(scope) (0 * recipe_db:expected_watch_resources))) == 0))"""},
 #@     {"record": "recipe_db:kubernetes_collection_reliable", "expr": """label_replace(
 #@       ((1 + 0 * recipe_db:expected_watch_resources) and on(scope) (recipe_db:collection_ok == 1))
 #@       or (0 * recipe_db:expected_watch_resources unless on(scope) recipe_db:collection_ok),
