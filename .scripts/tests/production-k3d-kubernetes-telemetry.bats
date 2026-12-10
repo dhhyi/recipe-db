@@ -46,17 +46,34 @@ telemetry_rules() {
     | ($ksm | length == 1)
     and ($ksm[0].spec.template.spec.serviceAccountName == "kube-state-metrics")
     and ($ksm[0].spec.template.spec.containers[0].resources.requests.cpu != null)
+    and ($ksm[0].spec.template.spec.containers[0].resources.requests.memory != null)
+    and ($ksm[0].spec.template.spec.containers[0].resources.limits.cpu != null)
     and ($ksm[0].spec.template.spec.containers[0].resources.limits.memory != null)
     and any(.[]; .kind == "Service" and .metadata.name == "kube-state-metrics"
       and .spec.type == "ClusterIP")
+    and any(.[]; .kind == "NetworkPolicy" and .metadata.name == "kube-state-metrics-ingress"
+      and .spec.policyTypes == ["Ingress"]
+      and .spec.ingress == [{
+        from:[{podSelector:{matchLabels:{"app.kubernetes.io/name":"prometheus"}}}],
+        ports:[{protocol:"TCP",port:8080},{protocol:"TCP",port:8081},
+          {protocol:"TCP",port:8082},{protocol:"TCP",port:8083}]}])
     and all(.[] | select((.kind == "Role" or .kind == "ClusterRole")
       and (.metadata.name | startswith("kube-state-metrics"))) | .rules[];
       all(.verbs[]; . == "list" or . == "watch")
       and all(.resources[]; . == "services" or . == "endpointslices" or . == "pods"
-        or . == "deployments" or . == "nodes"))
+        or . == "deployments" or . == "nodes")
+      and (if .resources == ["endpointslices"] then .apiGroups == ["discovery.k8s.io"]
+        elif .resources == ["deployments"] then .apiGroups == ["apps"]
+        else .apiGroups == [""] end))
     and any(.[]; .kind == "ClusterRole" and .metadata.name == "kube-state-metrics-node-reader")
     and ([.[] | select(.kind == "Role" and .metadata.name == "kube-state-metrics-reader")
       | .metadata.namespace] | sort) == ["kube-system","recipe-db"]
+    and all(.[] | select((.kind == "RoleBinding" or .kind == "ClusterRoleBinding")
+      and (.metadata.name | startswith("kube-state-metrics")));
+      .subjects == [{kind:"ServiceAccount",name:"kube-state-metrics",namespace:"recipe-db"}]
+      and .roleRef.apiGroup == "rbac.authorization.k8s.io"
+      and .roleRef.name == .metadata.name
+      and .roleRef.kind == (if .kind == "RoleBinding" then "Role" else "ClusterRole" end))
   ' manifests.json
 }
 
@@ -69,7 +86,7 @@ telemetry_rules() {
     .time.from == "now-24h" and .time.to == "now"
     and ([.panels[] | select(.type == "state-timeline")] | length == 1)
     and (.panels[] | select(.type == "state-timeline") |
-      .gridPos.w == 24
+      .gridPos.w == 24 and .gridPos.h >= 17
       and .options.showValue == "always"
       and .options.tooltip.mode != "none"
       and .options.spanNulls == false
@@ -94,14 +111,17 @@ telemetry_rules() {
     fi
     telemetry_render
     telemetry_rules
-    jq -e --argjson enabled "$enabled" '
+    jq -e --argjson enabled "$enabled" --slurpfile manifests manifests.json '
       [.groups[].rules[] | select(.record == "recipe_db:expected_service") | .labels.service_name] as $names
+      | ([$manifests[0][] | select(.kind == "Deployment") | .metadata.name]
+        + ["recipe-db-internal"] | sort) as $configured
       | all(["images","recipes","nats","typesense","browse-maintenance",
           "recipe-db-internal","prometheus","grafana","kube-state-metrics"][]; . as $name | $names | index($name))
       and (($names | index("redis") != null) == $enabled)
       and (($names | index("oauth2-proxy") != null) == $enabled)
       and all($names[]; . != "kube-dns" and . != "kubernetes")
       and ($names | unique | length) == ($names | length)
+      and ($names | sort) == $configured
       and all(.groups[].rules[] | select(.record == "recipe_db:expected_service"); .expr == "vector(1)")
     ' rules.json
   done
@@ -119,7 +139,7 @@ telemetry_rules() {
     tests:[{
       interval:"30s",
       input_series:[
-        {series:"recipe_db:kubernetes_collection_reliable",values:"1 1 1 1 0 0"},
+        {series:"recipe_db:kubernetes_collection_reliable{namespace=\"recipe-db\"}",values:"1 1 1 1 0 0"},
         {series:"kube_endpointslice_labels{job=\"kube-state-metrics\",namespace=\"recipe-db\",endpointslice=\"recipes-1\",label_kubernetes_io_service_name=\"recipes\"}",values:"1 1 1 stale 1 1"},
         {series:"kube_endpointslice_endpoints{job=\"kube-state-metrics\",namespace=\"recipe-db\",endpointslice=\"recipes-1\",address=\"192.0.2.1\",ready=\"true\"}",values:"1 0 1 stale 1 1"},
         {series:"kube_endpointslice_endpoints{job=\"kube-state-metrics\",namespace=\"recipe-db\",endpointslice=\"recipes-1\",address=\"192.0.2.2\",ready=\"false\"}",values:"1 1 1 stale 1 1"}
@@ -145,24 +165,31 @@ telemetry_rules() {
   jq -n '
     def series($name;$values): {series:$name,values:$values};
     ([
-      series("up{job=\"kube-state-metrics\"}";"1+0x30"),
-      series("up{job=\"kube-state-metrics-self\"}";"1+0x30"),
-      series("process_start_time_seconds{job=\"kube-state-metrics-self\"}";"0+0x30"),
+      series("up{job=\"kube-state-metrics\",scope=\"recipe-db\"}";"1+0x30"),
+      series("up{job=\"kube-state-metrics-self\",scope=\"recipe-db\"}";"1+0x30"),
+      series("process_start_time_seconds{job=\"kube-state-metrics-self\",scope=\"recipe-db\"}";"0+0x30"),
+      series("up{job=\"kube-state-metrics\",scope=\"kube-system\"}";"1+0x30"),
+      series("up{job=\"kube-state-metrics-self\",scope=\"kube-system\"}";"1+0x30"),
+      series("process_start_time_seconds{job=\"kube-state-metrics-self\",scope=\"kube-system\"}";"0+0x30"),
       series("kube_endpointslice_labels{job=\"kube-state-metrics\",namespace=\"recipe-db\",endpointslice=\"recipes-1\",label_kubernetes_io_service_name=\"recipes\"}";"1+0x30"),
       series("kube_endpointslice_endpoints{job=\"kube-state-metrics\",namespace=\"recipe-db\",endpointslice=\"recipes-1\",ready=\"true\"}";"1+0x30")
     ] + (["Deployment","EndpointSlice","Node","Pod","Service"] | map(. as $resource | [
-      series("kube_state_metrics_list_total{job=\"kube-state-metrics-self\",result=\"success\",resource=\"*v1.\($resource)\"}";"2+0x30"),
-      series("kube_state_metrics_watch_total{job=\"kube-state-metrics-self\",result=\"success\",resource=\"*v1.\($resource)\"}";"2+0x30")
+      series("kube_state_metrics_list_total{job=\"kube-state-metrics-self\",scope=\"recipe-db\",result=\"success\",resource=\"*v1.\($resource)\"}";"2+0x30"),
+      series("kube_state_metrics_watch_total{job=\"kube-state-metrics-self\",scope=\"recipe-db\",result=\"success\",resource=\"*v1.\($resource)\"}";"2+0x30")
+    ]) | add)
+    + (["Deployment","EndpointSlice","Pod","Service"] | map(. as $resource | [
+      series("kube_state_metrics_list_total{job=\"kube-state-metrics-self\",scope=\"kube-system\",result=\"success\",resource=\"*v1.\($resource)\"}";"2+0x30"),
+      series("kube_state_metrics_watch_total{job=\"kube-state-metrics-self\",scope=\"kube-system\",result=\"success\",resource=\"*v1.\($resource)\"}";"2+1x30")
     ]) | add)) as $base
     | {
       rule_files:["/test/collection.rules.json"],evaluation_interval:"30s",
       tests:([
         {name:"healthy",input:$base,t:"2m",v:1},
         {name:"missing-self",input:($base | map(select(.series | contains("kube-state-metrics-self") | not))),t:"2m",v:2},
-        {name:"failed-scrape",input:($base | map(if .series == "up{job=\"kube-state-metrics\"}" then .values="1 1 1 0+0x27" else . end)),t:"2m",v:2},
-        {name:"stale-scrape",input:($base | map(if .series == "up{job=\"kube-state-metrics\"}" then .values="1 1 stale" else . end)),t:"2m",v:2},
-        {name:"list-error",input:($base + [series("kube_state_metrics_list_total{job=\"kube-state-metrics-self\",result=\"error\",resource=\"*v1.Service\"}";"0 0 1+0x28")]),t:"2m",v:2},
-        {name:"watch-error",input:($base + [series("kube_state_metrics_watch_total{job=\"kube-state-metrics-self\",result=\"error\",resource=\"*v1.EndpointSlice\"}";"0 0 1+0x28")]),t:"2m",v:2},
+        {name:"failed-scrape",input:($base | map(if .series == "up{job=\"kube-state-metrics\",scope=\"recipe-db\"}" then .values="1 1 1 0+0x27" else . end)),t:"2m",v:2},
+        {name:"stale-scrape",input:($base | map(if .series == "up{job=\"kube-state-metrics\",scope=\"recipe-db\"}" then .values="1 1 stale" else . end)),t:"2m",v:2},
+        {name:"list-error",input:($base + [series("kube_state_metrics_list_total{job=\"kube-state-metrics-self\",scope=\"recipe-db\",result=\"error\",resource=\"*v1.Service\"}";"0 0 1+0x28")]),t:"2m",v:2},
+        {name:"watch-error",input:($base + [series("kube_state_metrics_watch_total{job=\"kube-state-metrics-self\",scope=\"recipe-db\",result=\"error\",resource=\"*v1.EndpointSlice\"}";"0 0 1+0x28")]),t:"2m",v:2},
         {name:"unobserved-resource",input:($base | map(select(.series | contains("resource=\"*v1.Service\"") | not))),t:"2m",v:2},
         {name:"expired-watch-freshness",input:$base,t:"13m",v:2}
       ] | map({

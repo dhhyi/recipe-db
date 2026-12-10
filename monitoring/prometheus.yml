@@ -22,7 +22,19 @@ scrape_configs:
     static_configs:
       - targets:
           - kube-state-metrics:8080
+        labels:
+          scope: recipe-db
+      - targets:
+          - kube-state-metrics:8082
+        labels:
+          scope: kube-system
   - job_name: kube-state-metrics-self
     static_configs:
       - targets:
           - kube-state-metrics:8081
+        labels:
+          scope: recipe-db
+      - targets:
+          - kube-state-metrics:8083
+        labels:
+          scope: kube-system
