@@ -53,8 +53,9 @@ telemetry_rules() {
     and ($ksm[0].spec.template.spec.containers[1].args | index("--telemetry-port=8083") != null)
     and all($ksm[0].spec.template.spec.containers[];
       any(.env[]; .name == "KUBE_FEATURE_WatchListClient" and .value == "false"))
+    and all($ksm[0].spec.template.spec.containers[].ports[]; .name | length <= 15)
     and any(.[]; .kind == "Service" and .metadata.name == "kube-state-metrics"
-      and .spec.type == "ClusterIP")
+      and .spec.type == "ClusterIP" and all(.spec.ports[]; .name | length <= 15))
     and any(.[]; .kind == "NetworkPolicy" and .metadata.name == "kube-state-metrics-ingress"
       and .spec.policyTypes == ["Ingress"]
       and .spec.ingress == [{

@@ -110,7 +110,7 @@ subjects:
 #@   if workload["metadata"]["name"] == "kube-state-metrics":
 #@     workload_service["spec"]["ports"].append({"name": "telemetry", "port": 8081, "targetPort": 8081})
 #@     workload_service["spec"]["ports"].append({"name": "system-http", "port": 8082, "targetPort": 8082})
-#@     workload_service["spec"]["ports"].append({"name": "system-telemetry", "port": 8083, "targetPort": 8083})
+#@     workload_service["spec"]["ports"].append({"name": "sys-telemetry", "port": 8083, "targetPort": 8083})
 #@   end
 --- #@ workload_service
 #@ end
