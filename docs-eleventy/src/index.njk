@@ -1,0 +1,9 @@
+---
+layout: layout.njk
+title: Home
+---
+{{ "home" | sourceMarkdown | safe }}
+<section>
+  <h2>Mermaid example</h2>
+  {{ "mermaid" | sourceMarkdown | safe }}
+</section>

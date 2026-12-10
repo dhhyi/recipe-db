@@ -1,0 +1,35 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/dhhyi/devcontainer-creator/dist/language_schema.json
+extends: dcc://debian
+devcontainer:
+  name: recipe-db-docs-eleventy
+  publish:
+    image: ghcr.io/dhhyi/recipe-db-devcontainer-docs-eleventy
+    labels:
+      org.opencontainers.image.source: https://github.com/dhhyi/recipe-db
+  build:
+    packages:
+      - libatomic1
+    user:
+      - RUN mise settings idiomatic_version_file_enable_tools=pnpm
+      - RUN mise use -g node@26
+  instantiate: mise -y install
+  initialize: pnpm install --frozen-lockfile
+  environment:
+    MISE_CEILING_PATHS: "${containerWorkspaceFolder}/.."
+vscode:
+  settings:
+    window.title: "${dirty}${rootName}${separator}${profileName}${separator}"
+    peacock.remoteColor: "#dbc994"
+  extensions:
+    - johnpapa.vscode-peacock
+extras:
+  - named-volumes
+namedVolumes:
+  $HOME/.cache/ms-playwright: recipe-db-playwright-browsers
+  node_modules: recipe-db-docs-eleventy-node-modules
+  .pnpm-store: recipe-db-docs-eleventy-pnpm-store
+---
+# yaml-language-server: $schema=../.scripts/project-schema.json
+category: tooling
+check: pnpm build
+test: pnpm test

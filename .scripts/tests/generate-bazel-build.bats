@@ -324,6 +324,26 @@ EOF
   grep -Fx '        "example/.devcontainer/Dockerfile",' check-rule
 }
 
+@test "documentation PoC checks and tests track repository content and shared styles" {
+  mkdir -p docs-astro docs-eleventy docs design/src
+  touch README.md docs/testing.md design/src/design.css
+  for project in docs-astro docs-eleventy; do
+    printf '%s\n' 'name: docs' '---' 'check: echo checked' 'test: echo tested' > "$project/.project.yaml"
+  done
+
+  run bash .scripts/generate-bazel-build.sh
+
+  [ "$status" -eq 0 ]
+  for project in docs-astro docs-eleventy; do
+    for action in check test precommit; do
+      sed -n "/name = \"${project}_${action}\"/,/^)/p" BUILD.bazel > project-rule
+      for input in README.md docs/testing.md design/src/design.css; do
+        grep -Fx "        \"$input\"," project-rule
+      done
+    done
+  done
+}
+
 @test "Design check tracks declared Tailwind sources and their metadata" {
   mkdir -p design example/templates
   printf '%s\n' 'name: design' '---' 'check: echo checked' > design/.project.yaml

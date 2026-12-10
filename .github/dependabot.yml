@@ -5,6 +5,8 @@ updates:
       - /
       - /browse-test
       - /design
+      - /docs-astro
+      - /docs-eleventy
       - /e2e-test
       - /graphql-mock
       - /images-edit

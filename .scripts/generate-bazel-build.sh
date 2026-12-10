@@ -111,6 +111,17 @@ for project_file in */.project.yaml; do
     done
   fi
 
+  if [[ "$project" == docs-astro || "$project" == docs-eleventy ]]; then
+    for file in README.md docs/testing.md design/src/design.css; do
+      if [[ ! -f "$file" ]]; then
+        printf 'Missing documentation PoC input: %s\n' "$file" >&2
+        exit 1
+      fi
+      files+=("$file")
+      included_files["$file"]=1
+    done
+  fi
+
   graphql_schema=$(yq eval-all -r 'select(documentIndex == 1) | .graphqlSchema // ""' "$project_file")
   if [[ -n "$graphql_schema" ]]; then
     schema_file="$project/$graphql_schema/recipe-db.graphqls"

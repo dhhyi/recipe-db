@@ -1,0 +1,31 @@
+{
+  "name": "docs-eleventy",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "playwright install --with-deps chromium && node --test test/*.test.mjs && playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.2"
+  },
+  "dependencies": {
+    "@11ty/eleventy": "3.1.8",
+    "@anyblades/blades": "3.1.4",
+    "@tailwindcss/cli": "4.3.5",
+    "esbuild": "0.28.2",
+    "github-slugger": "2.0.0",
+    "markdown-it": "14.1.1",
+    "markdown-it-anchor": "10.1.0",
+    "mermaid": "12.4.1",
+    "pagefind": "1.6.0",
+    "tailwindcss": "4.3.5"
+  },
+  "devEngines": {
+    "packageManager": {
+      "name": "pnpm",
+      "version": "12.6.0",
+      "onFail": "error"
+    }
+  }
+}
