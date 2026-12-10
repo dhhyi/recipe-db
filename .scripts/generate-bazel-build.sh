@@ -115,16 +115,16 @@ for project_file in */.project.yaml; do
   fi
 
   if [[ "$project" == documentation ]]; then
-    # Publication discovery and local-link validation depend on repository sources.
     while IFS= read -r -d '' file; do
       [[ -f "$file" && -z ${included_files["$file"]+x} ]] || continue
-      git check-ignore --no-index -q -- "$file" && continue
-      case "$file" in
-        .scripts/bazel-project-action.sh | .scripts/run-in-devcontainer.sh | mise.toml | .mise/config.toml | .mise/tasks/project-actions.toml) continue ;;
+      case "${file,,}" in
+        *.md | */.gitignore | .gitignore) ;;
+        *) continue ;;
       esac
+      git check-ignore --no-index -q -- "$file" && continue
       files+=("$file")
       included_files["$file"]=1
-    done < <(git ls-files --cached --others --exclude-standard -z | sort -z)
+    done < <(git ls-files --cached --others --exclude-standard -z | sort -zu)
   fi
 
   graphql_schema=$(yq eval-all -r 'select(documentIndex == 1) | .graphqlSchema // ""' "$project_file")
@@ -390,6 +390,33 @@ done
   printf '    ],\n'
   printf '    outs = ["message_bus_validation.ok"],\n'
   printf '    cmd = "sh .scripts/run-bazel-validation.sh test-message-bus && touch $@",\n'
+  printf '    tags = ["no-sandbox", "no-remote"],\n'
+  printf ')\n'
+} >> "$output"
+
+declare -A documentation_links_files=()
+while IFS= read -r -d '' file; do
+  [[ -f "$file" ]] || continue
+  case "$file" in
+    BUILD.bazel | .BUILD.bazel.*) continue ;;
+  esac
+  git check-ignore --no-index -q -- "$file" && continue
+  documentation_links_files["$file"]=1
+done < <(git ls-files --cached --others --exclude-standard -z | sort -zu)
+for file in documentation/.devcontainer/devcontainer.json documentation/.devcontainer/Dockerfile \
+  .scripts/run-bazel-validation.sh .scripts/run-in-devcontainer.sh; do
+  [[ -f "$file" ]] && documentation_links_files["$file"]=1
+done
+{
+  printf '\ngenrule(\n'
+  printf '    name = "documentation_links_validation",\n'
+  printf '    srcs = [\n'
+  while IFS= read -r file; do
+    printf '        %s,\n' "$(quote "$file")"
+  done < <(printf '%s\n' "${!documentation_links_files[@]}" | sort)
+  printf '    ],\n'
+  printf '    outs = ["documentation_links_validation.ok"],\n'
+  printf '    cmd = "sh .scripts/run-bazel-validation.sh check-documentation-links && touch $@",\n'
   printf '    tags = ["no-sandbox", "no-remote"],\n'
   printf ')\n'
 } >> "$output"

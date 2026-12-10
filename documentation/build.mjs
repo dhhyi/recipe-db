@@ -18,11 +18,19 @@ import { slug } from "github-slugger";
 import { parseDocument as parseHtml } from "htmlparser2";
 import serialize from "dom-serializer";
 
+const args = process.argv.slice(2);
+const checkLinks = args.includes("--check-links");
+const checkExternal = args.includes("--external");
+if (
+  args.some((arg) => !["--check-links", "--external"].includes(arg)) ||
+  (checkExternal && !checkLinks)
+) {
+  throw new Error("Usage: node build.mjs [--check-links [--external]]");
+}
 const root = await realpath(path.resolve(".."));
 const prefix = "/documentation/";
 const github = "https://github.com/dhhyi/recipe-db/blob/HEAD/";
 const external = new Set();
-const assets = new Map();
 const markdown = new MarkdownIt({ html: true }).use(anchor, { slugify: slug });
 const fence = markdown.renderer.rules.fence;
 markdown.renderer.rules.fence = (tokens, index, options, env, renderer) => {
@@ -214,31 +222,42 @@ async function target(page, raw, image = false) {
   ) {
     throw new Error(`${page.source}: link outside repository ${raw}`);
   }
-  const absolute = path.join(root, relative);
+  if (image) {
+    throw new Error(
+      `${page.source}: local embedded assets are not supported: ${raw}`,
+    );
+  }
   if (isExcluded(relative)) {
     throw new Error(
       `${page.source}: ignored or private local target ${raw} (${relative})`,
     );
   }
-  let info;
-  let resolved;
-  try {
-    info = await stat(absolute);
-    resolved = await realpath(absolute);
-  } catch {
-    throw new Error(`${page.source}: missing local target ${raw}`);
-  }
-  if (resolved !== root && !resolved.startsWith(`${root}${path.sep}`)) {
-    throw new Error(`${page.source}: local target outside repository ${raw}`);
-  }
-  const realRelative = path.relative(root, resolved).split(path.sep).join("/");
-  if (
-    isExcluded(relative, info.isDirectory()) ||
-    (realRelative && isExcluded(realRelative, info.isDirectory()))
-  ) {
-    throw new Error(
-      `${page.source}: ignored or private local target ${raw} (resolves to ${realRelative})`,
-    );
+  if (checkLinks) {
+    const absolute = path.join(root, relative);
+    let info;
+    let resolved;
+    try {
+      info = await stat(absolute);
+      resolved = await realpath(absolute);
+    } catch (error) {
+      if (error.code !== "ENOENT" && error.code !== "ENOTDIR") throw error;
+      throw new Error(`${page.source}: missing local target ${raw}`);
+    }
+    if (resolved !== root && !resolved.startsWith(`${root}${path.sep}`)) {
+      throw new Error(`${page.source}: local target outside repository ${raw}`);
+    }
+    const realRelative = path
+      .relative(root, resolved)
+      .split(path.sep)
+      .join("/");
+    if (
+      isExcluded(relative, info.isDirectory()) ||
+      (realRelative && isExcluded(realRelative, info.isDirectory()))
+    ) {
+      throw new Error(
+        `${page.source}: ignored or private local target ${raw} (resolves to ${realRelative})`,
+      );
+    }
   }
   const destination = pages.get(relative);
   if (destination) {
@@ -254,20 +273,10 @@ async function target(page, raw, image = false) {
     }
     return `${prefix}${destination.url.slice(1)}${query}${hash}`;
   }
-  if (image || /\.(?:avif|gif|jpe?g|png|svg|webp|ico)$/i.test(relative)) {
-    if (!info.isFile())
-      throw new Error(`${page.source}: asset is not a file ${raw}`);
-    assets.set(relative, resolved);
-    return `${prefix}assets/repository/${relative.split("/").map(encodeURIComponent).join("/")}${query}${hash}`;
-  }
   const repositoryPath = relative.split("/").map(encodeURIComponent).join("/");
-  return `${info.isDirectory() ? github.replace("/blob/", "/tree/") : github}${repositoryPath}${query}${hash}`;
+  return `${github}${repositoryPath}${query}${hash}`;
 }
 
-await rm(".generated", { recursive: true, force: true });
-await rm("_site", { recursive: true, force: true });
-await mkdir(".generated", { recursive: true });
-let index = 0;
 for (const page of pages.values()) {
   const html = parseHtml(page.html, { decodeEntities: true });
   const nodes = [];
@@ -288,37 +297,54 @@ for (const page of pages.values()) {
       node.attribs["data-links"] = JSON.stringify(links);
     }
   }
-  const basename = `page-${index++}`;
-  await writeFile(
-    `.generated/${basename}.json`,
-    JSON.stringify({
-      layout: "layout.njk",
-      permalink:
-        page.url === "/" ? "index.html" : `${page.url.slice(1)}index.html`,
-      eleventyNavigation: page.nav,
-      rendered: serialize(html),
-    }),
+  page.rendered = serialize(html);
+}
+if (checkLinks) {
+  if (checkExternal) {
+    let failures = 0;
+    for (const url of [...external].sort()) {
+      try {
+        const response = await fetch(url, {
+          signal: AbortSignal.timeout(10000),
+        });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        console.log(`OK ${url}`);
+      } catch (error) {
+        failures++;
+        console.error(`FAIL ${url}: ${error.message}`);
+      }
+    }
+    if (failures) process.exitCode = 1;
+  }
+} else {
+  await rm(".generated", { recursive: true, force: true });
+  await rm("_site", { recursive: true, force: true });
+  await mkdir(".generated", { recursive: true });
+  let index = 0;
+  for (const page of pages.values()) {
+    const basename = `page-${index++}`;
+    await writeFile(
+      `.generated/${basename}.json`,
+      JSON.stringify({
+        layout: "layout.njk",
+        permalink:
+          page.url === "/" ? "index.html" : `${page.url.slice(1)}index.html`,
+        eleventyNavigation: page.nav,
+        rendered: page.rendered,
+      }),
+    );
+    await writeFile(`.generated/${basename}.njk`, "{{ rendered | safe }}");
+  }
+  function run(command, args) {
+    const result = spawnSync(command, args, { stdio: "inherit" });
+    if (result.error) throw result.error;
+    if (result.status !== 0) process.exit(result.status ?? 1);
+  }
+  run("pnpm", ["exec", "eleventy"]);
+  await mkdir("_site/assets", { recursive: true });
+  await cp(
+    "node_modules/mermaid/dist/mermaid.min.js",
+    "_site/assets/mermaid-lib.js",
   );
-  await writeFile(`.generated/${basename}.njk`, "{{ rendered | safe }}");
+  await cp("src/mermaid.js", "_site/assets/mermaid.js");
 }
-await writeFile(
-  ".generated/external.json",
-  JSON.stringify([...external].sort(), null, 2),
-);
-for (const [asset, source] of assets) {
-  const destination = path.join("_site/assets/repository", asset);
-  await mkdir(path.dirname(destination), { recursive: true });
-  await cp(source, destination);
-}
-function run(command, args) {
-  const result = spawnSync(command, args, { stdio: "inherit" });
-  if (result.error) throw result.error;
-  if (result.status !== 0) process.exit(result.status ?? 1);
-}
-run("pnpm", ["exec", "eleventy"]);
-await mkdir("_site/assets", { recursive: true });
-await cp(
-  "node_modules/mermaid/dist/mermaid.min.js",
-  "_site/assets/mermaid-lib.js",
-);
-await cp("src/mermaid.js", "_site/assets/mermaid.js");

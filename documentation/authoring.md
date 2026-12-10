@@ -24,15 +24,14 @@ The root `README.md` becomes `/documentation/`. Other paths retain their reposit
 
 ## Links and diagrams
 
-Use ordinary relative links in Markdown and Mermaid `click` links. Published pages link to the site; other files and directories link to the repository's default branch on GitHub. Referenced local images are included in the site. The build checks local targets and anchors in published pages. External links are not checked during normal builds.
+Use ordinary relative links in Markdown and Mermaid `click` links. Published pages link to the site; other files and directories link to the repository's default branch on GitHub. Local embedded images and other assets are not supported. The link check validates local targets and anchors in published pages. External links are checked only when requested.
 
 ## Building and checking links
 
-Run these commands in the documentation project's devcontainer:
+Build in the documentation project's devcontainer:
 
 ```sh
 pnpm build
-pnpm check:external
 ```
 
-The build writes static files to `_site`. The optional external check uses the links found by the most recent build; network failures or remote blocking can cause it to report failures.
+The build writes static files to `_site`. From the repository root, run `mise run --raw check-documentation-links` to check local links, or add `--external` to check external URLs too. Network failures or remote blocking can cause the external check to report failures. CI runs the local link check before publication.

@@ -46,6 +46,11 @@ run = "bats --print-output-on-failure .scripts/auth-lifecycle.bats"
 description = "Validate GraphQL events, fan-out, outages and broker restart against an isolated JetStream broker"
 run = "sh .scripts/test-message-bus.sh"
 
+[check-documentation-links]
+description = "Check documentation links; pass --external to check external URLs too"
+run = "mise run --raw in-devcontainer documentation node build.mjs --check-links"
+raw_args = true
+
 [test-migrations-k3d]
 description = "Verify asynchronous migration Job behavior in a disposable k3d cluster"
 run = "bash .scripts/test-migrations-k3d.sh"

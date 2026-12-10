@@ -3,8 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "node build.mjs",
-    "check:external": "node check-external.mjs"
+    "build": "node build.mjs"
   },
   "dependencies": {
     "@11ty/eleventy": "3.1.8",
