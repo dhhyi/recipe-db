@@ -279,13 +279,13 @@ class GhcrHousekeepingTests(unittest.TestCase):
                 cache_cutoff - timedelta(seconds=1), NOW
             )
         )
-        production_cutoff = HOUSEKEEPING.two_years_before(NOW)
-        self.assertFalse(
+        production_cutoff = NOW - timedelta(days=7)
+        self.assertTrue(
             HOUSEKEEPING.is_recent_production_version(production_cutoff, production_cutoff)
         )
-        self.assertTrue(
+        self.assertFalse(
             HOUSEKEEPING.is_recent_production_version(
-                production_cutoff + timedelta(seconds=1), production_cutoff
+                production_cutoff - timedelta(seconds=1), production_cutoff
             )
         )
 
@@ -334,6 +334,7 @@ class GhcrHousekeepingTests(unittest.TestCase):
 
     def test_release_inventories_protect_images_indexes_and_migrators(self):
         api, registry = build_fixture()
+        api.releases.pop(0)
         messages = []
         result = HOUSEKEEPING.Housekeeper(
             api, registry, "dhhyi", "recipe-db", now=NOW, output=messages.append
@@ -384,6 +385,66 @@ class GhcrHousekeepingTests(unittest.TestCase):
         )
         self.assertTrue(any("storage-reclaimed=not-measured" in line for line in messages))
 
+    def test_retains_last_twenty_final_releases_and_all_recent_releases(self):
+        for days_ago, expected_retained in ((30, 20), (1, 22)):
+            with self.subTest(days_ago=days_ago):
+                api, registry = build_fixture()
+                api.releases = []
+                api.versions["recipe-db-releases"] = []
+                release_package = "dhhyi/recipe-db-releases"
+                for index in range(22):
+                    published = NOW - timedelta(days=days_ago, minutes=index)
+                    inventory_id = 20000 + index
+                    blob = digest(21000 + index)
+                    registry.add_manifest(release_package, inventory_id, {
+                        "layers": [{"mediaType": "application/json", "digest": blob}]
+                    })
+                    registry.blobs[(release_package, blob)] = json.dumps({
+                        "schemaVersion": 2,
+                        "images": {"recipes": f"ghcr.io/dhhyi/recipe-db-recipes@{digest(106)}"},
+                        "migrations": [],
+                    }).encode()
+                    api.versions["recipe-db-releases"].append(
+                        version(22000 + index, inventory_id, published)
+                    )
+                    api.releases.append({
+                        "id": index,
+                        "tag_name": f"v{index}",
+                        "published_at": published.isoformat(),
+                        "draft": False,
+                        "prerelease": False,
+                        "body": f"ghcr.io/dhhyi/recipe-db-releases@{digest(inventory_id)}",
+                    })
+
+                messages = []
+                result = HOUSEKEEPING.Housekeeper(
+                    api, registry, "dhhyi", "recipe-db", now=NOW, output=messages.append
+                ).run()
+
+                self.assertEqual(result, 0, "\n".join(messages))
+                deleted = {identifier for name, identifier in api.deleted
+                           if name == "recipe-db-releases"}
+                self.assertEqual(deleted, set(range(22000 + expected_retained, 22022)))
+                self.assertNotIn(("recipe-db-recipes", 1006), api.deleted)
+                self.assertNotIn(("recipe-db-recipes", 1112), api.deleted)
+
+    def test_old_unreferenced_production_version_expires_after_one_week(self):
+        api, registry = build_fixture()
+        name = "recipe-db-recipes"
+        repository = f"dhhyi/{name}"
+        for identifier, age in ((1200, timedelta(days=7)), (1201, timedelta(days=7, seconds=1))):
+            api.versions[name].append(version(identifier, identifier, NOW - age))
+            registry.add_manifest(repository, identifier, {"manifests": []})
+        messages = []
+        result = HOUSEKEEPING.Housekeeper(
+            api, registry, "dhhyi", "recipe-db", now=NOW, output=messages.append
+        ).run()
+        self.assertEqual(result, 0, "\n".join(messages))
+        self.assertNotIn((name, 1200), api.deleted)
+        self.assertIn((name, 1201), api.deleted)
+        self.assertTrue(any("version=1200" in message and "last-7-days" in message
+                            for message in messages))
+
     def test_schema_three_requires_a_pinned_smoke_test_image(self):
         image = f"ghcr.io/dhhyi/recipe-db-smoke-test@{digest(950)}"
         inventory = {
@@ -433,6 +494,7 @@ class GhcrHousekeepingTests(unittest.TestCase):
 
     def test_deletion_failures_are_reported_and_do_not_stop_independent_versions(self):
         api, registry = build_fixture()
+        api.releases.pop(0)
         api.fail_deletions.add(("recipe-db-recipes", 1011))
         messages = []
         result = HOUSEKEEPING.Housekeeper(
