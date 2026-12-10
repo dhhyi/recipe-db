@@ -22,3 +22,7 @@ scrape_configs:
     static_configs:
       - targets:
           - kube-state-metrics:8080
+  - job_name: kube-state-metrics-self
+    static_configs:
+      - targets:
+          - kube-state-metrics:8081

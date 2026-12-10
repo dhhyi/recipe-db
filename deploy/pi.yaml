@@ -39,7 +39,7 @@ infrastructure:
   maintenance: nginx:stable-alpine@sha256:0e52bd054126cdc040b1276c0af347aeb02a41b9cfe305d6094767ac30e97949
   prometheus: prom/prometheus:v3.15.1@sha256:13020b7e520d56fef031135b91f5635888de441d6c4cfda3608bfbf6f4916dcb
   grafana: grafana/grafana:13.1.0@sha256:55f41cacf3e8334ea89d76ada9cc546c09473650ab48a7861743bcbd83f5ef38
-  kubeStateMetrics: registry.k8s.io/kube-state-metrics/kube-state-metrics:v2.18.0@sha256:1545919b72e3ae035454fc054131e8d0f14b42ef6fc5b2ad5c751cafa6b2130e
+  kubeStateMetrics: registry.k8s.io/kube-state-metrics/kube-state-metrics:v2.21.0@sha256:f087de8d12aa88c73469aaec9e72371c299bab95ee662144ba7a31ce848b0b47
 runtime:
   trustedIssuer: https://accounts.google.com
 secrets:

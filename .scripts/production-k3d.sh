@@ -3277,7 +3277,7 @@ release_stage() {
   release_mutation_started=true
   backup_establish_barrier \
     || production_fail "GraphQL could not enter backup mode before candidate staging"
-  jq -c '[.items[].metadata.name | select(. != "prometheus" and . != "grafana")]' "$work/original-deployments.json" \
+  jq -c '[.items[].metadata.name | select(. != "prometheus" and . != "grafana" and . != "kube-state-metrics")]' "$work/original-deployments.json" \
     > "$work/release-stop-names.json" || return 1
   backup_stop "$(< "$work/release-stop-names.json")" || return 1
   backup_wait_selected_pvcs_unmounted || return 1
@@ -3372,7 +3372,7 @@ release_fallback_stage() {
       and any(.env[]?; .name == "MODE" and .value == "backup")))' \
     "$work/fallback-deployments.json" > /dev/null \
     || production_fail "GraphQL is not ready behind the maintenance barrier; keep access blocked and inspect"
-  jq -c '[.items[].metadata.name | select(. != "graphql" and . != "prometheus" and . != "grafana")]' \
+  jq -c '[.items[].metadata.name | select(. != "graphql" and . != "prometheus" and . != "grafana" and . != "kube-state-metrics")]' \
     "$work/fallback-deployments.json" > "$work/fallback-workloads.json" \
     || return 1
   backup_stop "$(< "$work/fallback-workloads.json")" || return 1
@@ -4130,8 +4130,8 @@ release_recovery_validate_closeout() {
     --slurpfile projects "$work/closeout-projects.jsonl" \
     --slurpfile expected "$work/closeout-expected-deployments.json" '
     . as $actual |
-    ([.items[].metadata.name | select(. != "prometheus" and . != "grafana")] | sort) ==
-      ([$expected[0][].metadata.name | select(. != "prometheus" and . != "grafana")] | sort)
+    ([.items[].metadata.name | select(. != "prometheus" and . != "grafana" and . != "kube-state-metrics")] | sort) ==
+      ([$expected[0][].metadata.name | select(. != "prometheus" and . != "grafana" and . != "kube-state-metrics")] | sort)
     and all(.items[] | select(.metadata.name != "prometheus" and .metadata.name != "grafana" and .metadata.name != "kube-state-metrics");
       .metadata.deletionTimestamp == null
       and .metadata.labels["app.kubernetes.io/part-of"] == "recipe-db"
@@ -5511,7 +5511,7 @@ release_disposition() {
     }
     kube get deployments -o json > "$work/temporary-fix-deployments.json" \
       || production_fail "cannot inspect candidate workloads before temporary-fix handoff"
-    jq -c '[.items[].metadata.name | select(. != "graphql" and . != "prometheus" and . != "grafana")]' \
+    jq -c '[.items[].metadata.name | select(. != "graphql" and . != "prometheus" and . != "grafana" and . != "kube-state-metrics")]' \
       "$work/temporary-fix-deployments.json" > "$work/temporary-fix-workloads.json" \
       || return 1
     backup_stop "$(< "$work/temporary-fix-workloads.json")" || return 1

@@ -17,7 +17,7 @@
       },
       "options": {
         "mode": "markdown",
-        "content": "# Recipe DB monitoring\n\nCollection health does not independently prove website or API availability. Public traffic rates are estimates, not unique visitors."
+        "content": "# Recipe DB monitoring\n\nThe timeline reports Kubernetes endpoint readiness sampled every 30 seconds; short changes may be missed. UP means at least one ready endpoint, not successful HTTP requests or healthy replicas. DOWN includes a missing expected service when collection is reliable. UNKNOWN means the scrape is stale, a list/watch failure is recent, or selected watches have not been re-established within 12 minutes. Watch counters record stream starts, not events; a silent stall that does not trigger a restart or error can temporarily leave old state visible. Maintenance is shown as observed, not as a separate state. If this monitoring stack is unavailable, this page cannot report UNKNOWN."
       }
     },
     {
@@ -141,6 +141,90 @@
       }
     },
     {
+      "id": 7,
+      "type": "state-timeline",
+      "title": "Configured service readiness",
+      "description": "Kubernetes EndpointSlice readiness sampled every 30 seconds. A service is UP when at least one endpoint is ready, DOWN when none are ready (including a reliably observed missing expected service), and UNKNOWN when the scrape is stale, a list/watch failure is recent, or selected watches have not been re-established within 12 minutes. Readiness is not HTTP availability. Watch counters record stream starts, not events; a silent stall that does not trigger a restart or error can temporarily leave old state visible. Hover a state boundary to inspect its timestamp. The timeline shows only deployment-configured service names.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 10,
+        "w": 24,
+        "x": 0,
+        "y": 18
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max by (display_name) (recipe_db:service_readiness)",
+          "legendFormat": "{{display_name}}",
+          "format": "time_series",
+          "instant": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "gray"
+          },
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "DOWN",
+                  "color": "red"
+                },
+                "1": {
+                  "text": "UP",
+                  "color": "green"
+                },
+                "2": {
+                  "text": "UNKNOWN",
+                  "color": "gray"
+                }
+              }
+            }
+          ],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "alignValue": "left",
+        "displayLimit": 50,
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": []
+        },
+        "mergeValues": false,
+        "rowHeight": 0.9,
+        "showValue": "always",
+        "spanNulls": false,
+        "tooltip": {
+          "mode": "single",
+          "sort": "none"
+        }
+      }
+    },
+    {
       "id": 6,
       "type": "timeseries",
       "title": "Public requests per second (one-hour average)",
@@ -153,8 +237,9 @@
         "h": 8,
         "w": 24,
         "x": 0,
-        "y": 18
+        "y": 28
       },
+      "timeFrom": "1h",
       "targets": [
         {
           "refId": "A",
@@ -177,7 +262,7 @@
     "list": []
   },
   "time": {
-    "from": "now-1h",
+    "from": "now-24h",
     "to": "now"
   },
   "title": "Recipe DB Monitoring",

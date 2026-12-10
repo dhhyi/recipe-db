@@ -16,15 +16,23 @@ automountServiceAccountToken: true
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
-metadata: #@ metadata("kube-state-metrics-node-reader")
+metadata:
+  name: kube-state-metrics-node-reader
+  labels:
+    app.kubernetes.io/part-of: recipe-db
+    app.kubernetes.io/name: kube-state-metrics-node-reader
 rules:
   - apiGroups: [""]
     resources: ["nodes"]
-    verbs: ["get", "list", "watch"]
+    verbs: ["list", "watch"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
-metadata: #@ metadata("kube-state-metrics-node-reader")
+metadata:
+  name: kube-state-metrics-node-reader
+  labels:
+    app.kubernetes.io/part-of: recipe-db
+    app.kubernetes.io/name: kube-state-metrics-node-reader
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
@@ -41,13 +49,13 @@ metadata: #@ metadata("kube-state-metrics-reader", role_namespace)
 rules:
   - apiGroups: ["discovery.k8s.io"]
     resources: ["endpointslices"]
-    verbs: ["get", "list", "watch"]
+    verbs: ["list", "watch"]
   - apiGroups: [""]
     resources: ["services", "pods"]
-    verbs: ["get", "list", "watch"]
+    verbs: ["list", "watch"]
   - apiGroups: ["apps"]
     resources: ["deployments"]
-    verbs: ["get", "list", "watch"]
+    verbs: ["list", "watch"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -75,7 +83,11 @@ subjects:
 #@ end
 #@ for workload in infrastructure():
 --- #@ workload
---- #@ service(workload["metadata"]["name"], workload["spec"]["template"]["spec"]["containers"][0]["ports"][0]["containerPort"])
+#@   workload_service = service(workload["metadata"]["name"], workload["spec"]["template"]["spec"]["containers"][0]["ports"][0]["containerPort"])
+#@   if workload["metadata"]["name"] == "kube-state-metrics":
+#@     workload_service["spec"]["ports"].append({"name": "telemetry", "port": 8081, "targetPort": 8081})
+#@   end
+--- #@ workload_service
 #@ end
 #@ if cfg["volumes"].get("prometheus") != None and cfg["volumes"].get("grafana") != None:
 ---
