@@ -106,7 +106,7 @@
       "type": "stat",
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "title": "Kubernetes state collection reliability",
-      "description": "Reliable means the kube-state-metrics scrape is fresh, selected API resources completed list/watch initialization, successful watch starts recur within 12 minutes, no list/watch errors were recently observed, and there is no recent list refresh window. Watch counters record stream starts, not events; their resource labels do not distinguish same-resource watches in separate namespaces.",
+      "description": "Reliable means the kube-state-metrics scrape is fresh, selected API resources completed list/watch initialization, successful watch starts recur within 12 minutes, and no list/watch errors were recently observed. Watch counters record stream starts, not events; their resource labels do not distinguish same-resource watches in separate namespaces.",
       "gridPos": { "h": 6, "w": 8, "x": 0, "y": 22 },
       "targets": [
         {

@@ -14,6 +14,25 @@ kind: ServiceAccount
 metadata: #@ metadata("kube-state-metrics")
 automountServiceAccountToken: true
 ---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: #@ metadata("kube-state-metrics-ingress")
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: kube-state-metrics
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus
+      ports:
+        - protocol: TCP
+          port: 8080
+        - protocol: TCP
+          port: 8081
+---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
