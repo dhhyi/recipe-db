@@ -320,6 +320,24 @@ for (const page of pages.values()) {
     if (node.name === "object" && node.attribs.data !== undefined) {
       node.attribs.data = await target(page, node.attribs.data, true);
     }
+    if (
+      node.name === "input" &&
+      node.attribs.type?.toLowerCase() === "image" &&
+      node.attribs.src !== undefined
+    ) {
+      node.attribs.src = await target(page, node.attribs.src, true);
+    }
+    if (node.name === "image") {
+      for (const attribute of ["href", "xlink:href"]) {
+        if (node.attribs[attribute] !== undefined) {
+          node.attribs[attribute] = await target(
+            page,
+            node.attribs[attribute],
+            true,
+          );
+        }
+      }
+    }
     if (node.name === "pre" && node.attribs.class === "mermaid") {
       const links = JSON.parse(node.attribs["data-links"]);
       for (const link of links) link.href = await target(page, link.href);
