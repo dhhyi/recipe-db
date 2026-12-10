@@ -143,10 +143,13 @@ production_config() {
     and (.infrastructure | objectkeys(["traefik","nats","typesense","maintenance"] +
       (if $googleEnabled then ["oauth2Proxy","redis"] else [] end) +
       (if has("prometheus") then ["prometheus"] else [] end) +
-      (if has("grafana") then ["grafana"] else [] end))
+      (if has("grafana") then ["grafana"] else [] end) +
+      (if has("kubeStateMetrics") then ["kubeStateMetrics"] else [] end))
       and all(.[]; image)
       and (.traefik | test("^traefik:v3([.]([7-9]|[1-9][0-9])([.][0-9]+)?)?@sha256:[0-9a-f]{64}$")))
     and ((.infrastructure | has("prometheus")) == (.infrastructure | has("grafana")))
+    and ((.infrastructure | has("kubeStateMetrics") | not) or
+      (.infrastructure | has("prometheus")))
     and ((.volumes | has("prometheus")) == (.infrastructure | has("prometheus")))
     and ((.volumes | has("grafana")) == (.infrastructure | has("grafana")))
     and (.runtime | objectkeys(["trustedIssuer"] +

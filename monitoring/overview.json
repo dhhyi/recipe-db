@@ -17,7 +17,121 @@
       },
       "options": {
         "mode": "markdown",
-        "content": "# Recipe DB monitoring\n\nCollection health does not independently prove website or API availability. Public traffic rates are estimates, not unique visitors."
+        "content": "# Recipe DB monitoring\n\nThe timeline reports Kubernetes endpoint readiness sampled every 30 seconds; short changes may be missed. UP means at least one ready endpoint, not successful HTTP requests or healthy replicas. DOWN includes a missing expected service when collection is reliable. UNKNOWN means the scrape is stale, a list/watch failure is recent, or selected watches have not been re-established within 12 minutes. Watch counters record stream starts, not events; a silent stall that does not trigger a restart or error can temporarily leave old state visible. Maintenance is shown as observed, not as a separate state. If this monitoring stack is unavailable, this page cannot report UNKNOWN."
+      }
+    },
+    {
+      "id": 7,
+      "type": "state-timeline",
+      "title": "Configured service readiness",
+      "description": "Kubernetes EndpointSlice readiness sampled every 30 seconds. A service is UP when at least one endpoint is ready, DOWN when none are ready (including a reliably observed missing expected service), and UNKNOWN when the scrape is stale, a list/watch failure is recent, or selected watches have not been re-established within 12 minutes. Readiness is not HTTP availability. Watch counters record stream starts, not events; a silent stall that does not trigger a restart or error can temporarily leave old state visible. Hover a state boundary to inspect its timestamp. The timeline shows only deployment-configured service names.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 17,
+        "w": 24,
+        "x": 0,
+        "y": 5
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max by (display_name) (recipe_db:service_readiness)",
+          "legendFormat": "{{display_name}}",
+          "format": "time_series",
+          "instant": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "gray"
+          },
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "DOWN",
+                  "color": "red"
+                },
+                "1": {
+                  "text": "UP",
+                  "color": "green"
+                },
+                "2": {
+                  "text": "UNKNOWN",
+                  "color": "gray"
+                }
+              }
+            }
+          ],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "alignValue": "left",
+        "displayLimit": 50,
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": []
+        },
+        "mergeValues": false,
+        "rowHeight": 0.9,
+        "showValue": "always",
+        "spanNulls": false,
+        "tooltip": {
+          "mode": "single",
+          "sort": "none"
+        }
+      }
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Public requests per second (one-hour average)",
+      "description": "Estimated request rate, not visitors: one-hour counter increase divided by 3600. Uses public entrypoint counters only; excludes internal traffic and avoids service-level double counting. HTTP redirects may not be counted. New counter series begin at their first observation, so early requests and new series with fewer than two samples may be undercounted or unavailable. No data indicates unavailable or insufficient telemetry, not zero traffic.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 22
+      },
+      "timeFrom": "1h",
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "((sum(increase(traefik_entrypoint_requests_total{job=\"traefik\",entrypoint=~\"__PUBLIC_ENTRYPOINTS__\"}[1h])) or ((0 * count(traefik_config_reloads_total{job=\"traefik\"})) unless on() count(traefik_entrypoint_requests_total{job=\"traefik\",entrypoint=~\"__PUBLIC_ENTRYPOINTS__\"}))) / 3600) and on() count(traefik_config_reloads_total{job=\"traefik\"}) and on() (min(up{job=\"traefik\"}) == 1) and on() (min(count_over_time(up{job=\"traefik\"}[2m])) >= 2) and on() (min(min_over_time(up{job=\"traefik\"}[2m])) == 1)",
+          "legendFormat": "Requests/s"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "min": 0
+        }
       }
     },
     {
@@ -32,12 +146,12 @@
         "h": 5,
         "w": 8,
         "x": 0,
-        "y": 5
+        "y": 30
       },
       "targets": [
         {
           "refId": "A",
-          "expr": "count(up) or vector(0)"
+          "expr": "count(up{job=~\"prometheus|grafana\"}) or vector(0)"
         }
       ],
       "fieldConfig": {
@@ -58,12 +172,12 @@
         "h": 5,
         "w": 8,
         "x": 8,
-        "y": 5
+        "y": 30
       },
       "targets": [
         {
           "refId": "A",
-          "expr": "count(up == 1) or vector(0)"
+          "expr": "count(up{job=~\"prometheus|grafana\"} == 1) or vector(0)"
         }
       ],
       "fieldConfig": {
@@ -84,12 +198,12 @@
         "h": 5,
         "w": 8,
         "x": 16,
-        "y": 5
+        "y": 30
       },
       "targets": [
         {
           "refId": "A",
-          "expr": "count(up == 0) or vector(0)"
+          "expr": "count(up{job=~\"prometheus|grafana\"} == 0) or vector(0)"
         }
       ],
       "fieldConfig": {
@@ -123,12 +237,12 @@
         "h": 8,
         "w": 24,
         "x": 0,
-        "y": 10
+        "y": 35
       },
       "targets": [
         {
           "refId": "A",
-          "expr": "min by (job) (up)",
+          "expr": "min by (job) (up{job=~\"prometheus|grafana\"})",
           "legendFormat": "{{job}}"
         }
       ],
@@ -137,35 +251,6 @@
           "unit": "short",
           "min": 0,
           "max": 1
-        }
-      }
-    },
-    {
-      "id": 6,
-      "type": "timeseries",
-      "title": "Public requests per second (one-hour average)",
-      "description": "Estimated request rate, not visitors: one-hour counter increase divided by 3600. Uses public entrypoint counters only; excludes internal traffic and avoids service-level double counting. HTTP redirects may not be counted. New counter series begin at their first observation, so early requests and new series with fewer than two samples may be undercounted or unavailable. No data indicates unavailable or insufficient telemetry, not zero traffic.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 24,
-        "x": 0,
-        "y": 18
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "expr": "((sum(increase(traefik_entrypoint_requests_total{job=\"traefik\",entrypoint=~\"__PUBLIC_ENTRYPOINTS__\"}[1h])) or ((0 * count(traefik_config_reloads_total{job=\"traefik\"})) unless on() count(traefik_entrypoint_requests_total{job=\"traefik\",entrypoint=~\"__PUBLIC_ENTRYPOINTS__\"}))) / 3600) and on() count(traefik_config_reloads_total{job=\"traefik\"}) and on() (min(up{job=\"traefik\"}) == 1) and on() (min(count_over_time(up{job=\"traefik\"}[2m])) >= 2) and on() (min(min_over_time(up{job=\"traefik\"}[2m])) == 1)",
-          "legendFormat": "Requests/s"
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "reqps",
-          "min": 0
         }
       }
     }
@@ -177,7 +262,7 @@
     "list": []
   },
   "time": {
-    "from": "now-1h",
+    "from": "now-24h",
     "to": "now"
   },
   "title": "Recipe DB Monitoring",

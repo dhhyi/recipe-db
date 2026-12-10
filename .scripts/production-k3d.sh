@@ -713,10 +713,10 @@ lifecycle_inventory() {
     def group: .metadata.labels["recipe-db.io/startup-group"];
     def names: map(.metadata.name) | sort;
     def validgroup: . as $g | ["foundation","backend","gateway","projection"] | index($g) != null;
-    def application: select(.metadata.name != "prometheus" and .metadata.name != "grafana");
+    def application: select(.metadata.name != "prometheus" and .metadata.name != "grafana" and .metadata.name != "kube-state-metrics");
     [$actual[0].items[] | application] as $live |
     [$expected[0][] | application] as $expected |
-    [$saved[0][] | select(.name != "prometheus" and .name != "grafana")] as $saved |
+    [$saved[0][] | select(.name != "prometheus" and .name != "grafana" and .name != "kube-state-metrics")] as $saved |
     [$projects[] | select(.category == "frontend" or .category == "api" or .category == "backend")] as $apps |
     (if ($apps | length) > 0 and all($apps[]; has("startupGroup") | not)
       then "legacy"
@@ -1022,7 +1022,7 @@ backup_capture_workloads() {
     --slurpfile projects "$work/projects.jsonl" '
     . as $deployments |
     any($deployments.items[]; .metadata.name == "graphql")
-    and all($deployments.items[] | select(.metadata.name != "prometheus" and .metadata.name != "grafana");
+    and all($deployments.items[] | select(.metadata.name != "prometheus" and .metadata.name != "grafana" and .metadata.name != "kube-state-metrics");
       .spec.template.metadata.annotations["recipe-db/release"] == $artifact)
     and all($projects[] | select(.category == "api" or .category == "backend");
       . as $project |
@@ -1045,7 +1045,7 @@ backup_capture_workloads() {
   ' "$work/deployments.json" > /dev/null \
     || production_fail "frontend MODE must be absent or a single literal value on its named container"
   jq -c --slurpfile projects "$work/projects.jsonl" '[.items[] |
-    select(.metadata.name != "prometheus" and .metadata.name != "grafana") |
+    select(.metadata.name != "prometheus" and .metadata.name != "grafana" and .metadata.name != "kube-state-metrics") |
     .metadata.name as $name | {
     name:$name,
     replicas:(.spec.replicas // 1),
@@ -1061,11 +1061,11 @@ backup_capture_workloads() {
     "$work/projects.jsonl" > "$work/maintenance-workloads.json"
   backup_validate_startup_inventory "$work/deployments.json" "$artifact" \
     || production_fail "cannot validate backup workload startup inventory"
-  jq -r '.items[] | select((.metadata.name == "prometheus" or .metadata.name == "grafana")
+  jq -r '.items[] | select((.metadata.name == "prometheus" or .metadata.name == "grafana" or .metadata.name == "kube-state-metrics")
     and (.status.readyReplicas // 0) != (.spec.replicas // 1)) |
     "production: warning: monitoring workload " + .metadata.name + " is unavailable; application backup continues"' \
     "$work/deployments.json" >&2
-  jq -e 'all(.[] | select(.name != "prometheus" and .name != "grafana"); .readyReplicas == .replicas)
+  jq -e 'all(.[] | select(.name != "prometheus" and .name != "grafana" and .name != "kube-state-metrics"); .readyReplicas == .replicas)
     and any(.[]; .name == "graphql" and .replicas > 0)' \
     "$work/prior-workloads.json" > /dev/null \
     || production_fail "all workloads must be ready and GraphQL must have at least one replica"
@@ -1954,7 +1954,7 @@ backup_verify_recovered_workloads() {
   backup_validate_workload_images "$deployments" "$names" || return 1
   jq -e --slurpfile prior "$work/prior-workloads.json" --argjson names "$names" '
     . as $actual | all($prior[0][] |
-      select(.name != "prometheus" and .name != "grafana") |
+      select(.name != "prometheus" and .name != "grafana" and .name != "kube-state-metrics") |
       select(.name as $name | $names | index($name)); . as $wanted |
       [$actual.items[] | select(.metadata.name == $wanted.name)] as $found |
       ($found | length) == 1
@@ -2188,7 +2188,7 @@ backup_preflight_replica_support() {
   jq -c 'select(.backupRole == "authoritative-read-only" or .backupRole == "cleanup-participant")' \
     "$work/projects.jsonl" > "$work/preflight-backup-participants.jsonl" || return 1
   kube get deployments -o json > "$work/preflight-backup-deployments.json" || return 1
-  jq '[.items[] | select(.metadata.name != "prometheus" and .metadata.name != "grafana") |
+  jq '[.items[] | select(.metadata.name != "prometheus" and .metadata.name != "grafana" and .metadata.name != "kube-state-metrics") |
     {name:.metadata.name,replicas:(.spec.replicas // 1)}]' \
     "$work/preflight-backup-deployments.json" > "$work/preflight-backup-workloads.json" || return 1
   backup_require_active_participants "$work/preflight-backup-workloads.json" \
@@ -2975,14 +2975,14 @@ release_assert_staged_workloads() {
   jq -e --argjson allowBackupGraphql "$allow_backup_graphql" \
     --slurpfile candidate "$snapshot/backup-state.json" '
     . as $actual |
-    all($candidate[0].candidate.workloads[] | select(.name != "prometheus" and .name != "grafana");
+    all($candidate[0].candidate.workloads[] | select(.name != "prometheus" and .name != "grafana" and .name != "kube-state-metrics");
       . as $wanted |
       any($actual.items[];
         .metadata.name == $wanted.name and
         .spec.template.metadata.annotations["recipe-db/release"] == $candidate[0].candidate.artifact and
         (.spec.replicas == 0 or ($allowBackupGraphql and .metadata.name == "graphql"
           and .spec.replicas == $wanted.replicas))))
-    and all($actual.items[] | select(.metadata.name != "prometheus" and .metadata.name != "grafana"); .spec.replicas == 0
+    and all($actual.items[] | select(.metadata.name != "prometheus" and .metadata.name != "grafana" and .metadata.name != "kube-state-metrics"); .spec.replicas == 0
       or ($allowBackupGraphql and .metadata.name == "graphql"))
   ' "$work/release-deployments.json" > /dev/null \
     || production_fail "candidate is not fully staged with every workload stopped"
@@ -3002,7 +3002,7 @@ release_assert_staged_workloads() {
 release_assert_maintenance_barrier() {
   local deployments=$1 expected_release=$2 all_stopped=${3:-false}
   jq -e --arg release "$expected_release" \
-    'all(.items[] | select(.metadata.name != "prometheus" and .metadata.name != "grafana");
+    '    all(.items[] | select(.metadata.name != "prometheus" and .metadata.name != "grafana" and .metadata.name != "kube-state-metrics");
       .spec.template.metadata.annotations["recipe-db/release"] == $release)' \
     "$deployments" > /dev/null \
     || {
@@ -3026,14 +3026,14 @@ release_assert_maintenance_barrier() {
     jq -e 'any(.items[]; .metadata.name == "graphql"
       and any(.spec.template.spec.containers[]; .name == "graphql"
         and any(.env[]?; .name == "MODE" and .value == "backup")))
-      and all(.items[] | select(.metadata.name != "prometheus" and .metadata.name != "grafana");
+      and all(.items[] | select(.metadata.name != "prometheus" and .metadata.name != "grafana" and .metadata.name != "kube-state-metrics");
         .metadata.name == "graphql" or (.spec.replicas // 0) == 0)' \
       "$deployments" > /dev/null \
       || production_fail "application workloads restarted during temporary-fix handoff"
   else
     jq -e --slurpfile state "$snapshot/backup-state.json" '
       . as $actual |
-      all($state[0].priorWorkloads[] | select(.name != "prometheus" and .name != "grafana");
+      all($state[0].priorWorkloads[] | select(.name != "prometheus" and .name != "grafana" and .name != "kube-state-metrics");
         . as $wanted |
         any($actual.items[];
           .metadata.name == $wanted.name
@@ -3213,11 +3213,11 @@ release_stage() {
   yq 'select(.metadata.namespace == "kube-system" and .kind != "Job" and .kind != "CronJob")' \
     "$work/rendered.yml" > "$work/infrastructure.yml"
   yq 'select(.metadata.namespace != "kube-system" and .kind != "Job" and .kind != "CronJob") |
-    select(.kind != "Deployment" or (.metadata.name != "prometheus" and .metadata.name != "grafana")) |
+    select(.kind != "Deployment" or (.metadata.name != "prometheus" and .metadata.name != "grafana" and .metadata.name != "kube-state-metrics")) |
     if .kind == "Deployment" then .spec.replicas=0 else . end' \
     "$work/rendered.yml" > "$work/staged-application.yml"
   candidate_workloads=$(yq -o=json -I=0 'select(.kind == "Deployment" and
-    .metadata.name != "prometheus" and .metadata.name != "grafana")' "$work/rendered.yml" \
+    .metadata.name != "prometheus" and .metadata.name != "grafana" and .metadata.name != "kube-state-metrics")' "$work/rendered.yml" \
     | jq -s '[.[] | {name:.metadata.name,replicas:(.spec.replicas // 1)}]') \
     || production_fail "could not record candidate workload inventory"
   nats_init_job=$(yq -o=json -I=0 \
@@ -3277,7 +3277,7 @@ release_stage() {
   release_mutation_started=true
   backup_establish_barrier \
     || production_fail "GraphQL could not enter backup mode before candidate staging"
-  jq -c '[.items[].metadata.name | select(. != "prometheus" and . != "grafana")]' "$work/original-deployments.json" \
+  jq -c '[.items[].metadata.name | select(. != "prometheus" and . != "grafana" and . != "kube-state-metrics")]' "$work/original-deployments.json" \
     > "$work/release-stop-names.json" || return 1
   backup_stop "$(< "$work/release-stop-names.json")" || return 1
   backup_wait_selected_pvcs_unmounted || return 1
@@ -3358,7 +3358,7 @@ release_fallback_stage() {
     || production_fail "failed candidate workloads do not match the retained artifact"
   jq -e --arg candidate "$failed_candidate" --slurpfile state "$snapshot/backup-state.json" '
     . as $actual |
-    ([$actual.items[] | select(.metadata.name != "prometheus" and .metadata.name != "grafana")] | length)
+    ([$actual.items[] | select(.metadata.name != "prometheus" and .metadata.name != "grafana" and .metadata.name != "kube-state-metrics")] | length)
       == ($state[0].candidate.workloads | length)
     and all($state[0].candidate.workloads[]; . as $wanted |
       any($actual.items[]; .metadata.name == $wanted.name
@@ -3372,7 +3372,7 @@ release_fallback_stage() {
       and any(.env[]?; .name == "MODE" and .value == "backup")))' \
     "$work/fallback-deployments.json" > /dev/null \
     || production_fail "GraphQL is not ready behind the maintenance barrier; keep access blocked and inspect"
-  jq -c '[.items[].metadata.name | select(. != "graphql" and . != "prometheus" and . != "grafana")]' \
+  jq -c '[.items[].metadata.name | select(. != "graphql" and . != "prometheus" and . != "grafana" and . != "kube-state-metrics")]' \
     "$work/fallback-deployments.json" > "$work/fallback-workloads.json" \
     || return 1
   backup_stop "$(< "$work/fallback-workloads.json")" || return 1
@@ -3518,7 +3518,7 @@ release_migration_recovery_retry_ready() {
   kube get pods -o json > "$work/retry-pods.json" || return 1
   restore_workers_terminated "$work/retry-pods.json" "$restore_expired_guard_uid" || return 1
   kube get deployments -o json > "$work/retry-deployments.json" || return 1
-  jq -e 'all(.items[] | select(.metadata.name != "prometheus" and .metadata.name != "grafana");
+  jq -e '  all(.items[] | select(.metadata.name != "prometheus" and .metadata.name != "grafana" and .metadata.name != "kube-state-metrics");
       .metadata.labels["app.kubernetes.io/part-of"] == "recipe-db"
       and (.spec.replicas // 0) == 0 and (.status.replicas // 0) == 0)
     and any(.items[]; .metadata.name == "graphql"
@@ -3871,7 +3871,7 @@ release_migration_validate_live_inventory() {
            (.category == "frontend" or .category == "api" or .category == "backend"))
          then ($matches[0] | group) == null
          else (($matches[0] | group) == null or ($matches[0] | group) == ($e | group)) end));
-    def application: select(.metadata.name != "prometheus" and .metadata.name != "grafana");
+    def application: select(.metadata.name != "prometheus" and .metadata.name != "grafana" and .metadata.name != "kube-state-metrics");
     $state[0] as $s | [$live[0].items[] | application] as $actual |
     [$previous[0][] | application] as $old | [$candidate[0][] | application] as $new |
     validrender($old; $previousProjects; $s.source.artifact) and
@@ -3904,7 +3904,7 @@ release_recovery_remove_candidate_only_deployments() {
     || production_fail "cannot inspect candidate-only recovery workloads"
   jq -e --slurpfile state "$snapshot/backup-state.json" '
     [$state[0].priorWorkloads[].name] as $previous |
-    [.items[] | select(.metadata.name != "prometheus" and .metadata.name != "grafana") |
+    [.items[] | select(.metadata.name != "prometheus" and .metadata.name != "grafana" and .metadata.name != "kube-state-metrics") |
       select(.metadata.name as $name | $previous | index($name) | not)] as $extra |
     all($extra[]; . as $deployment |
       any($state[0].candidate.workloads[]; .name == $deployment.metadata.name)
@@ -3920,7 +3920,7 @@ release_recovery_remove_candidate_only_deployments() {
     || production_fail "candidate-only recovery workloads are unowned, changed or still running; keep access blocked"
   jq -c --slurpfile state "$snapshot/backup-state.json" '
     [$state[0].priorWorkloads[].name] as $previous |
-    .items[] | select(.metadata.name != "prometheus" and .metadata.name != "grafana") |
+    .items[] | select(.metadata.name != "prometheus" and .metadata.name != "grafana" and .metadata.name != "kube-state-metrics") |
     select(.metadata.name as $name | $previous | index($name) | not)
   ' "$work/recovery-cleanup-deployments.json" > "$work/recovery-cleanup-deployments.jsonl"
   while IFS= read -r entry; do
@@ -4130,9 +4130,9 @@ release_recovery_validate_closeout() {
     --slurpfile projects "$work/closeout-projects.jsonl" \
     --slurpfile expected "$work/closeout-expected-deployments.json" '
     . as $actual |
-    ([.items[].metadata.name | select(. != "prometheus" and . != "grafana")] | sort) ==
-      ([$expected[0][].metadata.name | select(. != "prometheus" and . != "grafana")] | sort)
-    and all(.items[] | select(.metadata.name != "prometheus" and .metadata.name != "grafana");
+    ([.items[].metadata.name | select(. != "prometheus" and . != "grafana" and . != "kube-state-metrics")] | sort) ==
+      ([$expected[0][].metadata.name | select(. != "prometheus" and . != "grafana" and . != "kube-state-metrics")] | sort)
+    and all(.items[] | select(.metadata.name != "prometheus" and .metadata.name != "grafana" and .metadata.name != "kube-state-metrics");
       .metadata.deletionTimestamp == null
       and .metadata.labels["app.kubernetes.io/part-of"] == "recipe-db"
       and .spec.template.metadata.annotations["recipe-db/release"] == $state[0].source.artifact
@@ -5224,7 +5224,7 @@ release_start() {
   backup_projection_route 4000 || return 1
   while IFS= read -r entry; do
     name=$(jq -r .name <<< "$entry")
-    [[ $name == graphql || $name == nats || $name == prometheus || $name == grafana ]] && continue
+    [[ $name == graphql || $name == nats || $name == prometheus || $name == grafana || $name == kube-state-metrics ]] && continue
     replicas=$(jq -r .replicas <<< "$entry")
     ((replicas > 0)) || continue
     kube scale "deployment/$name" "--replicas=$replicas" > /dev/null || return 1
@@ -5233,7 +5233,7 @@ release_start() {
     kube rollout status "deployment/$name" --timeout="${timeout}s" || return 1
   done < <(jq -r '.candidate.workloads[] |
     select(.name != "graphql" and .name != "nats" and
-      .name != "prometheus" and .name != "grafana" and .replicas > 0) | .name' \
+      .name != "prometheus" and .name != "grafana" and .name != "kube-state-metrics" and .replicas > 0) | .name' \
     "$snapshot/backup-state.json")
   if ! provision_monitoring_share false; then
     printf 'production: warning: monitoring public sharing is unavailable; application startup continues\n' >&2
@@ -5244,7 +5244,7 @@ release_start() {
     || production_fail "started workloads do not match the staged candidate"
   jq -e --slurpfile state "$snapshot/backup-state.json" '
     . as $actual |
-    all($state[0].candidate.workloads[] | select(.name != "prometheus" and .name != "grafana");
+    all($state[0].candidate.workloads[] | select(.name != "prometheus" and .name != "grafana" and .name != "kube-state-metrics");
       . as $wanted |
       any($actual.items[]; .metadata.name == $wanted.name
         and .spec.template.metadata.annotations["recipe-db/release"] == $state[0].candidate.artifact
@@ -5465,7 +5465,7 @@ release_reopen() {
     render || exit 1
     $monitoring_enabled || exit 0
     yq 'select(.kind == "Deployment" and
-      (.metadata.name == "prometheus" or .metadata.name == "grafana"))' \
+      (.metadata.name == "prometheus" or .metadata.name == "grafana" or .metadata.name == "kube-state-metrics"))' \
       "$work/rendered.yml" > "$work/monitoring-workloads.yml" \
       && kube apply -f "$work/monitoring-workloads.yml" > /dev/null \
       && provision_monitoring_share false
@@ -5511,7 +5511,7 @@ release_disposition() {
     }
     kube get deployments -o json > "$work/temporary-fix-deployments.json" \
       || production_fail "cannot inspect candidate workloads before temporary-fix handoff"
-    jq -c '[.items[].metadata.name | select(. != "graphql" and . != "prometheus" and . != "grafana")]' \
+    jq -c '[.items[].metadata.name | select(. != "graphql" and . != "prometheus" and . != "grafana" and . != "kube-state-metrics")]' \
       "$work/temporary-fix-deployments.json" > "$work/temporary-fix-workloads.json" \
       || return 1
     backup_stop "$(< "$work/temporary-fix-workloads.json")" || return 1

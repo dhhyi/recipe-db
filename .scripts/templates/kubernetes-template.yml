@@ -7,6 +7,92 @@ metadata:
   name: #@ ns
   labels:
     app.kubernetes.io/part-of: recipe-db
+#@ if cfg["volumes"].get("prometheus") != None and cfg["volumes"].get("grafana") != None:
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: #@ metadata("kube-state-metrics")
+automountServiceAccountToken: true
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: #@ metadata("kube-state-metrics-ingress")
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: kube-state-metrics
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus
+      ports:
+        - protocol: TCP
+          port: 8080
+        - protocol: TCP
+          port: 8081
+        - protocol: TCP
+          port: 8082
+        - protocol: TCP
+          port: 8083
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: kube-state-metrics-node-reader
+  labels:
+    app.kubernetes.io/part-of: recipe-db
+    app.kubernetes.io/name: kube-state-metrics-node-reader
+rules:
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: kube-state-metrics-node-reader
+  labels:
+    app.kubernetes.io/part-of: recipe-db
+    app.kubernetes.io/name: kube-state-metrics-node-reader
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: kube-state-metrics-node-reader
+subjects:
+  - kind: ServiceAccount
+    name: kube-state-metrics
+    namespace: #@ ns
+#@ for role_namespace in [ns, "kube-system"]:
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: #@ metadata("kube-state-metrics-reader", role_namespace)
+rules:
+  - apiGroups: ["discovery.k8s.io"]
+    resources: ["endpointslices"]
+    verbs: ["list", "watch"]
+  - apiGroups: [""]
+    resources: ["services", "pods"]
+    verbs: ["list", "watch"]
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: #@ metadata("kube-state-metrics-reader", role_namespace)
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: kube-state-metrics-reader
+subjects:
+  - kind: ServiceAccount
+    name: kube-state-metrics
+    namespace: #@ ns
+#@ end
+#@ end
 #@ if cfg["target"] == "pi" and cfg.get("piStorage") != None:
 --- #@ storage_class()
 #@ end
@@ -20,7 +106,13 @@ metadata:
 #@ end
 #@ for workload in infrastructure():
 --- #@ workload
---- #@ service(workload["metadata"]["name"], workload["spec"]["template"]["spec"]["containers"][0]["ports"][0]["containerPort"])
+#@   workload_service = service(workload["metadata"]["name"], workload["spec"]["template"]["spec"]["containers"][0]["ports"][0]["containerPort"])
+#@   if workload["metadata"]["name"] == "kube-state-metrics":
+#@     workload_service["spec"]["ports"].append({"name": "telemetry", "port": 8081, "targetPort": 8081})
+#@     workload_service["spec"]["ports"].append({"name": "system-http", "port": 8082, "targetPort": 8082})
+#@     workload_service["spec"]["ports"].append({"name": "sys-telemetry", "port": 8083, "targetPort": 8083})
+#@   end
+--- #@ workload_service
 #@ end
 #@ if cfg["volumes"].get("prometheus") != None and cfg["volumes"].get("grafana") != None:
 ---

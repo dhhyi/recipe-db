@@ -767,7 +767,7 @@ recovery_validate_pending_restore_handoff() {
     any($deployments.items[]; .metadata.name == "graphql"
       and any(.spec.template.spec.containers[];
         .name == "graphql" and any(.env[]?; .name == "MODE" and .value == "maintenance")))
-    and all($deployments.items[] | select(.metadata.name != "prometheus" and .metadata.name != "grafana");
+    and all($deployments.items[] | select(.metadata.name != "prometheus" and .metadata.name != "grafana" and .metadata.name != "kube-state-metrics");
       .spec.template.metadata.annotations["recipe-db/release"] == $state[0].artifact
       and (if $expiredGuard then (.spec.replicas // 0) == 0 and (.status.replicas // 0) == 0
         else (.status.readyReplicas // 0) == (.spec.replicas // 1) end))
@@ -975,7 +975,7 @@ recovery_prepare_live_inventory() {
     if jq -e '.reset.liveInventory.source == "previous" or
       .reset.liveInventory.source == "handoff"' "$state/restore-state.json" > /dev/null; then
       [[ -f $work/reset-previous-release/rendered.yml ]] || return 1
-      yq -o=json -I=0 'select(.kind == "Deployment" and .metadata.name != "prometheus" and .metadata.name != "grafana")' \
+      yq -o=json -I=0 'select(.kind == "Deployment" and .metadata.name != "prometheus" and .metadata.name != "grafana" and .metadata.name != "kube-state-metrics")' \
         "$work/reset-previous-release/rendered.yml" | jq -s '.' > "$work/reset-completed-previous.json" || return 1
     fi
     jq -e --arg artifact "$artifact" --arg revision "$revision" \
@@ -1017,7 +1017,7 @@ recovery_prepare_live_inventory() {
     $phase == empty-target ]] \
     && jq -e '.reset.liveInventory.source == "handoff"' "$state/restore-state.json" > /dev/null; then
     [[ -f $work/reset-previous-release/rendered.yml ]] || return 1
-    yq -o=json -I=0 'select(.kind == "Deployment" and .metadata.name != "prometheus" and .metadata.name != "grafana")' \
+    yq -o=json -I=0 'select(.kind == "Deployment" and .metadata.name != "prometheus" and .metadata.name != "grafana" and .metadata.name != "kube-state-metrics")' \
       "$work/reset-previous-release/rendered.yml" | jq -s '.' > "$work/reset-expected-live.json" || return 1
     jq '.reset.liveInventory // null' "$state/restore-state.json" \
       > "$work/reset-prior-uid-journal.json" || return 1
@@ -1037,7 +1037,7 @@ recovery_prepare_live_inventory() {
       $phase == empty-target ]] \
       && jq -e '.reset.previousRestore != null' "$state/restore-state.json" > /dev/null; }; then
     [[ -f $work/reset-previous-release/rendered.yml ]] || return 1
-    yq -o=json -I=0 'select(.kind == "Deployment" and .metadata.name != "prometheus" and .metadata.name != "grafana")' \
+    yq -o=json -I=0 'select(.kind == "Deployment" and .metadata.name != "prometheus" and .metadata.name != "grafana" and .metadata.name != "kube-state-metrics")' \
       "$work/reset-previous-release/rendered.yml" | jq -s '.' > "$work/reset-expected-live.json" || return 1
     jq '(.reset.pendingRestoreState // .reset.previousRestore).reset.liveInventory // null' \
       "$state/restore-state.json" > "$work/reset-prior-uid-journal.json" || return 1
@@ -1052,7 +1052,7 @@ recovery_prepare_live_inventory() {
     if jq -e "$production_monitoring_jq"'.items | map(select(monitoring | not)) | length > 0' \
       "$work/reset-preview-live.json" > /dev/null; then
       if [[ -n $recovery_handoff_inventory_artifact ]]; then
-        yq -o=json -I=0 'select(.kind == "Deployment" and .metadata.name != "prometheus" and .metadata.name != "grafana")' \
+        yq -o=json -I=0 'select(.kind == "Deployment" and .metadata.name != "prometheus" and .metadata.name != "grafana" and .metadata.name != "kube-state-metrics")' \
           "$work/reset-previous-release/rendered.yml" | jq -s '.' > "$work/reset-expected-live.json" || return 1
         recovery_inventory_source=handoff
       else
