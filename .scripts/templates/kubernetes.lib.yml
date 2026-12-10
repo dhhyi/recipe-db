@@ -258,7 +258,7 @@
 #@     kube_state_metrics["spec"]["template"]["spec"]["containers"][0]["ports"].append({"name": "telemetry", "containerPort": 8081})
 #@     kube_state_metrics["spec"]["template"]["spec"]["containers"][0]["resources"] = {"requests": {"cpu": "20m", "memory": "64Mi"}, "limits": {"cpu": "100m", "memory": "128Mi"}}
 #@     kube_state_metrics["spec"]["template"]["spec"]["containers"][0]["securityContext"] = {"allowPrivilegeEscalation": False, "readOnlyRootFilesystem": True, "runAsNonRoot": True, "runAsUser": 65534, "capabilities": {"drop": ["ALL"]}}
-#@     kube_state_metrics_system = deployment("kube-state-metrics-system", kube_state_metrics_image, 8082, args=["--namespaces=kube-system", "--resources=endpointslices,services,pods,deployments", metric_allowlist, metric_labels_allowlist], readiness=probe(8083, "/readyz"), liveness=probe(8082, "/livez"))["spec"]["template"]["spec"]["containers"][0]
+#@     kube_state_metrics_system = deployment("kube-state-metrics-system", kube_state_metrics_image, 8082, args=["--port=8082", "--telemetry-port=8083", "--namespaces=kube-system", "--resources=endpointslices,services,pods,deployments", metric_allowlist, metric_labels_allowlist], readiness=probe(8083, "/readyz"), liveness=probe(8082, "/livez"))["spec"]["template"]["spec"]["containers"][0]
 #@     kube_state_metrics_system["ports"][0]["name"] = "system-http"
 #@     kube_state_metrics_system["ports"].append({"name": "system-telemetry", "containerPort": 8083})
 #@     kube_state_metrics_system["resources"] = {"requests": {"cpu": "20m", "memory": "64Mi"}, "limits": {"cpu": "100m", "memory": "128Mi"}}

@@ -49,6 +49,8 @@ telemetry_rules() {
     and ($ksm[0].spec.template.spec.containers[0].resources.requests.memory != null)
     and ($ksm[0].spec.template.spec.containers[0].resources.limits.cpu != null)
     and ($ksm[0].spec.template.spec.containers[0].resources.limits.memory != null)
+    and ($ksm[0].spec.template.spec.containers[1].args | index("--port=8082") != null)
+    and ($ksm[0].spec.template.spec.containers[1].args | index("--telemetry-port=8083") != null)
     and any(.[]; .kind == "Service" and .metadata.name == "kube-state-metrics"
       and .spec.type == "ClusterIP")
     and any(.[]; .kind == "NetworkPolicy" and .metadata.name == "kube-state-metrics-ingress"
