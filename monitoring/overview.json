@@ -170,6 +170,7 @@
       }
     }
   ],
+  "refresh": "1m",
   "schemaVersion": 39,
   "tags": ["recipe-db", "monitoring", "public"],
   "templating": {

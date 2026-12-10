@@ -135,8 +135,8 @@ EOF
   '
 }
 
-@test "public overview aggregates scrape status without exposing instance labels" {
-  jq -e 'any(.panels[]; .title == "Recent scrape success" and
+@test "public overview refreshes and aggregates scrape status without exposing instance labels" {
+  jq -e '.refresh == "1m" and any(.panels[]; .title == "Recent scrape success" and
     .targets[0].expr == "min by (job) (up)")' "$BATS_TEST_DIRNAME/../../monitoring/overview.json"
 }
 
