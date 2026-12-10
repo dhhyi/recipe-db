@@ -152,6 +152,13 @@ jobs:
             --execution_log_json_file="$RUNNER_TEMP/bazel-check-execution.json" \
             --jobs=1 --disk_cache="$HOME/.cache/bazel-disk" //:all
 
+      - name: Diagnose GraphQL devcontainer build failure
+        if: failure() && steps.checks.outcome == 'failure'
+        continue-on-error: true
+        env:
+          BUILDKIT_PROGRESS: plain
+        run: devcontainer build --workspace-folder graphql --log-level debug
+
       - name: Bazel script test suites
         id: script-tests
         env:
