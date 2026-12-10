@@ -14,6 +14,8 @@ rehearsal_write_values() {
       .cluster=$cluster | .context=$context | .origin=$origin | .httpPort=$httpPort | .apiPort=$apiPort |
       .storageClass="local-path" |
       .infrastructure=$local.infrastructure |
+      (if (.volumes | has("prometheus") and has("grafana")) then .
+       else del(.infrastructure.prometheus, .infrastructure.grafana, .infrastructure.kubeStateMetrics) end) |
       .runtime=(.runtime | del(.googleOAuthClientId)) |
       del(.piStorage, .https, .volumes.redis) |
       .secrets={"auth-accounts.json":$accounts}
