@@ -5,7 +5,7 @@
   [ "$status" -eq 0 ]
 }
 
-@test "workflow schedules Berlin housekeeping with package write only" {
+@test "workflow permits manual runs and schedules Berlin housekeeping with package write only" {
   local workflow=.github/workflows/ghcr-housekeeping.yaml
 
   run yq -r '.on.schedule[0].cron + "|" + .on.schedule[0].timezone' "$workflow"
@@ -24,9 +24,17 @@
   [ "$status" -eq 0 ]
   [ "$output" = "write" ]
 
-  run yq -r 'has("workflow_dispatch")' "$workflow"
+  run yq -r '.on | has("workflow_dispatch")' "$workflow"
   [ "$status" -eq 0 ]
-  [ "$output" = "false" ]
+  [ "$output" = "true" ]
+
+  run yq -r '.jobs.clean-ghcr.if' "$workflow"
+  [ "$status" -eq 0 ]
+  [ "$output" = "github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main'" ]
+
+  run yq -r '.jobs.clean-ghcr.steps[] | select(.name == "clean up GHCR versions") | .env.GITHUB_TOKEN + "|" + .env.GHCR_INVENTORY_TOKEN' "$workflow"
+  [ "$status" -eq 0 ]
+  [ "$output" = "\${{ github.token }}|\${{ secrets.GHCR_INVENTORY_TOKEN }}" ]
 }
 
 @test "workflow invokes housekeeping without image builds or pulls" {

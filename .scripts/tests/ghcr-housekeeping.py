@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -517,6 +518,39 @@ class GhcrHousekeepingTests(unittest.TestCase):
         result = api.pages("first-page")
         self.assertEqual([item["id"] for item in result], [1, 2])
         self.assertEqual(len(requested), 2)
+
+    def test_inventory_uses_separate_token_for_every_page(self):
+        api = HOUSEKEEPING.GitHubAPI(
+            "workflow-token", "https://api.example.test", inventory_token="inventory-token"
+        )
+        requests = []
+
+        def fake_request(client, url, method="GET"):
+            requests.append((client.token, url, method))
+            if len(requests) == 1:
+                return 200, [{"id": 1}], {
+                    "Link": '<https://api.example.test/page=2>; rel="next"'
+                }
+            if len(requests) == 2:
+                return 200, [{"id": 2}], {}
+            if method == "GET":
+                return 200, [], {}
+            return 204, None, {}
+
+        with patch.object(HOUSEKEEPING.GitHubAPI, "request", fake_request):
+            self.assertEqual(len(api.list_packages("dhhyi")), 2)
+            api.list_versions("dhhyi", "recipe-db-recipes")
+            api.delete_version("dhhyi", "recipe-db-recipes", 123)
+
+        self.assertEqual([request[0] for request in requests], [
+            "inventory-token", "inventory-token", "workflow-token", "workflow-token"
+        ])
+        self.assertEqual(requests[3][2], "DELETE")
+
+    def test_inventory_without_token_fails_closed(self):
+        api = HOUSEKEEPING.GitHubAPI("workflow-token")
+        with self.assertRaisesRegex(HOUSEKEEPING.HousekeepingError, "GHCR_INVENTORY_TOKEN"):
+            api.list_packages("dhhyi")
 
     def test_package_version_digest_is_kept_even_without_tags(self):
         result = HOUSEKEEPING.parse_versions(
