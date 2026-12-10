@@ -1,5 +1,6 @@
 name: GHCR housekeeping
 on:
+  workflow_dispatch:
   schedule:
     - cron: "0 3 * * 0"
       timezone: Europe/Berlin
@@ -8,7 +9,7 @@ permissions:
 
 jobs:
   clean-ghcr:
-    if: github.ref == 'refs/heads/main'
+    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main'
     permissions:
       contents: read
       packages: write
@@ -20,4 +21,5 @@ jobs:
       - name: clean up GHCR versions
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          GHCR_INVENTORY_TOKEN: ${{ secrets.GHCR_INVENTORY_TOKEN }}
         run: python3 .scripts/ghcr-housekeeping.py

@@ -36,6 +36,8 @@ The example omits application entries and abbreviates SHAs/digests; the inventor
 
 Published migrator indexes include the repository source and full revision metadata plus stable labels for artifact kind, service, source version, and target version. These labels support inventory but do not alone authorize deletion. The [weekly GHCR housekeeping workflow](../.github/workflows/ghcr-housekeeping.yaml) automatically removes eligible _versions_, never packages or source: it keeps build-cache versions from the last seven days and each current cache reference, and retains production versions under two years old, the latest five final GitHub Releases, and every image manifest referenced by a retained release inventory. It inspects registry metadata and manifests without pulling images or checking live deployments, and does not coordinate with publishing. Its report lists retained/deleted versions and failures, not actual storage reclaimed. Migrator source removal remains a separate action after release closeout; arbitrary historical-backup upgrades are not guaranteed.
 
+Housekeeping requires the `GHCR_INVENTORY_TOKEN` Actions secret: a classic personal access token belonging to the package owner with `read:packages` access. It uses this token only to inventory packages; the repository's `GITHUB_TOKEN` retains responsibility for version access and deletion. Manual workflow runs, including runs from branches, perform real deletions under the same retention policy.
+
 The workflow publishes the artifact only after validating every application, migrator, and smoke verifier image and platform. The equivalent ORAS push is:
 
 ```sh

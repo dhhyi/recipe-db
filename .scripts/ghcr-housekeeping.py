@@ -159,9 +159,10 @@ def parse_next_link(header):
 
 
 class GitHubAPI:
-    def __init__(self, token, api_url="https://api.github.com"):
+    def __init__(self, token, api_url="https://api.github.com", inventory_token=None):
         self.token = token
         self.api_url = api_url.rstrip("/") + "/"
+        self.inventory_token = inventory_token
 
     def request(self, url, method="GET"):
         request = Request(
@@ -212,11 +213,13 @@ class GitHubAPI:
         return results
 
     def list_packages(self, owner):
+        if not self.inventory_token:
+            raise HousekeepingError("GHCR_INVENTORY_TOKEN is required for package inventory")
         path = (
             f"users/{quote(owner, safe='')}/packages?"
             + urlencode({"package_type": "container", "per_page": 100})
         )
-        return self.pages(path)
+        return GitHubAPI(self.inventory_token, self.api_url).pages(path)
 
     def list_versions(self, owner, package):
         path = (
@@ -921,6 +924,10 @@ def main():
     if not token:
         print("FAILURE GITHUB_TOKEN is required", file=sys.stdout)
         return 1
+    inventory_token = os.environ.get("GHCR_INVENTORY_TOKEN")
+    if not inventory_token:
+        print("FAILURE GHCR_INVENTORY_TOKEN is required", file=sys.stdout)
+        return 1
     repository = os.environ.get("GITHUB_REPOSITORY", f"{OWNER}/{REPOSITORY}")
     if repository.lower() != f"{OWNER}/{REPOSITORY}":
         print(
@@ -930,7 +937,7 @@ def main():
         return 1
     try:
         housekeeper = Housekeeper(
-            GitHubAPI(token),
+            GitHubAPI(token, inventory_token=inventory_token),
             Registry(),
             owner=OWNER,
             repository=REPOSITORY,
