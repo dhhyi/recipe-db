@@ -73,19 +73,12 @@ def parse_time(value):
     return parsed.astimezone(timezone.utc)
 
 
-def two_years_before(now):
-    try:
-        return now.replace(year=now.year - 2)
-    except ValueError:
-        return now.replace(year=now.year - 2, day=28)
-
-
 def is_recent_cache_version(created_at, now):
     return created_at >= now - timedelta(days=7)
 
 
 def is_recent_production_version(created_at, cutoff):
-    return created_at > cutoff
+    return created_at >= cutoff
 
 
 def classify_package(name):
@@ -729,9 +722,9 @@ class Housekeeper:
             )
             return
 
-        cutoff = two_years_before(self.now)
+        cutoff = self.now - timedelta(days=7)
         latest_release_ids = {
-            release.get("id", id(release)) for _, release in final[:5]
+            release.get("id", id(release)) for _, release in final[:20]
         }
         retained_release_digests = {
             version.digest
@@ -887,7 +880,7 @@ class Housekeeper:
         }
         reasons = {}
         for digest in retained_roots:
-            reasons.setdefault(digest, set()).add("less-than-two-years-old")
+            reasons.setdefault(digest, set()).add("last-7-days")
         latest_version = max(record.versions, key=lambda version: version.created_at)
         retained_roots.add(latest_version.digest)
         reasons.setdefault(latest_version.digest, set()).add("last-usable-version")
@@ -955,7 +948,7 @@ class Housekeeper:
             for record in production_records:
                 self._report_retained(record, "production-protection-incomplete")
         else:
-            cutoff = two_years_before(self.now)
+            cutoff = self.now - timedelta(days=7)
             for record in production_records:
                 self._clean_production(record, cutoff)
 
