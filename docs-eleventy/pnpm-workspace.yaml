@@ -1,6 +1,0 @@
-storeDir: .pnpm-store
-packageImportMethod: copy
-allowBuilds:
-  "@parcel/watcher": true
-  "@tailwindcss/oxide": true
-  esbuild: true

@@ -1,9 +1,9 @@
 # yaml-language-server: $schema=https://raw.githubusercontent.com/dhhyi/devcontainer-creator/dist/language_schema.json
 extends: dcc://debian
 devcontainer:
-  name: recipe-db-docs-eleventy
+  name: recipe-db-documentation
   publish:
-    image: ghcr.io/dhhyi/recipe-db-devcontainer-docs-eleventy
+    image: ghcr.io/dhhyi/recipe-db-devcontainer-documentation
     labels:
       org.opencontainers.image.source: https://github.com/dhhyi/recipe-db
   build:
@@ -16,20 +16,44 @@ devcontainer:
   initialize: pnpm install --frozen-lockfile
   environment:
     MISE_CEILING_PATHS: "${containerWorkspaceFolder}/.."
+  ports:
+    - 80
 vscode:
   settings:
     window.title: "${dirty}${rootName}${separator}${profileName}${separator}"
-    peacock.remoteColor: "#dbc994"
+    peacock.remoteColor: "#dbb894"
+    tailwindCSS.experimental.configFile: ../design/src/design.css
   extensions:
     - johnpapa.vscode-peacock
+    - bradlc.vscode-tailwindcss
 extras:
   - named-volumes
+  - traefik
 namedVolumes:
-  $HOME/.cache/ms-playwright: recipe-db-playwright-browsers
-  node_modules: recipe-db-docs-eleventy-node-modules
-  .pnpm-store: recipe-db-docs-eleventy-pnpm-store
+  node_modules: recipe-db-documentation-node-modules
+  .pnpm-store: recipe-db-documentation-pnpm-store
+traefik:
+  network: intranet
+  labels:
+    http:
+      services:
+        recipe-db-documentation:
+          loadBalancer:
+            healthCheck:
+              interval: 10s
+              timeout: 1s
+              path: /health
+      routers:
+        documentation:
+          rule: PathPrefix(`/documentation`)
+          entrypoints: web
 ---
 # yaml-language-server: $schema=../.scripts/project-schema.json
-category: tooling
+category: frontend
+startupGroup: gateway
+tailwind:
+  sources:
+    - src
 check: pnpm build
-test: pnpm test
+integrationDependencies:
+  - design

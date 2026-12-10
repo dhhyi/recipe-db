@@ -87,6 +87,9 @@ for project_file in */.project.yaml; do
   declare -A included_files=()
   while IFS= read -r -d '' file; do
     [[ -f "$file" ]] || continue
+    if [[ "$project" == documentation ]] && git check-ignore --no-index -q -- "$file"; then
+      continue
+    fi
     format_files+=("$file")
     case "${file##*/}" in
       README.md | Dockerfile | .dockerignore) continue ;;
@@ -111,15 +114,17 @@ for project_file in */.project.yaml; do
     done
   fi
 
-  if [[ "$project" == docs-astro || "$project" == docs-eleventy ]]; then
-    for file in README.md docs/testing.md design/src/design.css; do
-      if [[ ! -f "$file" ]]; then
-        printf 'Missing documentation PoC input: %s\n' "$file" >&2
-        exit 1
-      fi
+  if [[ "$project" == documentation ]]; then
+    # Publication discovery and local-link validation depend on repository sources.
+    while IFS= read -r -d '' file; do
+      [[ -f "$file" && -z ${included_files["$file"]+x} ]] || continue
+      git check-ignore --no-index -q -- "$file" && continue
+      case "$file" in
+        .scripts/bazel-project-action.sh | .scripts/run-in-devcontainer.sh | mise.toml | .mise/config.toml | .mise/tasks/project-actions.toml) continue ;;
+      esac
       files+=("$file")
       included_files["$file"]=1
-    done
+    done < <(git ls-files --cached --others --exclude-standard -z | sort -z)
   fi
 
   graphql_schema=$(yq eval-all -r 'select(documentIndex == 1) | .graphqlSchema // ""' "$project_file")

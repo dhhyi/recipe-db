@@ -51,26 +51,15 @@ outputs = [
   "design/.update_devcontainer.sh",
 ]
 
-["sync-devcontainer:docs-astro"]
-description = "Synchronize the docs-astro devcontainer"
+["sync-devcontainer:documentation"]
+description = "Synchronize the documentation devcontainer"
 shell = "bash -o pipefail -c"
-run = "curl -fsSL https://raw.githubusercontent.com/dhhyi/devcontainer-creator/dist/bundle.js | node - docs-astro/.project.yaml docs-astro"
-sources = ["docs-astro/.project.yaml"]
+run = "curl -fsSL https://raw.githubusercontent.com/dhhyi/devcontainer-creator/dist/bundle.js | node - documentation/.project.yaml documentation"
+sources = ["documentation/.project.yaml"]
 outputs = [
-  "docs-astro/.devcontainer/devcontainer.json",
-  "docs-astro/.devcontainer/Dockerfile",
-  "docs-astro/.update_devcontainer.sh",
-]
-
-["sync-devcontainer:docs-eleventy"]
-description = "Synchronize the docs-eleventy devcontainer"
-shell = "bash -o pipefail -c"
-run = "curl -fsSL https://raw.githubusercontent.com/dhhyi/devcontainer-creator/dist/bundle.js | node - docs-eleventy/.project.yaml docs-eleventy"
-sources = ["docs-eleventy/.project.yaml"]
-outputs = [
-  "docs-eleventy/.devcontainer/devcontainer.json",
-  "docs-eleventy/.devcontainer/Dockerfile",
-  "docs-eleventy/.update_devcontainer.sh",
+  "documentation/.devcontainer/devcontainer.json",
+  "documentation/.devcontainer/Dockerfile",
+  "documentation/.update_devcontainer.sh",
 ]
 
 ["sync-devcontainer:e2e-test"]

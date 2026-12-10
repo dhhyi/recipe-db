@@ -742,6 +742,22 @@ EOF
   [ "$status" -eq 0 ]
   grep -Fx '/example/**/local-rule' .prettierignore
 
+  mkdir -p example/nested/deeper
+  printf '%s\n' private-file > example/nested/deeper/.gitignore
+  run mise run --raw sync-ignore-files
+  [ "$status" -eq 0 ]
+  grep -Fx '/example/nested/deeper/**/private-file' .dockerignore
+
+  printf '%s\n' another-private-file >> example/nested/deeper/.gitignore
+  run mise run --raw sync-ignore-files
+  [ "$status" -eq 0 ]
+  grep -Fx '/example/nested/deeper/**/another-private-file' .dockerignore
+
+  rm example/nested/deeper/.gitignore
+  run mise run --raw sync-ignore-files
+  [ "$status" -eq 0 ]
+  run -1 grep -F '/example/nested/deeper/' .dockerignore
+
   printf '%s\n' 'name: example' '---' 'prettier: {ignore: [metadata-rule]}' > example/.project.yaml
   run mise run --raw sync-ignore-files
   [ "$status" -eq 0 ]

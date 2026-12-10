@@ -13,6 +13,7 @@ Recipe DB is a monorepo of independently built services and frontends. This over
 
 - [Architecture](#architecture)
 - [Frontend](#frontend)
+- [API](#api)
 - [Backend](#backend)
 
 ## Architecture
@@ -26,35 +27,42 @@ flowchart TD
         recipesEdit["Recipe editor"]
         imagesEdit["Image editor"]
         design["Design"]
+        mcp["MCP"]
+        pwa["PWA"]
+        documentation["Documentation"]
     end
     subgraph api["API"]
-        mcp["MCP"]
         graphql["GraphQL"]
-        mcp --> graphql
+        search["Search"]
     end
     subgraph backend["Backend"]
         recipes["Recipes"]
         ratings["Ratings"]
         images["Images"]
         inspirations["Inspirations"]
-        search["Search"]
+        tags["Tags"]
         linkExtract["Link extract"]
         imageInline["Image inline"]
     end
     browse --> graphql
     recipesEdit --> graphql
     imagesEdit --> graphql
+    mcp --> graphql
+    graphql <--> search
     graphql --> backend
     click browse "../browse/README.md" "Browse"
     click recipesEdit "../recipes-edit/README.md" "Recipe editor"
     click imagesEdit "../images-edit/README.md" "Image editor"
     click design "../design/README.md" "Design"
     click mcp "../mcp/README.md" "MCP"
+    click pwa "../pwa/" "PWA"
+    click documentation "../documentation/" "Documentation"
     click graphql "../graphql/README.md" "GraphQL"
     click recipes "../recipes/README.md" "Recipes"
     click ratings "../ratings/README.md" "Ratings"
     click images "../images/README.md" "Images"
     click inspirations "../inspirations/README.md" "Inspirations"
+    click tags "../tags/" "Tags"
     click search "../search/README.md" "Search"
     click linkExtract "../link-extract/README.md" "Link extract"
     click imageInline "../image-inline/README.md" "Image inline"
@@ -78,15 +86,23 @@ Pages for adding and editing recipes and images are implemented as dedicated fro
 
 Consistent styling including shared Web Components, see [`design`](../design/README.md).
 
+### Other frontends
+
+The [`pwa`](../pwa/) project serves the app's progressive web app assets. The [`documentation`](../documentation/) project publishes this site.
+
 ### Agent integration
 
 Adding recipes and images from an AI agent via an [MCP](https://modelcontextprotocol.io/) server, see [`mcp`](../mcp/README.md) ([`mcp-test`](../mcp-test/README.md)).
 
+## API
+
+A GraphQL gateway combines the backend REST services into a single API (see [`graphql`](../graphql/README.md) and [`graphql-test`](../graphql-test/README.md)).
+
+### Search — see [`search`](../search/README.md) ([`search-test`](../search-test/))
+
 ## Backend
 
 The backend is organized in a variety of services where the only one _actually_ necessary is the one holding recipe data. Each service exposes a REST API which is tested with a different integration testing framework.
-
-A GraphQL gateway combines the backend REST services into a single API (see [`graphql`](../graphql/README.md) and [`graphql-test`](../graphql-test/README.md)).
 
 ### Recipes — see [`recipes`](../recipes/README.md) ([`recipes-test`](../recipes-test/README.md))
 
@@ -96,7 +112,7 @@ A GraphQL gateway combines the backend REST services into a single API (see [`gr
 
 ### Inspiration — see [`inspirations`](../inspirations/README.md) ([`inspirations-test`](../inspirations-test/README.md))
 
-### Search — see [`search`](../search/README.md) ([`search-test`](../search-test/))
+### Tags — see [`tags`](../tags/) ([`tags-test`](../tags-test/))
 
 ### Utility services
 

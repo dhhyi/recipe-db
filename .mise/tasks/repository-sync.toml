@@ -42,6 +42,7 @@ file = ".scripts/sync-ignore-files.sh"
 sources = [
   ".gitignore",
   ".scripts/lib/ignore-rules.sh",
+  "**/.gitignore",
   "*/{.project.yaml,.gitignore,Dockerfile,.prettierignore}"
 ]
 outputs = [".dockerignore", ".prettierignore", "*/.dockerignore"]
@@ -53,6 +54,7 @@ file = ".scripts/sync-tailwind.sh"
 sources = [
   ".gitignore",
   ".scripts/lib/ignore-rules.sh",
+  "**/.gitignore",
   "*/.project.yaml",
   "design/Dockerfile"
 ]
