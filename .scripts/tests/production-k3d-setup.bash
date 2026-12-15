@@ -99,7 +99,8 @@ EOF
       "oauth2-cookie-secret":($root+"/oauth2-cookie-secret")}
   }' > "$VALUES"
   case "$BATS_TEST_FILENAME" in
-    *production-k3d-backup* | *production-k3d-transition-recovery*)
+    *production-k3d-backup* | *production-k3d-transition-recovery* | \
+      *production-k3d-restore-status*)
       jq '.timeoutSeconds=10' "$VALUES" > values.next
       mv values.next "$VALUES"
       ;;
@@ -746,6 +747,36 @@ esac
           "$MOCK_LOG.restore-deployments")
         jq -n --arg artifact "$release_artifact" --arg revision "$MOCK_REVISION" \
           '{data:{artifact:$artifact,revision:$revision}}'
+        exit ;;
+      *"get services,endpointslices.discovery.k8s.io -o json")
+        if [[ -s $MOCK_LOG.kubernetes-routes ]]; then
+          yq -o=json -I=0 '.' "$MOCK_LOG.kubernetes-routes" |
+            jq -sc --arg ns recipe-db '
+            [.[] | select(.metadata.namespace == $ns and .kind == "IngressRoute")
+              | .spec.routes[]?.services[]? | {name,port}] |
+            unique_by([.name,.port]) as $backends |
+            {
+              items:(
+                ($backends | group_by(.name) | map(.[0] as $first | {
+                  apiVersion:"v1",kind:"Service",
+                  metadata:{namespace:$ns,name:$first.name},
+                  spec:{ports:map({
+                    name:("port-" + (.port | tostring)),port:.port,
+                    targetPort:.port,protocol:"TCP"
+                  })}
+                })) +
+                ($backends | group_by(.name) | map(.[0] as $first | {
+                  apiVersion:"discovery.k8s.io/v1",kind:"EndpointSlice",
+                  metadata:{namespace:$ns,name:("mock-" + $first.name),
+                    labels:{"kubernetes.io/service-name":$first.name}},
+                  ports:map({
+                    name:("port-" + (.port | tostring)),port:.port,protocol:"TCP"
+                  }),
+                  endpoints:[{addresses:["10.0.0.1"],conditions:{ready:true}}]
+                }))
+              )
+            }'
+        else echo '{"items":[]}'; fi
         exit ;;
       *"get service graphql-projection -o json")
         echo '{"spec":{"type":"ClusterIP","selector":{"app.kubernetes.io/name":"graphql"},"ports":[{"name":"graphql","port":4000,"targetPort":4000,"protocol":"TCP"}]}}'
@@ -1511,7 +1542,8 @@ PY
       --arg target_drift "$MOCK_TARGET_DRIFT" --arg protocol_drift "$MOCK_PROTOCOL_DRIFT" '
       (if $type != "auto" then $type
        elif $lan == "true" or $pi != "true" then "LoadBalancer" else "ClusterIP" end) as $effectiveType |
-      {metadata:{resourceVersion:"42"},spec:{type:$effectiveType,
+      {metadata:{resourceVersion:"42",name:"traefik",namespace:"kube-system"},
+        spec:{selector:{"app.kubernetes.io/name":"traefik"},type:$effectiveType,
         allocateLoadBalancerNodePorts:($allocate == "true"),
         externalIPs:(if $external == "true" then ["192.0.2.1"] else [] end),
         ports:(if $https == "true" then
@@ -1524,6 +1556,21 @@ PY
       if $protocol_drift == "true" then .spec.ports[0].protocol = "UDP" else . end |
       if $nodeport == "true" and $effectiveType == "LoadBalancer"
         then .spec.ports |= map(. + {nodePort:30080}) else . end' ;;
+  *"patch service traefik --type=strategic --patch-file "*restore-service-type-patch.json)
+    [[ ${MOCK_SERVICE_TYPE_PATCH_FAIL:-false} != true ]] || exit 1
+    patchfile="${*: -1}"
+    jq -e --arg https "$MOCK_HTTPS" --arg private "${MOCK_PRIVATE_HTTP:-false}" '
+      if .spec.type == "ClusterIP" then
+        ([.spec.ports[].port] | sort) ==
+          (if $https == "true" then
+            (if $private == "true" then [80,8081,8443] else [8081,8443] end)
+          else [80] end)
+        and all(.spec.ports[]; .nodePort == null)
+      else .spec.type == "LoadBalancer" and
+        .spec.allocateLoadBalancerNodePorts == false end
+    ' "$patchfile" > /dev/null || exit 1
+    jq -r '.spec.type' "$patchfile" > "$MOCK_LOG.service-type"
+    printf 'public-service-patch %s\n' "$(cat "$MOCK_LOG.service-type")" >> "$MOCK_LOG" ;;
   *"patch service traefik --type=strategic --patch-file "*)
     [[ ${MOCK_INGRESS_PATCH_FAIL:-false} != true ]] || exit 1
     jq -e --arg https "$MOCK_HTTPS" '.metadata.resourceVersion == "42" and
@@ -1738,6 +1785,13 @@ PY
   *"get ingressroutes.traefik.io"*)
     if [[ -f $MOCK_LOG.kubernetes-routes-existing ]]; then
       cat "$MOCK_LOG.kubernetes-routes-existing"
+    elif [[ -s $MOCK_LOG.kubernetes-routes ]]; then
+      yq -o=json -I=0 '.' "$MOCK_LOG.kubernetes-routes" \
+        | jq -s --arg drift "${MOCK_KUBERNETES_ROUTE_RESOURCE_DRIFT:-false}" '
+          [.[] | .metadata.uid=("mock-uid-" + .metadata.name) |
+            if $drift == "true" and .metadata.name == "route-recipes-public"
+            then .spec.routes[0].services[0].name = "unexpected-service"
+            else . end] | {items:.}'
     else
       echo '{"items":[]}'
     fi ;;
@@ -1751,6 +1805,8 @@ PY
   *"apply -f "*infrastructure.yml)
     last="${*: -1}"
     if yq -e 'select(.metadata.namespace != "kube-system")' "$last" > /dev/null; then exit 1; fi
+    yq -o=json -I=0 'select(.kind == "HelmChartConfig").spec.valuesContent | from_yaml' \
+      "$last" > "$MOCK_LOG.infrastructure-helm-values"
     yq -r 'select(.kind == "HelmChartConfig").spec.valuesContent |
       from_yaml | .deployment.podAnnotations."recipe-db/routes-checksum"' \
       "$last" > "$MOCK_LOG.route-checksum"
@@ -1839,6 +1895,8 @@ EOF
   fi
 }
 if [[ $1 == manifest && $2 == fetch ]]; then
+  [[ ${MOCK_RELEASE_PULL_FAIL:-false} != true ||
+    $3 != ghcr.io/dhhyi/recipe-db-releases@* ]] || exit 1
   [[ ${MOCK_IMAGE_INDEX_FAIL:-false} != true ||
     $3 == ghcr.io/dhhyi/recipe-db-releases@* ]] || exit 1
   if [[ $3 == ghcr.io/dhhyi/recipe-db-releases@* ]]; then

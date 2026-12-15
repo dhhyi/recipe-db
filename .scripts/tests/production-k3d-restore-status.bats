@@ -20,8 +20,27 @@ load production-k3d-restore-setup
     and .observed.graphql.mode == "maintenance"
     and .observed.graphql.maintenanceQuery == true
     and .observed.graphql.maintenanceVerified
+    and any(.observed.publicRoutes.active[];
+      (.name | endswith("@kubernetescrd")))
     and .observed.publicRoutes.normalRoutesObserved
     and .writesMayHaveOpened == false' <<< "$output"
+}
+
+@test "restore status reports route uncertainty when release reconstruction fails" {
+  restore_fixture
+  run_restore
+  [ "$status" -eq 0 ]
+  export XDG_CACHE_HOME="$FIXTURE_ROOT/route-failure-cache"
+  mkdir -p "$XDG_CACHE_HOME"
+  export MOCK_RELEASE_PULL_FAIL=true
+  run --separate-stderr bash .scripts/production-k3d.sh restore-status "$VALUES" "$RESTORE_STATE"
+  [ "$status" -eq 0 ]
+  [[ $stderr == *"saved public routes could not be reconstructed"* ]]
+  jq -e '.observed.publicRoutes.routeConfigurationAvailable == false
+    and .observed.publicRoutes.activeRoutesMatchConfiguration == null
+    and .writesMayHaveOpened == true
+    and (.nextAction | contains("Inspect this status and recent application writes"))' \
+    <<< "$output"
 }
 
 @test "restore status compares durable state larger than a command argument" {
@@ -172,5 +191,43 @@ load production-k3d-restore-setup
   jq -e '.status == "awaiting-signoff" and .writesMayHaveOpened == false' \
     "$RESTORE_STATE/restore-state.json"
   [ -e "$MOCK_LOG.lease" ]
+  [ ! -e "$MOCK_LOG.reopening" ]
+}
+
+@test "restore status rejects Kubernetes route service rule priority and set drift" {
+  restore_fixture
+  run_restore
+  [ "$status" -eq 0 ]
+  local drift
+  for drift in service rule priority missing unexpected resource backend; do
+    unset MOCK_RESTORE_CRD_ROUTE_RULE_DRIFT MOCK_RESTORE_CRD_ROUTE_PRIORITY_DRIFT \
+      MOCK_RESTORE_CRD_ROUTE_SERVICE_DRIFT MOCK_RESTORE_CRD_ROUTE_MISSING \
+      MOCK_RESTORE_CRD_ROUTE_UNEXPECTED MOCK_KUBERNETES_ROUTE_RESOURCE_DRIFT \
+      MOCK_RESTORE_CRD_SERVICE_BACKEND_DRIFT
+    case $drift in
+      service) export MOCK_RESTORE_CRD_ROUTE_SERVICE_DRIFT=true ;;
+      rule) export MOCK_RESTORE_CRD_ROUTE_RULE_DRIFT=true ;;
+      priority) export MOCK_RESTORE_CRD_ROUTE_PRIORITY_DRIFT=true ;;
+      missing) export MOCK_RESTORE_CRD_ROUTE_MISSING=true ;;
+      unexpected) export MOCK_RESTORE_CRD_ROUTE_UNEXPECTED=true ;;
+      resource) export MOCK_KUBERNETES_ROUTE_RESOURCE_DRIFT=true ;;
+      backend) export MOCK_RESTORE_CRD_SERVICE_BACKEND_DRIFT=true ;;
+    esac
+    run bash .scripts/production-k3d.sh restore-status "$VALUES" "$RESTORE_STATE"
+    [ "$status" -eq 0 ]
+    jq -e '(.observed.publicRoutes.activeRoutesMatchConfiguration | not)
+      and .writesMayHaveOpened' <<< "$output"
+  done
+  unset MOCK_RESTORE_CRD_ROUTE_RULE_DRIFT MOCK_RESTORE_CRD_ROUTE_PRIORITY_DRIFT \
+    MOCK_RESTORE_CRD_ROUTE_SERVICE_DRIFT MOCK_RESTORE_CRD_ROUTE_MISSING \
+    MOCK_RESTORE_CRD_ROUTE_UNEXPECTED MOCK_KUBERNETES_ROUTE_RESOURCE_DRIFT \
+    MOCK_RESTORE_CRD_SERVICE_BACKEND_DRIFT
+  export MOCK_RESTORE_CRD_SERVICE_BACKEND_DRIFT=true
+  local holder
+  holder=$(jq -r .holder "$RESTORE_STATE/restore-state.json")
+  run bash .scripts/production-k3d.sh restore-reopen "$VALUES" "$RESTORE_STATE" \
+    "OPEN-RESTORE-$RESTORE_ID-$holder"
+  [ "$status" -ne 0 ]
+  [[ $output == *"active public routers do not match"* ]]
   [ ! -e "$MOCK_LOG.reopening" ]
 }

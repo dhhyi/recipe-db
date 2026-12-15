@@ -1186,10 +1186,37 @@ SH
       "${PUBLIC_INGRESS_CLOSED:-true}" "${BARRIER_VALID:-true}" "${ACTIVE_ROUTES_MATCH:-true}"
   }
   curl() {
-    printf '%s\n' "${!#}" >> "$result_directory/probes"
-    if [[ -n ${BARRIER_CONNECT_FAIL_PATH:-} && ${!#} == *"$BARRIER_CONNECT_FAIL_PATH" ]]; then
+    local arg previous='' body_file='' method='' url="${*: -1}"
+    for arg in "$@"; do
+      case $previous in
+        data)
+          body_file=$arg
+          previous=
+          continue
+          ;;
+        request)
+          method=$arg
+          previous=
+          continue
+          ;;
+      esac
+      case $arg in
+        --data-binary) previous=data ;;
+        --data-binary=*) body_file=${arg#*=} ;;
+        --request | -X) previous=request ;;
+      esac
+    done
+    if [[ $url == */graphql ]]; then
+      [[ -n $method || -n $body_file ]] || return 2
+      [[ -n $method ]] || method=POST
+      [[ $method == POST && $body_file == @* ]] || return 2
+      jq -e '.query == "query { maintenance }"' "${body_file#@}" > /dev/null || return 2
+    fi
+    [[ -n $method ]] || method=GET
+    printf '%s %s\n' "$method" "$url" >> "$result_directory/probes"
+    if [[ -n ${BARRIER_CONNECT_FAIL_PATH:-} && $url == *"$BARRIER_CONNECT_FAIL_PATH" ]]; then
       return 7
-    elif [[ -n ${BARRIER_FAIL_PATH:-} && ${!#} == *"$BARRIER_FAIL_PATH" ]]; then
+    elif [[ -n ${BARRIER_FAIL_PATH:-} && $url == *"$BARRIER_FAIL_PATH" ]]; then
       printf 200
     else
       printf '%s' "${BARRIER_STATUS:-404}"
@@ -1197,17 +1224,21 @@ SH
   }
   run verify_recovery_isolation "$result_directory/state"
   [ "$status" -eq 0 ]
-  [ "$(cat "$result_directory/probes")" = $'http://127.0.0.1:22000/\nhttp://127.0.0.1:22000/graphql\nhttp://127.0.0.1:22000/public/rehearsal-missing.png' ]
+  [ "$(cat "$result_directory/probes")" = $'GET http://127.0.0.1:22000/\nGET http://127.0.0.1:22000/public/rehearsal-missing.png\nPOST http://127.0.0.1:22000/graphql' ]
+  [ "$(cat "$result_directory/recovery-barrier-query.json")" = '{"query":"query { maintenance }"}' ]
   BARRIER_CONNECT_FAIL_PATH=/graphql run verify_recovery_isolation "$result_directory/state"
   [ "$status" -eq 0 ]
   BARRIER_STATUS=200 run verify_recovery_isolation "$result_directory/state"
   [ "$status" -ne 0 ]
   [[ $output == *"unexpectedly served / with HTTP 200"* ]]
-  for path in / /graphql /public/rehearsal-missing.png; do
+  for path in / /public/rehearsal-missing.png; do
     BARRIER_FAIL_PATH=$path run verify_recovery_isolation "$result_directory/state"
     [ "$status" -ne 0 ]
     [[ $output == *"unexpectedly served $path with HTTP 200"* ]]
   done
+  BARRIER_FAIL_PATH=/graphql run verify_recovery_isolation "$result_directory/state"
+  [ "$status" -ne 0 ]
+  [[ $output == *"unexpectedly served GraphQL POST with HTTP 200"* ]]
   PUBLIC_INGRESS_CLOSED=false run verify_recovery_isolation "$result_directory/state"
   [ "$status" -ne 0 ]
   BARRIER_VALID=false run verify_recovery_isolation "$result_directory/state"
@@ -1290,6 +1321,13 @@ configure_smoke_verifier_cluster() {
 die() { printf '%s\n' "$*" >&2; exit 1; }
 mark() { :; }
 sleep() { :; }
+start_public_keepalive_probe() {
+  [[ $1 == "$target_values" ]]
+  printf 'keepalive-start\n' >> "$result_directory/operations"
+}
+finish_public_keepalive_probe() {
+  printf 'keepalive-closed\n' >> "$result_directory/operations"
+}
 release_lifecycle() {
   local operation=$1
   shift
@@ -1359,7 +1397,7 @@ source ./retained-release-steps.sh
 SH
   run bash retained-release-test.sh
   [ "$status" -eq 0 ]
-  [ "$(cat "$result_directory/operations")" = $'maintenance-enter\nbackup-capture\nrelease-stage\nrelease-migration-plan\nrelease-start\nverifier read-only retained-candidate-read-only\nrelease-readonly-result\nrelease-reopen\nverifier read-write retained-candidate-read-write\npreserve candidate-reopened\nrelease-website-result' ]
+  [ "$(cat "$result_directory/operations")" = $'keepalive-start\nmaintenance-enter\nkeepalive-closed\nbackup-capture\nrelease-stage\nrelease-migration-plan\nrelease-start\nverifier read-only retained-candidate-read-only\nrelease-readonly-result\nrelease-reopen\nverifier read-write retained-candidate-read-write\npreserve candidate-reopened\nrelease-website-result' ]
   printf -v expected_capture_home 'export HOME=%q' "$HOME"
   grep -Fxq "$expected_capture_home" "$result_directory/capture-command"
   printf -v expected_capture_path 'export PATH=%q:' "$(dirname "$(command -v mise)")"
@@ -1374,13 +1412,13 @@ SH
     cat "$result_directory/operations" >&2
   fi
   [ "$status" -eq 0 ]
-  [ "$(cat "$result_directory/operations")" = $'maintenance-enter\nbackup-capture\nrelease-stage\nrelease-migration-plan\nrelease-start\nverifier read-only retained-candidate-read-only\nrelease-readonly-result\nrelease-reopen\nverifier read-write retained-candidate-read-write\npreserve candidate-reopened\nrelease-website-result' ]
+  [ "$(cat "$result_directory/operations")" = $'keepalive-start\nmaintenance-enter\nkeepalive-closed\nbackup-capture\nrelease-stage\nrelease-migration-plan\nrelease-start\nverifier read-only retained-candidate-read-only\nrelease-readonly-result\nrelease-reopen\nverifier read-write retained-candidate-read-write\npreserve candidate-reopened\nrelease-website-result' ]
 
   rm -rf "$result_directory/state/maintenance"
   : > "$result_directory/operations"
   run env TRANSIENT_READ_FAIL=true bash retained-release-test.sh
   [ "$status" -eq 0 ]
-  [ "$(cat "$result_directory/operations")" = $'maintenance-enter\nbackup-capture\nrelease-stage\nrelease-migration-plan\nrelease-start\nverifier read-only retained-candidate-read-only\nverifier read-only retained-candidate-read-only\nrelease-readonly-result\nrelease-reopen\nverifier read-write retained-candidate-read-write\npreserve candidate-reopened\nrelease-website-result' ]
+  [ "$(cat "$result_directory/operations")" = $'keepalive-start\nmaintenance-enter\nkeepalive-closed\nbackup-capture\nrelease-stage\nrelease-migration-plan\nrelease-start\nverifier read-only retained-candidate-read-only\nverifier read-only retained-candidate-read-only\nrelease-readonly-result\nrelease-reopen\nverifier read-write retained-candidate-read-write\npreserve candidate-reopened\nrelease-website-result' ]
   grep -Fxq 'smoke-test failed: GraphQL request returned errors: search service is unavailable' \
     "$result_directory/logs/candidate-read-only.log"
   [ ! -s "$result_directory/logs/candidate-read-only-retry.log" ]
@@ -1397,7 +1435,7 @@ SH
   : > "$result_directory/operations"
   run env VERIFIER_STATUS=unavailable bash retained-release-test.sh
   [ "$status" -eq 0 ]
-  [ "$(cat "$result_directory/operations")" = $'maintenance-enter\nbackup-capture\nrelease-stage\nrelease-migration-plan\nrelease-start\nverifier read-only retained-candidate-read-only\nrelease-readonly-result\nrelease-reopen\nverifier read-write retained-candidate-read-write\npreserve candidate-reopened\nrelease-website-result\nrelease-disposition' ]
+  [ "$(cat "$result_directory/operations")" = $'keepalive-start\nmaintenance-enter\nkeepalive-closed\nbackup-capture\nrelease-stage\nrelease-migration-plan\nrelease-start\nverifier read-only retained-candidate-read-only\nrelease-readonly-result\nrelease-reopen\nverifier read-write retained-candidate-read-write\npreserve candidate-reopened\nrelease-website-result\nrelease-disposition' ]
 }
 
 @test "retained verifier Jobs are cleaned before release closeout requires no Pods" {
@@ -1482,6 +1520,83 @@ SH
   [ "$status" -ne 0 ]
   LEASE_PHASE=reset-ready run verify_retained_recovery_lease reset reset-ready
   [ "$status" -eq 0 ]
+}
+
+@test "public keep-alive probe verifies barrier closure on the established connection" {
+  use_mise_tools
+  mkdir -p logs
+  cat > keepalive-server.py << 'PY'
+import http.server
+import pathlib
+import socket
+import sys
+import threading
+
+port_file = pathlib.Path(sys.argv[1])
+mode = sys.argv[2]
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    requests = 0
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers["Content-Length"]))
+        type(self).requests += 1
+        if type(self).requests == 1 or mode == "keep-alive":
+            body = b'{"data":{"maintenance":false}}'
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Connection", "keep-alive")
+            self.end_headers()
+            self.wfile.write(body)
+            if type(self).requests > 1:
+                threading.Thread(target=self.server.shutdown, daemon=True).start()
+            return
+        self.close_connection = True
+        self.connection.shutdown(socket.SHUT_RDWR)
+        self.connection.close()
+        threading.Thread(target=self.server.shutdown, daemon=True).start()
+
+    def log_message(self, *_):
+        pass
+
+server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+port_file.write_text(str(server.server_port))
+server.serve_forever()
+PY
+  sed -n '/^start_public_keepalive_probe() {/,/^}/p; /^finish_public_keepalive_probe() {/,/^}/p' \
+    .scripts/backup-recovery-k3d.sh > keepalive-functions.sh
+  # shellcheck source=/dev/null
+  source keepalive-functions.sh
+  result_directory=$FIXTURE_ROOT
+  local mode port_file server_pid
+  for mode in closes keep-alive; do
+    port_file="$FIXTURE_ROOT/keepalive-port-$mode"
+    python3 keepalive-server.py "$port_file" "$mode" &
+    server_pid=$!
+    trap 'kill "$server_pid" 2>/dev/null || :; wait "$server_pid" 2>/dev/null || :' EXIT
+    for _ in {1..100}; do
+      [[ -s $port_file ]] && break
+      sleep 0.1
+    done
+    [ -s "$port_file" ]
+    printf '{"origin":"http://127.0.0.1:%s"}\n' "$(cat "$port_file")" > target.json
+    start_public_keepalive_probe target.json
+    [ ! -e public-keepalive-release ]
+    [ ! -e public-keepalive-result.json ]
+    if [[ $mode == closes ]]; then
+      finish_public_keepalive_probe
+      jq -e '.connectionClosed == true' public-keepalive-result.json
+    else
+      if finish_public_keepalive_probe; then
+        printf 'keep-alive helper accepted a connection that remained usable\n' >&2
+        return 1
+      fi
+      jq -e '.connectionClosed == false' public-keepalive-result.json
+    fi
+    wait "$server_pid"
+    trap - EXIT
+  done
 }
 
 @test "deploy and backup-enter must both refuse without mutating retained recovery resources" {

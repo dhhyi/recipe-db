@@ -55,6 +55,7 @@ target_cleanup=not-attempted
 files_cleanup=not-attempted
 active_cleanup_pid=''
 result_created=false
+keepalive_pid=''
 finish_signal=0
 exec {report_fd}>&2
 
@@ -309,6 +310,11 @@ finish() {
   trap - EXIT
   trap 'finish_signal=130' INT
   trap 'finish_signal=143' TERM
+  if [[ -n ${keepalive_pid:-} ]]; then
+    kill "$keepalive_pid" 2> /dev/null || :
+    wait "$keepalive_pid" 2> /dev/null || :
+    keepalive_pid=''
+  fi
   if ((status == 0)); then
     phase=complete
     mark || status=1
@@ -664,6 +670,92 @@ verify_recovery_isolation() {
   verify_recovery_barrier "$state"
 }
 
+start_public_keepalive_probe() {
+  local values=$1 origin ready release
+  origin=$(yq -r '.origin' "$values")
+  [[ $origin == http://* ]] || die 'keep-alive rehearsal requires plain HTTP'
+  ready="$result_directory/public-keepalive-ready"
+  release="$result_directory/public-keepalive-release"
+  rm -f -- "$ready" "$release" "$result_directory/public-keepalive-result.json"
+  python3 - "$origin" "$ready" "$release" "$result_directory/public-keepalive-result.json" << 'PY' \
+    > "$result_directory/logs/public-keepalive.log" 2>&1 &
+import http.client
+import json
+import pathlib
+import sys
+import time
+import urllib.parse
+
+origin, ready_path, release_path, result_path = sys.argv[1:]
+parsed = urllib.parse.urlsplit(origin)
+if parsed.scheme != "http" or not parsed.hostname:
+    raise SystemExit("keep-alive probe requires a plain HTTP origin")
+connection = http.client.HTTPConnection(parsed.hostname, parsed.port or 80, timeout=30)
+body = b'{"query":"query { maintenance }"}'
+connection.request("POST", (parsed.path.rstrip("/") + "/graphql"),
+                   body=body, headers={"Content-Type": "application/json"})
+response = connection.getresponse()
+payload = response.read()
+result = json.loads(payload)
+if response.status != 200 or result.get("data", {}).get("maintenance") is not False:
+    raise SystemExit(f"pre-barrier GraphQL probe failed with HTTP {response.status}")
+if response.will_close or connection.sock is None:
+    raise SystemExit("pre-barrier GraphQL response did not retain an HTTP keep-alive connection")
+pathlib.Path(ready_path).write_text("ready")
+deadline = time.monotonic() + 1800
+while not pathlib.Path(release_path).exists():
+    if time.monotonic() >= deadline:
+        raise SystemExit("timed out waiting for the public barrier")
+    time.sleep(0.2)
+sock = connection.sock
+try:
+    if sock is None:
+        raise SystemExit("public keep-alive connection closed before the barrier check")
+    connection.request("POST", (parsed.path.rstrip("/") + "/graphql"),
+                       body=body, headers={"Content-Type": "application/json"})
+    if connection.sock is not sock:
+        raise SystemExit("HTTP client replaced the established connection")
+    response = connection.getresponse()
+    response.read()
+except (http.client.RemoteDisconnected, BrokenPipeError, ConnectionResetError,
+        ConnectionAbortedError):
+    pathlib.Path(result_path).write_text(json.dumps({"connectionClosed": True}))
+else:
+    pathlib.Path(result_path).write_text(json.dumps({
+        "connectionClosed": False,
+        "httpStatus": response.status
+    }))
+    raise SystemExit(f"public keep-alive connection remained active (HTTP {response.status})")
+finally:
+    connection.close()
+PY
+  keepalive_pid=$!
+  local deadline=$((SECONDS + 30))
+  while ((SECONDS < deadline)); do
+    [[ -s $ready ]] && return 0
+    if ! kill -0 "$keepalive_pid" 2> /dev/null; then
+      wait "$keepalive_pid" || :
+      cat "$result_directory/logs/public-keepalive.log" >&2
+      return 1
+    fi
+    sleep 1
+  done
+  cat "$result_directory/logs/public-keepalive.log" >&2
+  return 1
+}
+
+finish_public_keepalive_probe() {
+  touch "$result_directory/public-keepalive-release"
+  if ! wait "$keepalive_pid"; then
+    keepalive_pid=''
+    cat "$result_directory/logs/public-keepalive.log" >&2
+    return 1
+  fi
+  keepalive_pid=''
+  jq -e '.connectionClosed == true' \
+    "$result_directory/public-keepalive-result.json" > /dev/null
+}
+
 verify_recovery_barrier() {
   local state=$1 origin status curl_status
   bash "$driver" kubectl "$target_values" get pods -o json \
@@ -683,7 +775,7 @@ verify_recovery_barrier() {
     "$result_directory/recovery-barrier-status.json" > /dev/null || return 1
   origin=$(yq -r '.origin' "$target_values")
   local path
-  for path in / /graphql /public/rehearsal-missing.png; do
+  for path in / /public/rehearsal-missing.png; do
     if status=$(curl --silent --show-error --connect-timeout 5 --max-time 30 \
       --output /dev/null --write-out '%{http_code}' "$origin$path"); then
       [[ $status =~ ^[45][0-9][0-9]$ ]] || {
@@ -700,6 +792,25 @@ verify_recovery_barrier() {
       }
     fi
   done
+  printf '%s\n' '{"query":"query { maintenance }"}' \
+    > "$result_directory/recovery-barrier-query.json"
+  if status=$(curl --silent --show-error --connect-timeout 5 --max-time 30 \
+    --header 'Content-Type: application/json' \
+    --data-binary "@$result_directory/recovery-barrier-query.json" \
+    --output /dev/null --write-out '%{http_code}' "$origin/graphql"); then
+    [[ $status =~ ^[45][0-9][0-9]$ ]] || {
+      die "recovery barrier unexpectedly served GraphQL POST with HTTP $status"
+      # shellcheck disable=SC2317
+      return 1
+    }
+  else
+    curl_status=$?
+    [[ $curl_status == 7 || $curl_status == 28 || $curl_status == 52 || $curl_status == 56 ]] || {
+      die "recovery GraphQL POST probe failed unexpectedly (curl exit $curl_status)"
+      # shellcheck disable=SC2317
+      return 1
+    }
+  fi
 }
 
 verify_retained_recovery_lease() {
@@ -802,8 +913,12 @@ phase=idle-site-reset
 reset_state="$result_directory/state/idle-reset"
 run_logged "$result_directory/logs/idle-reset-plan.log" release_lifecycle recovery-plan "$target_values" \
   "$package_manifest" "$archive" "$backup_id" "$reset_state"
+start_public_keepalive_probe "$target_values" \
+  || die 'could not establish a public GraphQL HTTP keep-alive connection before recovery reset'
 run_logged "$result_directory/logs/idle-reset.log" release_lifecycle recovery-reset "$target_values" \
   "$package_manifest" "$archive" "$backup_id" "$reset_state" "RESET-$backup_id"
+finish_public_keepalive_probe \
+  || die 'recovery reset did not close the established public GraphQL connection'
 verify_recovery_isolation "$reset_state"
 verify_preserved_storage idle-reset
 mark
@@ -876,8 +991,12 @@ mark
 
 phase="retained-release-preparation"
 release_state="$result_directory/state/maintenance"
+start_public_keepalive_probe "$target_values" \
+  || die 'could not establish a public GraphQL HTTP keep-alive connection before maintenance entry'
 run_logged "$result_directory/logs/release-enter.log" \
   release_lifecycle maintenance-enter "$target_values" "$release" "$release_state"
+finish_public_keepalive_probe \
+  || die 'maintenance entry did not close the established public GraphQL connection'
 release_holder=$(jq -er .backupId "$release_state/backup-state.json")
 run_logged "$result_directory/logs/release-capture.log" \
   release_lifecycle backup-capture "$target_values" "$release_state"

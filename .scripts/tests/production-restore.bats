@@ -51,6 +51,7 @@ EOF
 set -euo pipefail
 source "$FIXTURE_ROOT/.scripts/production-restore.sh"
 work="$FIXTURE_ROOT/work"
+namespace=recipe-db
 target=$1
 production_fail() { printf '%s\n' "$*" >&2; exit 1; }
 restore_ingress_values
@@ -63,6 +64,10 @@ EOF
       | jq -e '
         .service.type == "LoadBalancer" and
         .service.spec.allocateLoadBalancerNodePorts == false and
+        .providers.kubernetesCRD.enabled == true and
+        .providers.kubernetesCRD.allowEmptyServices == true and
+        .providers.kubernetesCRD.namespaces == ["recipe-db"] and
+        .providers.kubernetesCRD.crossProviderNamespaces == ["recipe-db"] and
         .deployment == {replicas:1} and .ports.websecure.expose.default == false and
         .ports["rest-internal"].expose.default == false'
   done
@@ -126,10 +131,10 @@ EOF
     > work/kubernetes-routes.json
   jq -n '{
     items:[
-      {metadata:{name:"keep",uid:"keep-uid",
-        labels:{"recipe-db/traefik-managed":"true"}}},
-      {metadata:{name:"stale",uid:"stale-uid",
-        labels:{"recipe-db/traefik-managed":"true"}}}
+      {metadata:{name:"keep",namespace:"recipe-db",uid:"keep-uid",
+        labels:{"recipe-db/traefik-managed":"true"}},spec:{}},
+      {metadata:{name:"stale",namespace:"recipe-db",uid:"stale-uid",
+        labels:{"recipe-db/traefik-managed":"true"}},spec:{}}
     ]
     }' > work/kubernetes-routes-api.json
   cat > reconcile-routes.sh << 'EOF'
@@ -147,7 +152,10 @@ kube() {
       cat "$work/kubernetes-routes-api.json" ;;
     *"delete ingressroute.traefik.io"*)
       [[ "$*" == *"stale"* && "$*" == *"--preconditions=uid=stale-uid"* ]]
-      [[ ${FAIL_ROUTE_DELETE:-false} != true ]] || return 1 ;;
+      [[ ${FAIL_ROUTE_DELETE:-false} != true ]] || return 1
+      jq 'del(.items[] | select(.metadata.name == "stale"))' \
+        "$work/kubernetes-routes-api.json" > "$work/kubernetes-routes-api.next"
+      mv "$work/kubernetes-routes-api.next" "$work/kubernetes-routes-api.json" ;;
   esac
 }
 restore_apply_kubernetes_routes "$work/kubernetes-routes.json"
@@ -158,6 +166,10 @@ EOF
   grep -q 'delete ingressroute.traefik.io stale --ignore-not-found=true --preconditions=uid=stale-uid' "$MOCK_LOG"
   run ! grep -q 'delete ingressroute.traefik.io keep' "$MOCK_LOG"
   : > "$MOCK_LOG"
+  jq '.items += [{metadata:{name:"stale",namespace:"recipe-db",uid:"stale-uid",
+    labels:{"recipe-db/traefik-managed":"true"}},spec:{}}]' \
+    work/kubernetes-routes-api.json > work/kubernetes-routes-api.next
+  mv work/kubernetes-routes-api.next work/kubernetes-routes-api.json
   run env FAIL_ROUTE_DELETE=true bash reconcile-routes.sh
   [ "$status" -ne 0 ]
   [[ $output != *"success"* ]]
@@ -2016,7 +2028,7 @@ EOF
   run ! grep -Eq 'curl|query|mutation|deployment/(recipes|images|graphql|browse)' "$MOCK_LOG"
 }
 
-@test "restore verifier retries failures and allows unavailable historical releases to reach sign-off" {
+@test "restore verifier retries failures and blocks unavailable historical releases" {
   cat > read-gate.sh << 'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -2064,7 +2076,7 @@ EOF
 
   : > "$MOCK_LOG"
   run env READ_GATE_TIMEOUT=0 READ_GATE_OLD=true bash read-gate.sh
-  [ "$status" -eq 0 ]
+  [ "$status" -ne 0 ]
   [[ $output == *"no read-only verifier"* ]]
   [ ! -s "$MOCK_LOG" ]
   jq -e '.readChecks.status == "unavailable" and
@@ -2073,9 +2085,8 @@ EOF
   : > "$MOCK_LOG"
   run env READ_GATE_TIMEOUT=0 READ_GATE_OLD=true \
     READ_GATE_MODE=migration-recovery bash read-gate.sh
-  [ "$status" -eq 0 ]
+  [ "$status" -ne 0 ]
   [[ $output == *"no read-only verifier"* ]]
-  [[ $output == *"restore_read_check_result=unavailable"* ]]
   [ ! -s "$MOCK_LOG" ]
 }
 
