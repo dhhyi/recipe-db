@@ -10,7 +10,7 @@ Do not add new content to README.md files unless the user explicitly asks for it
 
 ## Documentation
 
-Follow the [documentation guidelines in CONTRIBUTING.md](CONTRIBUTING.md#documentation) when writing or revising documentation.
+Follow the [documentation standards](docs/guides/documentation.md). Use a guide or cookbook only for reader-facing content, keep authoritative facts in one dedicated place, and link instead of duplicating. Do not add implementation detail to guides or cookbooks.
 
 Before changing `CONTRIBUTING.md`, `AGENTS.md`, repository skills, or agent definitions, propose the specific edits and wait for approval.
 
@@ -89,7 +89,7 @@ For a single topic group, use `mise run test-scripts <group>` or `mise run --raw
 
 Project generator, format, and check commands invoked by Bazel must still run in their respective devcontainers.
 
-When adding, modifying, or relocating Bats tests, follow the [script testing guidance](docs/testing.md#script-testing) and request an independent review from [test-placement-reviewer](.github/agents/test-placement-reviewer.agent.md). Report the review as incomplete if the agent is unavailable.
+When adding, modifying, or relocating Bats tests, follow the [script testing guidance](docs/guides/testing.md#script-testing) and request an independent review from [test-placement-reviewer](.github/agents/test-placement-reviewer.agent.md). Report the review as incomplete if the agent is unavailable.
 
 ## Standalone migrator tests
 

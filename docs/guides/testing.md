@@ -9,7 +9,7 @@ eleventyNavigation:
 
 This guide helps contributors and AI agents choose where behavior should be tested and keep script tests targeted. Use it when adding tests or reviewing existing coverage.
 
-Related reading: [Project checks, tests, and formatting](../CONTRIBUTING.md#project-checks-tests-and-formatting).
+Related reading: [Project checks, tests, and formatting](../../CONTRIBUTING.md#project-checks-tests-and-formatting).
 
 ## Contents
 
@@ -58,7 +58,7 @@ Choose the lowest boundary that reliably protects the intended behavior. Do not 
 
 The bucket describes what a test verifies, not merely how its environment starts. A mocked browser suite may use an application served by the running stack while intercepting its backend requests.
 
-Keep coverage with the application or component that owns the behavior. Shared-component internals belong with the shared component; application wiring belongs with the application. Follow the [Design testing guidance](../design/README.md#storybook) for Storybook and standalone component-browser tests.
+Keep coverage with the application or component that owns the behavior. Shared-component internals belong with the shared component; application wiring belongs with the application. Follow the [Design testing guidance](../../design/README.md#storybook) for Storybook and standalone component-browser tests.
 
 ### Choosing where a test belongs
 
@@ -147,7 +147,7 @@ Browse, image-editor, recipe-editor and E2E Playwright suites select profiles th
 
 Let projects supply device settings rather than repeating device loops inside a suite.
 
-The root [`playwright-profiles.js`](../playwright-profiles.js) is the source for shared device settings and project selection. `mise run sync-playwright-profiles` copies it beside every project-root `playwright.config.js`, with a generated-file warning. `mise run sync` includes this task. Edit only the root source: project copies are Git-ignored and keep Docker build contexts project-local.
+The root [`playwright-profiles.js`](../../playwright-profiles.js) is the source for shared device settings and project selection. `mise run sync-playwright-profiles` copies it beside every project-root `playwright.config.js`, with a generated-file warning. `mise run sync` includes this task. Edit only the root source: project copies are Git-ignored and keep Docker build contexts project-local.
 
 Import `playwrightProjects` from `./playwright-profiles.js`. Call `playwrightProjects(devices, { visuals: true })` for the four-profile visual matrix, or `playwrightProjects(devices)` for mobile/desktop journeys. Pass `devices` from the consuming project's `@playwright/test`; the shared source has no separate Playwright dependency.
 
@@ -178,7 +178,7 @@ These assertions protect requirements independently of the screenshot baseline. 
 
 Combine screenshots and explicit assertions when they protect distinct contracts: approved appearance and specific requirements within that appearance. Do not add assertions for every CSS property or pixel already represented in a screenshot.
 
-Follow the [screenshot baseline rules](../CONTRIBUTING.md#e2e-screenshot-baselines). Review baseline changes against the intended appearance and requirements rather than accepting them solely because the implementation changed.
+Follow the [screenshot baseline rules](../../CONTRIBUTING.md#e2e-screenshot-baselines). Review baseline changes against the intended appearance and requirements rather than accepting them solely because the implementation changed.
 
 ### Avoiding duplicate coverage
 
@@ -194,7 +194,7 @@ Keep exhaustive logic cases in unit tests, browser-specific cases in mocked brow
 
 The shared GraphQL mock server validates actual operations and mock responses against its distributed schema during browser tests. Projects using it may rely on this runtime validation rather than duplicating it in `check`. Run all mocked browser tests in CI so their mocks are validated.
 
-Other mocked browser projects must declare `graphqlSchema` in their metadata and use a GraphQL parser and schema-aware validator to validate queries, mutations and response data against the distributed schema, including selected fields and their types. Explicit mock documents can be validated in `check`; mocks identified by operation name and variables must be validated against the actual request document during browser tests, without requiring the application's operations file. Checking JSON syntax or matching field names alone is not sufficient. See the [schema distribution](../CONTRIBUTING.md#generated-source-synchronization) and [project script contract](../CONTRIBUTING.md#project-checks-tests-and-formatting).
+Other mocked browser projects must declare `graphqlSchema` in their metadata and use a GraphQL parser and schema-aware validator to validate queries, mutations and response data against the distributed schema, including selected fields and their types. Explicit mock documents can be validated in `check`; mocks identified by operation name and variables must be validated against the actual request document during browser tests, without requiring the application's operations file. Checking JSON syntax or matching field names alone is not sufficient. See the [schema distribution](../../CONTRIBUTING.md#generated-source-synchronization) and [project script contract](../../CONTRIBUTING.md#project-checks-tests-and-formatting).
 
 A GraphQL response can contain both data and errors. Compose mocks to reflect real backend responses, including scenarios where some data is available despite an error.
 
@@ -221,7 +221,7 @@ Before moving or removing coverage, identify the behavior and boundaries it prot
 
 ## Script testing
 
-Declare ignored generated files needed by a suite as exact paths in [the script input manifest](../.scripts/tests/groups.yaml). They must exist before BUILD generation; glob patterns only discover non-ignored files.
+Declare ignored generated files needed by a suite as exact paths in [the script input manifest](../../.scripts/tests/groups.yaml). They must exist before BUILD generation; glob patterns only discover non-ignored files.
 
 Each Bats suite must complete in at most three minutes so it remains useful for targeted testing. When adding, changing, or relocating script tests, review each affected suite as a whole; split or improve a suite that exceeds the limit without losing its behavioral coverage.
 
@@ -240,9 +240,9 @@ Classify tests by the boundary they verify, not their runner. Shell or Bats orch
 | Boundary | Responsibility |
 | --- | --- |
 | **Script regression tests** | Verify guards, sequencing and failure cleanup with controlled command responses. |
-| **Real infrastructure integration** | Use real dependencies when routing, protocol behavior, event delivery or outage recovery is the contract. See the [validation tasks](../.mise/tasks/validation.toml) and [authentication verification](browser-authentication.md#session-lifecycle-and-verification-status). |
-| **Image and migration contracts** | Verify the built image and data transformation. Keep migration behavior with its migrator, separate from generic synthetic packaging checks; see [production image releases](production-releases.md). |
-| **Operational rehearsals** | Verify deployed wiring, persistence, upgrades and recovery with real workloads. Follow the [protocol smoke](production-kubernetes.md#what-the-protocol-smoke-verifies) and [backup/recovery rehearsal](production-kubernetes.md#end-to-end-backup-and-recovery-rehearsal) contracts. |
+| **Real infrastructure integration** | Use real dependencies when routing, protocol behavior, event delivery or outage recovery is the contract. See the [validation tasks](../../.mise/tasks/validation.toml) and [authentication verification](../browser-authentication.md#session-lifecycle-and-verification-status). |
+| **Image and migration contracts** | Verify the built image and data transformation. Keep migration behavior with its migrator, separate from generic synthetic packaging checks; see [production image releases](../production-releases.md). |
+| **Operational rehearsals** | Verify deployed wiring, persistence, upgrades and recovery with real workloads. Follow the [protocol smoke](../production-kubernetes.md#what-the-protocol-smoke-verifies) and [backup/recovery rehearsal](../production-kubernetes.md#end-to-end-backup-and-recovery-rehearsal) contracts. |
 
 Use the smallest real environment that proves the contract. Reserve full rehearsals for risks lower-level tests cannot establish, rather than repeating their exhaustive cases. Use owned, isolated test resources, bound waits and report cleanup failures.
 
