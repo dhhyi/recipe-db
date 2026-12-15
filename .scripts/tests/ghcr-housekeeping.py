@@ -2,6 +2,7 @@
 import importlib.util
 import io
 import json
+import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import sys
@@ -506,6 +507,51 @@ class GhcrHousekeepingTests(unittest.TestCase):
         self.assertIn(("recipe-db-recipes", 1001), api.deleted)
         self.assertTrue(any("permission denied" in line for line in messages))
 
+    def test_rate_limit_aborts_main_without_further_api_calls(self):
+        for phase in ("list_packages", "list_versions", "list_releases",
+                      "cache_deletion", "production_deletion"):
+            with self.subTest(phase=phase):
+                api, registry = build_fixture()
+                housekeeper = HOUSEKEEPING.Housekeeper(
+                    api, registry, "dhhyi", "recipe-db", now=NOW, output=lambda _: None
+                )
+                client = HOUSEKEEPING.GitHubAPI("token")
+                method = "delete_version" if phase.endswith("_deletion") else phase
+                original = getattr(api, method)
+
+                def limited_request(*args):
+                    if phase == "production_deletion" and args[1].endswith("-cache"):
+                        return original(*args)
+                    return client.request(
+                        "https://api.github.com/test",
+                        method="DELETE" if method == "delete_version" else "GET",
+                    )
+
+                error = HTTPError(
+                    "https://api.github.com/test", 403, "Forbidden",
+                    {"X-RateLimit-Remaining": "0"},
+                    io.BytesIO(b'{"message":"API rate limit exceeded for installation."}'),
+                )
+                output = io.StringIO()
+                with patch.dict(os.environ, {
+                    "GITHUB_TOKEN": "token", "GHCR_INVENTORY_TOKEN": "inventory",
+                    "GITHUB_REPOSITORY": "dhhyi/recipe-db",
+                }), patch.object(HOUSEKEEPING, "Housekeeper", return_value=housekeeper), \
+                        patch.object(api, method, side_effect=limited_request) as operation, \
+                        patch.object(HOUSEKEEPING, "urlopen", side_effect=error) as request, \
+                        patch("sys.stdout", output):
+                    result = HOUSEKEEPING.main()
+
+                self.assertEqual(result, 1)
+                request.assert_called_once()
+                expected_calls = len(api.deleted) + 1 if phase == "production_deletion" else 1
+                self.assertEqual(operation.call_count, expected_calls)
+                self.assertIn("aborting housekeeping", output.getvalue())
+                if phase == "production_deletion":
+                    self.assertTrue(api.deleted)
+                else:
+                    self.assertEqual(api.deleted, [])
+
     def test_incomplete_package_version_inventory_skips_that_package(self):
         api, registry = build_fixture()
         api.fail_versions.add("recipe-db-recipes")
@@ -659,6 +705,174 @@ class GhcrHousekeepingTests(unittest.TestCase):
             HOUSEKEEPING.collect_manifest_graph(
                 registry, "dhhyi/recipe-db-recipes", root, require_multiarch=True
             )
+
+    def test_github_rate_limits_are_fatal_and_report_retry_guidance(self):
+        cases = [
+            (429, {}, "Too many requests", ""),
+            (403, {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1797336000"},
+             "Forbidden", "x-ratelimit-reset=1797336000"),
+            (403, {"Retry-After": "60"}, "Forbidden", "retry-after=60"),
+            (403, {}, "API rate limit exceeded for installation.", ""),
+            (403, {}, "You have exceeded a secondary rate limit.", ""),
+        ]
+        for status, headers, message, guidance in cases:
+            with self.subTest(status=status, headers=headers, message=message):
+                error = HTTPError(
+                    "https://api.github.com/test", status, "Forbidden", headers,
+                    io.BytesIO(json.dumps({"message": message}).encode()),
+                )
+                with patch.object(HOUSEKEEPING, "urlopen", side_effect=error) as request, \
+                        patch.object(HOUSEKEEPING.time, "sleep"):
+                    with self.assertRaises(HOUSEKEEPING.GitHubRateLimitError) as raised:
+                        HOUSEKEEPING.GitHubAPI("token").request(
+                            "https://api.github.com/test"
+                        )
+                self.assertLessEqual(request.call_count, 2)
+                self.assertIn(f"HTTP {status}", str(raised.exception))
+                self.assertIn("aborting housekeeping", str(raised.exception))
+                self.assertIn(guidance, str(raised.exception))
+
+    def test_github_rate_limit_waits_honor_header_precedence_and_retry_same_request(self):
+        cases = [
+            (429, {"Retry-After": "60", "X-RateLimit-Remaining": "0",
+                   "X-RateLimit-Reset": "1300"}, 60, "Retry-After=60"),
+            (403, {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1100"},
+             100.75, "X-RateLimit-Reset=1100"),
+            (403, {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "900"},
+             1, "X-RateLimit-Reset=900"),
+        ]
+        for status, headers, wait, guidance in cases:
+            with self.subTest(headers=headers):
+                error = HTTPError(
+                    "https://api.github.com/test", status, "Forbidden", headers,
+                    io.BytesIO(b'{"message":"API rate limit exceeded"}'),
+                )
+                response = io.BytesIO()
+                response.status = 204
+                response.headers = {}
+                output = io.StringIO()
+                with patch.object(HOUSEKEEPING.time, "monotonic", return_value=100), \
+                        patch.object(HOUSEKEEPING.time, "time", return_value=1000.25), \
+                        patch.object(HOUSEKEEPING.time, "sleep") as sleep, \
+                        patch.object(HOUSEKEEPING, "urlopen",
+                                     side_effect=[error, response]) as request, \
+                        patch("sys.stdout", output):
+                    result = HOUSEKEEPING.GitHubAPI("token").request(
+                        "https://api.github.com/test", method="DELETE"
+                    )
+                self.assertEqual(result[0], 204)
+                sleep.assert_called_once_with(wait)
+                self.assertEqual(request.call_count, 2)
+                for call in request.call_args_list:
+                    self.assertEqual(call.args[0].full_url, "https://api.github.com/test")
+                    self.assertEqual(call.args[0].method, "DELETE")
+                self.assertIn(guidance, output.getvalue())
+                self.assertIn(f"wait-seconds={wait:g}", output.getvalue())
+                self.assertIn("detected", output.getvalue())
+
+    def test_github_rate_limits_abort_without_unsafe_waits(self):
+        cases = [
+            ({}, "no wait/reset guidance"),
+            ({"Retry-After": "invalid"}, "invalid Retry-After"),
+            ({"Retry-After": "-1"}, "invalid Retry-After"),
+            ({"X-RateLimit-Remaining": "0"}, "invalid X-RateLimit-Reset"),
+            ({"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "invalid"},
+             "invalid X-RateLimit-Reset"),
+            ({"Retry-After": "40"}, "remaining job time budget"),
+            ({"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1100"},
+             "remaining job time budget"),
+        ]
+        for headers, reason in cases:
+            with self.subTest(headers=headers):
+                error = HTTPError(
+                    "https://api.github.com/test", 403, "Forbidden", headers,
+                    io.BytesIO(b'{"message":"You have exceeded a secondary rate limit."}'),
+                )
+                with patch.object(HOUSEKEEPING.time, "monotonic", return_value=100), \
+                        patch.object(HOUSEKEEPING.time, "time", return_value=1000), \
+                        patch.object(HOUSEKEEPING.time, "sleep") as sleep, \
+                        patch.object(HOUSEKEEPING, "urlopen", side_effect=error) as request:
+                    with self.assertRaisesRegex(HOUSEKEEPING.GitHubRateLimitError, reason):
+                        HOUSEKEEPING.GitHubAPI("token", deadline=170).request(
+                            "https://api.github.com/test"
+                        )
+                request.assert_called_once()
+                sleep.assert_not_called()
+
+    def test_github_repeated_rate_limit_aborts_after_one_retry(self):
+        def limited():
+            return HTTPError(
+                "https://api.github.com/test", 429, "Too Many Requests",
+                {"Retry-After": "60"}, io.BytesIO(b'{"message":"rate limit"}'),
+            )
+
+        with patch.object(HOUSEKEEPING.time, "sleep") as sleep, \
+                patch.object(HOUSEKEEPING, "urlopen",
+                             side_effect=[limited(), limited()]) as request, \
+                patch("sys.stdout", io.StringIO()):
+            with self.assertRaisesRegex(HOUSEKEEPING.GitHubRateLimitError,
+                                        "retry budget exhausted"):
+                HOUSEKEEPING.GitHubAPI("token").request("https://api.github.com/test")
+        self.assertEqual(request.call_count, 2)
+        sleep.assert_called_once_with(60)
+
+    def test_default_api_budget_allows_long_runs_but_stops_before_four_hours(self):
+        response = io.BytesIO()
+        response.status = 204
+        response.headers = {}
+        with patch.object(HOUSEKEEPING.time, "monotonic",
+                          side_effect=[100, 100 + 75 * 60, 100 + 235 * 60]), \
+                patch.object(HOUSEKEEPING, "urlopen", return_value=response) as request:
+            api = HOUSEKEEPING.GitHubAPI("token")
+            self.assertEqual(api.request("https://api.github.com/test", "DELETE")[0], 204)
+            with self.assertRaisesRegex(HOUSEKEEPING.GitHubRateLimitError,
+                                        "time budget exhausted"):
+                api.request("https://api.github.com/test", "DELETE")
+        request.assert_called_once()
+
+    def test_inventory_wait_cannot_extend_the_shared_time_budget(self):
+        api = HOUSEKEEPING.GitHubAPI(
+            "workflow", inventory_token="inventory", deadline=170
+        )
+        error = HTTPError(
+            "https://api.github.com/test", 429, "Too Many Requests",
+            {"Retry-After": "40"}, io.BytesIO(b'{"message":"rate limit"}'),
+        )
+        with patch.object(HOUSEKEEPING.time, "monotonic", return_value=100), \
+                patch.object(HOUSEKEEPING.time, "sleep") as sleep, \
+                patch.object(HOUSEKEEPING, "urlopen", side_effect=error) as request:
+            with self.assertRaisesRegex(HOUSEKEEPING.GitHubRateLimitError,
+                                        "remaining job time budget"):
+                api.list_packages("dhhyi")
+        request.assert_called_once()
+        sleep.assert_not_called()
+
+    def test_github_rechecks_time_budget_after_sleeping(self):
+        error = HTTPError(
+            "https://api.github.com/test", 429, "Too Many Requests",
+            {"Retry-After": "20"}, io.BytesIO(b'{"message":"rate limit"}'),
+        )
+        with patch.object(HOUSEKEEPING.time, "monotonic", side_effect=[100, 100, 145]), \
+                patch.object(HOUSEKEEPING.time, "sleep") as sleep, \
+                patch.object(HOUSEKEEPING, "urlopen", side_effect=error) as request, \
+                patch("sys.stdout", io.StringIO()):
+            with self.assertRaisesRegex(HOUSEKEEPING.GitHubRateLimitError,
+                                        "time budget exhausted"):
+                HOUSEKEEPING.GitHubAPI("token", deadline=170).request(
+                    "https://api.github.com/test"
+                )
+        request.assert_called_once()
+        sleep.assert_called_once_with(20)
+
+    def test_github_permission_failure_is_not_a_rate_limit(self):
+        error = HTTPError(
+            "https://api.github.com/test", 403, "Forbidden",
+            {"X-RateLimit-Remaining": "100"},
+            io.BytesIO(b'{"message":"Resource not accessible by integration"}'),
+        )
+        with patch.object(HOUSEKEEPING, "urlopen", side_effect=error):
+            with self.assertRaisesRegex(HOUSEKEEPING.HousekeepingError, "HTTP 403"):
+                HOUSEKEEPING.GitHubAPI("token").request("https://api.github.com/test")
 
     def test_parse_next_link_follows_every_version_page(self):
         api = HOUSEKEEPING.GitHubAPI("token", "https://api.example.test")
