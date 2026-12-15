@@ -159,18 +159,7 @@ Browse, image-editor, recipe-editor and E2E Playwright suites select profiles th
 
 Let projects supply device settings rather than repeating device loops inside a suite.
 
-The root [`playwright-profiles.js`](../../playwright-profiles.js) is the source for shared device settings and project selection. `mise run sync-playwright-profiles` copies it beside every project-root `playwright.config.js`, with a generated-file warning. `mise run sync` includes this task. Edit only the root source: project copies are Git-ignored and keep Docker build contexts project-local.
-
-Import `playwrightProjects` from `./playwright-profiles.js`. Call `playwrightProjects(devices, { visuals: true })` for the four-profile visual matrix, or `playwrightProjects(devices)` for mobile/desktop journeys. Pass `devices` from the consuming project's `@playwright/test`; the shared source has no separate Playwright dependency.
-
-| Profile | Viewport (CSS px) | Emulation | Theme |
-| --- | --- | --- | --- |
-| `mobile` | 390 x 844 | Pixel 7, mobile and touch | Light |
-| `mobile-landscape` | 844 x 390 | Pixel 7 landscape, mobile and touch | Light |
-| `tablet` | 768 x 1024 | Desktop Chrome with touch, not iPad emulation | Dark |
-| `desktop` | 1280 x 900 | Desktop Chrome | Light |
-
-These are Chromium profiles, not cross-browser or physical-device coverage. All use `de-DE` and `Europe/Berlin`. Roles, JavaScript disabling, motion settings, backend isolation, concurrency and screenshot styles remain explicit suite/project responsibilities. Local tooling may use `playwrightProfiles(devices)` directly to retain intentional overrides without filename filtering.
+The [shared profiles](../../playwright-profiles.js) use Chromium emulation; they do not provide cross-browser or physical-device coverage.
 
 ### Screenshots and explicit assertions
 
@@ -266,7 +255,7 @@ Asset and configuration checks, such as PWA icon dimensions or provisioning inpu
 
 Keep fixtures and test tooling simple. Prefer application tests that exercise them over separate tests of test infrastructure. Add focused infrastructure tests only when they protect a meaningful risk not already covered by application tests; avoid exhaustive meta-testing.
 
-Set `graphqlMock: true` for fail-closed GraphQL mock routing; this also replaces the real GraphQL branch with `graphql-mock` in that suite's integration cache dependencies.
+Set `graphqlMock: true` for fail-closed GraphQL mock routing.
 
 ## Test credentials
 
