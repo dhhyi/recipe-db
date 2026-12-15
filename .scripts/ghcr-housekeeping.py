@@ -43,6 +43,10 @@ class HousekeepingError(RuntimeError):
     pass
 
 
+class GitHubRateLimitError(RuntimeError):
+    """Abort the run instead of being handled as a recoverable package failure."""
+
+
 @dataclass(frozen=True)
 class Version:
     identifier: int
@@ -179,10 +183,28 @@ class GitHubAPI:
                 return response.status, json.loads(body), response.headers
         except HTTPError as error:
             detail = error.read().decode("utf-8", errors="replace")[:500]
-            raise HousekeepingError(
+            message = (
                 f"GitHub API {method} {urlparse(url).path} returned "
                 f"HTTP {error.code}: {detail}"
-            ) from error
+            )
+            if error.code == 429 or (
+                error.code == 403
+                and (
+                    error.headers.get("X-RateLimit-Remaining") == "0"
+                    or error.headers.get("Retry-After") is not None
+                    or "rate limit" in detail.lower()
+                )
+            ):
+                guidance = " ".join(
+                    f"{header.lower()}={error.headers[header]}"
+                    for header in ("Retry-After", "X-RateLimit-Reset")
+                    if error.headers.get(header) is not None
+                )
+                raise GitHubRateLimitError(
+                    f"{message}; aborting housekeeping without further API requests; "
+                    f"rerun after GitHub's rate limit resets. {guidance}".rstrip()
+                ) from error
+            raise HousekeepingError(message) from error
         except (URLError, TimeoutError, json.JSONDecodeError) as error:
             raise HousekeepingError(
                 f"GitHub API {method} {urlparse(url).path} failed: {error}"
@@ -983,7 +1005,7 @@ def main():
             repository=REPOSITORY,
         )
         return housekeeper.run()
-    except HousekeepingError as error:
+    except (HousekeepingError, GitHubRateLimitError) as error:
         print(f"FAILURE {error}", file=sys.stdout)
         return 1
 
