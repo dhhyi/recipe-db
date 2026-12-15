@@ -285,7 +285,7 @@ PY
     and (.migrationRecovery.failureReason | contains("complete backup import failed"))' \
     "$STATE/backup-state.json" > /dev/null
   jq -e 'all(.items[]; .spec.replicas == 0)' "$MOCK_LOG.restore-deployments" > /dev/null
-  jq -e '.http.routers["restore-public-barrier"] != null' "$MOCK_LOG.restore-routes" > /dev/null
+  restore_public_ingress_closed
   jq -e 'any(.items[]; .metadata.name == "graphql" and
     any(.spec.template.spec.containers[0].env[]?;
       .name == "MODE" and .value == "backup"))' "$MOCK_LOG.restore-deployments" > /dev/null
@@ -503,7 +503,7 @@ PY
     and .migrationRecovery.leaseTransition.to == "migration-recovered"
     and [.migrationRecovery.attempts[].number] == [1,2,3]' \
     "$STATE/backup-state.json" > /dev/null
-  jq -e '.http.routers["restore-public-barrier"] != null' "$MOCK_LOG.restore-routes"
+  restore_public_ingress_closed
   [ ! -e "$MOCK_LOG.migration-claim" ]
   jq -e '.items[] | select(.kind == "Role") |
     all(.rules[]; (.verbs | index("create")) == null and (.resources | index("secrets")) == null)
@@ -560,7 +560,7 @@ EOF
     and .metadata.annotations["recipe-db/phase"] == "migration-recovery-failed"' "$MOCK_LOG.lease" > /dev/null
   jq -e '.status == "recovery-required" and .phase == "migration-reopen-failed"
     and .migrationRecovery.status == "verified"' "$STATE/backup-state.json" > /dev/null
-  jq -e '.http.routers["restore-public-barrier"] != null' "$MOCK_LOG.restore-routes" > /dev/null
+  restore_public_ingress_closed
   jq -e 'any(.items[]; .metadata.name == "graphql" and
     any(.spec.template.spec.containers[]; .name == "graphql" and
       any(.env[]?; .name == "MODE" and .value == "backup")))' \
@@ -612,7 +612,7 @@ EOF
   [ "$status" -ne 0 ]
   [[ $output == *"another migration command owns the atomic cluster claim"* ]]
   [ "$before_reopen" = "$(sha256sum "$STATE/backup-state.json" | cut -d ' ' -f 1)" ]
-  jq -e '.http.routers["restore-public-barrier"] != null' "$MOCK_LOG.restore-routes" > /dev/null
+  restore_public_ingress_closed
   export MOCK_MIGRATION_CLAIM_HELD=false
   jq '.metadata.annotations["recipe-db/phase"]="migration-reopened"' "$MOCK_LOG.lease" \
     > "$MOCK_LOG.terminal-lease"

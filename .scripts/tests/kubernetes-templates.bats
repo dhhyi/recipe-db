@@ -172,7 +172,9 @@ render() {
     and any(.items[]; .kind == "HelmChartConfig" and
       (.spec.valuesContent | contains("LoadBalancer")))
     and any(.items[]; .kind == "Deployment" and .metadata.name == "graphql" and
-      any(.spec.template.spec.containers[0].env[]; .name == "MODE" and .value == "production"))
+      any(.spec.template.spec.containers[0].env[]; .name == "MODE" and .value == "production")
+      and any(.spec.template.spec.containers[0].env[];
+        .name == "TRAEFIK_NAMESPACE" and .value == "recipe-db"))
   ' manifests.json
 }
 
@@ -930,15 +932,19 @@ for stop_signal in (signal.SIGTERM, signal.SIGQUIT):
 @test "bundled Traefik keeps REST and administrative ports off its load balancer" {
   render values.json
   jq -er '.items[] | select(.kind == "HelmChartConfig") | .spec.valuesContent' manifests.json > helm.yaml
-  mise exec -- yq -e '
-    .ports.rest-internal.expose.default == false and
-    .ports.web-internal.port == 3001 and .ports.web-internal.expose.default == false and
+  mise exec -- yq -o=json '.' helm.yaml | jq -e '
+    .ports["rest-internal"].expose.default == false and
+    .ports["web-internal"].port == 3001 and .ports["web-internal"].expose.default == false and
     .ports.websecure.expose.default == false and
     .volumes[0].type == "secret" and
+    .providers.kubernetesCRD.enabled == true and
+    .providers.kubernetesCRD.allowEmptyServices == true and
+    .providers.kubernetesCRD.namespaces == ["recipe-db"] and
+    .providers.kubernetesCRD.crossProviderNamespaces == ["recipe-db"] and
     .providers.kubernetesIngress.enabled == false and
     .image.repository == "traefik" and
     .image.tag == "v3.7.16@sha256:1336e85aaed293bd63d005086e0dd013b04078b26aaeb1c18b26a2f928af7e65"
-  ' helm.yaml
+  '
   jq -e '
     all(.items[] | select(.kind == "Service"); .spec.type != "NodePort" and .spec.type != "LoadBalancer")
     and any(.items[]; .kind == "Service" and .metadata.name == "recipe-db-internal" and .metadata.namespace == "kube-system" and .spec.type == "ClusterIP")

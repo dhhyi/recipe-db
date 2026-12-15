@@ -72,6 +72,84 @@ remove_ingress_nodeports() {
   fi
 }
 
+restore_set_public_ingress_type() {
+  local service_type=$1 rendered=$work/rendered.yml
+  if [[ ! -s $rendered ]]; then
+    kube --namespace kube-system get helmchartconfig traefik -o json \
+      > "$work/restore-active-helmchartconfig.json" \
+      || production_fail "cannot read the installed Traefik HelmChartConfig"
+    jq -e '.metadata.labels["app.kubernetes.io/part-of"] == "recipe-db"
+      and (.spec.valuesContent | type == "string")' \
+      "$work/restore-active-helmchartconfig.json" > /dev/null \
+      || production_fail "installed Traefik HelmChartConfig is not owned or is malformed"
+    yq -o=yaml '.' "$work/restore-active-helmchartconfig.json" \
+      > "$work/restore-active-helmchartconfig.yml" || return 1
+    rendered=$work/restore-active-helmchartconfig.yml
+  fi
+  SERVICE_TYPE="$service_type" yq '
+    select(.kind == "HelmChartConfig" and .metadata.name == "traefik" and
+      .metadata.namespace == "kube-system") |
+    (.spec.valuesContent) |=
+      (from_yaml | .service.type = strenv(SERVICE_TYPE) |
+        .service.spec.allocateLoadBalancerNodePorts = false | to_yaml)
+  ' "$rendered" > "$work/restore-ingress-config.yml"
+  [[ -s $work/restore-ingress-config.yml ]] || {
+    printf 'production: rendered Traefik ingress configuration is missing\n' >&2
+    return 1
+  }
+  kube --namespace kube-system apply -f "$work/restore-ingress-config.yml" > /dev/null \
+    || {
+      printf 'production: Traefik public ingress type could not be changed\n' >&2
+      return 1
+    }
+}
+
+restore_wait_public_ingress_type() {
+  local service_type=$1 deadline=$((SECONDS + timeout))
+  while ((SECONDS < deadline)); do
+    if kube --namespace kube-system get service traefik -o json \
+      > "$work/traefik-service.json" 2> /dev/null \
+      && jq -e --arg serviceType "$service_type" '
+        .spec.type == $serviceType and
+        ((.spec.externalIPs // []) | length == 0) and
+        ((.status.loadBalancer.ingress // []) | length == 0) and
+        (if $serviceType == "ClusterIP"
+          then all(.spec.ports[]; .nodePort == null)
+          else true end)
+      ' "$work/traefik-service.json" > /dev/null 2>&1; then
+      return 0
+    fi
+    sleep 1
+  done
+  return 1
+}
+
+restore_apply_public_ingress_barrier() {
+  restore_set_public_ingress_type ClusterIP || return 1
+  restore_wait_public_ingress_type ClusterIP || {
+    printf 'production: public Traefik ingress did not close\n' >&2
+    return 1
+  }
+  if [[ -f $work/restore-barrier-routes.json ]]; then
+    restore_routes_apply "$work/restore-barrier-routes.json" \
+      || return 1
+    restore_reload_public_routes "$work/restore-barrier-routes.json" \
+      || return 1
+  else
+    kube --namespace kube-system rollout restart deployment/traefik > /dev/null \
+      || return 1
+    kube --namespace kube-system rollout status deployment/traefik --timeout="${timeout}s" > /dev/null \
+      || return 1
+  fi
+}
+
+restore_open_public_ingress() {
+  restore_set_public_ingress_type LoadBalancer || return 1
+  wait_ingress_service_convergence false || return 1
+  remove_ingress_nodeports || return 1
+  wait_ingress_service_convergence true
+}
+
 restore_state_write() {
   local status=$1 phase=$2
   jq --arg status "$status" --arg phase "$phase" \
@@ -177,95 +255,68 @@ restore_routes_apply() {
       "--from-file=routes.yml=$file" --dry-run=client -o json \
       | jq '.metadata.labels["app.kubernetes.io/part-of"]="recipe-db"' \
       | kube --namespace kube-system apply -f - > /dev/null
-  } 2> "$work/restore-route-error"
+  } 2> "$work/restore-route-error" || return 1
+  restore_apply_kubernetes_routes "$work/kubernetes-routes.yml"
+}
+
+restore_apply_kubernetes_routes() {
+  local file=$1 desired="$work/kubernetes-route-names.json"
+  local existing="$work/kubernetes-routes-existing.json" name uid
+  [[ -f $file ]] || return 0
+  if [[ -s $file ]]; then
+    yq -o=json -I=0 '.' "$file" | jq -se --arg ns "$namespace" '
+      length > 0 and all(.[];
+        .apiVersion == "traefik.io/v1alpha1" and .kind == "IngressRoute"
+        and .metadata.namespace == $ns
+        and .metadata.labels["recipe-db/traefik-managed"] == "true"
+        and (.metadata.name | type == "string" and length > 0))
+    ' > /dev/null || return 1
+    yq -o=json -I=0 '.' "$file" | jq -s '[.[].metadata.name]' > "$desired" || return 1
+    kube --namespace "$namespace" apply -f "$file" > /dev/null || return 1
+  else
+    printf '[]\n' > "$desired"
+  fi
+  kube --namespace "$namespace" get ingressroutes.traefik.io \
+    -l recipe-db/traefik-managed=true -o json > "$existing" || return 1
+  jq -e 'type == "object" and (.items | type == "array")
+    and all(.items[];
+      .metadata.labels["recipe-db/traefik-managed"] == "true"
+      and (.metadata.name | type == "string" and length > 0)
+      and (.metadata.uid | type == "string" and length > 0))' \
+    "$existing" > /dev/null || return 1
+  while IFS=$'\t' read -r name uid; do
+    [[ -n $name && -n $uid ]] || continue
+    jq -e --arg name "$name" 'index($name) != null' "$desired" > /dev/null \
+      && continue
+    kube --namespace "$namespace" delete ingressroute.traefik.io "$name" \
+      --ignore-not-found=true --preconditions="uid=$uid" > /dev/null || return 1
+  done < <(jq -r '.items[] | [.metadata.name,.metadata.uid] | @tsv' "$existing")
 }
 
 restore_build_public_barrier_routes() {
-  local input=$1 output=$2 image_port=$3
-  local https hostname
-  https=$(jq 'has("https")' "$work/config.json")
-  hostname=$(jq -r '.https.hostname // empty' "$work/config.json")
-  jq --arg ns "$namespace" --argjson port "$image_port" \
-    --argjson https "$https" --arg hostname "$hostname" '
-    .http.routers |= with_entries(
-      if ((.value.entrypoints // ["web"]) | any(. == "web" or . == "websecure"))
-        and (.key | startswith("public-") | not)
-        and .key != "graphql"
-        and .key != "oauth2-public"
-      then .value.entrypoints =
-        (if (.key as $name | ["browse","design","images-edit","pwa","recipes-edit"] | index($name))
-         then ["web-internal"] else ["rest-internal"] end)
-        | .value |= del(.tls)
-      else .
-      end
-    ) |
-    .http.routers |= with_entries(select(
-      all((.value.entrypoints // ["web"])[]; . == "rest-internal" or . == "web-internal"))) |
-    .http.routers["restore-public-barrier"] = {
-      rule:"PathPrefix(`/`) && HeaderRegexp(`Accept`, `text/html`)",
-      entrypoints:(if $https then ["web","websecure"] else ["web"] end),
-      priority:2147482647,service:"restore-maintenance"
-    } |
-    if $https then .http.routers["restore-public-barrier"].tls = {
-      certResolver:"letsencrypt",domains:[{main:$hostname}]
-    } else . end |
-    .http.routers["restore-internal-images"] = {
-      rule:"PathPrefix(`/public/`)",entrypoints:["rest-internal"],service:"restore-image-static"
-    } |
-    .http.services["restore-image-static"] = {loadBalancer:{servers:[
-      {url:("http://images."+$ns+".svc.cluster.local:"+($port|tostring))}
-    ]}} |
-    .http.services["restore-maintenance"] = {loadBalancer:{servers:[
-      {url:"http://browse-maintenance.recipe-db.svc.cluster.local:80"}
-    ]}}
-  ' "$input" > "$output"
+  cp -- "$1" "$2"
 }
 
 restore_validate_public_barrier() {
-  local routes=$1 https hostname
-  https=$(jq 'has("https")' "$work/config.json")
-  hostname=$(jq -r '.https.hostname // empty' "$work/config.json")
-  jq -e --arg ns "$namespace" --argjson https "$https" --arg hostname "$hostname" '
-    (    .http.routers["restore-public-barrier"].rule == "PathPrefix(`/`) && HeaderRegexp(`Accept`, `text/html`)"
-      or .http.routers["restore-public-barrier"].rule == "PathPrefix(`/`)")
-    and .http.routers["restore-public-barrier"].priority == 2147482647
-    and .http.routers["restore-public-barrier"].entrypoints ==
-      (if $https then ["web","websecure"] else ["web"] end)
-    and .http.routers["restore-public-barrier"].service == "restore-maintenance"
-    and (if $https then .http.routers["restore-public-barrier"].tls == {
-      certResolver:"letsencrypt",domains:[{main:$hostname}]
-    } else true end)
-    and .http.services["restore-maintenance"].loadBalancer.servers ==
-      [{url:"http://browse-maintenance.recipe-db.svc.cluster.local:80"}]
-    and ([.http.routers[] | select(any((.entrypoints // ["web"])[];
-      . == "web" or . == "websecure"))] | length) == 1
-    and all(.http.routers | to_entries[];
-      .key == "restore-public-barrier"
-      or (
-        .value.entrypoints ==
-          (if (.key as $name | ["browse","design","images-edit","pwa","recipes-edit"] |
-            index($name)) != null
-           then ["web-internal"] else ["rest-internal"] end)
-        and (.value.tls // null) == null
-      ))
+  local routes=$1
+  jq -e '
+    (.http.routers | type == "object")
+    and (.http.services | type == "object")
+    and (.http.routers["restore-public-barrier"] == null)
     and ((.tcp.routers // {}) | length) == 0
     and ((.udp.routers // {}) | length) == 0
   ' "$routes" > /dev/null
 }
 
 restore_verify_installed_public_barrier() {
-  kube --namespace kube-system get secret recipe-db-routes -o json \
-    > "$work/restore-barrier-secret.json" \
-    || production_fail "cannot inspect the installed recovery public barrier"
-  jq -e '.metadata.labels["app.kubernetes.io/part-of"] == "recipe-db"
-    and (.data["routes.yml"] | type == "string")' \
-    "$work/restore-barrier-secret.json" > /dev/null \
-    || production_fail "installed recovery public barrier Secret is invalid"
-  jq -er '.data["routes.yml"] | @base64d' "$work/restore-barrier-secret.json" \
-    > "$work/restore-installed-barrier.json" \
-    || production_fail "installed recovery public barrier has no readable route configuration"
-  restore_validate_public_barrier "$work/restore-installed-barrier.json" \
-    || production_fail "installed recovery public routes are not fully blocked"
+  kube --namespace kube-system get service traefik -o json \
+    > "$work/restore-barrier-service.json" \
+    || production_fail "cannot inspect the public ingress barrier"
+  jq -e '.spec.type == "ClusterIP"
+    and ((.spec.externalIPs // []) | length == 0)
+    and ((.status.loadBalancer.ingress // []) | length == 0)' \
+    "$work/restore-barrier-service.json" > /dev/null \
+    || production_fail "public ingress is not isolated behind a ClusterIP Service"
 }
 
 restore_remove_image_probes() {
@@ -365,11 +416,10 @@ restore_cleanup() {
       }
     fi
     if [[ ${restore_barrier:-false} == true ]]; then
-      { restore_routes_apply "$work/restore-barrier-routes.json" \
-        && restore_reload_public_routes "$work/restore-barrier-routes.json"; } || {
+      if ! restore_apply_public_ingress_barrier; then
         printf 'production: could not reassert recovery public barrier; isolate ingress immediately\n' >&2
         retry_safe=false
-      }
+      fi
       restore_stop_forwards
     fi
     release_recovery_state_write recovery-required migration-recovery-failed \
@@ -391,8 +441,7 @@ restore_cleanup() {
     return 0
   fi
   if [[ ${restore_barrier:-false} == true ]]; then
-    { restore_routes_apply "$work/restore-barrier-routes.json" \
-      && restore_reload_public_routes "$work/restore-barrier-routes.json"; } \
+    restore_apply_public_ingress_barrier \
       || printf 'production: could not reassert public restore barrier; isolate ingress immediately\n' >&2
     restore_stop_forwards
     if [[ ${restore_application_installed:-false} == true ]]; then
@@ -494,6 +543,7 @@ restore_abandon() {
     || production_fail "restore abandonment cannot read the retained public barrier"
   restore_validate_public_barrier "$work/restore-isolation-routes.json" \
     || production_fail "restore abandonment requires the retained public barrier; isolate ingress first"
+  restore_verify_installed_public_barrier
   restore_state=$state
   restore_cluster_state=true
   restore_state_write recovery-required isolated-new-target-required
@@ -946,6 +996,12 @@ reported=false
 while :; do
   failed=false
   if [ -n "${BARRIER_ROUTES:-}" ]; then
+    restart_id=${OPERATION_UID:-$HOLDER}
+    stop_patch "/apis/apps/v1/namespaces/kube-system/deployments/traefik" \
+      "{\"spec\":{\"template\":{\"metadata\":{\"annotations\":{\"recipe-db/ingress-barrier-restart\":\"$restart_id\"}}}}}" \
+      || failed=true
+    stop_patch "/api/v1/namespaces/kube-system/services/traefik" \
+      '{"spec":{"type":"ClusterIP","externalIPs":null}}' || failed=true
     stop_patch "/api/v1/namespaces/kube-system/services/recipe-db-internal" \
       '{"spec":{"ports":[{"port":80,"targetPort":3000}]}}' application/strategic-merge-patch+json || failed=true
     stop_patch "/api/v1/namespaces/kube-system/secrets/recipe-db-routes" \
@@ -1057,7 +1113,8 @@ EOF
       (if $operationUid != "" then
         {apiVersion:"rbac.authorization.k8s.io/v1",kind:"Role",metadata:(meta | .namespace="kube-system"),rules:[
           {apiGroups:[""],resources:["secrets"],resourceNames:["recipe-db-routes"],verbs:["patch"]},
-          {apiGroups:[""],resources:["services"],resourceNames:["recipe-db-internal"],verbs:["patch"]},
+          {apiGroups:[""],resources:["services"],resourceNames:["recipe-db-internal","traefik"],verbs:["patch"]},
+          {apiGroups:["apps"],resources:["deployments"],resourceNames:["traefik"],verbs:["patch"]},
           {apiGroups:["coordination.k8s.io"],resources:["leases"],resourceNames:["recipe-db-deploy"],verbs:["get"]}]},
         {apiVersion:"rbac.authorization.k8s.io/v1",kind:"RoleBinding",metadata:(meta | .namespace="kube-system"),
           roleRef:{apiGroup:"rbac.authorization.k8s.io",kind:"Role",name:$name},
@@ -1254,6 +1311,7 @@ restore_guard_assert_absent() {
 
 restore_guard_validate_expired() {
   local name="recovery-guard-$backup_id"
+  local reassert_barrier=${1:-false}
   local expected resource_kind resource_name resource_namespace
   local guard_spec_check='
     def guard_containers:
@@ -1285,9 +1343,19 @@ restore_guard_validate_expired() {
     > "$work/restore-expired-guard-active-routes.json" || return 1
   restore_validate_public_barrier "$work/restore-expired-guard-active-routes.json" \
     || production_fail "expired recovery guard cannot verify the active public route barrier"
-  # Expired guards can outlive the release inputs used to render their barrier.
-  cp "$work/restore-expired-guard-active-routes.json" \
-    "$work/restore-barrier-routes.json" || return 1
+  if [[ $reassert_barrier == true ]]; then
+    # A read-only reopen can happen before the expired guard is retried.
+    cp "$work/restore-expired-guard-active-routes.json" \
+      "$work/restore-barrier-routes.json" || return 1
+    restore_apply_public_ingress_barrier \
+      || production_fail "expired recovery guard could not reassert the public ingress barrier"
+  fi
+  restore_verify_installed_public_barrier
+  if [[ $reassert_barrier != true ]]; then
+    # Expired guards can outlive the release inputs used to render their barrier.
+    cp "$work/restore-expired-guard-active-routes.json" \
+      "$work/restore-barrier-routes.json" || return 1
+  fi
   restore_guard_manifest || return 1
   kube get configmap "$name" -o json > "$work/restore-expired-guard-configmap.json" || return 1
   jq -e --arg holder "$backup_id" --arg name "$name" --arg ns "$namespace" \
@@ -2276,7 +2344,8 @@ restore_public_routers_match() {
         [(.value.middlewares // [])[] | if contains("@") then . else . + "@file" end])}] | sort_by(.name)' \
     "$expected" > "$work/restore-expected-public-routers.json" || return 1
   jq -S 'if type != "array" then error("router response is not an array") else
-    [.[] | select(any(.entryPoints[]?; . == "web" or . == "websecure")) |
+    [.[] | select((.name | endswith("@file")) and
+      any(.entryPoints[]?; . == "web" or . == "websecure")) |
       {name,status,rule,service,entryPoints:(.entryPoints // [] | sort),
         priority,middlewares:(.middlewares // [])}] |
       sort_by(.name) end' \
@@ -2286,11 +2355,11 @@ restore_public_routers_match() {
 }
 
 restore_expose_readonly_routes() {
-  guard_ingress_service
   kube --namespace kube-system patch service recipe-db-internal --type=strategic \
     -p '{"spec":{"ports":[{"port":80,"targetPort":8000}]}}' > /dev/null || return 1
   restore_routes_apply "$work/restore-final-routes.json" || return 1
-  restore_reload_public_routes "$work/restore-final-routes.json"
+  restore_reload_public_routes "$work/restore-final-routes.json" || return 1
+  restore_open_public_ingress
 }
 
 restore_load_saved_operation() {
@@ -2407,6 +2476,8 @@ restore_prepare_saved_release() {
 
 restore_assert_saved_public_routes() {
   local expected_routes_sha256
+  wait_ingress_service_convergence true \
+    || production_fail "public ingress is not a safe LoadBalancer before approved reopening"
   restore_verify_configured_routes "$work/restore-final-routes.json" \
     "$work/restore-saved-routes-secret.json" "$work/restore-saved-routes.json" \
     || production_fail "configured public routes differ from the saved restore release"
@@ -2425,7 +2496,7 @@ restore_assert_saved_public_routes() {
 
 restore_status() {
   local state=$1 graphql_mode=unknown maintenance_query=null route_config=null routers=null
-  local lease=null observed_deployments target_matches=false current
+  local lease=null observed_deployments target_matches=false current ingress_type=unknown
   local routes_match_saved=false active_routes_match=false barrier_routes_validated=false routes_verified=false route_sha256
   recovery_private_state "$state"
   [[ -f $state/restore-state.json ]] \
@@ -2446,6 +2517,10 @@ restore_status() {
       .env[]? | select(.name == "MODE") | .value][0] // "unknown"' "$observed_deployments")
   else
     observed_deployments=/dev/null
+  fi
+  if kube --namespace kube-system get service traefik -o json \
+    > "$work/restore-status-ingress-service.json" 2> /dev/null; then
+    ingress_type=$(jq -r '.spec.type // "unknown"' "$work/restore-status-ingress-service.json")
   fi
   kube --namespace kube-system get secret recipe-db-routes --ignore-not-found -o json \
     > "$work/restore-status-routes-secret.json" 2> /dev/null || true
@@ -2502,6 +2577,7 @@ restore_status() {
   jq -n --slurpfile state "$state/restore-state.json" \
     --argjson lease "${lease:-null}" --slurpfile configmap "$work/restore-status-configmap-state.json" \
     --arg graphqlMode "$graphql_mode" --argjson maintenanceQuery "$maintenance_query" \
+    --arg ingressType "$ingress_type" \
     --argjson routes "$route_config" --argjson routers "$routers" \
     --argjson maintenanceVerified "$target_matches" \
     --argjson routesMatchSaved "$routes_match_saved" \
@@ -2529,6 +2605,8 @@ restore_status() {
         ownedByRestore:$leaseOwnedByRestore},
       observed:{graphql:{mode:(if $graphqlMode == "unknown" then null else $graphqlMode end),
           maintenanceQuery:$maintenanceQuery,maintenanceVerified:$maintenanceVerified},
+        publicIngress:{serviceType:(if $ingressType == "unknown" then null else $ingressType end),
+          closed:($ingressType == "ClusterIP"),open:($ingressType == "LoadBalancer")},
         publicRoutes:{configured:$routes,active:$routers,
           barrierConfigured:($routes != null and ($routes | index("restore-public-barrier") != null)),
           barrierValidated:$barrierRoutesValidated,
@@ -2541,12 +2619,14 @@ restore_status() {
       writesMayHaveOpened:(($saved.writesMayHaveOpened // false)
         or ($configmapState.writesMayHaveOpened // false)
         or $graphqlMode != "maintenance" or $maintenanceQuery != true
+        or ($ingressType != "ClusterIP" and $ingressType != "LoadBalancer")
         or ($routesVerified | not) or ($activeRoutesMatch | not)
         or $configmapState != $saved),
       savedStateMatchesCluster:($configmapState != null and $configmapState == $saved),
       nextAction:(if ($saved.writesMayHaveOpened // false)
         or ($configmapState.writesMayHaveOpened // false)
         or $graphqlMode != "maintenance" or $maintenanceQuery != true
+        or ($ingressType != "ClusterIP" and $ingressType != "LoadBalancer")
         or ($routesVerified | not) or ($activeRoutesMatch | not)
         or $configmapState == null or $configmapState != $saved
         then "Inspect this status and recent application writes; explicitly close access or reconcile the transition. Do not retry restore or assume no writes occurred."
@@ -2581,11 +2661,9 @@ restore_recheck() {
     <<< "$(cluster_operation_lock_status)" > /dev/null \
     || production_fail "read-only recheck requires the exact recovery-required Lease phase"
   restore_prepare_saved_release
+  restore_apply_public_ingress_barrier \
+    || production_fail "public recovery ingress could not be closed before recheck"
   restore_verify_installed_public_barrier
-  restore_routes_apply "$work/restore-barrier-routes.json" \
-    || production_fail "private application routes could not be restored behind the public barrier"
-  restore_reload_public_routes "$work/restore-barrier-routes.json" \
-    || production_fail "public recovery barrier did not become active; isolate ingress immediately"
   restore_stop_forwards
   restore_verify_graphql_mode maintenance \
     || production_fail "GraphQL is not ready in maintenance mode; preserve the barrier and investigate"
@@ -2955,6 +3033,9 @@ restore_run() {
     retain_lock=true
   fi
   guard_helm_config
+  restore_barrier=true
+  restore_apply_public_ingress_barrier
+  restore_verify_installed_public_barrier
   if [[ $mode == existing-reset ]]; then
     copy_image=$(jq -r '.infrastructure.maintenance' "$work/config.json")
     restore_guard_remove_expired
@@ -3052,12 +3133,21 @@ restore_run() {
   restore_current_phase=installing-barrier
   if [[ $mode != migration-recovery ]]; then restore_phase "$restore_current_phase"; fi
   # Hold public traffic before even inspecting a data mount. If an emptiness/storage
-  # check fails, this Secret remains a durable barrier without any application writer.
+  # check fails, the Traefik Service remains private without any application writer.
   yq 'select(.metadata.namespace == "kube-system") |
     (select(.kind == "Service" and .metadata.name == "recipe-db-internal").spec.ports[] |
       select(.name == "web").targetPort) = 3000' "$work/rendered.yml" > "$work/infrastructure.yml"
   restore_barrier=true
+  apply_acme_contact
+  kube --namespace kube-system apply -f "$work/infrastructure.yml" > /dev/null
+  wait_traefik
+  restore_set_public_ingress_type ClusterIP \
+    || production_fail "public Traefik ingress could not be closed before restore preparation"
+  restore_wait_public_ingress_type ClusterIP \
+    || production_fail "public Traefik ingress reopened during restore preparation"
   restore_routes_apply "$work/restore-barrier-routes.json"
+  restore_reload_public_routes "$work/restore-barrier-routes.json" \
+    || production_fail "restore public barrier did not become active; isolate ingress immediately"
   restore_verify_installed_public_barrier
   if [[ $target == pi ]]; then
     if [[ $mode != migration-recovery ]]; then restore_phase storage-preflight; fi
@@ -3065,14 +3155,7 @@ restore_run() {
     production_storage_prepare_claims "$work/rendered.yml"
   fi
   if [[ $mode != migration-recovery ]]; then restore_phase installing-barrier; fi
-  apply_acme_contact
-  kube --namespace kube-system apply -f "$work/infrastructure.yml" > /dev/null
-  wait_traefik
-  restore_reload_public_routes "$work/restore-barrier-routes.json" \
-    || production_fail "restore public barrier did not become active; isolate ingress immediately"
   restore_stop_forwards
-  remove_ingress_nodeports "restore ingress is not a safe LoadBalancer"
-  guard_ingress_service
   if [[ $mode != migration-recovery ]]; then
     restore_guard_start || production_fail "cannot arm recovery shutdown guard before import"
   fi

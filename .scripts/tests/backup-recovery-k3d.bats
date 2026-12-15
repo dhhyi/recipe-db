@@ -1182,33 +1182,34 @@ SH
   release_lifecycle() {
     [[ $# == 3 && $1 == restore-status && $2 == "$target_values" && $3 == "$result_directory/state" ]] \
       || return 1
-    printf '{"observed":{"publicRoutes":{"barrierValidated":%s,"activeRoutesMatchConfiguration":%s}}}\n' \
-      "${BARRIER_VALID:-true}" "${ACTIVE_ROUTES_MATCH:-true}"
+    printf '{"observed":{"publicIngress":{"closed":%s},"publicRoutes":{"barrierValidated":%s,"activeRoutesMatchConfiguration":%s}}}\n' \
+      "${PUBLIC_INGRESS_CLOSED:-true}" "${BARRIER_VALID:-true}" "${ACTIVE_ROUTES_MATCH:-true}"
   }
   curl() {
-    local accept=default
-    [[ " $* " != *' Accept: text/html '* ]] || accept=html
-    printf '%s %s\n' "$accept" "${!#}" >> "$result_directory/probes"
-    if [[ $accept == "${BARRIER_FAIL_ACCEPT:-}" && ${!#} == *"${BARRIER_FAIL_PATH:-}" ]]; then
+    printf '%s\n' "${!#}" >> "$result_directory/probes"
+    if [[ -n ${BARRIER_CONNECT_FAIL_PATH:-} && ${!#} == *"$BARRIER_CONNECT_FAIL_PATH" ]]; then
+      return 7
+    elif [[ -n ${BARRIER_FAIL_PATH:-} && ${!#} == *"$BARRIER_FAIL_PATH" ]]; then
       printf 200
-    elif [[ $accept == html ]]; then
-      printf '%s' "${HTML_BARRIER_STATUS:-502}"
     else
       printf '%s' "${BARRIER_STATUS:-404}"
     fi
   }
   run verify_recovery_isolation "$result_directory/state"
   [ "$status" -eq 0 ]
-  [ "$(cat "$result_directory/probes")" = $'default http://127.0.0.1:22000/\nhtml http://127.0.0.1:22000/\ndefault http://127.0.0.1:22000/graphql\nhtml http://127.0.0.1:22000/graphql\ndefault http://127.0.0.1:22000/public/rehearsal-missing.png\nhtml http://127.0.0.1:22000/public/rehearsal-missing.png' ]
-  BARRIER_STATUS=503 run verify_recovery_isolation "$result_directory/state"
+  [ "$(cat "$result_directory/probes")" = $'http://127.0.0.1:22000/\nhttp://127.0.0.1:22000/graphql\nhttp://127.0.0.1:22000/public/rehearsal-missing.png' ]
+  BARRIER_CONNECT_FAIL_PATH=/graphql run verify_recovery_isolation "$result_directory/state"
   [ "$status" -eq 0 ]
-  for accept in default html; do
-    for path in / /graphql /public/rehearsal-missing.png; do
-      BARRIER_FAIL_ACCEPT=$accept BARRIER_FAIL_PATH=$path run verify_recovery_isolation "$result_directory/state"
-      [ "$status" -ne 0 ]
-      [[ $output == *"did not block $path"* ]]
-    done
+  BARRIER_STATUS=200 run verify_recovery_isolation "$result_directory/state"
+  [ "$status" -ne 0 ]
+  [[ $output == *"unexpectedly served / with HTTP 200"* ]]
+  for path in / /graphql /public/rehearsal-missing.png; do
+    BARRIER_FAIL_PATH=$path run verify_recovery_isolation "$result_directory/state"
+    [ "$status" -ne 0 ]
+    [[ $output == *"unexpectedly served $path with HTTP 200"* ]]
   done
+  PUBLIC_INGRESS_CLOSED=false run verify_recovery_isolation "$result_directory/state"
+  [ "$status" -ne 0 ]
   BARRIER_VALID=false run verify_recovery_isolation "$result_directory/state"
   [ "$status" -ne 0 ]
   ACTIVE_ROUTES_MATCH=false run verify_recovery_isolation "$result_directory/state"

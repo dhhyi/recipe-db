@@ -172,7 +172,7 @@ EOF
     and .writesMayHaveOpened == true' "$RESTORE_STATE/restore-state.json"
   [ -e "$MOCK_LOG.lease" ]
   jq -e '.metadata.annotations["recipe-db/phase"] == "recovery-required"' "$MOCK_LOG.lease"
-  jq -e '.http.routers["restore-public-barrier"] != null' "$MOCK_LOG.restore-routes"
+  restore_public_ingress_closed
   jq -e 'any(.items[]; .metadata.name == "graphql" and
     any(.spec.template.spec.containers[].env[]; .name == "MODE" and .value == "maintenance"))' \
     "$MOCK_LOG.restore-deployments"
@@ -193,7 +193,7 @@ EOF
     and .writesMayHaveOpened == true' "$RESTORE_STATE/restore-state.json"
   [ -e "$MOCK_LOG.lease" ]
   jq -e '.metadata.annotations["recipe-db/phase"] == "recovery-required"' "$MOCK_LOG.lease"
-  jq -e '.http.routers["restore-public-barrier"] != null' "$MOCK_LOG.restore-routes"
+  restore_public_ingress_closed
   jq -e 'any(.items[]; .metadata.name == "graphql" and
     any(.spec.template.spec.containers[].env[]; .name == "MODE" and .value == "maintenance"))' \
     "$MOCK_LOG.restore-deployments"
@@ -215,10 +215,9 @@ EOF
     sleep 0.1
   done
   deadline=$((SECONDS + 20))
-  while [[ ! -f $MOCK_LOG.restore-routes ]] || ! jq -e '
-    .http.routers["restore-public-barrier"].entrypoints == ["web"]
-    and .http.routers["graphql-internal"].entrypoints == ["rest-internal"]
-  ' "$MOCK_LOG.restore-routes" > /dev/null 2>&1; do
+  while [[ ! -f $MOCK_LOG.restore-routes ]] || ! restore_public_ingress_closed \
+    || ! jq -e '.http.routers["graphql-internal"].entrypoints == ["rest-internal"]' \
+      "$MOCK_LOG.restore-routes" > /dev/null 2>&1; do
     if ((SECONDS >= deadline)); then
       kill "$pid" 2> /dev/null || true
       wait "$pid" 2> /dev/null || true
@@ -234,7 +233,7 @@ EOF
   jq -e '.status == "recovery-required" and .phase == "verifying-reads"
     and .import.status == "complete" and .readChecks.status == "failed"
     and .writesMayHaveOpened == false' "$RESTORE_STATE/restore-state.json"
-  jq -e '.http.routers["restore-public-barrier"].entrypoints == ["web"]' "$MOCK_LOG.restore-routes"
+  restore_public_ingress_closed
   jq -e 'any(.items[]; .metadata.name == "graphql" and
     any(.spec.template.spec.containers[].env[]; .name == "MODE" and .value == "maintenance"))' \
     "$MOCK_LOG.restore-deployments"

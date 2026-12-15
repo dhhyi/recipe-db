@@ -185,7 +185,7 @@ load production-k3d-restore-setup
   [ -e "$MOCK_LOG.lease" ]
   jq -e '.status == "recovery-required" and (.phase | startswith("import-"))' \
     "$RESTORE_STATE/restore-state.json"
-  jq -e '.http.routers["restore-public-barrier"].entrypoints == ["web"]' "$MOCK_LOG.restore-routes"
+  restore_public_ingress_closed
   run ! grep -q 'restore-final-routes' "$MOCK_LOG"
 }
 
@@ -198,7 +198,7 @@ load production-k3d-restore-setup
   [ -e "$MOCK_LOG.lease" ]
   jq -e '.status == "recovery-required" and .phase == "verifying-reads"' "$RESTORE_STATE/restore-state.json"
   run ! grep -q 'from-file=routes.yml=.*restore-final-routes' "$MOCK_LOG"
-  jq -e '.http.routers["restore-public-barrier"] != null' "$MOCK_LOG.restore-routes"
+  restore_public_ingress_closed
 }
 
 @test "restore invokes the shared read-only verifier through private ingress" {
@@ -222,7 +222,7 @@ load production-k3d-restore-setup
     and .import.status == "complete" and .readChecks.status == "failed"
     and .writesMayHaveOpened == false' "$RESTORE_STATE/restore-state.json"
   run ! grep -q 'from-file=routes.yml=.*restore-final-routes' "$MOCK_LOG"
-  jq -e '.http.routers["restore-public-barrier"] != null' "$MOCK_LOG.restore-routes"
+  restore_public_ingress_closed
   jq -e 'any(.items[]; .metadata.name == "graphql" and
     any(.spec.template.spec.containers[].env[]; .name == "MODE" and .value == "maintenance"))' \
     "$MOCK_LOG.restore-deployments"
@@ -230,7 +230,7 @@ load production-k3d-restore-setup
   run bash .scripts/production-k3d.sh restore-status "$VALUES" "$RESTORE_STATE"
   [ "$status" -eq 0 ]
   jq -e '.observed.graphql.maintenanceVerified
-    and .observed.publicRoutes.barrierConfigured
+    and .observed.publicIngress.closed
     and .observed.publicRoutes.barrierValidated
     and .observed.publicRoutes.activeRoutesMatchConfiguration
     and .writesMayHaveOpened == false
@@ -249,17 +249,18 @@ load production-k3d-restore-setup
   [ ! -e "$MOCK_LOG.recovery-command-lease" ]
 }
 
-@test "restore waits for actual Traefik route convergence and reblocks a failed cutover" {
+@test "restore waits for actual Traefik route convergence before importing data" {
   restore_fixture
   set_value '.timeoutSeconds=3'
   export MOCK_RESTORE_ROUTE_STALE=true
   run_restore
   [ "$status" -ne 0 ]
-  [[ $output != *"awaiting operator sign-off"* ]]
+  [[ $output == *"restore public barrier did not become active"* ]]
   [ -e "$MOCK_LOG.lease" ]
-  jq -e '.status == "recovery-required" and .phase == "verifying-reads"' \
+  jq -e '.status == "recovery-required" and .phase == "installing-barrier"' \
     "$RESTORE_STATE/restore-state.json"
-  jq -e '.http.routers["restore-public-barrier"] != null' "$MOCK_LOG.restore-routes"
+  restore_public_ingress_closed
+  run ! grep -q 'exec -i restore-volume-' "$MOCK_LOG"
 }
 
 @test "restore loses shared Lease ownership mid-import without deleting another holder or opening clients" {

@@ -5,21 +5,27 @@
 load production-k3d-setup
 load production-k3d-restore-setup
 
-@test "restore retains its barrier when local ingress is not a safe LoadBalancer" {
+@test "restore closes public ingress and restarts Traefik before import, then reopens read-only" {
   restore_fixture
   set_value '.timeoutSeconds=8'
-  export MOCK_SERVICE_TYPE=ClusterIP
   run_restore
-  [ "$status" -ne 0 ]
-  [[ $output == *"restore ingress is not a safe LoadBalancer"* ]]
-  [ -e "$MOCK_LOG.lease" ]
-  jq -e '.status == "recovery-required"' "$RESTORE_STATE/restore-state.json"
-  jq -e '.http.routers["restore-public-barrier"] != null' "$MOCK_LOG.restore-routes"
-  run ! grep -Eq 'restore-final-routes|exec -i restore-volume-' "$MOCK_LOG"
+  [ "$status" -eq 0 ]
+  local closed restart imported checks reopened
+  closed=$(awk '/^public-service-type ClusterIP$/ {print NR; exit}' "$MOCK_LOG")
+  restart=$(awk '/rollout restart deployment\/traefik/ {print NR; exit}' "$MOCK_LOG")
+  imported=$(awk '/exec -i restore-volume-.*tar -xpkf/ {print NR; exit}' "$MOCK_LOG")
+  checks=$(awk '/smoke-verifier .* read-only .*private=true/ {print NR; exit}' "$MOCK_LOG")
+  reopened=$(awk '/^public-service-type LoadBalancer$/ {print NR; exit}' "$MOCK_LOG")
+  [ -n "$closed" ] && [ -n "$restart" ] && [ -n "$imported" ] && [ -n "$checks" ] && [ -n "$reopened" ]
+  [ "$closed" -lt "$restart" ] && [ "$restart" -lt "$imported" ]
+  [ "$checks" -lt "$reopened" ]
+  [ "$(cat "$MOCK_LOG.service-type")" = LoadBalancer ]
+  jq -e '.status == "awaiting-signoff"' "$RESTORE_STATE/restore-state.json"
 }
 
 @test "restore hardens historical default LoadBalancer and removes allocated NodePorts" {
   restore_fixture
+  set_value '.timeoutSeconds=8'
   export MOCK_NODEPORT=true MOCK_SERVICE_TRANSIENT=true
   run_restore
   [ "$status" -eq 0 ]
@@ -30,7 +36,7 @@ load production-k3d-restore-setup
   local patch imports
   patch=$(awk '/patch service traefik --type=strategic --patch-file/ {print NR; exit}' "$MOCK_LOG")
   imports=$(awk '/exec -i restore-volume-.*tar -xpkf/ {print NR; exit}' "$MOCK_LOG")
-  [ "$patch" -lt "$imports" ]
+  [ "$imports" -lt "$patch" ]
   jq -e '.status == "awaiting-signoff"' "$RESTORE_STATE/restore-state.json"
 }
 
@@ -42,8 +48,7 @@ load production-k3d-restore-setup
   [[ $output == *"could not remove allocated ingress NodePorts"* ]]
   [ -e "$MOCK_LOG.lease" ]
   jq -e '.status == "recovery-required"' "$RESTORE_STATE/restore-state.json"
-  jq -e '.http.routers["restore-public-barrier"] != null' "$MOCK_LOG.restore-routes"
-  run ! grep -Eq 'restore-final-routes|exec -i restore-volume-' "$MOCK_LOG"
+  restore_public_ingress_closed
 }
 
 @test "restore never patches a LoadBalancer with unsafe exposure" {
@@ -52,9 +57,8 @@ load production-k3d-restore-setup
   export MOCK_NODEPORT=true MOCK_EXTERNAL_IP=true
   run_restore
   [ "$status" -ne 0 ]
-  [[ $output == *"restore ingress is not a safe LoadBalancer"* ]]
-  [ -e "$MOCK_LOG.lease" ]
-  run ! grep -Eq 'patch service traefik|restore-final-routes|exec -i restore-volume-' "$MOCK_LOG"
+  [[ $output == *"public Traefik ingress did not close"* ]]
+  run ! grep -Eq 'patch service traefik|exec -i restore-volume-' "$MOCK_LOG"
 }
 
 @test "restore rechecks ingress before reopening and retains the barrier on drift" {
@@ -63,9 +67,8 @@ load production-k3d-restore-setup
   export MOCK_SERVICE_DRIFT=true
   run_restore
   [ "$status" -ne 0 ]
-  [[ $output == *"ingress does not match the requested exposure without NodePorts"* ]]
+  [[ $output == *"read-only public routes could not be safely exposed"* ]]
   [ -e "$MOCK_LOG.lease" ]
   jq -e '.status == "recovery-required"' "$RESTORE_STATE/restore-state.json"
-  jq -e '.http.routers["restore-public-barrier"] != null' "$MOCK_LOG.restore-routes"
-  run ! grep -q 'restore-final-routes' "$MOCK_LOG"
+  restore_public_ingress_closed
 }

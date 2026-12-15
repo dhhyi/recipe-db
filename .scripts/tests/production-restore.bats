@@ -34,7 +34,7 @@ EOF
   [ ! -e work/wrapper-used ]
 }
 
-@test "restore changes only target-specific Traefik service policy in historical values" {
+@test "restore preserves a LoadBalancer default in historical Traefik values" {
   cat > work/rendered-base.yml << 'EOF'
 kind: HelmChartConfig
 metadata: {name: traefik, namespace: kube-system}
@@ -76,25 +76,15 @@ EOF
   [[ $output == *"exactly one Traefik HelmChartConfig"* ]]
 }
 
-@test "recovery barrier removes public HTTPS routes while preserving internal routes" {
-  cat > work/config.json << 'EOF'
-{"https":{"hostname":"restore.example.org"}}
-EOF
+@test "recovery barrier preserves the generated routes without adding a maintenance route" {
   jq -n '{
     http:{routers:{
       graphql:{entrypoints:["web"],service:"graphql"},
-      "public-graphql":{entrypoints:["websecure"],service:"graphql",
-        tls:{certResolver:"letsencrypt",domains:[{main:"restore.example.org"}]}},
+      "public-graphql":{entrypoints:["websecure"],service:"graphql"},
       "graphql-internal":{entrypoints:["rest-internal"],service:"graphql-projection"},
       browse:{entrypoints:["web"],service:"browse"},
-      "public-browse":{entrypoints:["websecure"],service:"browse",
-        tls:{certResolver:"letsencrypt",domains:[{main:"restore.example.org"}]}},
-      "recipes-edit":{entrypoints:["web"],service:"recipes-edit"},
-      mcp:{entrypoints:["web"],service:"mcp"},
-      pwa:{entrypoints:["web"],service:"pwa"},
-      images:{entrypoints:["web"],service:"images"},
-      "images-edit":{entrypoints:["web"],service:"images-edit"}
-    }}
+      "public-browse":{entrypoints:["websecure"],service:"browse"}
+    },services:{graphql:{},browse:{}}}
   }' > work/routes.json
   cat > barrier-harness.sh << 'EOF'
 #!/usr/bin/env bash
@@ -107,28 +97,11 @@ restore_validate_public_barrier work/barrier.json
 EOF
   run bash barrier-harness.sh
   [ "$status" -eq 0 ]
-  jq -e '
-    .http.routers["restore-public-barrier"].entrypoints == ["web","websecure"]
-    and .http.routers["restore-public-barrier"].rule ==
-      "PathPrefix(`/`) && HeaderRegexp(`Accept`, `text/html`)"
-    and .http.routers["restore-public-barrier"].tls ==
-      {certResolver:"letsencrypt",domains:[{main:"restore.example.org"}]}
-    and .http.routers.graphql == null
-    and .http.routers["public-graphql"] == null
-    and .http.routers["graphql-internal"] ==
-      {entrypoints:["rest-internal"],service:"graphql-projection"}
-    and .http.routers.browse.entrypoints == ["web-internal"]
-    and .http.routers.browse.tls == null
-    and .http.routers["public-browse"] == null
-    and .http.routers["recipes-edit"].entrypoints == ["web-internal"]
-    and .http.routers.mcp.entrypoints == ["rest-internal"]
-    and .http.routers.pwa.entrypoints == ["web-internal"]
-    and .http.routers.images.entrypoints == ["rest-internal"]
-    and .http.routers["images-edit"].entrypoints == ["web-internal"]
-    and ([.http.routers[] | select(any(.entrypoints[]?; . == "web" or . == "websecure"))]
-      | length) == 1
-    and .http.routers["restore-internal-images"].entrypoints == ["rest-internal"]
-  ' work/barrier.json
+  cmp work/routes.json work/barrier.json
+  jq -e '.http.routers.graphql.entrypoints == ["web"]
+    and .http.routers["public-graphql"].entrypoints == ["websecure"]
+    and .http.routers["graphql-internal"].entrypoints == ["rest-internal"]
+    and .http.routers["restore-public-barrier"] == null' work/barrier.json
   cat > validate-barrier.sh << 'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -138,12 +111,56 @@ namespace=recipe-db
 restore_validate_public_barrier "$1"
 EOF
   for mutation in \
-    '.http.routers["images-edit"].entrypoints=["rest-internal"]' \
-    '.http.routers.images.entrypoints=["web-internal"]'; do
+    '.http.routers=null' \
+    '.tcp.routers={"unsafe":{}}'; do
     jq "$mutation" work/barrier.json > work/invalid-barrier.json
     run bash validate-barrier.sh work/invalid-barrier.json
     [ "$status" -ne 0 ]
   done
+}
+
+@test "Kubernetes routes reconcile only owned stale resources with UID preconditions" {
+  jq -n '{apiVersion:"traefik.io/v1alpha1",kind:"IngressRoute",
+    metadata:{name:"keep",namespace:"recipe-db",
+      labels:{"recipe-db/traefik-managed":"true"}},spec:{}}' \
+    > work/kubernetes-routes.json
+  jq -n '{
+    items:[
+      {metadata:{name:"keep",uid:"keep-uid",
+        labels:{"recipe-db/traefik-managed":"true"}}},
+      {metadata:{name:"stale",uid:"stale-uid",
+        labels:{"recipe-db/traefik-managed":"true"}}}
+    ]
+    }' > work/kubernetes-routes-api.json
+  cat > reconcile-routes.sh << 'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+source "$FIXTURE_ROOT/.scripts/production-restore.sh"
+work="$FIXTURE_ROOT/work"
+namespace=recipe-db
+kube() {
+  printf '%s\n' "$*" >> "$MOCK_LOG"
+  case "$*" in
+    *"apply -f "*)
+      [[ ${FAIL_ROUTE_APPLY:-false} != true ]] || return 1 ;;
+    *"get ingressroutes.traefik.io"*)
+      cat "$work/kubernetes-routes-api.json" ;;
+    *"delete ingressroute.traefik.io"*)
+      [[ "$*" == *"stale"* && "$*" == *"--preconditions=uid=stale-uid"* ]]
+      [[ ${FAIL_ROUTE_DELETE:-false} != true ]] || return 1 ;;
+  esac
+}
+restore_apply_kubernetes_routes "$work/kubernetes-routes.json"
+EOF
+  run bash reconcile-routes.sh
+  [ "$status" -eq 0 ]
+  grep -q '^--namespace recipe-db apply -f ' "$MOCK_LOG"
+  grep -q 'delete ingressroute.traefik.io stale --ignore-not-found=true --preconditions=uid=stale-uid' "$MOCK_LOG"
+  run ! grep -q 'delete ingressroute.traefik.io keep' "$MOCK_LOG"
+  : > "$MOCK_LOG"
+  run env FAIL_ROUTE_DELETE=true bash reconcile-routes.sh
+  [ "$status" -ne 0 ]
+  [[ $output != *"success"* ]]
 }
 
 @test "restore startup without Google never requests an absent Redis deployment" {
@@ -222,6 +239,7 @@ backup_validate_workload_images() { :; }
 backup_projection_route() { printf 'route %s\n' "$1" >> "$MOCK_LOG"; }
 backup_refresh_projections() { echo refresh >> "$MOCK_LOG"; }
 restore_routes_apply() { echo barrier >> "$MOCK_LOG"; }
+restore_apply_public_ingress_barrier() { echo barrier >> "$MOCK_LOG"; }
 restore_reload_public_routes() { :; }
 backup_reblock_graphql() { echo reblock >> "$MOCK_LOG"; }
 recovery_stop_workers() { echo stop-workers >> "$MOCK_LOG"; }
@@ -507,6 +525,7 @@ lifecycle_inventory() {
 backup_projection_route() { printf 'route %s\n' "$*" >> "$MOCK_LOG"; }
 backup_refresh_projections() { printf 'refresh\n' >> "$MOCK_LOG"; }
 restore_routes_apply() { echo barrier >> "$MOCK_LOG"; }
+restore_apply_public_ingress_barrier() { echo barrier >> "$MOCK_LOG"; }
 restore_reload_public_routes() { :; }
 backup_reblock_graphql() { echo reblock >> "$MOCK_LOG"; }
 recovery_stop_workers() { echo stop-workers >> "$MOCK_LOG"; }
@@ -1066,6 +1085,7 @@ backup_stop() {
   [[ ${FAIL_STOP:-false} == false ]]
 }
 restore_routes_apply() { echo barrier >> "$MOCK_LOG"; }
+restore_apply_public_ingress_barrier() { echo barrier >> "$MOCK_LOG"; }
 restore_reload_public_routes() { :; }
 restore_reblock_graphql_maintenance() { echo reblock >> "$MOCK_LOG"; }
 recovery_stop_workers() { echo stop-workers >> "$MOCK_LOG"; }
@@ -1331,12 +1351,7 @@ EOF
 {
   "http": {
     "routers": {
-      "restore-public-barrier": {
-        "rule": "PathPrefix(`/`)",
-        "priority": 2147482647,
-        "entrypoints": ["web"],
-        "service": "restore-maintenance"
-      },
+      "graphql": {"entrypoints": ["web"], "service": "graphql"},
       "restore-internal-images": {"entrypoints": ["rest-internal"]}
     },
     "middlewares": {
@@ -1345,9 +1360,9 @@ EOF
       }
     },
     "services": {
-      "restore-maintenance": {
+      "graphql": {
         "loadBalancer": {
-          "servers": [{"url": "http://browse-maintenance.recipe-db.svc.cluster.local:80"}]
+          "servers": [{"url": "http://graphql.recipe-db.svc.cluster.local:4000"}]
         }
       }
     }
@@ -1382,6 +1397,7 @@ kube() {
   case "$1 $2" in
     "get job"*) cat actual-job.json ;;
     "get configmap"*) cat configmap.json ;;
+    "get service") echo '{"spec":{"type":"ClusterIP"}}' ;;
     "get secret"*)
       if [[ $3 == recipe-db-routes ]]; then
         jq -n --rawfile routes "$work/restore-barrier-routes.json" \
@@ -2024,6 +2040,10 @@ backup_id=backup-test
 lock_holder=restore-test
 timeout=1
 restore_routes_apply() { :; }
+restore_apply_public_ingress_barrier() {
+  restore_routes_apply "$work/restore-barrier-routes.json" \
+    && restore_reload_public_routes "$work/restore-barrier-routes.json"
+}
 restore_reload_public_routes() {
   printf '%s\n' "$1" >> "$FIXTURE_ROOT/reloaded-routes"
   [[ ${FAIL_RELOAD:-false} == false ]]
@@ -2056,9 +2076,9 @@ EOF
 set -euo pipefail
 source "$FIXTURE_ROOT/.scripts/production-restore.sh"
 work="$FIXTURE_ROOT/work"
-guard_ingress_service() { echo guard >> "$MOCK_LOG"; }
 kube() { echo patch >> "$MOCK_LOG"; }
 restore_routes_apply() { echo apply >> "$MOCK_LOG"; }
+restore_open_public_ingress() { echo open >> "$MOCK_LOG"; }
 restore_reload_public_routes() {
   [[ $1 == "$work/restore-final-routes.json" ]]
   echo reload >> "$MOCK_LOG"
@@ -2068,7 +2088,7 @@ restore_expose_readonly_routes
 EOF
   run bash route-exposure-harness.sh
   [ "$status" -eq 0 ]
-  [ "$(cat "$MOCK_LOG")" = $'guard\npatch\napply\nreload' ]
+  [ "$(cat "$MOCK_LOG")" = $'patch\napply\nreload\nopen' ]
   : > "$MOCK_LOG"
   FAIL_RELOAD=true run bash route-exposure-harness.sh
   [ "$status" -ne 0 ]

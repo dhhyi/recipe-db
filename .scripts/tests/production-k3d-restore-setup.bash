@@ -58,7 +58,7 @@ printf 'curl %s\n' "$*" >> "$MOCK_LOG"
 if [[ $* == *"api/http/routers"* ]]; then
   if [[ ${MOCK_RESTORE_ROUTE_STALE:-false} == true && -f $MOCK_LOG.restore-routes ]] \
     && jq -e '.http.routers["restore-public-barrier"] == null' "$MOCK_LOG.restore-routes" > /dev/null; then
-    echo '[{"name":"restore-public-barrier@file","status":"enabled"}]'
+    echo '[{"name":"restore-public-barrier@file","status":"enabled","entryPoints":["web"]}]'
   elif [[ -f $MOCK_LOG.restore-routes ]]; then
     jq '[.http.routers | to_entries[] |
       (.value.entrypoints // ["web"]) as $entrypoints |

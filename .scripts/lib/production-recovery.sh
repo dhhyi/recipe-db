@@ -234,12 +234,8 @@ recovery_install_barrier() {
   restore_validate_public_barrier "$work/restore-barrier-routes.json" \
     || production_fail "cannot construct recovery public barrier"
   restore_barrier=true
-  restore_routes_apply "$work/restore-barrier-routes.json" || return 1
+  restore_apply_public_ingress_barrier || return 1
   restore_verify_installed_public_barrier || return 1
-  if ! restore_reload_public_routes "$work/restore-barrier-routes.json"; then
-    printf 'production: recovery public barrier did not become active; isolate ingress immediately\n' >&2
-    return 1
-  fi
   restore_stop_forwards
   kube --namespace kube-system patch service recipe-db-internal --type=strategic \
     -p '{"spec":{"ports":[{"port":80,"targetPort":3000}]}}' > /dev/null
@@ -591,7 +587,7 @@ recovery_plan() {
         <<< "$completion_lease" > /dev/null \
         || production_fail "completed restore has no exact retained ownership to recover"
       restore_operation_lease_uid=$(jq -er .metadata.uid <<< "$completion_lease")
-      restore_guard_validate_expired
+      restore_guard_validate_expired true
       [[ -n ${restore_expired_guard_uid:-} ]] \
         || production_fail "completed restore retry requires a confirmed expired shutdown guard"
     fi
@@ -745,13 +741,13 @@ recovery_validate_pending_restore_handoff() {
     render
     yq -o=json -I=0 'select(.kind == "Deployment")' "$work/rendered.yml" \
       | jq -s '[.[] | {name:.metadata.name}]' > "$work/prior-workloads.json"
+    restore_guard_validate_expired true \
+      || production_fail "cannot validate the pending restore shutdown guard"
     if [[ $selected_rendered == true ]]; then
       mv "$work/pending-restore-selected-rendered.yml" "$work/rendered.yml"
     else
       rm -f "$work/rendered.yml"
     fi
-    restore_guard_validate_expired \
-      || production_fail "cannot validate the pending restore shutdown guard"
     [[ -n $restore_expired_guard_uid ]] \
       || production_fail "pending restore guard disappeared during validation"
     pending_guard=true

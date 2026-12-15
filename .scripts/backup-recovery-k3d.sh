@@ -665,7 +665,7 @@ verify_recovery_isolation() {
 }
 
 verify_recovery_barrier() {
-  local state=$1 origin status
+  local state=$1 origin status curl_status
   bash "$driver" kubectl "$target_values" get pods -o json \
     > "$result_directory/recovery-pods.json"
   jq -e "$production_monitoring_jq"'all(.items[];
@@ -677,26 +677,28 @@ verify_recovery_barrier() {
   release_lifecycle restore-status "$target_values" "$state" \
     > "$result_directory/recovery-barrier-status.json" \
     2> "$result_directory/logs/recovery-barrier-status.log" || return 1
-  jq -e '.observed.publicRoutes.barrierValidated == true
+  jq -e '.observed.publicIngress.closed == true
+    and .observed.publicRoutes.barrierValidated == true
     and .observed.publicRoutes.activeRoutesMatchConfiguration == true' \
     "$result_directory/recovery-barrier-status.json" > /dev/null || return 1
   origin=$(yq -r '.origin' "$target_values")
   local path
   for path in / /graphql /public/rehearsal-missing.png; do
-    status=$(curl --silent --show-error --connect-timeout 5 --max-time 30 \
-      --output /dev/null --write-out '%{http_code}' "$origin$path")
-    [[ $status == 404 || $status == 503 ]] || {
-      die "recovery barrier did not block $path"
-      # shellcheck disable=SC2317
-      return 1
-    }
-    status=$(curl --silent --show-error --connect-timeout 5 --max-time 40 \
-      --header 'Accept: text/html' --output /dev/null --write-out '%{http_code}' "$origin$path")
-    [[ $status == 502 || $status == 503 || $status == 504 ]] || {
-      die "recovery HTML barrier did not block $path"
-      # shellcheck disable=SC2317
-      return 1
-    }
+    if status=$(curl --silent --show-error --connect-timeout 5 --max-time 30 \
+      --output /dev/null --write-out '%{http_code}' "$origin$path"); then
+      [[ $status =~ ^[45][0-9][0-9]$ ]] || {
+        die "recovery barrier unexpectedly served $path with HTTP $status"
+        # shellcheck disable=SC2317
+        return 1
+      }
+    else
+      curl_status=$?
+      [[ $curl_status == 7 || $curl_status == 28 || $curl_status == 52 || $curl_status == 56 ]] || {
+        die "recovery barrier probe failed unexpectedly for $path (curl exit $curl_status)"
+        # shellcheck disable=SC2317
+        return 1
+      }
+    fi
   done
 }
 

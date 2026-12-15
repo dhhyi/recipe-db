@@ -4,6 +4,10 @@
 
 load production-k3d-setup
 
+kubernetes_routes() {
+  mise exec -- yq -o=json -I=0 '.' "$MOCK_LOG.kubernetes-routes" | jq -s '.'
+}
+
 @test "local rehearsal accepts distinct guarded cluster identities and rejects unrelated names" {
   set_value '.cluster="recipe-db-rehearsal-source" |
     .context="k3d-recipe-db-rehearsal-source" |
@@ -75,23 +79,27 @@ load production-k3d-setup
   run ! grep -q 'create -f .*lease.json' "$MOCK_LOG"
 }
 
-@test "Google-disabled Pi deployment serves application routes over production HTTPS" {
+@test "Google-disabled Pi deployment renders application HTTPS routes through Kubernetes readiness" {
   no_google_values
+  set_value '.timeoutSeconds=5'
   export MOCK_WEB_ROUTES=true
   export MOCK_LAN=true MOCK_HTTPS=true
   run bash .scripts/production-k3d.sh deploy "$VALUES" "$ARTIFACT"
   [ "$status" -eq 0 ]
   jq -e '
-    [to_entries[] | select(.value.entrypoints | index("websecure"))] as $secure |
-    ($secure | map(.key) | sort) == ["public-browse","public-design","public-graphql",
-      "public-graphql-bearer","public-images-edit","public-images-public",
-      "public-mcp","public-pwa","public-recipes-edit"]
-    and all($secure[]; .value.tls == {certResolver:"letsencrypt",
-      domains:[{main:"recipes.example.org"}]})
-    and all(.[]; (.entrypoints | index("public-http")) == null)
-    and .graphql.entrypoints == ["web"]
+    all(to_entries[]; (.value.entrypoints | index("websecure")) == null)
     and .["graphql-internal"].entrypoints == ["rest-internal"]
   ' "$MOCK_LOG.routers"
+  kubernetes_routes | jq -e '
+      [.[] | .metadata.name] | sort ==
+        ["route-public-browse","route-public-design","route-public-graphql",
+         "route-public-graphql-bearer","route-public-images-edit","route-public-images-public",
+         "route-public-mcp","route-public-pwa","route-public-recipes-edit"]
+    '
+  kubernetes_routes | jq -e 'all(.[] | select(.metadata.name | startswith("route-public-"));
+      .metadata.labels["recipe-db/traefik-managed"] == "true"
+      and .spec.entryPoints == ["websecure"]
+      and .spec.tls == {certResolver:"letsencrypt",domains:[{main:"recipes.example.org"}]})'
   # A stale private-only Service must not be reported as a successful HTTPS rollout.
   export MOCK_HTTPS=false
   set_value '.timeoutSeconds=5'
@@ -160,28 +168,37 @@ google_https_values() {
   export MOCK_LAN=true MOCK_HTTPS=true
   run bash .scripts/production-k3d.sh deploy "$VALUES" "$ARTIFACT"
   [ "$status" -eq 0 ]
+  kubernetes_routes | jq -e '
+    . as $routes |
+    ([ $routes[].metadata.name ] | sort) == [
+      "route-public-browse","route-public-design","route-public-graphql",
+      "route-public-graphql-bearer","route-public-graphql-cookie",
+      "route-public-images-edit","route-public-images-public","route-public-mcp",
+      "route-public-pwa","route-public-recipes-edit"
+    ]
+    and all($routes[]; .spec.entryPoints == ["websecure"]
+      and .spec.tls.certResolver == "letsencrypt"
+      and .spec.routes[0].middlewares[0].name == "identity-strip@file")
+    and ([$routes[] | select(.metadata.name == "route-public-graphql")][0] |
+      .spec.routes[0].priority == 100
+      and (.spec.routes[0].middlewares | map(.name)) == ["identity-strip@file","graphql-ingress@file"])
+    and ([$routes[] | select(.metadata.name == "route-public-graphql-cookie")][0] |
+      .spec.routes[0].priority == 200
+      and (.spec.routes[0].middlewares | map(.name)) ==
+        ["identity-strip@file","oauth2-forward-auth@file","graphql-ingress@file"])
+    and ([$routes[] | select(.metadata.name == "route-public-graphql-bearer")][0] |
+      .spec.routes[0].priority == 300
+      and (.spec.routes[0].middlewares | map(.name)) == ["identity-strip@file","graphql-ingress@file"])
+  '
   jq -e '
-      . as $routers |
-      [to_entries[] | select(.value.entrypoints | index("websecure"))] as $secure |
-      ($secure | map(.key) | sort) == ["public-browse","public-design","public-graphql",
-        "public-graphql-bearer","public-graphql-cookie","public-images-edit",
-        "public-images-public","public-mcp","public-oauth2-public","public-pwa","public-recipes-edit"]
-      and all($secure[]; .value.middlewares[0] == "identity-strip"
-        and .value.tls.certResolver == "letsencrypt")
-      and all($secure[]; .key as $name |
-        .value.rule == ("Host(`recipes.example.org`) && (" + $routers[($name | ltrimstr("public-"))].rule + ")"))
-      and .["public-graphql"].priority == 100
-      and .["public-graphql"].middlewares == ["identity-strip","graphql-ingress"]
-      and .["public-graphql-cookie"].priority == 200
-      and .["public-graphql-cookie"].middlewares == ["identity-strip","oauth2-forward-auth","graphql-ingress"]
-      and .["public-graphql-bearer"].priority == 300
-      and .["public-graphql-bearer"].middlewares == ["identity-strip","graphql-ingress"]
-      and .["public-oauth2-public"].priority == 400
-      and .["public-oauth2-public"].middlewares == ["identity-strip"]
-      and .["public-oauth2-public"].rule ==
-        "Host(`recipes.example.org`) && (PathRegexp(`^/oauth2/(start|callback|sign_in|sign_out)$`))"
-      and .["graphql-internal"].entrypoints == ["rest-internal"]
-      and all(.[]; (.entrypoints | index("public-http")) == null)
+    .["public-oauth2-public"].entrypoints == ["websecure"]
+    and .["public-oauth2-public"].priority == 400
+    and .["public-oauth2-public"].middlewares == ["identity-strip"]
+    and .["public-oauth2-public"].rule ==
+      "Host(`recipes.example.org`) && (PathRegexp(`^/oauth2/(start|callback|sign_in|sign_out)$`))"
+    and .["graphql-internal"].entrypoints == ["rest-internal"]
+    and all(to_entries[]; (.value.entrypoints | index("websecure")) == null
+      or .key == "public-oauth2-public")
   ' "$MOCK_LOG.routers"
   [[ $output != *"private-oauth-client-value-for-tests"* ]]
   [[ $output != *"MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="* ]]
@@ -235,6 +252,7 @@ google_https_values() {
 
 @test "Google HTTPS requires only challenge and secure ports on the actual LoadBalancer" {
   google_https_values
+  export MOCK_WEB_ROUTES=true
   set_value '.timeoutSeconds=5'
   export MOCK_LAN=true
   for combination in missing-https private-http wrong-target wrong-protocol; do
@@ -269,7 +287,8 @@ google_https_values() {
     printf '%s\n' "$policy" > auth-accounts.json
     run bash .scripts/production-k3d.sh deploy "$VALUES" "$ARTIFACT"
     [ "$status" -eq 0 ]
-    jq -e '.["public-mcp"].entrypoints == ["websecure"]' "$MOCK_LOG.routers"
+    kubernetes_routes | jq -e 'any(.[]; .metadata.name == "route-public-mcp"
+      and .spec.entryPoints == ["websecure"])'
   done
 }
 
@@ -313,35 +332,54 @@ google_https_values() {
   export MOCK_LAN=true MOCK_HTTPS=true
   run bash .scripts/production-k3d.sh deploy "$VALUES" "$ARTIFACT"
   [ "$status" -eq 0 ]
+  kubernetes_routes | jq -e '
+    . as $routes |
+    ([ $routes[].metadata.name ] | sort) == [
+      "route-public-browse","route-public-design","route-public-graphql",
+      "route-public-graphql-bearer","route-public-images-edit",
+      "route-public-images-public","route-public-mcp","route-public-pwa",
+      "route-public-recipes-edit"
+    ]
+    and all($routes[]; .spec.entryPoints == ["websecure"]
+      and .spec.tls.certResolver == "letsencrypt"
+      and (.spec.routes[0].match | startswith("Host(`recipes.example.org`) && ")))
+    and ([$routes[] | select(.metadata.name == "route-public-graphql")][0] |
+      (.spec.routes[0].middlewares | map(.name)) == ["identity-strip@file","graphql-ingress@file"])
+    and ([$routes[] | select(.metadata.name == "route-public-browse")][0] |
+      (.spec.routes[0].middlewares | map(.name)) ==
+        ["identity-strip@file","frontend-compress@file","browse-unavailable@file"])
+    and ([$routes[] | select(.metadata.name == "route-public-pwa")][0] |
+      .spec.routes[0].match == "Host(`recipes.example.org`) && (PathPrefix(`/pwa`))")
+    and ([$routes[] | select(.metadata.name == "route-public-recipes-edit")][0] |
+      (.spec.routes[0].middlewares | map(.name)) ==
+        ["identity-strip@file","recipes-edit-strip@file"])
+    and ([$routes[] | select(.metadata.name == "route-public-graphql-bearer")][0] |
+      .spec.routes[0].priority == 300
+      and (.spec.routes[0].middlewares | map(.name) ==
+        ["identity-strip@file","graphql-ingress@file"]))
+    and ([$routes[] | select(.metadata.name == "route-public-images-public")][0] |
+      .spec.routes[0].services[0].name == "images"
+      and .spec.routes[0].services[0].port == 8082)
+  '
   jq -e '
-    . as $routers |
-    [to_entries[] | select(.value.entrypoints | index("websecure"))] as $secure |
-    ($secure | map(.key) | sort) == ["public-browse","public-design","public-graphql","public-graphql-bearer","public-images-edit","public-images-public","public-mcp","public-pwa","public-recipes-edit"]
-    and all($secure[]; .value.rule | startswith("Host(`recipes.example.org`) && "))
-    and all($secure[]; .value.middlewares[0] == "identity-strip")
-    and all($secure[]; .value.tls.certResolver == "letsencrypt")
-    and .["public-graphql"].middlewares == ["identity-strip","graphql-ingress"]
-    and .["public-browse"].middlewares == ["identity-strip","frontend-compress","browse-unavailable"]
-    and .["public-pwa"].rule == "Host(`recipes.example.org`) && (PathPrefix(`/pwa`))"
-    and .["images-public"].entrypoints == ["web"]
-    and .["images"].entrypoints == ["rest-internal"]
-    and .["public-images-public"].service == .["images-public"].service
-    and .["public-images"] == null
+    .["images"].entrypoints == ["rest-internal"]
     and .["pwa-internal"].entrypoints == ["rest-internal"]
-    and .["public-pwa-internal"] == null
     and .["browse-maintenance"].entrypoints == ["web"]
-    and .["public-browse-maintenance"] == null
-    and all($secure[]; .key as $name |
-      .value.rule == ("Host(`recipes.example.org`) && (" + $routers[($name | ltrimstr("public-"))].rule + ")"))
-    and .["public-recipes-edit"].middlewares == ["identity-strip","recipes-edit-strip"]
-    and .["public-mcp"].service == .mcp.service
-    and .["public-graphql-bearer"].priority == 300
-    and .["public-graphql-bearer"].middlewares == ["identity-strip","graphql-ingress"]
+    and .["graphql-internal"].entrypoints == ["rest-internal"]
+    and all(to_entries[]; (.value.entrypoints | index("websecure")) == null)
+    and .graphql == null
+    and .["public-browse"] == null
+    and .["public-graphql"] == null
+    and .["public-images-public"] == null
+    and .["public-mcp"] == null
+    and .pwa == null
+    and .design == null
+    and .["recipes-edit"] == null
+    and .["images-edit"] == null
+    and .mcp == null
+    and .["images-public"] == null
     and .["graphql-cookie"] == null
     and .["oauth2-public"] == null
-    and .graphql.entrypoints == ["web"]
-    and .["graphql-internal"].entrypoints == ["rest-internal"]
-    and all(.[]; (.entrypoints | index("public-http")) == null)
   ' "$MOCK_LOG.routers"
 }
 
@@ -352,8 +390,9 @@ google_https_values() {
   export MOCK_LAN=true MOCK_HTTPS=true
   run bash .scripts/production-k3d.sh deploy "$VALUES" "$ARTIFACT"
   [ "$status" -eq 0 ]
-  jq -e '.["public-browse"].entrypoints == ["websecure"]
-    and .["public-mcp"].entrypoints == ["websecure"]' "$MOCK_LOG.routers"
+  kubernetes_routes | jq -e 'all(.[]; .spec.entryPoints == ["websecure"])
+    and any(.[]; .metadata.name == "route-public-browse")
+    and any(.[]; .metadata.name == "route-public-mcp")'
   set_value '.runtime.readOnly="true"'
   run bash .scripts/production-k3d.sh deploy "$VALUES" "$ARTIFACT"
   [ "$status" -ne 0 ]

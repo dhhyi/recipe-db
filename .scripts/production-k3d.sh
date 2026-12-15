@@ -124,8 +124,8 @@ release_recovery_reopen_cleanup() {
   local result=$1 failed=false
   [[ ${command:-} == release-recovery-reopen &&
     $result != 0 && $release_recovery_reopen_started == true ]] || return 0
-  { restore_routes_apply "$work/recovery-existing-barrier.yml" \
-    && restore_reload_public_routes "$work/recovery-existing-barrier.yml"; } || {
+  { cp "$work/recovery-existing-barrier.yml" "$work/restore-barrier-routes.json" \
+    && restore_apply_public_ingress_barrier; } || {
     printf 'production: could not restore the public recovery barrier after reopening failure\n' >&2
     failed=true
   }
@@ -184,7 +184,15 @@ cleanup() {
     && ([[ $command != release-* ]] || $release_mutation_started) \
     && [[ -n ${snapshot:-} && -f $snapshot/backup-state.json ]] \
     && [[ $(jq -r .status "$snapshot/backup-state.json") != recovery-required ]]; then
-    backup_state_write recovery-required interrupted \
+    local interrupted_phase=interrupted state_phase
+    if [[ $command == maintenance-enter ]]; then
+      interrupted_phase=maintenance-entry-interrupted
+    elif [[ $command == backup-exit ]]; then
+      state_phase=$(jq -r .phase "$snapshot/backup-state.json")
+      [[ $state_phase != maintenance-entry-aborted ]] \
+        || interrupted_phase=maintenance-entry-aborting
+    fi
+    backup_state_write recovery-required "$interrupted_phase" \
       || printf 'production: could not record interrupted recovery state\n' >&2
     cluster_operation_lock_update recovery-required \
       || printf 'production: could not mark the retained operation Lease as requiring recovery\n' >&2
@@ -418,7 +426,9 @@ render() {
     -f "$release_root/.scripts/templates/kubernetes.lib.yml" \
     "${storage_inputs[@]}" \
     --data-values-file "$work/template-values.json" > "$work/rendered-base.yml"
-  if [[ $command == restore || $command == cutover-restore || $command == recovery-* || $command == release-migration-recover ]]; then
+  if [[ $command == restore || $command == cutover-restore || $command == restore-recheck ||
+    $command == maintenance-enter || $command == recovery-* || $command == release-stage ||
+    $command == release-fallback-stage || $command == release-migration-recover ]]; then
     restore_ingress_values
   fi
   yq '(select(.kind == "HelmChartConfig").metadata.labels."app.kubernetes.io/part-of") = "recipe-db"' \
@@ -571,7 +581,100 @@ routes() {
           reduce $webRouters[] as $name (. ; public_router($name))
           | if $googleEnabled then public_router("oauth2-public") else . end
       else . end
-  ' "$work/routes-base.json" > "$work/routes.yml"
+  ' "$work/routes-base.json" > "$work/routes-full.json"
+  jq -r --arg ns "$namespace" --arg artifact "$artifact" --arg revision "$revision" \
+    --slurpfile projects "$work/projects.jsonl" --slurpfile config "$work/config.json" '
+    def backend($root; $router):
+      ([$projects[] | select(.category == "backend" or .category == "api" or
+        .category == "frontend") |
+        select((.traefik.labels.http.services // {}) | has($router.service))]) as $matches
+      | if ($matches | length) == 1 then
+          $matches[0] as $project |
+          ($project.traefik.labels.http.services[$router.service].loadBalancer.server // {}) as $server |
+          {name:$project.name,port:($server.port // $project.devcontainer.ports[0]),
+            scheme:($server.scheme // "http")}
+          | select(.port != null)
+        else
+          try ($root.http.services[$router.service].loadBalancer.servers[0].url
+            | capture("^(?<scheme>[^:]+)://(?<host>[^/:]+):(?<port>[0-9]+)$")
+            | . + {name:(.host | split(".")[0]),port:(.port | tonumber)}) catch null
+        end;
+    def ingress_route($name; $router; $backend; $entrypoints):
+      {
+        apiVersion:"traefik.io/v1alpha1",
+        kind:"IngressRoute",
+        metadata:{
+          name:$name,
+          namespace:$ns,
+          labels:{
+            "app.kubernetes.io/part-of":"recipe-db",
+            "app.kubernetes.io/name":"traefik-route",
+            "recipe-db/traefik-managed":"true"
+          },
+          annotations:{"recipe-db/release":$artifact,"recipe-db/revision":$revision}
+        },
+        spec:{
+          entryPoints:$entrypoints,
+          routes:[{
+            kind:"Rule",
+            match:$router.rule,
+            middlewares:[($router.middlewares // [])[] |
+              {name:(if contains("@") then . else . + "@file" end)}],
+            services:[{
+              name:$backend.name,
+              port:$backend.port,
+              scheme:$backend.scheme
+            }]
+          }]
+        }
+      }
+      | if $router.priority != null then .spec.routes[0].priority=$router.priority else . end
+      | if $router.tls != null then .spec.tls=$router.tls else . end;
+    . as $root
+    | ($projects | map(select(.category == "backend" or .category == "api" or
+        .category == "frontend") | .name)) as $projectNames
+    | ([$projects[] | select(.category == "backend" or .category == "api" or
+        .category == "frontend") | (.traefik.labels.http.services // {}) | keys[]] +
+       $projectNames | unique) as $applicationServices
+    | [
+        $root.http.routers | to_entries[]
+        | .key as $routerName
+        | .value as $router
+        | select($router.service != "api@internal")
+        | backend($root; $router) as $backend
+        | select($backend != null)
+        | select(($applicationServices | index($router.service)) or
+            ($projectNames | index($backend.name)))
+        | select(($router.entrypoints // []) |
+            index(if $config[0].https then "websecure" else "web" end))
+        | ingress_route("route-" + $routerName; $router; $backend;
+            $router.entrypoints)
+      ]
+    | unique_by(.metadata.name)[]
+    | "---\n" + tojson
+  ' "$work/routes-full.json" > "$work/kubernetes-routes.yml"
+  jq --slurpfile projects "$work/projects.jsonl" '
+    ($projects | map(select(.category == "backend" or .category == "api" or
+        .category == "frontend") | .name)) as $projectNames
+    | ([$projects[] | select(.category == "backend" or .category == "api" or
+        .category == "frontend") | (.traefik.labels.http.services // {}) | keys[]] +
+       $projectNames | unique) as $applicationServices
+    | .http.routers |= with_entries(select(
+        .value.service as $service |
+        ($applicationServices | index($service) | not) or
+        ((.value.entrypoints // []) | all(. != "web" and . != "websecure"))))
+    | .http.routers as $keptRouters
+    | .http.services |= with_entries(. as $entry | select(
+        ($applicationServices | index($entry.key) | not) or
+        ([$keptRouters[]?.service] | index($entry.key) != null)))
+  ' "$work/routes-full.json" > "$work/routes.yml"
+}
+
+apply_kubernetes_routes() {
+  [[ -s $work/kubernetes-routes.yml ]] \
+    || production_fail "Kubernetes Traefik routes were not rendered"
+  restore_apply_kubernetes_routes "$work/kubernetes-routes.yml" \
+    || production_fail "Kubernetes Traefik routes could not be applied"
 }
 
 remove_google_auth_workloads() {
@@ -786,14 +889,22 @@ backup_validate_saved_frontend_modes() {
   esac
   release=$(jq -er .source.artifact "$snapshot/backup-state.json") || return 1
   current=$(cluster_operation_lock_status) || return 1
-  jq -e --arg holder "$backup_id" --arg release "$release" '
+  jq -e --arg holder "$backup_id" --arg release "$release" \
+    --slurpfile state "$snapshot/backup-state.json" '
     .spec.holderIdentity == $holder
     and .metadata.labels["app.kubernetes.io/part-of"] == "recipe-db"
     and .metadata.annotations["recipe-db/operation"] == "backup"
     and .metadata.annotations["recipe-db/release"] == $release
     and (.metadata.annotations["recipe-db/phase"] == "maintenance-entered"
       or .metadata.annotations["recipe-db/phase"] == "upload-pending"
-      or .metadata.annotations["recipe-db/phase"] == "captured")
+      or .metadata.annotations["recipe-db/phase"] == "captured"
+      or .metadata.annotations["recipe-db/phase"] == "maintenance-entry-barrier"
+      or .metadata.annotations["recipe-db/phase"] == "maintenance-entering"
+      or .metadata.annotations["recipe-db/phase"] == "maintenance-entry-aborting"
+      or .metadata.annotations["recipe-db/phase"] == "maintenance-entry-aborted"
+      or (.metadata.annotations["recipe-db/phase"] == "recovery-required"
+        and ($state[0].phase == "maintenance-entry-interrupted"
+          or $state[0].phase == "maintenance-entry-aborting")))
   ' <<< "$current" > /dev/null || {
     printf 'production: historical frontend MODE provenance is ambiguous after recovery started; retain state and investigate\n' >&2
     return 1
@@ -2247,7 +2358,7 @@ backup_run() {
   retain_lock=true
   if ! backup_run_locked "$artifact"; then
     local primary_error="backup capture failed before a complete archive inventory was published"
-    if ! backup_restore_production; then
+    if ! backup_restore_production || ! restore_open_public_ingress; then
       retain_lock=true
       backup_state_write recovery-required recovery-required || true
       cluster_operation_lock_update recovery-required || true
@@ -2266,7 +2377,7 @@ backup_run() {
       && cluster_operation_lock_update maintenance-entered || return 1
     return 0
   fi
-  if ! backup_restore_production; then
+  if ! backup_restore_production || ! restore_open_public_ingress; then
     retain_lock=true
     backup_state_write recovery-required recovery-required || true
     cluster_operation_lock_update recovery-required || true
@@ -2286,7 +2397,7 @@ backup_run() {
 }
 
 maintenance_enter() {
-  local artifact=$1 parent canonical_parent basename replicas
+  local artifact=$1 parent canonical_parent basename replicas started_at config_sha256
   snapshot=$2
   [[ $snapshot = /* && ! -e $snapshot && ! -L $snapshot ]] \
     || production_fail "maintenance state path must be a new absolute directory"
@@ -2304,27 +2415,48 @@ maintenance_enter() {
   lock_holder=$backup_id
   cluster_operation_lock_acquire "$lock_holder" backup "$artifact"
   locked=true
+  mkdir -m 700 -- "$snapshot" || production_fail "could not create private maintenance state directory"
+  started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  config_sha256=$(sha256sum "$work/config.json")
+  config_sha256=${config_sha256%% *}
+  jq -n --arg id "$backup_id" --arg target "$target" --arg cluster "$cluster" \
+    --arg context "$context" --arg namespace "$namespace" --arg artifact "$artifact" \
+    --arg revision "$revision" --arg startedAt "$started_at" \
+    --arg configSha256 "$config_sha256" \
+    --slurpfile workloads "$work/preflight-backup-workloads.json" \
+    --slurpfile projects "$work/projects.jsonl" '
+    [$projects[] | select(.name != "graphql" and
+      (has("startupGroup") or .category == "api" or .category == "backend"
+        or .name == "browse" or .name == "mcp")) | .name] as $maintenance |
+    {stateVersion:2,backupId:$id,status:"maintenance-mode",phase:"entry-barrier",
+      startedAt:$startedAt,
+      source:{target:$target,cluster:$cluster,context:$context,namespace:$namespace,
+        artifact:$artifact,revision:$revision},
+      configSha256:$configSha256,priorWorkloads:$workloads[0],
+      maintenanceWorkloads:$maintenance,selectedPVCs:[]}
+  ' > "$snapshot/backup-state.next" \
+    || production_fail "could not persist maintenance recovery state"
+  mv "$snapshot/backup-state.next" "$snapshot/backup-state.json" \
+    || production_fail "could not persist maintenance recovery state"
+  retain_lock=true
+  cluster_operation_lock_update maintenance-entry-barrier || return 1
+  restore_apply_public_ingress_barrier || return 1
   if [[ $target = pi ]]; then production_storage_preflight; fi
   application_project_metadata_to_jsonl "$release_root" "$work/projects.jsonl"
   backup_role_inventory
   backup_capture_workloads "$artifact"
   backup_check_capacity "$parent"
-  mkdir -m 700 -- "$snapshot" || production_fail "could not create private maintenance state directory"
-  jq -n --arg id "$backup_id" --arg target "$target" --arg cluster "$cluster" \
-    --arg context "$context" --arg namespace "$namespace" --arg artifact "$artifact" \
-    --arg revision "$revision" --arg startedAt "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+  if ! jq --arg startedAt "$started_at" \
     --slurpfile workloads "$work/prior-workloads.json" \
     --slurpfile pvcs "$work/backup-pvcs.jsonl" \
-    --slurpfile maintenance "$work/maintenance-workloads.json" \
-    --arg configSha256 "$(sha256sum "$work/config.json" | cut -d ' ' -f 1)" \
-    '{stateVersion:2,backupId:$id,status:"maintenance-mode",phase:"entering",
-      startedAt:$startedAt,
-      source:{target:$target,cluster:$cluster,context:$context,namespace:$namespace,
-        artifact:$artifact,revision:$revision},
-      configSha256:$configSha256,priorWorkloads:$workloads[0],
-      maintenanceWorkloads:$maintenance[0],selectedPVCs:$pvcs}' > "$snapshot/backup-state.json" \
-    || production_fail "could not persist maintenance recovery state"
-  retain_lock=true
+    --slurpfile maintenance "$work/maintenance-workloads.json" '
+    .status="maintenance-mode" | .phase="maintenance-entry-transition"
+    | .startedAt=$startedAt | .priorWorkloads=$workloads[0]
+    | .maintenanceWorkloads=$maintenance[0] | .selectedPVCs=$pvcs
+  ' "$snapshot/backup-state.json" > "$snapshot/backup-state.next" \
+    || ! mv "$snapshot/backup-state.next" "$snapshot/backup-state.json"; then
+    production_fail "could not persist maintenance recovery state"
+  fi
   cluster_operation_lock_update maintenance-entering || return 1
   backup_stop '["graphql"]' || return 1
   kube set env deployment/graphql MODE=maintenance --containers=graphql > /dev/null || return 1
@@ -2347,6 +2479,7 @@ maintenance_enter() {
     || production_fail "read-only maintenance mode is not ready"
   backup_state_write maintenance-mode maintenance-entered || return 1
   cluster_operation_lock_update maintenance-entered || return 1
+  restore_open_public_ingress || return 1
   printf 'production: read-only maintenance entered; holder=%s; recovery state=%s/backup-state.json\n' \
     "$backup_id" "$snapshot"
 }
@@ -2584,6 +2717,7 @@ maintenance_restore() {
     printf 'production: read-only maintenance restoration failed; retry the retained operation\n' >&2
     return 1
   fi
+  restore_open_public_ingress || return 1
   cluster_operation_lock_update captured || return 1
   backup_state_write captured captured || return 1
   printf 'production: verified maintenance snapshot restored read-only service; holder=%s\n' "$backup_id"
@@ -2731,12 +2865,63 @@ backup_load_state() {
   jq -c '.selectedPVCs[]' "$snapshot/backup-state.json" > "$work/backup-pvcs.jsonl"
 }
 
+backup_abort_maintenance_entry() {
+  local release=$1 replicas
+  backup_state_write recovery-required maintenance-entry-aborting || return 1
+  cluster_operation_lock_update maintenance-entry-aborting || return 1
+  kube get deployments -o json > "$work/recovery-workloads.json" || return 1
+  backup_validate_workload_images "$work/recovery-workloads.json" || return 1
+  jq -e --arg release "$release" --slurpfile prior "$work/prior-workloads.json" '
+    .items as $items |
+    ([$items[] | select(.metadata.name == "graphql")
+      | [.spec.template.spec.containers[] | select(.name == "graphql")
+        | .env[]? | select(.name == "MODE") | .value]] | flatten) as $modes |
+    ([$items[] | select(.metadata.name != "prometheus" and .metadata.name != "grafana"
+      and .metadata.name != "kube-state-metrics")
+      | {name:.metadata.name,replicas:(.spec.replicas // 1)}] | sort_by(.name))
+      == ($prior[0] | map({name,replicas}) | sort_by(.name))
+    and all($prior[0][]; . as $wanted |
+      any($items[]; .metadata.name == $wanted.name
+        and .spec.template.metadata.annotations["recipe-db/release"] == $release))
+    and ($modes == [] or $modes == ["production"] or $modes == ["maintenance"])
+  ' "$work/recovery-workloads.json" > /dev/null || {
+    printf 'production: maintenance entry changed workloads beyond the recoverable GraphQL transition; retain barrier and investigate\n' >&2
+    return 1
+  }
+  replicas=$(jq -er '.[] | select(.name == "graphql") | .replicas' \
+    "$work/prior-workloads.json") || return 1
+  restore_apply_public_ingress_barrier || return 1
+  kube set env deployment/graphql MODE=production --containers=graphql > /dev/null || return 1
+  kube scale deployment/graphql "--replicas=$replicas" > /dev/null || return 1
+  kube rollout status deployment/graphql --timeout="${timeout}s" || return 1
+  backup_capture_workloads "$release" || return 1
+  restore_open_public_ingress || return 1
+  backup_state_write recovered maintenance-entry-aborted || return 1
+  cluster_operation_lock_update maintenance-entry-aborted || return 1
+  if ! cluster_operation_lock_release "$backup_id"; then
+    backup_state_write recovery-required maintenance-entry-aborting \
+      || printf 'production: could not persist maintenance-entry rollback state\n' >&2
+    cluster_operation_lock_update recovery-required \
+      || printf 'production: could not retain the maintenance-entry recovery Lease\n' >&2
+    return 1
+  fi
+  retain_lock=false
+  locked=false
+  printf 'production: interrupted maintenance entry safely rolled back; recovery state retained at %s/backup-state.json\n' \
+    "$snapshot"
+}
+
 backup_exit() {
-  local expected=$2 confirmation=$3 current release
+  local expected=$2 confirmation=$3 current release entry_recovery=false
   backup_load_state "$1"
   jq -e '((.status == "backup-mode" or .status == "maintenance-mode")
       and .phase == "maintenance-entered")
-    or (.status == "captured" and .phase == "captured")' \
+    or (.status == "captured" and .phase == "captured")
+    or (.status == "recovered" and .phase == "maintenance-entry-aborted")
+    or ((.status == "maintenance-mode" and
+      (.phase == "entry-barrier" or .phase == "maintenance-entry-transition"))
+      or (.status == "recovery-required" and
+        (.phase == "maintenance-entry-interrupted" or .phase == "maintenance-entry-aborting")))' \
     "$snapshot/backup-state.json" > /dev/null \
     || production_fail "backup-exit only recovers the original release; candidate lifecycle state must not use it"
   [[ $expected = "$backup_id" && $confirmation = "EXIT-$expected" ]] \
@@ -2760,6 +2945,18 @@ backup_exit() {
   lock_holder=$expected
   locked=true
   retain_lock=true
+  if jq -e '(.status == "maintenance-mode" and
+    (.phase == "entry-barrier" or .phase == "maintenance-entry-transition"))
+    or (.status == "recovery-required" and
+      (.phase == "maintenance-entry-interrupted" or .phase == "maintenance-entry-aborting"))
+    or (.status == "recovered" and .phase == "maintenance-entry-aborted")' \
+    "$snapshot/backup-state.json" > /dev/null; then
+    entry_recovery=true
+  fi
+  if $entry_recovery; then
+    backup_abort_maintenance_entry "$release"
+    return
+  fi
   if [[ $target = pi ]]; then production_storage_preflight; fi
   kube get deployments -o json > "$work/recovery-workloads.json" || return 1
   backup_validate_workload_images "$work/recovery-workloads.json" || return 1
@@ -2780,6 +2977,7 @@ backup_exit() {
     printf 'production: backup-exit failed; clients remain blocked and the Lease is retained\n' >&2
     return 1
   fi
+  restore_open_public_ingress || return 1
   retain_lock=false
   backup_state_write recovered safely-recovered || return 1
   printf 'production: production restored; recovery state retained at %s/backup-state.json\n' "$snapshot"
@@ -3303,6 +3501,7 @@ release_stage() {
   fi
   kube --namespace kube-system apply -f "$work/infrastructure.yml" > /dev/null || return 1
   kube apply -f "$work/staged-application.yml" > /dev/null || return 1
+  apply_kubernetes_routes || return 1
   release_stage_migration_jobs || return 1
   release_state_write candidate-staged candidate-staged \
     "$(jq -cn --slurpfile prior "$snapshot/backup-state.json" \
@@ -3941,6 +4140,7 @@ release_recovery_remove_candidate_only_deployments() {
 
 release_recovery_verify_preopen() {
   local previous=$1 current
+  restore_verify_installed_public_barrier || return 1
   current=$(cluster_operation_lock_status) || return 1
   jq -e --arg holder "$backup_id" --arg release "$previous" '
     .spec.holderIdentity == $holder
@@ -4066,11 +4266,15 @@ release_recovery_reopen() {
   } 2> "$work/recovery-route-error"; then
     production_fail "previous release is ready but public route reopening failed; barrier and Lease are retained"
   fi
+  apply_kubernetes_routes \
+    || production_fail "previous-release Kubernetes Traefik routes could not be restored; barrier and Lease are retained"
   apply_acme_contact
   kube --namespace kube-system apply -f "$work/infrastructure.yml" > /dev/null \
     || production_fail "previous release ingress configuration could not be restored; barrier and Lease are retained"
   wait_traefik \
     || production_fail "public recovery routes could not be verified; access barrier and Lease are retained"
+  guard_ingress_service \
+    || production_fail "public recovery ingress did not converge safely; access barrier and Lease are retained"
   restore_forward deployment/traefik 3000 "$work/recovery-route-forward.log" \
     > "$work/recovery-route-port" \
     || production_fail "could not inspect public route convergence; recovery remains blocked"
@@ -5457,6 +5661,15 @@ release_reopen() {
     cluster_operation_lock_update recovery-required || true
     production_fail "candidate reopen failed; access was reblocked where possible and recovery state and Lease remain"
   fi
+  render
+  routes
+  annotate_credentials
+  if ! restore_open_public_ingress; then
+    release_reblock_graphql_maintenance || true
+    release_state_write recovery-required ingress-reopen-failed '{}' || true
+    cluster_operation_lock_update recovery-required || true
+    production_fail "candidate ingress could not be reopened; GraphQL was reblocked where possible and recovery state and Lease remain"
+  fi
   release_state_write access-open operator-reopened \
     "$(jq -cn --arg openedAt "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '{accessOpenedAt:$openedAt}')" \
     || return 1
@@ -5651,6 +5864,14 @@ release_backup_capture() {
     cluster_operation_lock_update recovery-required || true
     production_fail "complete post-release backup lacks an actual storage-version marker for every stateful service"
   }
+  if ! restore_open_public_ingress; then
+    snapshot=$release_snapshot
+    backup_id=$release_holder
+    artifact=$old_artifact
+    release_state_write recovery-required post-release-ingress-reopen-failed '{}' || true
+    cluster_operation_lock_update recovery-required || true
+    production_fail "post-release snapshot is verified but public ingress could not be restored; state and Lease are retained"
+  fi
   rm -f -- "$post_snapshot/backup-state.json" || return 1
   snapshot=$release_snapshot
   backup_id=$release_holder
@@ -5970,6 +6191,8 @@ backup_establish_barrier() {
   local replicas original_identities original_deployments
   cluster_operation_lock_update barrier || return 1
   barrier_touched=true
+  restore_apply_public_ingress_barrier || return 1
+  restore_verify_installed_public_barrier || return 1
   backup_stop '["graphql"]' || return 1
   original_identities="$backup_transition_dir/original-identities.json"
   original_deployments="$backup_transition_dir/initial-deployments.json"
@@ -6277,6 +6500,7 @@ case "$command" in
       kube delete job nats-init --ignore-not-found --wait=true --timeout="${timeout}s" > /dev/null \
         && kube --namespace kube-system apply -f "$work/infrastructure.yml" > /dev/null \
         && kube apply -f "$work/application.yml" > /dev/null \
+        && apply_kubernetes_routes \
         && { $google_enabled || remove_google_auth_workloads; } \
         && kube rollout status deployment/nats --timeout="${timeout}s" \
         && kube wait --for=condition=complete job/nats-init --timeout="${timeout}s" \

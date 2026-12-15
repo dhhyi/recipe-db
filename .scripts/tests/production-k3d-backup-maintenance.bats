@@ -68,10 +68,20 @@ load production-k3d-backup-helpers
   local snapshot="$FIXTURE_ROOT/backups/maintenance"
   run bash .scripts/production-k3d.sh maintenance-enter "$VALUES" "$ARTIFACT" "$snapshot"
   [ "$status" -ne 0 ]
-  jq -e '.status == "recovery-required" and .phase == "interrupted"' \
+  jq -e '.status == "recovery-required" and .phase == "maintenance-entry-interrupted"
+    and (.priorWorkloads | length > 0) and (.selectedPVCs | length > 0)' \
     "$snapshot/backup-state.json" > /dev/null
   jq -e '.metadata.annotations["recipe-db/phase"] == "recovery-required"' \
     "$MOCK_LOG.lease" > /dev/null
+  export MOCK_RELEASE_ROLLOUT_FAIL=false
+  local holder
+  holder=$(jq -er .backupId "$snapshot/backup-state.json")
+  run bash .scripts/production-k3d.sh backup-exit "$VALUES" "$snapshot" "$holder" "EXIT-$holder"
+  [ "$status" -eq 0 ]
+  jq -e '.status == "recovered" and .phase == "maintenance-entry-aborted"' \
+    "$snapshot/backup-state.json" > /dev/null
+  [ ! -e "$MOCK_LOG.lease" ]
+  [ "$(cat "$MOCK_LOG.service-type")" = LoadBalancer ]
 }
 
 @test "maintenance capture stays blocked until verified restoration and retries failed restoration" {
@@ -88,6 +98,11 @@ load production-k3d-backup-helpers
     | .status.readyReplicas == .spec.replicas
       and .spec.template.spec.containers[0].env[0].value == "maintenance"' \
     "$MOCK_LOG.deployments" > /dev/null
+  local graphql_ready ingress_reopened
+  graphql_ready=$(awk '/rollout status deployment\/graphql/ {line=NR} END {print line}' "$MOCK_LOG")
+  ingress_reopened=$(awk '/^public-service-type LoadBalancer$/ {line=NR} END {print line}' "$MOCK_LOG")
+  [ -n "$graphql_ready" ] && [ -n "$ingress_reopened" ]
+  [ "$graphql_ready" -lt "$ingress_reopened" ]
   run bash .scripts/production-k3d.sh backup-capture "$VALUES" "$snapshot"
   [ "$status" -eq 0 ]
   jq -e '.status == "backup-mode" and .phase == "upload-pending"' "$snapshot/backup-state.json" > /dev/null
