@@ -43,6 +43,14 @@ class HousekeepingError(RuntimeError):
     pass
 
 
+class GitHubRateLimitError(RuntimeError):
+    """Abort the run instead of being handled as a recoverable package failure."""
+
+    def __init__(self, message, headers=None):
+        super().__init__(message)
+        self.headers = headers or {}
+
+
 @dataclass(frozen=True)
 class Version:
     identifier: int
@@ -155,12 +163,58 @@ def parse_next_link(header):
 
 
 class GitHubAPI:
-    def __init__(self, token, api_url="https://api.github.com", inventory_token=None):
+    def __init__(self, token, api_url="https://api.github.com", inventory_token=None,
+                 deadline=None):
         self.token = token
         self.api_url = api_url.rstrip("/") + "/"
         self.inventory_token = inventory_token
+        self.deadline = deadline if deadline is not None else time.monotonic() + 235 * 60
 
     def request(self, url, method="GET"):
+        for attempt in range(2):
+            if time.monotonic() + 30 >= self.deadline:
+                raise GitHubRateLimitError(
+                    "aborting housekeeping: GitHub API time budget exhausted"
+                )
+            try:
+                return self._request_once(url, method)
+            except GitHubRateLimitError as error:
+                if attempt:
+                    raise GitHubRateLimitError(
+                        f"{error}; aborting housekeeping: rate-limit retry budget exhausted"
+                    ) from error
+                headers = error.headers
+                if headers.get("Retry-After") is not None:
+                    header = "Retry-After"
+                elif headers.get("X-RateLimit-Remaining") == "0":
+                    header = "X-RateLimit-Reset"
+                else:
+                    raise GitHubRateLimitError(
+                        f"{error}; aborting housekeeping: no wait/reset guidance supplied"
+                    ) from error
+                value = headers.get(header)
+                try:
+                    wait = int(value)
+                    if wait < 0:
+                        raise ValueError("negative wait/reset")
+                except (TypeError, ValueError) as invalid:
+                    raise GitHubRateLimitError(
+                        f"{error}; aborting housekeeping: invalid {header}={value!r}"
+                    ) from invalid
+                if header == "X-RateLimit-Reset":
+                    wait = max(0, wait - time.time()) + 1
+                if time.monotonic() + wait + 30 >= self.deadline:
+                    raise GitHubRateLimitError(
+                        f"{error}; aborting housekeeping: {header}={value} requires "
+                        f"wait-seconds={wait:g}, exceeding remaining job time budget"
+                    ) from error
+                print(
+                    f"RATE-LIMIT {error}; {header}={value} wait-seconds={wait:g} "
+                    "retry=1/1", flush=True,
+                )
+                time.sleep(wait)
+
+    def _request_once(self, url, method):
         request = Request(
             url,
             method=method,
@@ -179,10 +233,32 @@ class GitHubAPI:
                 return response.status, json.loads(body), response.headers
         except HTTPError as error:
             detail = error.read().decode("utf-8", errors="replace")[:500]
-            raise HousekeepingError(
+            message = (
                 f"GitHub API {method} {urlparse(url).path} returned "
                 f"HTTP {error.code}: {detail}"
-            ) from error
+            )
+            if error.code == 429 or (
+                error.code == 403
+                and (
+                    error.headers.get("X-RateLimit-Remaining") == "0"
+                    or error.headers.get("Retry-After") is not None
+                    or "rate limit" in detail.lower()
+                )
+            ):
+                guidance = " ".join(
+                    f"{header.lower()}={error.headers[header]}"
+                    for header in ("Retry-After", "X-RateLimit-Remaining", "X-RateLimit-Reset")
+                    if error.headers.get(header) is not None
+                )
+                limit = (
+                    "primary" if error.headers.get("X-RateLimit-Remaining") == "0"
+                    else "secondary"
+                )
+                raise GitHubRateLimitError(
+                    f"{message}; detected {limit} rate limit. {guidance}".rstrip(),
+                    error.headers,
+                ) from error
+            raise HousekeepingError(message) from error
         except (URLError, TimeoutError, json.JSONDecodeError) as error:
             raise HousekeepingError(
                 f"GitHub API {method} {urlparse(url).path} failed: {error}"
@@ -215,7 +291,9 @@ class GitHubAPI:
             f"users/{quote(owner, safe='')}/packages?"
             + urlencode({"package_type": "container", "per_page": 100})
         )
-        return GitHubAPI(self.inventory_token, self.api_url).pages(path)
+        return GitHubAPI(
+            self.inventory_token, self.api_url, deadline=self.deadline
+        ).pages(path)
 
     def list_versions(self, owner, package):
         path = (
@@ -983,7 +1061,7 @@ def main():
             repository=REPOSITORY,
         )
         return housekeeper.run()
-    except HousekeepingError as error:
+    except (HousekeepingError, GitHubRateLimitError) as error:
         print(f"FAILURE {error}", file=sys.stdout)
         return 1
 
