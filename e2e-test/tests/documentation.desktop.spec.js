@@ -11,6 +11,9 @@ test("Documentation opens from the application footer through ingress", async ({
 
   await expect(page).toHaveURL(/\/documentation\/$/);
   await expect(
+    page.getByRole("link", { name: "Recipe DB home" }).locator("svg"),
+  ).toBeVisible();
+  await expect(
     page.getByRole("heading", { name: "Recipe DB", exact: true, level: 1 }),
   ).toBeVisible();
   await expect(
