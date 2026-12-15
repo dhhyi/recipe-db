@@ -2,6 +2,7 @@
 publish: true
 eleventyNavigation:
   key: Testing
+  parent: Guides
   order: 2
 ---
 

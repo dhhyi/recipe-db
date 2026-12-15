@@ -2,6 +2,7 @@
 publish: true
 eleventyNavigation:
   key: Documentation site
+  parent: Cookbooks
   order: 1
 ---
 
@@ -42,7 +43,7 @@ eleventyNavigation:
 ---
 ```
 
-`key` is a unique navigation label. `parent` refers to another published page's key and is optional; navigation supports at most two levels. `order` is an optional number. A parent page is linked as Overview in its dropdown. Unpublished documents do not appear in navigation.
+`key` is a unique navigation label. Set `parent` to `Guides`, `Cookbooks`, or `Projects` as appropriate; navigation supports at most two levels. `order` is an optional number. The Projects overview is linked as Overview in its dropdown. Unpublished documents do not appear in navigation.
 
 The root `README.md` becomes `/documentation/`. Other paths retain their repository location without the `.md` suffix, and directory `README.md` files become the directory route. For example, `docs/guides/testing.md` becomes `/documentation/docs/guides/testing/` and `recipes/README.md` becomes `/documentation/recipes/`.
 

@@ -2,7 +2,7 @@
 publish: true
 eleventyNavigation:
   key: Projects
-  order: 3
+  order: 4
 ---
 
 # Projects

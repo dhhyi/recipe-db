@@ -2,6 +2,7 @@
 publish: true
 eleventyNavigation:
   key: Documentation standards
+  parent: Guides
   order: 1
 ---
 

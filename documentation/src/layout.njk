@@ -46,7 +46,9 @@
                 <details class="dropdown">
                   <summary role="link">{{ item.title }}</summary>
                   <ul>
-                    <li><a href="/documentation{{ item.url }}"{% if page.url == item.url %} aria-current="page"{% endif %}>Overview</a></li>
+                    {% if item.url %}
+                      <li><a href="/documentation{{ item.url }}"{% if page.url == item.url %} aria-current="page"{% endif %}>Overview</a></li>
+                    {% endif %}
                     {% for child in item.children %}
                       <li><a href="/documentation{{ child.url }}"{% if page.url == child.url %} aria-current="page"{% endif %}>{{ child.title }}</a></li>
                     {% endfor %}

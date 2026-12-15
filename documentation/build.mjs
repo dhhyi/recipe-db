@@ -112,6 +112,10 @@ const files = await globby("**/*.md", {
 const pages = new Map();
 const keys = new Map();
 const routes = new Map();
+const navigationGroups = new Map([
+  ["Guides", 2],
+  ["Cookbooks", 3],
+]);
 for (const source of files.sort()) {
   const absolute = path.join(root, source);
   if ((await lstat(absolute)).isSymbolicLink()) {
@@ -147,7 +151,16 @@ for (const source of files.sort()) {
       `${source}: invalid eleventyNavigation (key required; parent, title and numeric order optional)`,
     );
   }
-  if (keys.has(nav.key))
+  if (
+    (nav.parent === undefined && !["Home", "Projects"].includes(nav.key)) ||
+    (nav.parent !== undefined &&
+      !["Guides", "Cookbooks", "Projects"].includes(nav.parent))
+  ) {
+    throw new Error(
+      `${source}: navigation must be Home or Projects, or belong to Guides, Cookbooks, or Projects`,
+    );
+  }
+  if (keys.has(nav.key) || navigationGroups.has(nav.key))
     throw new Error(`${source}: duplicate navigation key ${nav.key}`);
   const url = route(source);
   if (routes.has(url.toLowerCase()))
@@ -164,6 +177,10 @@ for (const page of pages.values()) {
   let parent = page.nav.parent;
   let depth = 1;
   while (parent !== undefined) {
+    if (navigationGroups.has(parent)) {
+      depth++;
+      break;
+    }
     if (seen.has(parent))
       throw new Error(`${page.source}: navigation cycle at ${parent}`);
     seen.add(parent);
@@ -367,6 +384,17 @@ if (checkLinks) {
   await rm(".generated", { recursive: true, force: true });
   await rm("_site", { recursive: true, force: true });
   await mkdir(".generated", { recursive: true });
+  for (const [key, order] of navigationGroups) {
+    const basename = `navigation-${key.toLowerCase()}`;
+    await writeFile(
+      `.generated/${basename}.json`,
+      JSON.stringify({
+        permalink: false,
+        eleventyNavigation: { key, order },
+      }),
+    );
+    await writeFile(`.generated/${basename}.njk`, "");
+  }
   let index = 0;
   for (const page of pages.values()) {
     const basename = `page-${index++}`;
