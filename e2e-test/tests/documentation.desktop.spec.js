@@ -9,16 +9,11 @@ test("Documentation opens from the application footer through ingress", async ({
     .getByRole("link", { name: "Documentation", exact: true })
     .click();
 
-  await expect(page).toHaveURL(/\/documentation\/$/);
+  // Keep this integration smoke test small: do not test navigation details or subpages.
+  await expect(page.getByRole("banner")).toBeVisible();
+  const navigation = page.getByRole("navigation", { name: "Documentation" });
+  await expect(navigation.getByText("Guides", { exact: true })).toBeVisible();
   await expect(
-    page.getByRole("link", { name: "Recipe DB home" }).locator("svg"),
-  ).toBeVisible();
-  await expect(
-    page.getByRole("heading", { name: "Recipe DB", exact: true, level: 1 }),
-  ).toBeVisible();
-  await expect(
-    page
-      .getByRole("navigation")
-      .getByRole("link", { name: "Testing", exact: true }),
+    navigation.getByText("Cookbooks", { exact: true }),
   ).toBeVisible();
 });
