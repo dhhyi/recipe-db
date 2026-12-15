@@ -168,7 +168,7 @@ class GitHubAPI:
         self.token = token
         self.api_url = api_url.rstrip("/") + "/"
         self.inventory_token = inventory_token
-        self.deadline = deadline if deadline is not None else time.monotonic() + 55 * 60
+        self.deadline = deadline if deadline is not None else time.monotonic() + 235 * 60
 
     def request(self, url, method="GET"):
         for attempt in range(2):

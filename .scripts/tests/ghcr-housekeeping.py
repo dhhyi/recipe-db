@@ -816,6 +816,20 @@ class GhcrHousekeepingTests(unittest.TestCase):
         self.assertEqual(request.call_count, 2)
         sleep.assert_called_once_with(60)
 
+    def test_default_api_budget_allows_long_runs_but_stops_before_four_hours(self):
+        response = io.BytesIO()
+        response.status = 204
+        response.headers = {}
+        with patch.object(HOUSEKEEPING.time, "monotonic",
+                          side_effect=[100, 100 + 75 * 60, 100 + 235 * 60]), \
+                patch.object(HOUSEKEEPING, "urlopen", return_value=response) as request:
+            api = HOUSEKEEPING.GitHubAPI("token")
+            self.assertEqual(api.request("https://api.github.com/test", "DELETE")[0], 204)
+            with self.assertRaisesRegex(HOUSEKEEPING.GitHubRateLimitError,
+                                        "time budget exhausted"):
+                api.request("https://api.github.com/test", "DELETE")
+        request.assert_called_once()
+
     def test_inventory_wait_cannot_extend_the_shared_time_budget(self):
         api = HOUSEKEEPING.GitHubAPI(
             "workflow", inventory_token="inventory", deadline=170
