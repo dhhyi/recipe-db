@@ -39,7 +39,10 @@ struct TraefikKubernetesServiceMetadata {
 }
 
 fn trimmed_name(name: &str, provider: &str) -> String {
-    name.replace(provider, "").trim_end_matches('@').to_string()
+    let provider_suffix = format!("@{provider}");
+    name.strip_suffix(&provider_suffix)
+        .unwrap_or(name)
+        .to_string()
 }
 
 pub struct TraefikApi {
@@ -96,7 +99,8 @@ impl TraefikApi {
             if router.provider == "kubernetescrd" {
                 let Some(service) = services.iter().find(|service| {
                     service.provider == router.provider
-                        && service.name == router.service
+                        && trimmed_name(&service.name, &service.provider)
+                            == trimmed_name(&router.service, &router.provider)
                         && service.server_status.values().any(|status| status == "UP")
                 }) else {
                     continue;
@@ -246,31 +250,31 @@ mod tests {
         Json(json!([
             {
                 "name": "generated-6b32c1@kubernetescrd",
-                "service": "recipe-db-ratings-8457@kubernetescrd",
+                "service": "recipe-db-ratings-8457",
                 "provider": "kubernetescrd",
                 "entryPoints": ["websecure"]
             },
             {
                 "name": "generated-21e8fa@kubernetescrd",
-                "service": "recipe-db-images-8457@kubernetescrd",
+                "service": "recipe-db-images-8457",
                 "provider": "kubernetescrd",
                 "entryPoints": ["websecure"]
             },
             {
                 "name": "generated-7a8a43@kubernetescrd",
-                "service": "recipe-db-images-edit-8080@kubernetescrd",
+                "service": "recipe-db-images-edit-8080",
                 "provider": "kubernetescrd",
                 "entryPoints": ["websecure"]
             },
             {
                 "name": "generated-2ae9ce@kubernetescrd",
-                "service": "recipe-db-recipes-edit-8080@kubernetescrd",
+                "service": "recipe-db-recipes-edit-8080",
                 "provider": "kubernetescrd",
                 "entryPoints": ["websecure"]
             },
             {
                 "name": "generated-99e79d@kubernetescrd",
-                "service": "recipe-db-inspirations-8080@kubernetescrd",
+                "service": "recipe-db-inspirations-8080",
                 "provider": "kubernetescrd",
                 "entryPoints": ["websecure"]
             }
