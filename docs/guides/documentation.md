@@ -48,7 +48,7 @@ Do not copy an authoritative statement into a skill, agent definition, README or
 
 ## Structure
 
-Every guide and cookbook has a table of contents after its introduction. Use a list, not pipe-separated links. List all document headings other than the title and contents heading, nesting entries to reflect heading depth.
+Every guide and cookbook has a table of contents after its introduction. Use a list, not pipe-separated links. Include section and subsection headings (levels 2 and 3), nesting entries to reflect heading depth; omit deeper headings.
 
 - Guides use an unordered list.
 - Cookbooks use an ordered list, matching the order and numbering of their procedures.
