@@ -250,7 +250,7 @@ mod tests {
         Json(json!([
             {
                 "name": "generated-6b32c1@kubernetescrd",
-                "service": "recipe-db-ratings-8457",
+                "service": "recipe-db-ratings-8457@kubernetescrd",
                 "provider": "kubernetescrd",
                 "entryPoints": ["websecure"]
             },
