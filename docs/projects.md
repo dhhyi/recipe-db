@@ -22,14 +22,18 @@ Recipe DB is a monorepo of independently built services and frontends. This over
 
 ```mermaid
 flowchart TD
-    subgraph frontend["Frontend"]
+    subgraph users["Users"]
         browse["Browse"]
         recipesEdit["Recipe editor"]
         imagesEdit["Image editor"]
+    end
+    subgraph support["Support"]
         design["Design"]
-        mcp["MCP"]
         pwa["PWA"]
         documentation["Documentation"]
+    end
+    subgraph agents["Agents"]
+        mcp["MCP"]
     end
     subgraph api["API"]
         graphql["GraphQL"]
@@ -44,9 +48,8 @@ flowchart TD
         linkExtract["Link extract"]
         imageInline["Image inline"]
     end
-    browse --> graphql
-    recipesEdit --> graphql
-    imagesEdit --> graphql
+    users --> support
+    users --> graphql
     mcp --> graphql
     graphql <--> search
     graphql --> backend
