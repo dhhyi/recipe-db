@@ -9,7 +9,18 @@ eleventyNavigation:
 
 This cookbook explains how to publish repository Markdown on the documentation site. The source files remain usable on GitHub.
 
-**Contents:** [Publish an existing document](#publish-an-existing-document) | [Links and diagrams](#links-and-diagrams) | [Build and serve the site](#build-and-serve-the-site) | [Recover from publication failures](#recover-from-publication-failures)
+## Contents
+
+1. [Publish an existing document](#publish-an-existing-document)
+   1. [Choose the page](#1-choose-the-page)
+   2. [Opt in to publishing](#2-opt-in-to-publishing)
+   3. [Check local links](#3-check-local-links)
+2. [Links and diagrams](#links-and-diagrams)
+3. [Build and serve the site](#build-and-serve-the-site)
+   1. [Enter the documentation project](#1-enter-the-documentation-project)
+   2. [Build](#2-build)
+   3. [Rebuild after a change](#3-rebuild-after-a-change)
+4. [Recover from publication failures](#recover-from-publication-failures)
 
 ## Publish an existing document
 

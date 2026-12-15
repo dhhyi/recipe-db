@@ -9,6 +9,19 @@ eleventyNavigation:
 
 This guide is the authoritative standard for repository documentation. It applies to Markdown, issue-facing documentation, skills and agent instructions unless a narrower source explicitly owns a subject.
 
+## Contents
+
+- [Categories](#categories)
+- [Placement](#placement)
+- [Structure](#structure)
+- [Implementation detail](#implementation-detail)
+- [Project READMEs](#project-readmes)
+- [Integration-test READMEs](#integration-test-readmes)
+- [Repository routing surfaces](#repository-routing-surfaces)
+- [Publication](#publication)
+- [Accuracy and ownership](#accuracy-and-ownership)
+- [Reviewer expectations](#reviewer-expectations)
+
 ## Categories
 
 Every published or maintained document must have one dedicated category.
@@ -31,6 +44,13 @@ Place subject documentation near the subject it describes. Keep one source of tr
 - Put investigation evidence, test inventories and delivery history in issues or pull requests.
 
 Do not copy an authoritative statement into a skill, agent definition, README or other guide. A skill may define responsibility or pacing, but must derive procedures from an authoritative cookbook or guide.
+
+## Structure
+
+Every guide and cookbook has a table of contents after its introduction. Use a list, not pipe-separated links. List all document headings other than the title and contents heading, nesting entries to reflect heading depth.
+
+- Guides use an unordered list.
+- Cookbooks use an ordered list, matching the order and numbering of their procedures.
 
 ## Implementation detail
 
@@ -74,6 +94,7 @@ Other metadata or skill files may enforce an instruction, but they must not beco
 Repository Markdown remains usable on GitHub. Publishing is explicit:
 
 - add `publish: true` and navigation metadata to a Markdown file that is intentionally published;
+- organize site navigation under four top-level entries: **Home** (the root document), **Guides**, **Cookbooks** and **Projects**; place every other published page under the appropriate entry;
 - keep navigation keys unique and hierarchical;
 - use ordinary relative links for repository targets;
 - let the documentation build route published targets to site pages;
