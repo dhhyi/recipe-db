@@ -1299,6 +1299,63 @@ EOF
   [ "$(cat "$MOCK_LOG")" = $'kube-system:restore-guard-system.json\nfixture:restore-guard-prerequisites.json\nfixture:restore-guard-job.json' ]
 }
 
+@test "active recovery guard recloses a drifted public Service before restarting Traefik" {
+  printf '{"infrastructure":{"maintenance":"fixture-image"},"volumes":{}}\n' > work/config.json
+  printf '[]\n' > work/prior-workloads.json
+  printf '{}\n' > work/restore-barrier-routes.json
+  cat > active-barrier.sh << 'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+source "$FIXTURE_ROOT/.scripts/production-restore.sh"
+work="$FIXTURE_ROOT/work"
+namespace=fixture backup_id=backup-1
+restore_operation_lease_uid=lease-1
+restore_guard_manifest
+jq -e '.items[] | select(.kind == "Role" and .metadata.namespace == "kube-system") |
+  any(.rules[]; .resources == ["services"] and
+    .resourceNames == ["recipe-db-internal","traefik"] and (.verbs | index("get")) != null)' \
+  "$work/restore-guard.json" > /dev/null
+sed "s|/var/run/secrets/kubernetes.io/serviceaccount/token|$work/token|" \
+  "$work/restore-guard.sh" > "$work/guard-test.sh"
+export KUBERNETES_SERVICE_HOST=fixture KUBERNETES_SERVICE_PORT=443
+export NAMESPACE=fixture GUARD=recovery-guard-backup-1 HOLDER=backup-1
+export OPERATION_UID=lease-1 BARRIER_ROUTES='{}'
+export WORKLOADS= HELPERS=
+printf 'LoadBalancer\n' > "$MOCK_LOG.service-type"
+curl() {
+  local url="${*: -1}"
+  if [[ $* == *"-X PATCH"* ]]; then
+    case "$url" in
+      */services/traefik)
+        printf 'ClusterIP\n' > "$MOCK_LOG.service-type"
+        printf 'service-reclosed\n' >> "$MOCK_LOG" ;;
+      */deployments/traefik)
+        printf 'traefik-restarted\n' >> "$MOCK_LOG" ;;
+      */configmaps/recovery-guard-backup-1) ;;
+      *) return 1 ;;
+    esac
+    printf '200'
+    return 0
+  fi
+  case "$url" in
+    */configmaps/recovery-guard-backup-1)
+      printf '{"data":{"pulse":"initial"}}' ;;
+    */services/traefik)
+      printf '{"spec":{"type":"%s","externalIPs":[]},"status":{"loadBalancer":{"ingress":[]}}}' \
+        "$(cat "$MOCK_LOG.service-type")" ;;
+    *) return 1 ;;
+  esac
+}
+sleep() { exit 0; }
+source "$work/guard-test.sh"
+EOF
+  printf 'fixture-token' > work/token
+  run bash active-barrier.sh
+  [ "$status" -eq 0 ]
+  [[ $output != *"Recovery command heartbeat lost"* ]]
+  [ "$(cat "$MOCK_LOG")" = $'service-reclosed\ntraefik-restarted' ]
+}
+
 @test "guard rereads a rotating token and acknowledges only the client pulse" {
   printf '{"infrastructure":{"maintenance":"fixture-image"},"volumes":{}}\n' > work/config.json
   printf '[]\n' > work/prior-workloads.json

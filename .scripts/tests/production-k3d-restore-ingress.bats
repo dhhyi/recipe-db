@@ -10,14 +10,15 @@ load production-k3d-restore-setup
   set_value '.timeoutSeconds=8'
   run_restore
   [ "$status" -eq 0 ]
-  local closed restart imported checks reopened
+  local closed restart routes imported checks reopened
   closed=$(awk '/^public-service-type ClusterIP$/ {print NR; exit}' "$MOCK_LOG")
   restart=$(awk '/rollout restart deployment\/traefik/ {print NR; exit}' "$MOCK_LOG")
+  routes=$(awk '/create secret generic recipe-db-routes/ {print NR; exit}' "$MOCK_LOG")
   imported=$(awk '/exec -i restore-volume-.*tar -xpkf/ {print NR; exit}' "$MOCK_LOG")
   checks=$(awk '/smoke-verifier .* read-only .*private=true/ {print NR; exit}' "$MOCK_LOG")
   reopened=$(awk '/^public-service-type LoadBalancer$/ {print NR; exit}' "$MOCK_LOG")
-  [ -n "$closed" ] && [ -n "$restart" ] && [ -n "$imported" ] && [ -n "$checks" ] && [ -n "$reopened" ]
-  [ "$closed" -lt "$restart" ] && [ "$restart" -lt "$imported" ]
+  [ -n "$closed" ] && [ -n "$restart" ] && [ -n "$routes" ] && [ -n "$imported" ] && [ -n "$checks" ] && [ -n "$reopened" ]
+  [ "$closed" -lt "$restart" ] && [ "$restart" -lt "$routes" ] && [ "$routes" -lt "$imported" ]
   [ "$checks" -lt "$reopened" ]
   [ "$(cat "$MOCK_LOG.service-type")" = LoadBalancer ]
   jq -e '.status == "awaiting-signoff"' "$RESTORE_STATE/restore-state.json"

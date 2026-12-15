@@ -197,7 +197,7 @@
 #@     end
 #@   end
 #@   if name == "graphql":
-#@     env.update({"REST_ENDPOINT": "http://traefik:3000", "AUTH_TRUSTED_ISSUER": cfg["runtime"]["trustedIssuer"], "NATS_URL": "nats://nats:4222", "TRAEFIK_NAMESPACE": ns})
+#@     env.update({"REST_ENDPOINT": "http://traefik:3000", "AUTH_TRUSTED_ISSUER": cfg["runtime"]["trustedIssuer"], "NATS_URL": "nats://nats:4222", "TRAEFIK_NAMESPACE": ns, "TRAEFIK_ENTRYPOINTS": "websecure,rest-internal" if https_config != None else "web,rest-internal"})
 #@     secrets = ["auth-accounts.json", "graphql-ingress-secret"]
 #@     init = [wait_for_nats()]
 #@   elif name == "search":

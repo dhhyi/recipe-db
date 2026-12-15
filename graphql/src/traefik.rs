@@ -252,7 +252,7 @@ mod tests {
                 "name": "generated-6b32c1@kubernetescrd",
                 "service": "recipe-db-ratings-8457@kubernetescrd",
                 "provider": "kubernetescrd",
-                "entryPoints": ["websecure"]
+                "entryPoints": ["rest-internal"]
             },
             {
                 "name": "generated-21e8fa@kubernetescrd",
@@ -276,7 +276,7 @@ mod tests {
                 "name": "generated-99e79d@kubernetescrd",
                 "service": "recipe-db-inspirations-8080",
                 "provider": "kubernetescrd",
-                "entryPoints": ["websecure"]
+                "entryPoints": ["rest-internal"]
             }
         ]))
     }
@@ -383,7 +383,7 @@ mod tests {
         let previous_entry_points = std::env::var_os("TRAEFIK_ENTRYPOINTS");
         let previous_namespace = std::env::var_os("TRAEFIK_NAMESPACE");
         std::env::set_var("REST_ENDPOINT", endpoint);
-        std::env::set_var("TRAEFIK_ENTRYPOINTS", "websecure");
+        std::env::set_var("TRAEFIK_ENTRYPOINTS", "websecure,rest-internal");
         std::env::set_var("TRAEFIK_NAMESPACE", "recipe-db");
         let schema = crate::schema::build_schema(crate::mode::RuntimeMode::Testing, None);
 

@@ -124,21 +124,22 @@ restore_wait_public_ingress_type() {
   return 1
 }
 
+restore_restart_traefik() {
+  kube --namespace kube-system rollout restart deployment/traefik > /dev/null \
+    && kube --namespace kube-system rollout status deployment/traefik --timeout="${timeout}s" > /dev/null
+}
+
 restore_apply_public_ingress_barrier() {
   restore_set_public_ingress_type ClusterIP || return 1
   restore_wait_public_ingress_type ClusterIP || {
     printf 'production: public Traefik ingress did not close\n' >&2
     return 1
   }
+  restore_restart_traefik || return 1
   if [[ -f $work/restore-barrier-routes.json ]]; then
     restore_routes_apply "$work/restore-barrier-routes.json" \
       || return 1
     restore_reload_public_routes "$work/restore-barrier-routes.json" \
-      || return 1
-  else
-    kube --namespace kube-system rollout restart deployment/traefik > /dev/null \
-      || return 1
-    kube --namespace kube-system rollout status deployment/traefik --timeout="${timeout}s" > /dev/null \
       || return 1
   fi
 }
@@ -967,10 +968,20 @@ completion_released() {
   printf '%s\n' "$response" | grep -q '"uid"[[:space:]]*:[[:space:]]*"[^"]\+"' || return 1
   ! printf '%s\n' "$response" | grep -F "\"$OPERATION_UID\"" > /dev/null
 }
+public_barrier_closed() {
+  local service
+  service=$(request "$api/api/v1/namespaces/kube-system/services/traefik") || return 1
+  printf '%s\n' "$service" | grep -q '"type"[[:space:]]*:[[:space:]]*"ClusterIP"' \
+    && ! printf '%s\n' "$service" |
+      grep -Eq '"externalIPs"[[:space:]]*:[[:space:]]*\[[[:space:]]*"' \
+    && ! printf '%s\n' "$service" |
+      grep -Eq '"ingress"[[:space:]]*:[[:space:]]*\[[[:space:]]*\{'
+}
 heartbeat="/api/v1/namespaces/$NAMESPACE/configmaps/$GUARD"
 patch "$heartbeat" '{"data":{"ready":"true","observedPulse":"initial"}}'
 last=''
 stale=0
+barrier_restart_count=0
 while [ "$stale" -lt 6 ]; do
   if current=$(request "$api$heartbeat"); then
     current=$(printf '%s\n' "$current" | sed -n 's/.*"pulse":[[:space:]]*"\([^"]*\)".*/\1/p')
@@ -978,6 +989,17 @@ while [ "$stale" -lt 6 ]; do
     patch "$heartbeat" "{\"data\":{\"observedPulse\":\"$current\"}}" || break
     if [ "$current" != "$last" ]; then stale=0; else stale=$((stale + 1)); fi
     last=$current
+    if [ -n "${BARRIER_ROUTES:-}" ] && [ -n "${OPERATION_UID:-}" ] \
+      && ! public_barrier_closed; then
+      stop_patch "/api/v1/namespaces/kube-system/services/traefik" \
+        '{"spec":{"type":"ClusterIP","externalIPs":null}}' || break
+      barrier_restart_count=$((barrier_restart_count + 1))
+      restart_id="${OPERATION_UID:-$HOLDER}-$current-$barrier_restart_count"
+      stop_patch "/apis/apps/v1/namespaces/kube-system/deployments/traefik" \
+        "{\"spec\":{\"template\":{\"metadata\":{\"annotations\":{\"recipe-db/ingress-barrier-restart\":\"$restart_id\"}}}}}" \
+        || break
+      public_barrier_closed || break
+    fi
   else
     break
   fi
@@ -996,12 +1018,16 @@ reported=false
 while :; do
   failed=false
   if [ -n "${BARRIER_ROUTES:-}" ]; then
-    restart_id=${OPERATION_UID:-$HOLDER}
-    stop_patch "/apis/apps/v1/namespaces/kube-system/deployments/traefik" \
-      "{\"spec\":{\"template\":{\"metadata\":{\"annotations\":{\"recipe-db/ingress-barrier-restart\":\"$restart_id\"}}}}}" \
-      || failed=true
-    stop_patch "/api/v1/namespaces/kube-system/services/traefik" \
-      '{"spec":{"type":"ClusterIP","externalIPs":null}}' || failed=true
+    if stop_patch "/api/v1/namespaces/kube-system/services/traefik" \
+      '{"spec":{"type":"ClusterIP","externalIPs":null}}'; then
+      barrier_restart_count=$((barrier_restart_count + 1))
+      restart_id="${OPERATION_UID:-$HOLDER}-$barrier_restart_count"
+      stop_patch "/apis/apps/v1/namespaces/kube-system/deployments/traefik" \
+        "{\"spec\":{\"template\":{\"metadata\":{\"annotations\":{\"recipe-db/ingress-barrier-restart\":\"$restart_id\"}}}}}" \
+        || failed=true
+    else
+      failed=true
+    fi
     stop_patch "/api/v1/namespaces/kube-system/services/recipe-db-internal" \
       '{"spec":{"ports":[{"port":80,"targetPort":3000}]}}' application/strategic-merge-patch+json || failed=true
     stop_patch "/api/v1/namespaces/kube-system/secrets/recipe-db-routes" \
@@ -1113,7 +1139,7 @@ EOF
       (if $operationUid != "" then
         {apiVersion:"rbac.authorization.k8s.io/v1",kind:"Role",metadata:(meta | .namespace="kube-system"),rules:[
           {apiGroups:[""],resources:["secrets"],resourceNames:["recipe-db-routes"],verbs:["patch"]},
-          {apiGroups:[""],resources:["services"],resourceNames:["recipe-db-internal","traefik"],verbs:["patch"]},
+          {apiGroups:[""],resources:["services"],resourceNames:["recipe-db-internal","traefik"],verbs:["get","patch"]},
           {apiGroups:["apps"],resources:["deployments"],resourceNames:["traefik"],verbs:["patch"]},
           {apiGroups:["coordination.k8s.io"],resources:["leases"],resourceNames:["recipe-db-deploy"],verbs:["get"]}]},
         {apiVersion:"rbac.authorization.k8s.io/v1",kind:"RoleBinding",metadata:(meta | .namespace="kube-system"),
@@ -3145,6 +3171,8 @@ restore_run() {
     || production_fail "public Traefik ingress could not be closed before restore preparation"
   restore_wait_public_ingress_type ClusterIP \
     || production_fail "public Traefik ingress reopened during restore preparation"
+  restore_restart_traefik \
+    || production_fail "Traefik could not restart immediately after closing public ingress"
   restore_routes_apply "$work/restore-barrier-routes.json"
   restore_reload_public_routes "$work/restore-barrier-routes.json" \
     || production_fail "restore public barrier did not become active; isolate ingress immediately"

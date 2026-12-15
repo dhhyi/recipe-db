@@ -175,6 +175,9 @@ render() {
       any(.spec.template.spec.containers[0].env[]; .name == "MODE" and .value == "production")
       and any(.spec.template.spec.containers[0].env[];
         .name == "TRAEFIK_NAMESPACE" and .value == "recipe-db"))
+      and any(.items[]; .kind == "Deployment" and .metadata.name == "graphql" and
+        any(.spec.template.spec.containers[0].env[];
+          .name == "TRAEFIK_ENTRYPOINTS" and .value == "websecure,rest-internal"))
   ' manifests.json
 }
 

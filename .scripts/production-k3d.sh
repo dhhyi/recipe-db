@@ -645,8 +645,9 @@ routes() {
         | select($backend != null)
         | select(($applicationServices | index($router.service)) or
             ($projectNames | index($backend.name)))
-        | select(($router.entrypoints // []) |
-            index(if $config[0].https then "websecure" else "web" end))
+        | select(any(($router.entrypoints // [])[];
+            . == "rest-internal" or
+              . == (if $config[0].https then "websecure" else "web" end)))
         | ingress_route("route-" + $routerName; $router; $backend;
             $router.entrypoints)
       ]
@@ -662,7 +663,8 @@ routes() {
     | .http.routers |= with_entries(select(
         .value.service as $service |
         ($applicationServices | index($service) | not) or
-        ((.value.entrypoints // []) | all(. != "web" and . != "websecure"))))
+        ((.value.entrypoints // []) |
+          all(. != "web" and . != "websecure" and . != "rest-internal"))))
     | .http.routers as $keptRouters
     | .http.services |= with_entries(. as $entry | select(
         ($applicationServices | index($entry.key) | not) or

@@ -92,10 +92,18 @@ kubernetes_routes() {
   ' "$MOCK_LOG.routers"
   kubernetes_routes | jq -e '
       [.[] | .metadata.name] | sort ==
-        ["route-public-browse","route-public-design","route-public-graphql",
+        ["route-images","route-public-browse","route-public-design","route-public-graphql",
          "route-public-graphql-bearer","route-public-images-edit","route-public-images-public",
-         "route-public-mcp","route-public-pwa","route-public-recipes-edit"]
+         "route-public-mcp","route-public-pwa","route-public-recipes-edit","route-pwa-internal"]
     '
+  kubernetes_routes | jq -e '
+    all(.[] | select(.metadata.name == "route-images" or .metadata.name == "route-pwa-internal");
+      .spec.entryPoints == ["rest-internal"] and .spec.tls == null)
+  '
+  jq -e '
+    .images == null and .["pwa-internal"] == null
+    and .["graphql-internal"].entrypoints == ["rest-internal"]
+  ' "$MOCK_LOG.routers"
   kubernetes_routes | jq -e 'all(.[] | select(.metadata.name | startswith("route-public-"));
       .metadata.labels["recipe-db/traefik-managed"] == "true"
       and .spec.entryPoints == ["websecure"]
@@ -171,14 +179,17 @@ google_https_values() {
   kubernetes_routes | jq -e '
     . as $routes |
     ([ $routes[].metadata.name ] | sort) == [
+      "route-images",
       "route-public-browse","route-public-design","route-public-graphql",
       "route-public-graphql-bearer","route-public-graphql-cookie",
       "route-public-images-edit","route-public-images-public","route-public-mcp",
-      "route-public-pwa","route-public-recipes-edit"
+      "route-public-pwa","route-public-recipes-edit","route-pwa-internal"
     ]
-    and all($routes[]; .spec.entryPoints == ["websecure"]
+    and all($routes[]; if (.metadata.name | startswith("route-public-")) then
+      .spec.entryPoints == ["websecure"]
       and .spec.tls.certResolver == "letsencrypt"
-      and .spec.routes[0].middlewares[0].name == "identity-strip@file")
+      and .spec.routes[0].middlewares[0].name == "identity-strip@file"
+      else .spec.entryPoints == ["rest-internal"] and .spec.tls == null end)
     and ([$routes[] | select(.metadata.name == "route-public-graphql")][0] |
       .spec.routes[0].priority == 100
       and (.spec.routes[0].middlewares | map(.name)) == ["identity-strip@file","graphql-ingress@file"])
@@ -191,6 +202,8 @@ google_https_values() {
       and (.spec.routes[0].middlewares | map(.name)) == ["identity-strip@file","graphql-ingress@file"])
   '
   jq -e '
+    .images == null and .["pwa-internal"] == null
+    and
     .["public-oauth2-public"].entrypoints == ["websecure"]
     and .["public-oauth2-public"].priority == 400
     and .["public-oauth2-public"].middlewares == ["identity-strip"]
@@ -335,14 +348,17 @@ google_https_values() {
   kubernetes_routes | jq -e '
     . as $routes |
     ([ $routes[].metadata.name ] | sort) == [
+      "route-images",
       "route-public-browse","route-public-design","route-public-graphql",
       "route-public-graphql-bearer","route-public-images-edit",
       "route-public-images-public","route-public-mcp","route-public-pwa",
-      "route-public-recipes-edit"
+      "route-public-recipes-edit","route-pwa-internal"
     ]
-    and all($routes[]; .spec.entryPoints == ["websecure"]
+    and all($routes[]; if (.metadata.name | startswith("route-public-")) then
+      .spec.entryPoints == ["websecure"]
       and .spec.tls.certResolver == "letsencrypt"
-      and (.spec.routes[0].match | startswith("Host(`recipes.example.org`) && ")))
+      and (.spec.routes[0].match | startswith("Host(`recipes.example.org`) && "))
+      else .spec.entryPoints == ["rest-internal"] and .spec.tls == null end)
     and ([$routes[] | select(.metadata.name == "route-public-graphql")][0] |
       (.spec.routes[0].middlewares | map(.name)) == ["identity-strip@file","graphql-ingress@file"])
     and ([$routes[] | select(.metadata.name == "route-public-browse")][0] |
@@ -362,8 +378,7 @@ google_https_values() {
       and .spec.routes[0].services[0].port == 8082)
   '
   jq -e '
-    .["images"].entrypoints == ["rest-internal"]
-    and .["pwa-internal"].entrypoints == ["rest-internal"]
+    .images == null and .["pwa-internal"] == null
     and .["browse-maintenance"].entrypoints == ["web"]
     and .["graphql-internal"].entrypoints == ["rest-internal"]
     and all(to_entries[]; (.value.entrypoints | index("websecure")) == null)
@@ -390,7 +405,8 @@ google_https_values() {
   export MOCK_LAN=true MOCK_HTTPS=true
   run bash .scripts/production-k3d.sh deploy "$VALUES" "$ARTIFACT"
   [ "$status" -eq 0 ]
-  kubernetes_routes | jq -e 'all(.[]; .spec.entryPoints == ["websecure"])
+  kubernetes_routes | jq -e 'all(.[] | select(.metadata.name | startswith("route-public-"));
+    .spec.entryPoints == ["websecure"])
     and any(.[]; .metadata.name == "route-public-browse")
     and any(.[]; .metadata.name == "route-public-mcp")'
   set_value '.runtime.readOnly="true"'
