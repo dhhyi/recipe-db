@@ -78,16 +78,26 @@ remove_ingress_nodeports() {
 }
 
 restore_set_public_ingress_type() {
-  local service_type=$1 rendered=$work/rendered.yml
+  local service_type=$1 config_source=${2:-rendered} rendered=$work/rendered.yml
   local patch=$work/restore-service-type-patch.json deadline=$((SECONDS + timeout))
-  if [[ ! -s $rendered ]]; then
-    kube --namespace kube-system get helmchartconfig traefik -o json \
+  if [[ $config_source == installed || ! -s $rendered ]]; then
+    kube --namespace kube-system get helmchartconfig traefik --ignore-not-found -o json \
       > "$work/restore-active-helmchartconfig.json" \
       || production_fail "cannot read the installed Traefik HelmChartConfig"
-    jq -e '.metadata.labels["app.kubernetes.io/part-of"] == "recipe-db"
-      and (.spec.valuesContent | type == "string")' \
-      "$work/restore-active-helmchartconfig.json" > /dev/null \
-      || production_fail "installed Traefik HelmChartConfig is not owned or is malformed"
+    if [[ -s $work/restore-active-helmchartconfig.json ]]; then
+      jq -e '.metadata.labels["app.kubernetes.io/part-of"] == "recipe-db"
+        and (.spec.valuesContent | type == "string")' \
+        "$work/restore-active-helmchartconfig.json" > /dev/null \
+        || production_fail "installed Traefik HelmChartConfig is not owned or is malformed"
+    else
+      jq -n --arg serviceType "$service_type" '{
+        apiVersion:"helm.cattle.io/v1",kind:"HelmChartConfig",
+        metadata:{name:"traefik",namespace:"kube-system",
+          labels:{"app.kubernetes.io/part-of":"recipe-db"}},
+        spec:{valuesContent:("service:\n  type: " + $serviceType +
+          "\n  spec:\n    allocateLoadBalancerNodePorts: false\n")}
+      }' > "$work/restore-active-helmchartconfig.json" || return 1
+    fi
     yq -o=yaml '.' "$work/restore-active-helmchartconfig.json" \
       > "$work/restore-active-helmchartconfig.yml" || return 1
     rendered=$work/restore-active-helmchartconfig.yml
@@ -182,18 +192,12 @@ restore_restart_traefik() {
 }
 
 restore_apply_public_ingress_barrier() {
-  restore_set_public_ingress_type ClusterIP || return 1
+  restore_set_public_ingress_type ClusterIP installed || return 1
   restore_wait_public_ingress_type ClusterIP || {
     printf 'production: public Traefik ingress did not close\n' >&2
     return 1
   }
   restore_restart_traefik || return 1
-  if [[ -f $work/restore-barrier-routes.json ]]; then
-    restore_routes_apply "$work/restore-barrier-routes.json" \
-      || return 1
-    restore_reload_public_routes "$work/restore-barrier-routes.json" \
-      || return 1
-  fi
 }
 
 restore_open_public_ingress() {
@@ -273,7 +277,7 @@ restore_record_import_complete() {
 restore_mark_pending_signoff() {
   restore_state_update '
     .status="awaiting-signoff" | .phase="pending-signoff"
-    | .publicRoutesMayBeOpen=true | .writesMayHaveOpened=(.writesMayHaveOpened // false)
+    | .writesMayHaveOpened=(.writesMayHaveOpened // false)
   ' && cluster_operation_lock_update awaiting-signoff
 }
 
@@ -309,7 +313,50 @@ restore_routes_apply() {
       | jq '.metadata.labels["app.kubernetes.io/part-of"]="recipe-db"' \
       | kube --namespace kube-system apply -f - > /dev/null
   } 2> "$work/restore-route-error" || return 1
-  restore_apply_kubernetes_routes "$work/kubernetes-routes.yml"
+  restore_apply_kubernetes_routes "$work/kubernetes-routes.yml" || return 1
+}
+
+restore_delete_with_uid_precondition() {
+  local resource=$1 resource_namespace=$2 name=$3 uid=$4 api_path
+  case "$resource" in
+    ingressroute.traefik.io)
+      api_path="/apis/traefik.io/v1alpha1/namespaces/$resource_namespace/ingressroutes/$name"
+      ;;
+    job)
+      api_path="/apis/batch/v1/namespaces/$resource_namespace/jobs/$name"
+      ;;
+    configmap)
+      api_path="/api/v1/namespaces/$resource_namespace/configmaps/$name"
+      ;;
+    pod)
+      api_path="/api/v1/namespaces/$resource_namespace/pods/$name"
+      ;;
+    role)
+      api_path="/apis/rbac.authorization.k8s.io/v1/namespaces/$resource_namespace/roles/$name"
+      ;;
+    rolebinding)
+      api_path="/apis/rbac.authorization.k8s.io/v1/namespaces/$resource_namespace/rolebindings/$name"
+      ;;
+    secret)
+      api_path="/api/v1/namespaces/$resource_namespace/secrets/$name"
+      ;;
+    serviceaccount)
+      api_path="/api/v1/namespaces/$resource_namespace/serviceaccounts/$name"
+      ;;
+    *)
+      printf 'production: cannot safely delete unsupported Kubernetes resource %s\n' "$resource" >&2
+      return 1
+      ;;
+  esac
+  jq -cn --arg uid "$uid" '{
+    apiVersion:"meta.k8s.io/v1",kind:"DeleteOptions",preconditions:{uid:$uid}
+  }' > "$work/restore-delete-options.json" \
+    || return 1
+  kube --namespace "$resource_namespace" delete --raw "$api_path" \
+    -f "$work/restore-delete-options.json" > /dev/null \
+    || return 1
+  kube --namespace "$resource_namespace" wait --for=delete "$resource" "$name" \
+    --timeout="${timeout}s" > /dev/null
 }
 
 restore_apply_kubernetes_routes() {
@@ -341,8 +388,8 @@ restore_apply_kubernetes_routes() {
     [[ -n $name && -n $uid ]] || continue
     jq -e --arg name "$name" 'index($name) != null' "$desired" > /dev/null \
       && continue
-    kube --namespace "$namespace" delete ingressroute.traefik.io "$name" \
-      --ignore-not-found=true --preconditions="uid=$uid" > /dev/null || return 1
+    restore_delete_with_uid_precondition ingressroute.traefik.io "$namespace" "$name" "$uid" \
+      || return 1
   done < <(jq -r '.items[] | [.metadata.name,.metadata.uid] | @tsv' "$existing")
   kube --namespace "$namespace" get ingressroutes.traefik.io \
     -l recipe-db/traefik-managed=true -o json > "$existing" || return 1
@@ -415,6 +462,26 @@ restore_verify_installed_public_barrier() {
     and ((.status.loadBalancer.ingress // []) | length == 0)' \
     "$work/restore-barrier-service.json" > /dev/null \
     || production_fail "public ingress is not isolated behind a ClusterIP Service"
+}
+
+restore_verify_closed_ingress_service() {
+  kube --namespace kube-system get service traefik -o json \
+    > "$work/restore-closed-ingress-service.json" \
+    || production_fail "cannot inspect the closed Traefik Service before restore"
+  jq -e --slurpfile config "$work/config.json" '
+    .metadata.name == "traefik" and .metadata.namespace == "kube-system"
+    and .spec.type == "ClusterIP"
+    and ((.spec.externalIPs // []) | length == 0)
+    and ((.status.loadBalancer.ingress // []) | length == 0)
+    and (.metadata.resourceVersion | type == "string" and length > 0)
+    and all(.spec.ports[]; .nodePort == null)
+    and ([.spec.ports[] | {name,port,targetPort,protocol}] | sort_by(.port)) ==
+      (if $config[0].https then
+        [{name:"public-http",port:8081,targetPort:"public-http",protocol:"TCP"},
+         {name:"websecure",port:8443,targetPort:"websecure",protocol:"TCP"}]
+      else [{name:"web",port:80,targetPort:"web",protocol:"TCP"}] end)
+  ' "$work/restore-closed-ingress-service.json" > /dev/null \
+    || production_fail "closed Traefik Service is not safely isolated or has unexpected ports"
 }
 
 restore_remove_image_probes() {
@@ -1377,8 +1444,8 @@ restore_guard_stop() {
     restore_guard_heartbeat_pid=
   fi
   if [[ -n $expired_guard ]]; then
-    kube delete job "$restore_guard_name" --preconditions="uid=$expired_guard" \
-      --wait=true --timeout="${timeout}s" > /dev/null || return 1
+    restore_delete_with_uid_precondition job "$namespace" "$restore_guard_name" "$expired_guard" \
+      || return 1
   else
     kube delete job "$restore_guard_name" --wait=true --timeout="${timeout}s" > /dev/null || return 1
   fi
@@ -1397,8 +1464,8 @@ restore_guard_stop() {
   if [[ -n $expired_guard ]]; then
     while IFS=$'\t' read -r resource_namespace resource_kind resource_name resource_uid; do
       resource_kind=${resource_kind,,}
-      kube --namespace "$resource_namespace" delete "$resource_kind" "$resource_name" \
-        --preconditions="uid=$resource_uid" --ignore-not-found > /dev/null || return 1
+      restore_delete_with_uid_precondition "$resource_kind" "$resource_namespace" \
+        "$resource_name" "$resource_uid" || return 1
     done < <(jq -r '.items[] |
       [.metadata.namespace,.kind,.metadata.name,.metadata.uid] | @tsv' \
       "$work/restore-validated-guard-resources.json")
@@ -1436,10 +1503,12 @@ restore_guard_validate_expired() {
   local name="recovery-guard-$backup_id"
   local reassert_barrier=${1:-false}
   local expected resource_kind resource_name resource_namespace
+  # A retry has a new operation Lease UID; the expired guard retains the previous UID.
   local guard_spec_check='
     def guard_containers:
       [.containers[] | {name,image,command,
-        env: [.env[] | {name,value:(.value // ""),valueFrom}]}];
+        env: [.env[] | select(.name != "OPERATION_UID") |
+          {name,value:(.value // ""),valueFrom}]}];
     def matches_guard($wanted):
       .serviceAccountName == $wanted.serviceAccountName
       and .restartPolicy == $wanted.restartPolicy
@@ -2426,15 +2495,33 @@ restore_reload_public_routes() {
 restore_verify_configured_routes() {
   local expected=$1 secret=$2 actual=$3
   kube --namespace kube-system get secret recipe-db-routes -o json > "$secret" \
-    || return 1
+    || {
+      printf 'production: cannot inspect the configured public route Secret\n' >&2
+      return 1
+    }
   jq -e '.metadata.labels["app.kubernetes.io/part-of"] == "recipe-db"
     and (.data["routes.yml"] | type == "string")' "$secret" > /dev/null \
-    || return 1
+    || {
+      printf 'production: configured public route Secret is missing or malformed\n' >&2
+      return 1
+    }
   jq -er '.data["routes.yml"] | @base64d' "$secret" > "$actual" \
-    || return 1
-  restore_routes_canonical "$expected" > "$expected.canonical" \
-    && restore_routes_canonical "$actual" > "$actual.canonical" \
-    && cmp -s "$expected.canonical" "$actual.canonical"
+    || {
+      printf 'production: configured public route Secret cannot be decoded\n' >&2
+      return 1
+    }
+  if ! restore_routes_canonical "$expected" > "$expected.canonical"; then
+    printf 'production: expected public routes are malformed\n' >&2
+    return 1
+  fi
+  if ! restore_routes_canonical "$actual" > "$actual.canonical"; then
+    printf 'production: configured public routes are malformed\n' >&2
+    return 1
+  fi
+  cmp -s "$expected.canonical" "$actual.canonical" || {
+    printf 'production: configured public routes differ from the expected restore barrier\n' >&2
+    return 1
+  }
 }
 
 restore_routes_canonical() {
@@ -2592,6 +2679,7 @@ restore_expose_readonly_routes() {
     -p '{"spec":{"ports":[{"port":80,"targetPort":8000}]}}' > /dev/null || return 1
   restore_routes_apply "$work/restore-final-routes.json" || return 1
   restore_reload_public_routes "$work/restore-final-routes.json" || return 1
+  restore_state_update '.publicRoutesMayBeOpen=true' || return 1
   restore_open_public_ingress
 }
 
@@ -2966,7 +3054,7 @@ restore_reopen() {
     and .readChecks.status == "passed"
     and (.writesMayHaveOpened // false) == false' \
     "$restore_state/restore-state.json" > /dev/null \
-    || production_fail "reopening requires a pending restore with passed read checks and no previous reopen attempt; inspect restore-status"
+    || production_fail "reopening requires a pending restore with completed import and passed read-only checks; inspect restore-status"
   [[ $confirmation == "OPEN-RESTORE-$backup_id-$lock_holder" ]] \
     || production_fail "reopening requires OPEN-RESTORE-<backup-id>-<holder> confirmation"
   restore_guard_assert_absent \
@@ -3385,7 +3473,8 @@ restore_run() {
     restore_started=true
   fi
   restore_barrier=true
-  restore_apply_public_ingress_barrier
+  restore_apply_public_ingress_barrier \
+    || production_fail "restore public barrier did not become active; isolate ingress immediately"
   restore_verify_installed_public_barrier
   restore_current_phase=installing-barrier
   if [[ $mode != migration-recovery ]]; then restore_phase "$restore_current_phase"; fi
@@ -3399,25 +3488,26 @@ restore_run() {
     elif .kind == "Service" and .metadata.name == "recipe-db-internal" then
       (.spec.ports[] | select(.name == "web").targetPort) = 3000
     else . end' "$work/rendered.yml" > "$work/infrastructure.yml"
+  if [[ $target == pi ]]; then
+    if [[ $mode != migration-recovery ]]; then restore_phase storage-preflight; fi
+    production_storage_preflight
+    production_storage_prepare_claims "$work/rendered.yml"
+  fi
   restore_barrier=true
   apply_acme_contact
   kube --namespace kube-system apply -f "$work/infrastructure.yml" > /dev/null
-  wait_traefik
   restore_set_public_ingress_type ClusterIP \
     || production_fail "public Traefik ingress could not be closed before restore preparation"
   restore_wait_public_ingress_type ClusterIP \
     || production_fail "public Traefik ingress reopened during restore preparation"
   restore_restart_traefik \
     || production_fail "Traefik could not restart immediately after closing public ingress"
+  wait_traefik
   restore_routes_apply "$work/restore-barrier-routes.json"
   restore_reload_public_routes "$work/restore-barrier-routes.json" \
     || production_fail "restore public barrier did not become active; isolate ingress immediately"
   restore_verify_installed_public_barrier
-  if [[ $target == pi ]]; then
-    if [[ $mode != migration-recovery ]]; then restore_phase storage-preflight; fi
-    production_storage_preflight
-    production_storage_prepare_claims "$work/rendered.yml"
-  fi
+  if [[ $target == pi ]]; then restore_verify_closed_ingress_service; fi
   if [[ $mode != migration-recovery ]]; then restore_phase installing-barrier; fi
   restore_stop_forwards
   if [[ $mode != migration-recovery ]]; then
@@ -3514,7 +3604,7 @@ restore_run() {
   # Store PIDs in this shell rather than a command-substitution subshell.
   restore_forward deployment/traefik 3000 "$work/restore-forward.log" > "$work/restore-port"
   restore_graphql_port=$(cat "$work/restore-port")
-  restore_wait_reads
+  restore_wait_reads || production_fail "restored data did not pass release read-only verification"
   restore_verifier_dependencies_stop \
     || production_fail "temporary verifier dependencies could not be stopped after verification"
   backup_verify_recovered_workloads "$(jq -c '[.[].name]' "$work/prior-workloads.json")" maintenance \
@@ -3575,8 +3665,10 @@ restore_run() {
     || production_fail "cannot durably authorize completed restore guard shutdown"
   restore_guard_check || production_fail "recovery shutdown guard was lost before handoff"
   restore_guard_stop || production_fail "restore is pending sign-off but the recovery guard could not be stopped"
-  restore_expose_readonly_routes \
-    || production_fail "read-only public routes could not be safely exposed; restore remains pending sign-off"
+  if [[ $restore_read_check_result == passed ]]; then
+    restore_expose_readonly_routes \
+      || production_fail "read-only public routes could not be safely exposed; restore remains pending sign-off"
+  fi
   if [[ $mode == cutover ]]; then
     restore_current_phase=cutover-backup-capture
     snapshot=$cutover_snapshot
@@ -3585,15 +3677,22 @@ restore_run() {
   restore_started=false
   recovery_started=false
   $release_sources_from_git && source_flag="--release-sources-from-git "
-  printf 'production: restore %s verified with read-only checks; awaiting operator sign-off; GraphQL remains in maintenance and public reads are available; writes have not been opened by this operation; state %s/restore-state.json; Lease holder %s retained\n' \
-    "$expected" "$state" "$lock_holder"
-  printf 'Inspect status, then explicitly approve reopening:\n'
+  if [[ $restore_read_check_result == passed ]]; then
+    printf 'production: restore %s verified with read-only checks; awaiting operator sign-off; GraphQL remains in maintenance and public reads are available; writes have not been opened by this operation; state %s/restore-state.json; Lease holder %s retained\n' \
+      "$expected" "$state" "$lock_holder"
+  else
+    printf 'production: restore %s has no read-only verifier; public ingress remains blocked and cannot be reopened; inspect state %s/restore-state.json and resolve the missing verifier; Lease holder %s retained\n' \
+      "$expected" "$state" "$lock_holder"
+  fi
   printf '  mise run production-k3d %srestore-status %s %s\n' \
     "$source_flag" "$(release_migration_shell_quote "$values")" \
     "$(release_migration_shell_quote "$state")"
-  printf '  mise run production-k3d %srestore-reopen %s %s %s\n' \
-    "$source_flag" \
-    "$(release_migration_shell_quote "$values")" \
-    "$(release_migration_shell_quote "$state")" \
-    "$(release_migration_shell_quote "OPEN-RESTORE-$expected-$lock_holder")"
+  if [[ $restore_read_check_result == passed ]]; then
+    printf 'Inspect status, then explicitly approve reopening:\n'
+    printf '  mise run production-k3d %srestore-reopen %s %s %s\n' \
+      "$source_flag" \
+      "$(release_migration_shell_quote "$values")" \
+      "$(release_migration_shell_quote "$state")" \
+      "$(release_migration_shell_quote "OPEN-RESTORE-$expected-$lock_holder")"
+  fi
 }

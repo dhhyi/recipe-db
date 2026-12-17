@@ -216,7 +216,7 @@ recovery_assert_lease() {
   cluster_operation_lock_holder=$lock_holder
 }
 
-recovery_install_barrier() {
+recovery_stage_ingress_secret() {
   kube get secret recipe-db-runtime -o json > "$work/recovery-runtime-secret.json" \
     2> "$work/recovery-runtime-secret-error" || return 1
   jq -ej --arg ns "$namespace" '
@@ -225,17 +225,29 @@ recovery_install_barrier() {
     .data["graphql-ingress-secret"] | @base64d |
     select(test("^[A-Za-z0-9_-]{43}$"))' \
     "$work/recovery-runtime-secret.json" > "$work/graphql-ingress-secret" || {
-    printf 'production: cannot stage the existing owned runtime ingress credential; no credential rotation is allowed during reset\n' >&2
+    printf 'production: cannot stage the existing owned runtime ingress credential; no credential rotation is allowed during recovery\n' >&2
     return 1
   }
+}
+
+recovery_install_barrier() {
+  recovery_stage_ingress_secret || return 1
   routes || return 1
   restore_build_public_barrier_routes "$work/routes.yml" "$work/restore-barrier-routes.json" \
     "$(jq -er 'select(.name == "images") | .devcontainer.ports[0]' "$work/projects.jsonl")"
   restore_validate_public_barrier "$work/restore-barrier-routes.json" \
     || production_fail "cannot construct recovery public barrier"
   restore_barrier=true
-  restore_apply_public_ingress_barrier || return 1
-  restore_verify_installed_public_barrier || return 1
+  if ! restore_apply_public_ingress_barrier; then
+    restore_stop_forwards || return 1
+    return 1
+  fi
+  restore_routes_apply "$work/restore-barrier-routes.json" || return 1
+  restore_reload_public_routes "$work/restore-barrier-routes.json" || return 1
+  if ! restore_verify_installed_public_barrier; then
+    restore_stop_forwards || return 1
+    return 1
+  fi
   restore_stop_forwards
   kube --namespace kube-system patch service recipe-db-internal --type=strategic \
     -p '{"spec":{"ports":[{"port":80,"targetPort":3000}]}}' > /dev/null
@@ -739,6 +751,9 @@ recovery_validate_pending_restore_handoff() {
     fi
     production_secrets
     render
+    recovery_stage_ingress_secret \
+      || production_fail "pending restore ingress credential could not be staged"
+    routes || production_fail "pending restore routes could not be rendered"
     yq -o=json -I=0 'select(.kind == "Deployment")' "$work/rendered.yml" \
       | jq -s '[.[] | {name:.metadata.name}]' > "$work/prior-workloads.json"
     restore_guard_validate_expired true \

@@ -211,7 +211,7 @@ SH
 @test "normal source cluster deploy retains its current-checkout contract without immutable-source flag" {
   mkdir -p "$result_directory"
   local driver=driver.sh source_values=source.yaml release=immutable-release
-  sed -n '/^phase=source-cluster/,/^phase=source-verifier-seed$/p' .scripts/backup-recovery-k3d.sh \
+  sed -n '/^phase=source-cluster/,/^phase=source-ratings-readiness$/p' .scripts/backup-recovery-k3d.sh \
     | sed '$d' > source-cluster-steps.sh
   run_logged() {
     shift
@@ -282,7 +282,7 @@ SH
     sed -n '/^run_logged() {/,/^}/p' .scripts/backup-recovery-k3d.sh
     sed -n "/^phase='release-preflight'/,/^phase=source-cluster$/p" \
       .scripts/backup-recovery-k3d.sh | sed '$d'
-    sed -n '/^phase=source-cluster$/,/^phase=source-verifier-seed$/p' \
+    sed -n '/^phase=source-cluster$/,/^phase=source-ratings-readiness$/p' \
       .scripts/backup-recovery-k3d.sh | sed '$d'
   } >> preflight-guards.sh
   SOURCE_METADATA_COMPATIBLE=false run bash preflight-guards.sh
@@ -893,6 +893,107 @@ SH
   graphql_at values.json 'mutation { deleteRecipe(id: "test") }'
   run grep -Fx -- '--retry' "$FIXTURE_ROOT/curl-arguments"
   [ "$status" -eq 1 ]
+}
+
+@test "Ratings availability evidence requires the five services before and after outage" {
+  use_mise_tools
+  sed -n '/^ratings_graphql_state_matches() {/,/^}/p' \
+    .scripts/backup-recovery-k3d.sh > ratings-state-function.sh
+  # shellcheck source=/dev/null
+  source ./ratings-state-function.sh
+  jq -n '{
+    data:{onlineServices:["ratings","images","images-edit","recipes-edit","inspirations"],
+      ratings:true,images:true,editors:true,all:true}
+  }' > ratings-ready.json
+  jq -n '{
+    data:{onlineServices:["images","images-edit","recipes-edit","inspirations"],
+      ratings:false,images:true,editors:true,all:false}
+  }' > ratings-unavailable.json
+  ratings_graphql_state_matches ratings-ready.json ready
+  ratings_graphql_state_matches ratings-unavailable.json unavailable
+  ratings_graphql_state_matches ratings-ready.json recovered
+  local service field
+  for service in ratings images images-edit recipes-edit inspirations; do
+    jq --arg service "$service" '.data.onlineServices -= [$service]' \
+      ratings-ready.json > ratings-incomplete.json
+    run ratings_graphql_state_matches ratings-incomplete.json ready
+    [ "$status" -ne 0 ]
+  done
+  for service in images images-edit recipes-edit inspirations; do
+    jq --arg service "$service" '.data.onlineServices -= [$service]' \
+      ratings-unavailable.json > ratings-incomplete.json
+    run ratings_graphql_state_matches ratings-incomplete.json unavailable
+    [ "$status" -ne 0 ]
+  done
+  jq '.data.onlineServices += ["ratings"]' \
+    ratings-unavailable.json > ratings-incomplete.json
+  run ratings_graphql_state_matches ratings-incomplete.json unavailable
+  [ "$status" -ne 0 ]
+  for field in ratings images editors all; do
+    jq --arg field "$field" '.data[$field]=false' \
+      ratings-ready.json > ratings-incomplete.json
+    run ratings_graphql_state_matches ratings-incomplete.json ready
+    [ "$status" -ne 0 ]
+  done
+  for field in ratings all; do
+    jq --arg field "$field" '.data[$field]=true' \
+      ratings-unavailable.json > ratings-incomplete.json
+    run ratings_graphql_state_matches ratings-incomplete.json unavailable
+    [ "$status" -ne 0 ]
+  done
+  for field in images editors; do
+    jq --arg field "$field" '.data[$field]=false' \
+      ratings-unavailable.json > ratings-incomplete.json
+    run ratings_graphql_state_matches ratings-incomplete.json unavailable
+    [ "$status" -ne 0 ]
+  done
+}
+
+@test "Ratings availability evidence preserves completed states after a later check fails" {
+  use_mise_tools
+  sed -n '/^record_ratings_availability_state() {/,/^}/p' \
+    .scripts/backup-recovery-k3d.sh > ratings-record-function.sh
+  sed -n '/^record_ratings_route_status() {/,/^}/p' \
+    .scripts/backup-recovery-k3d.sh >> ratings-record-function.sh
+  sed -n '/^write_result() {/,/^}/p' \
+    .scripts/backup-recovery-k3d.sh >> ratings-record-function.sh
+  # shellcheck source=/dev/null
+  source ./ratings-record-function.sh
+  export result_directory="$FIXTURE_ROOT/results"
+  mkdir -p "$result_directory"
+  printf 'null\n' > "$result_directory/ratings-availability.json"
+  printf '[]\n' > "$result_directory/phases.json"
+  : > "$result_directory/verifier-results.jsonl"
+  jq -n '{data:{onlineServices:["ratings","images","images-edit","recipes-edit","inspirations"],
+    ratings:true,images:true,editors:true,all:true}}' > ratings-ready.json
+  jq -n '{data:{onlineServices:["images","images-edit","recipes-edit","inspirations"],
+    ratings:false,images:true,editors:true,all:false}}' > ratings-unavailable.json
+  record_ratings_availability_state ready ratings-ready.json
+  record_ratings_route_status ready 200
+  record_ratings_availability_state unavailable ratings-unavailable.json
+  jq -e '.ready.ratings == true and .unavailable.ratings == false
+    and .recovered == null and .routeStatusCodes.ready == 200
+    and (.routeStatusCodes | has("unavailable") | not)' \
+    "$result_directory/ratings-availability.json"
+
+  release=test-release candidate_release=test-candidate
+  source_cluster=source-cluster target_cluster=target-cluster
+  backup_id=test-backup revision=test-revision
+  source_container=source-container target_container=target-container
+  source_http_port=3001 target_http_port=3002
+  source_api_port=3003 target_api_port=3004
+  phase=source-ratings-readiness started=2025-01-01T00:00:00Z
+  started_epoch=$(date +%s)
+  cleanup_succeeded=false source_cleanup=skipped target_cleanup=skipped
+  files_cleanup=skipped
+  write_result false
+  jq -e '.success == false
+    and .ratingsAvailability.ready.ratings == true
+    and .ratingsAvailability.unavailable.ratings == false
+    and .ratingsAvailability.recovered == null
+    and .ratingsAvailability.routeStatusCodes.ready == 200
+    and (.ratingsAvailability.routeStatusCodes | has("unavailable") | not)' \
+    "$result_directory/result.json"
 }
 
 @test "rehearsal retrieves uploaded packages from the deployment remote directory" {

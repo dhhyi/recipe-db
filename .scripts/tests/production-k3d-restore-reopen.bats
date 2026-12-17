@@ -140,22 +140,39 @@ EOF
   [ ! -e "$MOCK_LOG.lease" ]
 }
 
-@test "historical restore with unavailable verifier requires the explicit reopen command" {
+@test "restore with unavailable verifier cannot reopen public access" {
   restore_fixture
+  set_value '.timeoutSeconds=8'
   unset MOCK_RELEASE_SCHEMA_3
   run_restore
-  [ "$status" -eq 0 ]
-  jq -e '.status == "awaiting-signoff" and .readChecks.status == "unavailable"
-    and .writesMayHaveOpened == false' "$RESTORE_STATE/restore-state.json"
+  [ "$status" -ne 0 ]
+  jq -e '.status == "recovery-required" and .phase == "verifying-reads"
+    and .readChecks.status == "unavailable"
+    and .writesMayHaveOpened == false and .publicRoutesMayBeOpen == false' \
+    "$RESTORE_STATE/restore-state.json"
+  restore_public_ingress_closed
   local holder
   holder=$(jq -r .holder "$RESTORE_STATE/restore-state.json")
   run bash .scripts/production-k3d.sh restore-reopen "$VALUES" "$RESTORE_STATE" \
     "OPEN-RESTORE-$RESTORE_ID-$holder"
+  [ "$status" -ne 0 ]
+  [[ $output == *"passed read-only checks"* ]]
+  jq -e '.status == "recovery-required" and .phase == "verifying-reads"
+    and .readChecks.status == "unavailable"
+    and .writesMayHaveOpened == false and .publicRoutesMayBeOpen == false' \
+    "$RESTORE_STATE/restore-state.json"
+  restore_public_ingress_closed
+  [ -e "$MOCK_LOG.lease" ]
+  export MOCK_RELEASE_SCHEMA_3=true
+  run bash .scripts/production-k3d.sh restore-recheck "$VALUES" "$RESTORE_STATE" \
+    "RECHECK-RESTORE-$RESTORE_ID"
   [ "$status" -eq 0 ]
-  jq -e '.status == "succeeded" and .readChecks.status == "unavailable"
-    and .writesMayHaveOpened == true' "$RESTORE_STATE/restore-state.json"
+  [[ $output == *"read-only recheck passed"* ]]
+  jq -e '.status == "awaiting-signoff" and .readChecks.status == "passed"
+    and .writesMayHaveOpened == false' "$RESTORE_STATE/restore-state.json"
+  [ -e "$MOCK_LOG.lease" ]
   run bash .scripts/production-k3d.sh deploy "$VALUES" "$ARTIFACT"
-  [ "$status" -eq 0 ]
+  [ "$status" -ne 0 ]
 }
 
 @test "failed reopening records possible writes and retains ownership behind maintenance" {

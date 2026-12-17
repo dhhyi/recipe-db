@@ -4187,16 +4187,18 @@ release_recovery_reopen() {
     ((.status == "recovered" and .phase == "migration-recovered")
       or (.status == "recovery-required" and .phase == "migration-reopen-failed"))
     and .migrationRecovery.status == "verified"
+    and .migrationRecovery.readChecks.status == "passed"
     and .migrationRecovery.candidateAborted == true
     and .migrationRecovery.previousRelease == $previous
   ' "$snapshot/backup-state.json" > /dev/null \
-    || production_fail "reopening requires a verified complete recovery with the candidate aborted"
+    || production_fail "reopening requires a verified complete recovery with passed read-only checks and the candidate aborted"
   release_require_reopen_lease_phase
   [[ $confirmation == "OPEN-RECOVERY-$backup_id-$revision" ]] \
     || production_fail "reopening requires OPEN-RECOVERY-<backup-id>-<previous-release-revision> confirmation"
   release_migration_claim_acquire
   release_load_operation "$1" "$previous"
   jq -e '.migrationRecovery.status == "verified"
+    and .migrationRecovery.readChecks.status == "passed"
     and ((.status == "recovered" and .phase == "migration-recovered")
       or (.status == "recovery-required" and .phase == "migration-reopen-failed"))' \
     "$snapshot/backup-state.json" > /dev/null \
@@ -4296,6 +4298,7 @@ release_recovery_reopen() {
 release_recovery_is_reopened() {
   jq -e '.status == "recovered" and .phase == "migration-reopened"
     and .migrationRecovery.status == "reopened" and .migrationRecovery.phase == "reopened"
+    and .migrationRecovery.readChecks.status == "passed"
     and .migrationRecovery.candidateAborted == true
     and .migrationRecovery.backupId == .backupId
     and (.candidate.artifact | type == "string"
@@ -5651,6 +5654,28 @@ release_reopen() {
         else true end)))
   ' "$work/release-deployments.json" > /dev/null \
     || production_fail "candidate GraphQL barrier is not ready"
+  render
+  production_secrets
+  kube get secret recipe-db-runtime -o json > "$work/reopen-runtime-secret.json" \
+    || production_fail "cannot inspect the retained runtime Secret before reopening"
+  jq -e --arg ns "$namespace" '
+    .metadata.namespace == $ns
+    and .metadata.labels["app.kubernetes.io/part-of"] == "recipe-db"
+  ' "$work/reopen-runtime-secret.json" > /dev/null \
+    || production_fail "retained runtime Secret is not owned by this application namespace"
+  jq -er '.data["graphql-ingress-secret"] | @base64d |
+    select(test("^[A-Za-z0-9_-]{43}$"))' "$work/reopen-runtime-secret.json" \
+    > "$work/graphql-ingress-secret" \
+    || production_fail "retained GraphQL ingress credential is invalid; refusing to reopen"
+  jq -er '.data["typesense-api-key"] | @base64d |
+    select(test("^[0-9a-f]{64}$"))' "$work/reopen-runtime-secret.json" \
+    > "$work/typesense-api-key" \
+    || production_fail "retained Typesense credential is invalid; refusing to reopen"
+  if $monitoring_enabled; then
+    production_read_grafana_password "$work/reopen-runtime-secret.json"
+  fi
+  routes
+  annotate_credentials
   release_mutation_started=true
   release_state_write release-ready ready \
     "$(jq -cn --arg startedAt "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
@@ -5663,9 +5688,6 @@ release_reopen() {
     cluster_operation_lock_update recovery-required || true
     production_fail "candidate reopen failed; access was reblocked where possible and recovery state and Lease remain"
   fi
-  render
-  routes
-  annotate_credentials
   if ! restore_open_public_ingress; then
     release_reblock_graphql_maintenance || true
     release_state_write recovery-required ingress-reopen-failed '{}' || true

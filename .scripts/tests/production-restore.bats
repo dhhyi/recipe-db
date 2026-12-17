@@ -143,6 +143,7 @@ set -euo pipefail
 source "$FIXTURE_ROOT/.scripts/production-restore.sh"
 work="$FIXTURE_ROOT/work"
 namespace=recipe-db
+timeout=1
 kube() {
   printf '%s\n' "$*" >> "$MOCK_LOG"
   case "$*" in
@@ -150,12 +151,13 @@ kube() {
       [[ ${FAIL_ROUTE_APPLY:-false} != true ]] || return 1 ;;
     *"get ingressroutes.traefik.io"*)
       cat "$work/kubernetes-routes-api.json" ;;
-    *"delete ingressroute.traefik.io"*)
-      [[ "$*" == *"stale"* && "$*" == *"--preconditions=uid=stale-uid"* ]]
+    *"delete --raw /apis/traefik.io/v1alpha1/namespaces/recipe-db/ingressroutes/stale "*)
+      jq -e '.preconditions.uid == "stale-uid"' "${*: -1}" > /dev/null
       [[ ${FAIL_ROUTE_DELETE:-false} != true ]] || return 1
       jq 'del(.items[] | select(.metadata.name == "stale"))' \
         "$work/kubernetes-routes-api.json" > "$work/kubernetes-routes-api.next"
       mv "$work/kubernetes-routes-api.next" "$work/kubernetes-routes-api.json" ;;
+    *"wait --for=delete ingressroute.traefik.io stale"*) ;;
   esac
 }
 restore_apply_kubernetes_routes "$work/kubernetes-routes.json"
@@ -163,8 +165,10 @@ EOF
   run bash reconcile-routes.sh
   [ "$status" -eq 0 ]
   grep -q '^--namespace recipe-db apply -f ' "$MOCK_LOG"
-  grep -q 'delete ingressroute.traefik.io stale --ignore-not-found=true --preconditions=uid=stale-uid' "$MOCK_LOG"
-  run ! grep -q 'delete ingressroute.traefik.io keep' "$MOCK_LOG"
+  grep -q 'delete --raw /apis/traefik.io/v1alpha1/namespaces/recipe-db/ingressroutes/stale' "$MOCK_LOG"
+  jq -e '.apiVersion == "meta.k8s.io/v1" and .kind == "DeleteOptions"
+    and .preconditions.uid == "stale-uid"' work/restore-delete-options.json
+  run ! grep -q 'ingressroutes/keep' "$MOCK_LOG"
   : > "$MOCK_LOG"
   jq '.items += [{metadata:{name:"stale",namespace:"recipe-db",uid:"stale-uid",
     labels:{"recipe-db/traefik-managed":"true"}},spec:{}}]' \
@@ -2152,11 +2156,12 @@ restore_reload_public_routes() {
   echo reload >> "$MOCK_LOG"
   [[ ${FAIL_RELOAD:-false} == false ]]
 }
+restore_state_update() { echo state >> "$MOCK_LOG"; }
 restore_expose_readonly_routes
 EOF
   run bash route-exposure-harness.sh
   [ "$status" -eq 0 ]
-  [ "$(cat "$MOCK_LOG")" = $'patch\napply\nreload\nopen' ]
+  [ "$(cat "$MOCK_LOG")" = $'patch\napply\nreload\nstate\nopen' ]
   : > "$MOCK_LOG"
   FAIL_RELOAD=true run bash route-exposure-harness.sh
   [ "$status" -ne 0 ]
