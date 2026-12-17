@@ -36,7 +36,7 @@ Run `mise run sync-ignore-files` to synchronize generated ignore files. Declare 
 
 Run `mise run merge-graphql-schemas` to distribute the GraphQL schema to projects declaring `graphqlSchema`.
 
-Run `mise run sync-tailwind` to synchronize shared Tailwind sources. See the [Tailwind guidance](design/README.md#tailwind-css) for declaring sources and exclusions.
+Run `mise run sync-tailwind` to synchronize shared Tailwind sources. See the [shared styling guide](docs/guides/shared-styling.md#contributing-frontend-styles) for declaring sources and exclusions.
 
 ## Bazel rule freshness
 
