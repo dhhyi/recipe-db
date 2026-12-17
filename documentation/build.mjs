@@ -131,7 +131,17 @@ for (const source of files.sort()) {
       `${source}: Markdown source resolves to an ignored or private path`,
     );
   }
-  const { data, body } = frontmatter(source, await readFile(resolved, "utf8"));
+  const { data: frontmatterData, body } = frontmatter(
+    source,
+    await readFile(resolved, "utf8"),
+  );
+  const data =
+    source.toLowerCase() === "readme.md"
+      ? {
+          publish: true,
+          eleventyNavigation: { key: "Home", order: 1 },
+        }
+      : frontmatterData;
   if (data.publish !== true) continue;
   const nav = data.eleventyNavigation;
   if (
