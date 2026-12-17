@@ -17,6 +17,7 @@ Related reading: [Project checks, tests, and formatting](../../CONTRIBUTING.md#p
 - [Backend testing](#backend-testing)
 - [Frontend testing](#frontend-testing)
   - [Three testing buckets](#three-testing-buckets)
+  - [Storybook and shared components](#storybook-and-shared-components)
   - [Choosing where a test belongs](#choosing-where-a-test-belongs)
   - [Assertion boundaries](#assertion-boundaries)
   - [Screenshots and explicit assertions](#screenshots-and-explicit-assertions)
@@ -59,7 +60,15 @@ Choose the lowest boundary that reliably protects the intended behavior. Do not 
 
 The bucket describes what a test verifies, not merely how its environment starts. A mocked browser suite may use an application served by the running stack while intercepting its backend requests.
 
-Keep coverage with the application or component that owns the behavior. Shared-component internals belong with the shared component; application wiring belongs with the application. Follow the [Design testing guidance](../../design/README.md#storybook) for Storybook and standalone component-browser tests.
+Keep coverage with the application or component that owns the behavior. Shared-component internals belong with the shared component; application wiring belongs with the application.
+
+### Storybook and shared components
+
+Use Storybook's theme switch to review every story in light and dark mode. Stories describe distinct component states and follow the selected theme; do not hard-code themes or create separate light and dark stories.
+
+Story `play` functions also run when a story opens in the published Storybook. Keep them assertion-only: verify the initial rendered state without clicking, typing, scrolling, resizing or otherwise driving interactions. Put browser interaction scenarios in separate Vitest Browser tests.
+
+Use deterministic, isolated fixtures for data-fetching stories; unexpected requests must fail rather than reach application services. Keep app-specific header wiring and assembled-page visual permutations in browser tests against the owning application's real renderer. Reserve E2E for representative cross-application navigation, shared-layout smoke checks and assembled-page screenshots protecting a distinct full-stack integration risk.
 
 ### Choosing where a test belongs
 
