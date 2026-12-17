@@ -8,8 +8,9 @@ fi
 
 project_root=$(cd -- "$(dirname -- "$0")/.." && pwd -P)
 cd "$project_root"
+source .scripts/lib/project-documentation.sh
 
-mapfile -t staged_files < <(git diff --cached --name-only)
+mapfile -t staged_files < <(git diff --cached --name-only --no-renames)
 if ((${#staged_files[@]} == 0)); then
   exit 0
 fi
@@ -19,6 +20,9 @@ for file in "${staged_files[@]}"; do
   [[ "$file" == */* ]] || continue
   project=${file%%/*}
   [[ -f "$project/.project.yaml" ]] || continue
+  if [[ "$project" != documentation ]] && is_project_documentation "$file"; then
+    continue
+  fi
   case " ${projects[*]} " in
     *" $project "*) ;;
     *) projects+=("$project") ;;

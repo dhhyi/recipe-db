@@ -45,6 +45,7 @@ setup_bazel_fixture() {
   mkdir -p .scripts/tests .mise/tasks example other deploy message-bus graphql/.devcontainer \
     graphql/src graphql/testdata .scripts/lib .scripts/templates \
     .scripts/tests/fixtures/migrator-packaging
+  cp "$BATS_TEST_DIRNAME/../lib/project-documentation.sh" .scripts/lib/
   touch .scripts/tests/test_helper.bash .scripts/test-scripts.sh .scripts/run-script-test.sh
   cat > .scripts/tests/example.bats << 'EOF'
 #!/usr/bin/env bats

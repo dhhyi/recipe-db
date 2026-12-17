@@ -432,6 +432,7 @@ precommit:
   suite_inputs:
     .scripts/tests/precommit.bats:
       - .scripts/precommit.sh
+      - .scripts/lib/project-documentation.sh
       - .scripts/bazel.sh
       - .scripts/format-check.sh
       - .scripts/format-files.sh
@@ -513,6 +514,7 @@ formatting:
       - .scripts/format-check.sh
       - .scripts/format-files.sh
       - .scripts/generate-bazel-build.sh
+      - .scripts/lib/project-documentation.sh
       - .scripts/integration-dependencies.py
       - .scripts/project-schema.json
       - .scripts/run-in-devcontainer.sh
@@ -553,6 +555,7 @@ tooling:
       - ":(glob)*/.project.yaml"
     .scripts/tests/generate-bazel-build.bats: &generate_bazel_build_inputs
       - .scripts/generate-bazel-build.sh
+      - .scripts/lib/project-documentation.sh
       - .scripts/sync-playwright-profiles.sh
       - .scripts/create-auth-accounts.sh
       - .scripts/create-auth-test-fixture.sh
