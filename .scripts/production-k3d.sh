@@ -2417,6 +2417,11 @@ maintenance_enter() {
   lock_holder=$backup_id
   cluster_operation_lock_acquire "$lock_holder" backup "$artifact"
   locked=true
+  if [[ $target = pi ]]; then production_storage_preflight; fi
+  application_project_metadata_to_jsonl "$release_root" "$work/projects.jsonl"
+  backup_role_inventory
+  backup_capture_workloads "$artifact"
+  backup_check_capacity "$parent"
   mkdir -m 700 -- "$snapshot" || production_fail "could not create private maintenance state directory"
   started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   config_sha256=$(sha256sum "$work/config.json")
@@ -2443,11 +2448,6 @@ maintenance_enter() {
   retain_lock=true
   cluster_operation_lock_update maintenance-entry-barrier || return 1
   restore_apply_public_ingress_barrier || return 1
-  if [[ $target = pi ]]; then production_storage_preflight; fi
-  application_project_metadata_to_jsonl "$release_root" "$work/projects.jsonl"
-  backup_role_inventory
-  backup_capture_workloads "$artifact"
-  backup_check_capacity "$parent"
   if ! jq --arg startedAt "$started_at" \
     --slurpfile workloads "$work/prior-workloads.json" \
     --slurpfile pvcs "$work/backup-pvcs.jsonl" \
