@@ -10,7 +10,7 @@ To keep a pull request in draft, open it as a draft with `[WIP]` in the title. R
 
 ## Frontend design
 
-Follow the [design guidelines](design/README.md) when designing or changing a frontend.
+Follow the [design guidelines](docs/guides/design.md) when designing or changing a frontend.
 
 ## Documentation
 

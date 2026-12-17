@@ -2,7 +2,7 @@
 
 ## Frontend design
 
-Before designing or changing a frontend, read and follow the [design guidelines](design/README.md).
+Before designing or changing a frontend, read and follow the [design guidelines](docs/guides/design.md).
 
 ## README changes
 
