@@ -1,4 +1,11 @@
-# Demo Data
+---
+publish: true
+eleventyNavigation:
+  key: demo-data
+  parent: Projects
+---
+
+# `demo-data`
 
 Generates demo recipes, ratings, inspirations and images via the GraphQL API. Implemented in Python using a codegen'd GraphQL client ([ariadne-codegen](https://github.com/mirumee/ariadne-codegen)).
 
@@ -17,3 +24,7 @@ If recipe data already exists, the script asks for confirmation before deleting 
 ```sh
 FORCE_DELETE=1 mise run seed-demodata
 ```
+
+## Related documents
+
+- [Project overview](../docs/projects.md)

@@ -1,11 +1,11 @@
 ---
 publish: true
 eleventyNavigation:
-  key: Recipes
+  key: recipes
   parent: Projects
 ---
 
-# Recipes
+# `recipes`
 
 Recipe storage service implemented in [Elixir](https://elixir-lang.org/) with [Plug](https://hexdocs.pm/plug/), [Bandit](https://hexdocs.pm/bandit/), and [SQLite](https://sqlite.org/) through [Exqlite](https://hexdocs.pm/exqlite/).
 
@@ -29,6 +29,10 @@ Run unit tests with:
 mise run in-devcontainer recipes test
 ```
 
-Integration testing in [`recipes-test`](../recipes-test) uses [Venom](https://github.com/ovh/venom).
+Integration testing in [`recipes-test`](../recipes-test/README.md) uses [Venom](https://github.com/ovh/venom).
+
+## Related documents
+
+- [Project overview](../docs/projects.md)
 
 Still open: versioning of recipe data and rollback of edits.

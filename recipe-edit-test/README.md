@@ -1,8 +1,19 @@
-# Recipes Edit browser tests
+---
+publish: true
+eleventyNavigation:
+  key: recipe-edit-test
+  parent: Projects
+---
+
+# `recipe-edit-test`
 
 This project tests browser behavior in the real Recipes Edit application with isolated GraphQL mocks.
 
-Tested project: [Recipes Edit](../recipes-edit/README.md). Project overview: [Projects](../docs/projects.md). Testing placement and validation policy: [testing guide](../docs/guides/testing.md).
+## Related documents
+
+- Tested project: [`recipes-edit`](../recipes-edit/README.md)
+- [Project overview](../docs/projects.md)
+- [Testing placement and validation policy](../docs/guides/testing.md)
 
 With the development stack running, run from the repository root:
 

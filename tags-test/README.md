@@ -1,4 +1,11 @@
-# Tags REST tests
+---
+publish: true
+eleventyNavigation:
+  key: tags-test
+  parent: Projects
+---
+
+# `tags-test`
 
 Integration tests for the tags service, implemented in [Groovy](https://groovy-lang.org/) with [Spock](https://spockframework.org/) and [REST Assured](https://rest-assured.io/).
 
@@ -43,3 +50,9 @@ def 'same identity key in different categories creates independent tags'() {
 ```
 
 Keep assertions visible in the feature test rather than hiding them in generic validation helpers. Spock's condition diagnostics show the actual values when an expectation fails.
+
+## Related documents
+
+- Tested project: Tags
+- [Project overview](../docs/projects.md)
+- [Testing policy](../docs/guides/testing.md)

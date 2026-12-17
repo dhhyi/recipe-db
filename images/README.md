@@ -1,4 +1,11 @@
-# images
+---
+publish: true
+eleventyNavigation:
+  key: images
+  parent: Projects
+---
+
+# `images`
 
 Image server for recipe-db, implemented in [Nim](https://nim-lang.org/) using [Jester](https://github.com/dom96/jester) and [Pixie](https://github.com/treeform/pixie).
 
@@ -10,7 +17,7 @@ Both complete outputs are stored in the data root's `public` directory before at
 
 Errors use Problem Details (RFC 9457).
 
-Integration testing (in [`images-test`](../images-test)) uses [Hurl](https://hurl.dev/). Deterministic storage tests run with `mise run --raw in-devcontainer images nimble test`.
+Integration testing (in [`images-test`](../images-test/README.md)) uses [Hurl](https://hurl.dev/). Deterministic storage tests run with `mise run --raw in-devcontainer images nimble test`.
 
 ## API
 
@@ -45,3 +52,8 @@ nimble build -d:release -y --threads:off
 ```
 
 The production image compiles a statically linked binary against musl and ships it in a `scratch` image.
+
+## Related documents
+
+- [Project overview](../docs/projects.md)
+- [`images-test`](../images-test/README.md) suite

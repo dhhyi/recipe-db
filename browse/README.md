@@ -13,4 +13,8 @@ Implemented using [Go](https://go.dev/), [templ](https://templ.guide/) for type-
 
 The frontend pages are annotated with HTML microdata for better SEO and structured data support. (i.e. using [Recipe](https://schema.org/Recipe), [AggregateRating](https://schema.org/AggregateRating), ...)
 
-See the [project overview](../docs/projects.md), [`browse-test`](../browse-test) suite and [`e2e-test`](../e2e-test) suite.
+## Related documents
+
+- [Project overview](../docs/projects.md)
+- [`browse-test`](../browse-test) suite
+- [`e2e-test`](../e2e-test/README.md) suite
