@@ -2281,11 +2281,16 @@ EOF
 
 @test "barrier renders real routes with existing runtime ingress credential without rotating secrets" {
   sed -n '/^routes() {/,/^}/p' "$BATS_TEST_DIRNAME/../production-k3d.sh" >> harness.sh
-  printf '{"name":"images","devcontainer":{"ports":[8082]}}\n' > work/projects.jsonl
+  printf '%s\n' \
+    '{"name":"images","category":"backend","devcontainer":{"ports":[8082]}}' \
+    '{"name":"graphql","category":"api","devcontainer":{"ports":[4000]},"traefik":{"labels":{"http":{"services":{"graphql":{"loadBalancer":{}}}}}}}' \
+    > work/projects.jsonl
   cat >> harness.sh << 'EOF'
 google_enabled=false
 monitoring_enabled=false
 release_root=$root
+artifact=ghcr.io/dhhyi/recipe-db-releases@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+revision=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 ytt() {
   printf '{"http":{"routers":{"graphql":{"entrypoints":["web"],"rule":"PathPrefix(`/graphql`)","service":"graphql"}},"services":{},"middlewares":{}}}\n'
 }
@@ -2303,6 +2308,8 @@ kube() {
 }
 restore_routes_apply() { cp "$1" "$work/installed-routes.json"; }
 restore_verify_installed_public_barrier() { restore_validate_public_barrier "$work/installed-routes.json"; }
+restore_set_public_ingress_type() { printf 'ingress-type %s\n' "$1" >> "$MOCK_LOG"; }
+restore_wait_public_ingress_type() { printf 'ingress-wait %s\n' "$1" >> "$MOCK_LOG"; }
 restore_forward() {
   echo forward-start >> "$MOCK_LOG"
   [[ ${FAIL_FORWARD:-false} == false ]] || return 1
@@ -2319,8 +2326,11 @@ EOF
   [ "$status" -eq 0 ]
   jq -e --arg token "$(printf '%043d' 0 | tr 0 a)" \
     '.http.middlewares["graphql-ingress"].headers.customRequestHeaders["X-Internal-Ingress-Token"] == $token
-      and .http.routers["restore-public-barrier"] != null' work/installed-routes.json
+      and .http.routers["graphql-internal"] != null
+      and .http.routers["restore-public-barrier"] == null' work/installed-routes.json
   grep -q '^wait-active .*/restore-barrier-routes.json 12345$' "$MOCK_LOG"
+  grep -q '^ingress-type ClusterIP$' "$MOCK_LOG"
+  grep -q '^ingress-wait ClusterIP$' "$MOCK_LOG"
   grep -q '^forward-stop$' "$MOCK_LOG"
   awk '/^forward-stop$/ {if (!firstStop) firstStop=NR; stop=NR}
     /rollout restart deployment\/traefik/ {restart=NR}

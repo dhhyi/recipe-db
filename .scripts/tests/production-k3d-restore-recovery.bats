@@ -60,13 +60,15 @@ load production-k3d-restore-setup
   [ "$status" -eq 0 ]
   [[ $output == *"reset complete"* ]]
   [ ! -e "$MOCK_LOG.expired-guard-job" ]
-  grep -Fq "delete job $pending_guard --preconditions=uid=pending-guard-job-uid" "$MOCK_LOG"
-  for resource in configmap role rolebinding secret serviceaccount; do
-    grep -Fq "delete $resource $pending_guard --preconditions=uid=expired-$resource-uid" "$MOCK_LOG"
-  done
+  grep -Fq "delete --raw /apis/batch/v1/namespaces/recipe-db/jobs/$pending_guard" "$MOCK_LOG"
+  grep -Fq "delete --raw /api/v1/namespaces/recipe-db/configmaps/$pending_guard" "$MOCK_LOG"
+  grep -Fq "delete --raw /apis/rbac.authorization.k8s.io/v1/namespaces/recipe-db/roles/$pending_guard" "$MOCK_LOG"
+  grep -Fq "delete --raw /apis/rbac.authorization.k8s.io/v1/namespaces/recipe-db/rolebindings/$pending_guard" "$MOCK_LOG"
+  grep -Fq "delete --raw /api/v1/namespaces/recipe-db/secrets/$pending_guard" "$MOCK_LOG"
+  grep -Fq "delete --raw /api/v1/namespaces/recipe-db/serviceaccounts/$pending_guard" "$MOCK_LOG"
   local pending_guard_removal reset_wipe
   pending_guard_removal=$(awk -v guard="$pending_guard" \
-    '$0 ~ ("delete job " guard " --preconditions=uid=pending-guard-job-uid") {
+    '$0 ~ ("delete --raw /apis/batch/v1/namespaces/recipe-db/jobs/" guard " ") {
       print NR; exit
     }' "$MOCK_LOG")
   reset_wipe=$(awk -v after="$pending_guard_removal" \

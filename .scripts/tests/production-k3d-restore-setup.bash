@@ -3,6 +3,7 @@
 restore_fixture() {
   export MOCK_RESTORE=true MOCK_BACKUP=false
   export MOCK_RELEASE_SCHEMA_3=true
+  : > "$FIXTURE_ROOT/calls.log.restore-pods"
   export RESTORE_ID=backup-20261031123456-42
   export RESTORE_MANIFEST="$FIXTURE_ROOT/backup-package.json" RESTORE_ARCHIVE="$FIXTURE_ROOT/package.tar"
   export RESTORE_STATE="$FIXTURE_ROOT/backups/restore"
@@ -55,25 +56,99 @@ PY
   cat > bin/curl << 'EOF'
 #!/usr/bin/env bash
 printf 'curl %s\n' "$*" >> "$MOCK_LOG"
+  if [[ $* == *"api/http/services"* ]]; then
+    if [[ -s $MOCK_LOG.kubernetes-routes ]]; then
+      yq -o=json -I=0 '.' "$MOCK_LOG.kubernetes-routes" |
+        jq -sc --arg ns recipe-db \
+          --arg backendDrift "${MOCK_RESTORE_CRD_SERVICE_BACKEND_DRIFT:-false}" '
+          [.[] | select(.metadata.namespace == $ns and .kind == "IngressRoute") as $route
+            | select(any($route.spec.entryPoints[]?; . == "web" or . == "websecure"))
+            | $route.spec.routes[]?.services[]? |
+              . + {routerName:$route.metadata.name}] as $backends |
+          [
+            $backends[] as $backend |
+            ($ns + "-" + $backend.routerName + "-mock") as $name |
+            {name:($name + "@kubernetescrd"),provider:"kubernetescrd",
+              type:"loadbalancer",status:"enabled",
+              loadBalancer:{servers:[{url:(($backend.scheme // "http") + "://" +
+                (if $backendDrift == "true" then "10.0.0.2" else "10.0.0.1" end) +
+                ":" + ($backend.port | tostring))}]}}
+          ] | unique_by(.name)
+        '
+    else echo '[]'; fi
+    exit
+  fi
 if [[ $* == *"api/http/routers"* ]]; then
   if [[ ${MOCK_RESTORE_ROUTE_STALE:-false} == true && -f $MOCK_LOG.restore-routes ]] \
     && jq -e '.http.routers["restore-public-barrier"] == null' "$MOCK_LOG.restore-routes" > /dev/null; then
-    echo '[{"name":"restore-public-barrier@file","status":"enabled"}]'
+    echo '[{"name":"restore-public-barrier@file","status":"enabled","entryPoints":["web"]}]'
   elif [[ -f $MOCK_LOG.restore-routes ]]; then
-    jq '[.http.routers | to_entries[] |
+    file_routers=$(jq '[.http.routers | to_entries[] |
       (.value.entrypoints // ["web"]) as $entrypoints |
       select(any($entrypoints[]; . == "web" or . == "websecure")) |
       {name:(.key + "@file"),status:"enabled",rule:.value.rule,
         service:.value.service,entryPoints:$entrypoints,
         priority:(.value.priority // (.value.rule | utf8bytelength)),
         middlewares:(["identity-strip@file"] +
-          [(.value.middlewares // [])[] | if contains("@") then . else . + "@file" end])}]' "$MOCK_LOG.restore-routes" |
-      if [[ ${MOCK_RESTORE_ROUTE_UNEXPECTED:-false} == true ]]; then
-        jq '. + [{name:"unexpected@file",status:"enabled",rule:"Host(`public.example.test`)",
-          service:"unexpected",entryPoints:["web"]}]'
-      elif [[ ${MOCK_RESTORE_ROUTE_MIDDLEWARE_DRIFT:-false} == true ]]; then
-        jq 'map(if .name == "graphql@file" then .middlewares += ["spoof@file"] else . end)'
-      else cat; fi
+          [(.value.middlewares // [])[] | if contains("@") then . else . + "@file" end])}]' \
+      "$MOCK_LOG.restore-routes")
+    crd_routers='[]'
+    if [[ -s $MOCK_LOG.kubernetes-routes ]]; then
+      crd_routers=$(yq -o=json -I=0 '.' "$MOCK_LOG.kubernetes-routes" \
+        | jq -sc --arg ns recipe-db '
+          [
+            .[] | select(.metadata.namespace == $ns and .kind == "IngressRoute") as $route
+            | $route.spec as $spec
+            | select(any($spec.entryPoints[]?; . == "web" or . == "websecure"))
+            | $spec.routes[0] as $routeSpec
+            | ($ns + "-" + $route.metadata.name + "-mock") as $name
+            | {name:($name + "@kubernetescrd"),status:"enabled",rule:$routeSpec.match,
+                service:$name,
+                priority:($routeSpec.priority // ($routeSpec.match | utf8bytelength)),
+                entryPoints:$spec.entryPoints,
+                middlewares:(["identity-strip@file"] +
+                  [($routeSpec.middlewares // [])[] | .name])}
+          ]')
+    fi
+    jq -n --argjson file "$file_routers" --argjson crd "$crd_routers" \
+      --arg fileUnexpected "${MOCK_RESTORE_ROUTE_UNEXPECTED:-false}" \
+      --arg middlewareDrift "${MOCK_RESTORE_ROUTE_MIDDLEWARE_DRIFT:-false}" \
+      --arg ruleDrift "${MOCK_RESTORE_CRD_ROUTE_RULE_DRIFT:-false}" \
+      --arg priorityDrift "${MOCK_RESTORE_CRD_ROUTE_PRIORITY_DRIFT:-false}" \
+      --arg serviceDrift "${MOCK_RESTORE_CRD_ROUTE_SERVICE_DRIFT:-false}" \
+      --arg missingRoute "${MOCK_RESTORE_CRD_ROUTE_MISSING:-false}" \
+      --arg crdUnexpected "${MOCK_RESTORE_CRD_ROUTE_UNEXPECTED:-false}" '
+      ($file + $crd) as $routers |
+      (if $missingRoute == "true" then
+        [$routers[] | select((.name | startswith("recipe-db-route-recipes-public-")) | not)]
+       else $routers end) as $present |
+      (if $middlewareDrift == "true" then
+        [$present[] | if .name | startswith("recipe-db-route-recipes-public-")
+          then .middlewares += ["spoof@file"] else . end]
+       else $present end) as $withMiddleware |
+      (if $ruleDrift == "true" then
+        [$withMiddleware[] | if .name | startswith("recipe-db-route-recipes-public-")
+          then .rule = "PathPrefix(`/unexpected`)" else . end]
+       else $withMiddleware end) as $withRule |
+      (if $priorityDrift == "true" then
+        [$withRule[] | if .name | startswith("recipe-db-route-recipes-public-")
+          then .priority += 1 else . end]
+       else $withRule end) as $withPriority |
+      (if $serviceDrift == "true" then
+        [$withPriority[] | if .name | startswith("recipe-db-route-recipes-public-")
+          then .service = "unexpected-service" else . end]
+       else $withPriority end) as $withService |
+      $withService
+      + (if $fileUnexpected == "true" then
+          [{name:"unexpected@file",status:"enabled",rule:"Host(`public.example.test`)",
+            service:"unexpected",entryPoints:["web"]}]
+         else [] end)
+      + (if $crdUnexpected == "true" then
+          [{name:"recipe-db-route-unexpected-mock@kubernetescrd",status:"enabled",
+            rule:"PathPrefix(`/unexpected`)",service:"recipe-db-route-unexpected-mock",
+            priority:30,entryPoints:["web"],middlewares:["identity-strip@file"]}]
+         else [] end)
+    '
   else echo '[]'; fi
   exit
 fi

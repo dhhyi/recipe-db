@@ -3,6 +3,11 @@
 
 load test_helper
 
+restore_public_ingress_closed() {
+  [[ -f $MOCK_LOG.service-type ]] \
+    && [[ $(cat "$MOCK_LOG.service-type") == ClusterIP ]]
+}
+
 setup() {
   unset MOCK_WEB_ROUTES
   setup_fixture production-k3d.sh
@@ -50,6 +55,7 @@ smoke_verifier_cleanup_retained() {
 EOF
   use_mise_tools
   setup_mock_bin
+  printf 'service:\n  type: LoadBalancer\n' > "$MOCK_LOG.helm-values"
   cp "$BATS_TEST_DIRNAME/production-k3d-transition-double.bash" bin/transition-double.bash
   export MOCK_TRANSITION_DOUBLE="$FIXTURE_ROOT/bin/transition-double.bash"
   export XDG_CACHE_HOME="$BATS_TEST_TMPDIR/cache"
@@ -94,7 +100,8 @@ EOF
       "oauth2-cookie-secret":($root+"/oauth2-cookie-secret")}
   }' > "$VALUES"
   case "$BATS_TEST_FILENAME" in
-    *production-k3d-backup* | *production-k3d-transition-recovery*)
+    *production-k3d-backup* | *production-k3d-transition-recovery* | \
+      *production-k3d-restore-status*)
       jq '.timeoutSeconds=10' "$VALUES" > values.next
       mv values.next "$VALUES"
       ;;
@@ -142,8 +149,8 @@ JSONL
 application_project_metadata_to_jsonl() {
   if [[ $MOCK_BACKUP = true || $MOCK_RELEASE_LIFECYCLE = true || $MOCK_RESTORE = true ]]; then
     printf '%s\n' \
-      '{"name":"recipes","category":"backend","backupRole":"authoritative-read-only","storageVersion":1,"devcontainer":{"ports":[8081],"environment":{}}}' \
-      '{"name":"images","category":"backend","backupRole":"cleanup-participant","backupCompact":true,"storageVersion":1,"devcontainer":{"ports":[8082],"environment":{}}}' \
+      '{"name":"recipes","category":"backend","backupRole":"authoritative-read-only","storageVersion":1,"devcontainer":{"ports":[8081],"environment":{}},"traefik":{"labels":{"http":{"services":{"recipe-db-recipes":{"loadBalancer":{}}},"routers":{"recipes-public":{"entrypoints":"web"}}}}}}' \
+      '{"name":"images","category":"backend","backupRole":"cleanup-participant","backupCompact":true,"storageVersion":1,"devcontainer":{"ports":[8082],"environment":{}},"traefik":{"labels":{"http":{"services":{"recipe-db-images":{"loadBalancer":{}}},"routers":{"images-public":{"entrypoints":"web"}}}}}}' \
       '{"name":"tags","category":"backend","backupRole":"cleanup-participant","storageVersion":1,"devcontainer":{"ports":[8090],"environment":{}}}' \
       '{"name":"search","category":"backend","backupRole":"derived-stateless","devcontainer":{"ports":[3000],"environment":{}}}' \
       '{"name":"browse","category":"frontend","devcontainer":{"ports":[3000],"environment":{}}}' \
@@ -165,26 +172,32 @@ application_project_metadata_to_jsonl() {
     return
   fi
   printf '%s\n' \
-    '{"name":"recipes","category":"backend","backupRole":"authoritative-read-only","devcontainer":{"ports":[8081],"environment":{}}}' \
+    '{"name":"recipes","category":"backend","backupRole":"authoritative-read-only","devcontainer":{"ports":[8081],"environment":{}},"traefik":{"labels":{"http":{"services":{"recipe-db-recipes":{"loadBalancer":{}}}}}}}' \
     > "$2"
   if [[ ${MOCK_WEB_ROUTES:-false} == true ]]; then
     printf '%s\n' \
-      '{"name":"images","category":"backend","backupRole":"cleanup-participant","backupCompact":true,"devcontainer":{"ports":[8082],"environment":{}},"traefik":{"labels":{"http":{"routers":{"images":{"entrypoints":"rest-internal"},"images-public":{"entrypoints":"web"}}}}}}' \
-      '{"name":"graphql","category":"api","devcontainer":{"ports":[4000],"environment":{}},"traefik":{"labels":{"http":{"routers":{"graphql":{"entrypoints":"web"},"graphql-cookie":{"entrypoints":"web"},"graphql-bearer":{"entrypoints":"web"}}}}}}' \
-      '{"name":"mcp","category":"frontend","devcontainer":{"ports":[8080],"environment":{}},"traefik":{"labels":{"http":{"routers":{"mcp":{"entrypoints":"web"}}}}}}' \
+      '{"name":"images","category":"backend","backupRole":"cleanup-participant","backupCompact":true,"devcontainer":{"ports":[8082],"environment":{}},"traefik":{"labels":{"http":{"services":{"recipe-db-images":{"loadBalancer":{}}},"routers":{"images":{"entrypoints":"rest-internal"},"images-public":{"entrypoints":"web"}}}}}}' \
+      '{"name":"graphql","category":"api","devcontainer":{"ports":[4000],"environment":{}},"traefik":{"labels":{"http":{"services":{"recipe-db-graphql":{"loadBalancer":{}}},"routers":{"graphql":{"entrypoints":"web"},"graphql-cookie":{"entrypoints":"web"},"graphql-bearer":{"entrypoints":"web"}}}}}}' \
+      '{"name":"mcp","category":"frontend","devcontainer":{"ports":[8080],"environment":{}},"traefik":{"labels":{"http":{"services":{"recipe-db-mcp":{"loadBalancer":{}}},"routers":{"mcp":{"entrypoints":"web"}}}}}}' \
       >> "$2"
   else
     printf '%s\n' \
-      '{"name":"images","category":"backend","backupRole":"cleanup-participant","backupCompact":true,"devcontainer":{"ports":[8082],"environment":{}}}' \
+      '{"name":"images","category":"backend","backupRole":"cleanup-participant","backupCompact":true,"devcontainer":{"ports":[8082],"environment":{}},"traefik":{"labels":{"http":{"services":{"recipe-db-images":{"loadBalancer":{}}}}}}}' \
       >> "$2"
+    jq -c 'if .name == "recipes" then
+      .traefik.labels.http.routers = {"recipes-public":{"entrypoints":"web"}}
+    elif .name == "images" then
+      .traefik.labels.http.routers = {"images-public":{"entrypoints":"web"}}
+    else . end' "$2" > "$2.next"
+    mv "$2.next" "$2"
   fi
   if [[ ${MOCK_WEB_ROUTES:-false} == true ]]; then
     printf '%s\n' \
-      '{"name":"browse","category":"frontend","devcontainer":{"ports":[3000],"environment":{}},"traefik":{"labels":{"http":{"routers":{"browse":{"entrypoints":"web"}}}}}}' \
-      '{"name":"design","category":"frontend","devcontainer":{"ports":[80],"environment":{}},"traefik":{"labels":{"http":{"routers":{"design":{"entrypoints":"web"}}}}}}' \
-      '{"name":"recipes-edit","category":"frontend","devcontainer":{"ports":[3000],"environment":{}},"traefik":{"labels":{"http":{"routers":{"recipes-edit":{"entrypoints":"web"}}}}}}' \
-      '{"name":"images-edit","category":"frontend","devcontainer":{"ports":[3000],"environment":{}},"traefik":{"labels":{"http":{"routers":{"images-edit":{"entrypoints":"web"}}}}}}' \
-      '{"name":"pwa","category":"frontend","devcontainer":{"ports":[80],"environment":{}},"traefik":{"labels":{"http":{"routers":{"pwa":{"entrypoints":"web"},"pwa-internal":{"entrypoints":"rest-internal"}}}}}}' \
+      '{"name":"browse","category":"frontend","devcontainer":{"ports":[3000],"environment":{}},"traefik":{"labels":{"http":{"services":{"recipe-db-browse":{"loadBalancer":{}}},"routers":{"browse":{"entrypoints":"web"}}}}}}' \
+      '{"name":"design","category":"frontend","devcontainer":{"ports":[80],"environment":{}},"traefik":{"labels":{"http":{"services":{"recipe-db-design":{"loadBalancer":{}}},"routers":{"design":{"entrypoints":"web"}}}}}}' \
+      '{"name":"recipes-edit","category":"frontend","devcontainer":{"ports":[3000],"environment":{}},"traefik":{"labels":{"http":{"services":{"recipe-db-recipes-edit":{"loadBalancer":{}}},"routers":{"recipes-edit":{"entrypoints":"web"}}}}}}' \
+      '{"name":"images-edit","category":"frontend","devcontainer":{"ports":[3000],"environment":{}},"traefik":{"labels":{"http":{"services":{"recipe-db-images-edit":{"loadBalancer":{}}},"routers":{"images-edit":{"entrypoints":"web"}}}}}}' \
+      '{"name":"pwa","category":"frontend","devcontainer":{"ports":[80],"environment":{}},"traefik":{"labels":{"http":{"services":{"recipe-db-pwa":{"loadBalancer":{}}},"routers":{"pwa":{"entrypoints":"web"},"pwa-internal":{"entrypoints":"rest-internal"}}}}}}' \
       >> "$2"
   fi
 }
@@ -384,17 +397,28 @@ esac
           exit 1
         fi
         exit ;;
-      *"delete job recovery-guard-"* | \
-      *"delete rolebinding,role,serviceaccount,configmap recovery-guard-"*)
+      *"delete --raw /apis/batch/v1/namespaces/recipe-db/jobs/recovery-guard-"*)
+        jq -e '.preconditions.uid == "pending-guard-job-uid"' "${*: -1}" > /dev/null
         rm -f "$MOCK_LOG.expired-guard-job" "$MOCK_LOG.expired-guard-pod" \
           "$MOCK_LOG.expired-guard-configmap"
         exit ;;
-      *"delete configmap recovery-guard-"*"--preconditions=uid="* | \
-      *"delete role recovery-guard-"*"--preconditions=uid="* | \
-      *"delete rolebinding recovery-guard-"*"--preconditions=uid="* | \
-      *"delete secret recovery-guard-"*"--preconditions=uid="* | \
-      *"delete serviceaccount recovery-guard-"*"--preconditions=uid="*)
+      *"delete --raw /api/v1/namespaces/recipe-db/configmaps/recovery-guard-"*)
+        jq -e '.preconditions.uid == "expired-configmap-uid"' "${*: -1}" > /dev/null
         exit ;;
+      *"delete --raw /apis/rbac.authorization.k8s.io/v1/namespaces/recipe-db/roles/recovery-guard-"*)
+        jq -e '.preconditions.uid == "expired-role-uid"' "${*: -1}" > /dev/null
+        exit ;;
+      *"delete --raw /apis/rbac.authorization.k8s.io/v1/namespaces/recipe-db/rolebindings/recovery-guard-"*)
+        jq -e '.preconditions.uid == "expired-rolebinding-uid"' "${*: -1}" > /dev/null
+        exit ;;
+      *"delete --raw /api/v1/namespaces/recipe-db/secrets/recovery-guard-"*)
+        jq -e '.preconditions.uid == "expired-secret-uid"' "${*: -1}" > /dev/null
+        exit ;;
+      *"delete --raw /api/v1/namespaces/recipe-db/serviceaccounts/recovery-guard-"*)
+        jq -e '.preconditions.uid == "expired-serviceaccount-uid"' "${*: -1}" > /dev/null
+        exit ;;
+      *"delete --raw /apis/traefik.io/v1alpha1/namespaces/recipe-db/ingressroutes/"*) exit ;;
+      *"wait --for=delete "*) exit ;;
       *"get pods -l recipe-db/recovery-guard="*"-o json")
         if [[ -f $MOCK_LOG.expired-guard-pod ]]; then
           jq '{items:[.]}' "$MOCK_LOG.expired-guard-pod"
@@ -419,7 +443,7 @@ esac
         exit ;;
       *"get secret recipe-db-routes"*)
         if [[ ${MOCK_ABANDON_BAD_BARRIER:-false} == true ]]; then
-          jq '.http.routers.graphql={entrypoints:["web"]} |
+          jq '.http.routers=null |
             {metadata:{labels:{"app.kubernetes.io/part-of":"recipe-db"}},
               data:{"routes.yml":(tojson|@base64)}}' "$MOCK_LOG.restore-routes"
         else
@@ -522,17 +546,39 @@ esac
               status:{phase:"Bound",
                 capacity:{storage:($selected.storage.capacity // $requested)}}}'
         else
-        jq -n --arg name "$name" --arg drift "${MOCK_RESTORE_PVC_DRIFT:-false}" '
+        jq -n --arg name "$name" --arg drift "${MOCK_RESTORE_PVC_DRIFT:-false}" \
+          --slurpfile values "$VALUES" '
+          ($values[0].volumes[$name] // "1Gi") as $requested |
           {metadata:{name:$name,namespace:"recipe-db",uid:(if $drift == "true" then "changed" else $name end),
             labels:{"app.kubernetes.io/part-of":"recipe-db"}},
-            spec:{storageClassName:"local-path",accessModes:["ReadWriteOnce"],
-              volumeMode:"Filesystem",volumeName:("pv-" + $name)},
-            status:{phase:"Bound"}}'
+            spec:{storageClassName:($values[0].storageClass // "local-path"),
+              accessModes:["ReadWriteOnce"],volumeMode:"Filesystem",
+              volumeName:("pv-" + $name),
+              resources:{requests:{storage:$requested}}},
+            status:{phase:"Bound",capacity:{storage:$requested}}}'
         fi
         exit ;;
       *"get pv -o json")
         if [[ ${MOCK_RESTORE_RELEASED:-false} == true ]]; then
           echo '{"items":[{"spec":{"claimRef":{"namespace":"recipe-db"}},"status":{"phase":"Released"}}]}'
+        elif [[ ${MOCK_PI:-false} == true ]]; then
+          jq -n --slurpfile values "$VALUES" --arg drift "${MOCK_RESTORE_PVC_DRIFT:-false}" '
+            {items:[$values[0].volumes | to_entries[] as $volume | {
+              apiVersion:"v1",kind:"PersistentVolume",
+              metadata:{name:("pv-" + $volume.key),uid:("pvuid-" + $volume.key)},
+              spec:{storageClassName:$values[0].storageClass,
+                accessModes:["ReadWriteOnce"],volumeMode:"Filesystem",
+                capacity:{storage:$volume.value},
+                claimRef:{namespace:"recipe-db",name:$volume.key,
+                  uid:(if $drift == "true" then "changed" else $volume.key end)},
+                persistentVolumeReclaimPolicy:"Retain",
+                local:{path:($values[0].piStorage.dataRoot + "/storage/pvc-" +
+                  $values[0].piStorage.expectedRootUuid + "_recipe-db_" + $volume.key)},
+                nodeAffinity:{required:{nodeSelectorTerms:[{matchExpressions:[
+                  {key:"kubernetes.io/hostname",operator:"In",
+                    values:[$values[0].piStorage.node]}
+                ]}]}}},
+              status:{phase:"Bound"}}]}'
         else
           jq -n --slurpfile values "$VALUES" --arg drift "${MOCK_RESTORE_PVC_DRIFT:-false}" '
             {items:[$values[0].volumes | keys[] as $name | {
@@ -715,7 +761,12 @@ esac
         fi ;;
       *"create secret generic recipe-db-routes"*)
         for arg in "$@"; do
-          case "$arg" in --from-file=routes.yml=*) cp "${arg#--from-file=routes.yml=}" "$MOCK_LOG.restore-routes" ;; esac
+          case "$arg" in
+            --from-file=routes.yml=*)
+              route_file=${arg#--from-file=routes.yml=}
+              cp "$route_file" "$MOCK_LOG.restore-routes"
+              ;;
+          esac
         done
         echo '{"kind":"Secret"}'; exit ;;
       *"get deployments -o json")
@@ -735,6 +786,36 @@ esac
           "$MOCK_LOG.restore-deployments")
         jq -n --arg artifact "$release_artifact" --arg revision "$MOCK_REVISION" \
           '{data:{artifact:$artifact,revision:$revision}}'
+        exit ;;
+      *"get services,endpointslices.discovery.k8s.io -o json")
+        if [[ -s $MOCK_LOG.kubernetes-routes ]]; then
+          yq -o=json -I=0 '.' "$MOCK_LOG.kubernetes-routes" |
+            jq -sc --arg ns recipe-db '
+            [.[] | select(.metadata.namespace == $ns and .kind == "IngressRoute")
+              | .spec.routes[]?.services[]? | {name,port}] |
+            unique_by([.name,.port]) as $backends |
+            {
+              items:(
+                ($backends | group_by(.name) | map(.[0] as $first | {
+                  apiVersion:"v1",kind:"Service",
+                  metadata:{namespace:$ns,name:$first.name},
+                  spec:{ports:map({
+                    name:("port-" + (.port | tostring)),port:.port,
+                    targetPort:.port,protocol:"TCP"
+                  })}
+                })) +
+                ($backends | group_by(.name) | map(.[0] as $first | {
+                  apiVersion:"discovery.k8s.io/v1",kind:"EndpointSlice",
+                  metadata:{namespace:$ns,name:("mock-" + $first.name),
+                    labels:{"kubernetes.io/service-name":$first.name}},
+                  ports:map({
+                    name:("port-" + (.port | tostring)),port:.port,protocol:"TCP"
+                  }),
+                  endpoints:[{addresses:["10.0.0.1"],conditions:{ready:true}}]
+                }))
+              )
+            }'
+        else echo '{"items":[]}'; fi
         exit ;;
       *"get service graphql-projection -o json")
         echo '{"spec":{"type":"ClusterIP","selector":{"app.kubernetes.io/name":"graphql"},"ports":[{"name":"graphql","port":4000,"targetPort":4000,"protocol":"TCP"}]}}'
@@ -1480,24 +1561,28 @@ PY
   fi
   case "$*" in
   *"get service traefik -o json"*)
-    if [[ ${MOCK_SERVICE_DRIFT:-false} == true || ${MOCK_SERVICE_TRANSIENT:-false} == true ]]; then
+    service_type=$MOCK_SERVICE_TYPE
+    if [[ $service_type == auto && -f $MOCK_LOG.service-type ]]; then
+      service_type=$(cat "$MOCK_LOG.service-type")
+    fi
+    if [[ ${MOCK_SERVICE_DRIFT:-false} == true && $service_type == LoadBalancer ]]; then
+      MOCK_EXTERNAL_IP=true
+    elif [[ ${MOCK_SERVICE_TRANSIENT:-false} == true ]]; then
       count=$(cat "$MOCK_LOG.service-check-count" 2> /dev/null || echo 0)
       count=$((count + 1))
       echo "$count" > "$MOCK_LOG.service-check-count"
-      if [[ ${MOCK_SERVICE_DRIFT:-false} == true ]] && ((count >= 3)); then
-        MOCK_EXTERNAL_IP=true
-      elif [[ ${MOCK_SERVICE_TRANSIENT:-false} == true ]]; then
-        if ((count < 3)); then MOCK_EXTERNAL_IP=true; else MOCK_EXTERNAL_IP=false; fi
-      fi
+      if ((count < 3)); then MOCK_EXTERNAL_IP=true; else MOCK_EXTERNAL_IP=false; fi
     fi
     [[ ! -e $MOCK_LOG.ingress-nodeports-removed ]] || MOCK_NODEPORT=false
-    jq -n --arg lan "$MOCK_LAN" --arg pi "${MOCK_PI:-false}" --arg type "$MOCK_SERVICE_TYPE" \
+    jq -n --arg lan "$MOCK_LAN" --arg pi "${MOCK_PI:-false}" --arg type "$service_type" \
       --arg nodeport "$MOCK_NODEPORT" --arg allocate "$MOCK_ALLOCATE_NODEPORT" \
       --arg external "$MOCK_EXTERNAL_IP" --arg https "$MOCK_HTTPS" \
       --arg private_http "${MOCK_PRIVATE_HTTP:-false}" \
       --arg target_drift "$MOCK_TARGET_DRIFT" --arg protocol_drift "$MOCK_PROTOCOL_DRIFT" '
-      {metadata:{resourceVersion:"42"},spec:{type:(if $type != "auto" then $type
-          elif $lan == "true" or $pi != "true" then "LoadBalancer" else "ClusterIP" end),
+      (if $type != "auto" then $type
+       elif $lan == "true" or $pi != "true" then "LoadBalancer" else "ClusterIP" end) as $effectiveType |
+      {metadata:{resourceVersion:"42",name:"traefik",namespace:"kube-system"},
+        spec:{selector:{"app.kubernetes.io/name":"traefik"},type:$effectiveType,
         allocateLoadBalancerNodePorts:($allocate == "true"),
         externalIPs:(if $external == "true" then ["192.0.2.1"] else [] end),
         ports:(if $https == "true" then
@@ -1508,7 +1593,23 @@ PY
           else [{name:"web",port:80,targetPort:"web",protocol:"TCP"}] end)}} |
       if $target_drift == "true" then .spec.ports[0].targetPort = "rest-internal" else . end |
       if $protocol_drift == "true" then .spec.ports[0].protocol = "UDP" else . end |
-      if $nodeport == "true" then .spec.ports |= map(. + {nodePort:30080}) else . end' ;;
+      if $nodeport == "true" and $effectiveType == "LoadBalancer"
+        then .spec.ports |= map(. + {nodePort:30080}) else . end' ;;
+  *"patch service traefik --type=strategic --patch-file "*restore-service-type-patch.json)
+    [[ ${MOCK_SERVICE_TYPE_PATCH_FAIL:-false} != true ]] || exit 1
+    patchfile="${*: -1}"
+    jq -e --arg https "$MOCK_HTTPS" --arg private "${MOCK_PRIVATE_HTTP:-false}" '
+      if .spec.type == "ClusterIP" then
+        ([.spec.ports[].port] | sort) ==
+          (if $https == "true" then
+            (if $private == "true" then [80,8081,8443] else [8081,8443] end)
+          else [80] end)
+        and all(.spec.ports[]; .nodePort == null)
+      else .spec.type == "LoadBalancer" and
+        .spec.allocateLoadBalancerNodePorts == false end
+    ' "$patchfile" > /dev/null || exit 1
+    jq -r '.spec.type' "$patchfile" > "$MOCK_LOG.service-type"
+    printf 'public-service-patch %s\n' "$(cat "$MOCK_LOG.service-type")" >> "$MOCK_LOG" ;;
   *"patch service traefik --type=strategic --patch-file "*)
     [[ ${MOCK_INGRESS_PATCH_FAIL:-false} != true ]] || exit 1
     jq -e --arg https "$MOCK_HTTPS" '.metadata.resourceVersion == "42" and
@@ -1553,8 +1654,26 @@ PY
     if [[ $MOCK_FOREIGN_ACME == true ]]; then echo '{"metadata":{"labels":{}}}'; fi ;;
   *"get secret recipe-db-acme-contact --ignore-not-found -o json"*)
     if [[ $MOCK_FOREIGN_ACME_CONTACT == true ]]; then echo '{"metadata":{"labels":{}}}'; fi ;;
+  *"get helmchartconfig traefik -o json"*)
+    if [[ $MOCK_FOREIGN_HELM = true ]]; then
+      echo '{"metadata":{"labels":{"owner":"someone-else"}}}'
+    elif [[ -f $MOCK_LOG.helm-values ]]; then
+      jq -n --rawfile values "$MOCK_LOG.helm-values" '{
+        apiVersion:"helm.cattle.io/v1",kind:"HelmChartConfig",
+        metadata:{name:"traefik",namespace:"kube-system",
+          labels:{"app.kubernetes.io/part-of":"recipe-db"}},
+        spec:{valuesContent:$values}}'
+    fi ;;
   *"get helmchartconfig traefik --ignore-not-found -o json"*)
-    if [[ $MOCK_FOREIGN_HELM = true ]]; then echo '{"metadata":{"labels":{"owner":"someone-else"}}}'; fi ;;
+    if [[ $MOCK_FOREIGN_HELM = true ]]; then
+      echo '{"metadata":{"labels":{"owner":"someone-else"}}}'
+    elif [[ -f $MOCK_LOG.helm-values ]]; then
+      jq -n --rawfile values "$MOCK_LOG.helm-values" '{
+        apiVersion:"helm.cattle.io/v1",kind:"HelmChartConfig",
+        metadata:{name:"traefik",namespace:"kube-system",
+          labels:{"app.kubernetes.io/part-of":"recipe-db"}},
+        spec:{valuesContent:$values}}'
+    fi ;;
   *"get deployment traefik -o json"*)
     if [[ $MOCK_HELM_PENDING = true ]]; then echo '{}'; exit; fi
     if [[ $MOCK_HELM_DELAYED = true && ! -f ${MOCK_LOG%/*}/helm-observed ]]; then
@@ -1627,8 +1746,26 @@ PY
           route_file=${argument#--from-file=routes.yml=}
           jq '.http.routers' "$route_file" > "$MOCK_LOG.routers"
           jq -e --slurpfile config "${route_file%/*}/config.json" --rawfile ingress "${route_file%/*}/graphql-ingress-secret" \
-            '.http.services.recipes.loadBalancer.servers[0].url == "http://recipes.recipe-db.svc.cluster.local:4000"
-            and .http.services["recipe-db-mcp"].loadBalancer.servers[0].url == "h2c://mcp.recipe-db.svc.cluster.local:5001"
+            '. as $root
+            | all($root.http.routers | keys[];
+              . == "traefik" or . == "graphql-internal" or startswith("grafana-")
+              or . == "browse-maintenance" or . == "oauth2-public"
+              or . == "public-oauth2-public" or . == "recipes-public"
+              or . == "images-public" or . == "graphql" or . == "graphql-cookie"
+              or . == "graphql-bearer" or . == "browse" or . == "pwa"
+              or . == "pwa-internal" or . == "images" or . == "design"
+              or . == "recipes-edit" or . == "images-edit" or . == "mcp")
+            and all($root.http.services | keys[];
+              . == "recipe-db-graphql-projection" or . == "grafana" or . == "oauth2-proxy"
+              or . == "browse-maintenance"
+              or . == "recipe-db-recipes" or . == "recipe-db-images"
+              or . == "recipe-db-graphql" or . == "recipe-db-browse"
+              or . == "recipe-db-design" or . == "recipe-db-recipes-edit"
+              or . == "recipe-db-images-edit" or . == "recipe-db-pwa"
+              or . == "recipe-db-mcp" or . == "recipes")
+            and all($root.http.routers[];
+              ((.entrypoints // []) | index("websecure") == null)
+              or .service == "oauth2-proxy")
             and (if ($config[0].runtime | has("googleOAuthClientId")) | not then
               .http.middlewares["oauth2-forward-auth"] == null and
               .http.routers["oauth2-public"] == null and
@@ -1643,7 +1780,7 @@ PY
             and (if .http.routers["restore-public-barrier"] != null then
               .http.routers["restore-public-barrier"].rule == "PathPrefix(`/`)" and
               .http.routers.graphql == null
-            else .http.routers.graphql.entrypoints == ["web"] end)
+            else .http.routers.graphql == null end)
             and .http.middlewares["graphql-ingress"].headers.customRequestHeaders["X-Internal-Ingress-Token"] == ($ingress | rtrimstr("\n"))' \
             "$route_file" > /dev/null || exit 1
           cp "$route_file" "$MOCK_LOG.restore-routes" ;;
@@ -1690,14 +1827,40 @@ PY
         exit 1
       fi
     fi ;;
+  *"apply -f "*kubernetes-routes.yml)
+    cp "${*: -1}" "$MOCK_LOG.kubernetes-routes" ;;
+  *"get ingressroutes.traefik.io"*)
+    if [[ -f $MOCK_LOG.kubernetes-routes-existing ]]; then
+      cat "$MOCK_LOG.kubernetes-routes-existing"
+    elif [[ -s $MOCK_LOG.kubernetes-routes ]]; then
+      yq -o=json -I=0 '.' "$MOCK_LOG.kubernetes-routes" \
+        | jq -s --arg drift "${MOCK_KUBERNETES_ROUTE_RESOURCE_DRIFT:-false}" '
+          [.[] | .metadata.uid=("mock-uid-" + .metadata.name) |
+            if $drift == "true" and .metadata.name == "route-recipes-public"
+            then .spec.routes[0].services[0].name = "unexpected-service"
+            else . end] | {items:.}'
+    else
+      echo '{"items":[]}'
+    fi ;;
+  *"delete ingressroute.traefik.io"*)
+    [[ ${MOCK_ROUTE_DELETE_FAIL:-false} != true ]] || exit 1 ;;
+  *"apply -f "*restore-ingress-config.yml)
+    yq -o=json -I=0 '.spec.valuesContent | from_yaml' "${*: -1}" \
+      > "$MOCK_LOG.helm-values"
+    jq -c . "$MOCK_LOG.helm-values" >> "$MOCK_LOG.helm-values-history"
+    jq -r '.service.type' "$MOCK_LOG.helm-values" > "$MOCK_LOG.service-type"
+    printf 'public-service-type %s\n' "$(cat "$MOCK_LOG.service-type")" >> "$MOCK_LOG" ;;
   *"apply -f "*infrastructure.yml)
     last="${*: -1}"
     if yq -e 'select(.metadata.namespace != "kube-system")' "$last" > /dev/null; then exit 1; fi
+    yq -o=json -I=0 'select(.kind == "HelmChartConfig").spec.valuesContent | from_yaml' \
+      "$last" > "$MOCK_LOG.infrastructure-helm-values"
     yq -r 'select(.kind == "HelmChartConfig").spec.valuesContent |
       from_yaml | .deployment.podAnnotations."recipe-db/routes-checksum"' \
       "$last" > "$MOCK_LOG.route-checksum"
     yq -o=json -I=0 'select(.kind == "HelmChartConfig").spec.valuesContent | from_yaml' \
       "$last" > "$MOCK_LOG.helm-values"
+    jq -r '.service.type' "$MOCK_LOG.helm-values" > "$MOCK_LOG.service-type"
     cat "$MOCK_LOG.route-checksum" >> "$MOCK_LOG.route-checksums"
     [[ $* == *"--namespace kube-system apply"* ]] ;;
   *"apply -f "*application.yml)
@@ -1780,6 +1943,8 @@ EOF
   fi
 }
 if [[ $1 == manifest && $2 == fetch ]]; then
+  [[ ${MOCK_RELEASE_PULL_FAIL:-false} != true ||
+    $3 != ghcr.io/dhhyi/recipe-db-releases@* ]] || exit 1
   [[ ${MOCK_IMAGE_INDEX_FAIL:-false} != true ||
     $3 == ghcr.io/dhhyi/recipe-db-releases@* ]] || exit 1
   if [[ $3 == ghcr.io/dhhyi/recipe-db-releases@* ]]; then
@@ -2027,12 +2192,50 @@ if jq -e 'has("config")' "$2" > /dev/null; then
       }' "$2"
     done < <(jq -r '.config.volumes | keys[]' "$2")
   fi
-  printf '%s\n' '---' 'apiVersion: helm.cattle.io/v1' 'kind: HelmChartConfig' 'metadata:' '  name: traefik' '  namespace: kube-system' 'spec:' '  valuesContent: "deployment: {}"'
+  printf '%s\n' '---' 'apiVersion: helm.cattle.io/v1' 'kind: HelmChartConfig' 'metadata:' '  name: traefik' '  namespace: kube-system' 'spec:' '  valuesContent: "service: {type: LoadBalancer, spec: {allocateLoadBalancerNodePorts: false}}\ndeployment: {}"'
 else
   jq -e --slurpfile config "$VALUES" '
     has("googleOAuthClientId") and
     .googleOAuthClientId == ($config[0].runtime.googleOAuthClientId // "")
   ' "$2" > /dev/null || exit 1
+  if [[ ${MOCK_WEB_ROUTES:-false} != true ]]; then
+    cat << 'YAML'
+http:
+  routers:
+    recipes-public:
+      rule: PathPrefix(`/recipes`)
+      entrypoints: [web]
+      service: recipe-db-recipes
+    images-public:
+      rule: PathPrefix(`/public/`)
+      entrypoints: [web]
+      service: recipe-db-images
+    oauth2-public:
+      rule: PathRegexp(`^/oauth2/(start|callback|sign_in|sign_out)$`)
+      entrypoints: [web]
+      priority: 400
+      service: oauth2-proxy
+      middlewares: [identity-strip]
+  services:
+    recipe-db-recipes:
+      loadBalancer:
+        servers: [{url: http://recipes:8081}]
+    recipe-db-images:
+      loadBalancer:
+        servers: [{url: http://images:8082}]
+    oauth2-proxy:
+      loadBalancer:
+        servers: [{url: http://oauth2-proxy:4180}]
+YAML
+    if jq -e '.googleOAuthClientId != ""' "$2" > /dev/null; then
+      cat << 'YAML'
+  middlewares:
+    oauth2-forward-auth:
+      forwardAuth:
+        address: http://oauth2-proxy.recipe-db.svc.cluster.local/oauth2/auth
+YAML
+    fi
+  else
   cat << 'YAML'
 http:
   routers:
@@ -2120,6 +2323,7 @@ http:
         servers:
           - url: http://recipes:4000
 YAML
+  fi
 fi
 EOF
   cat > bin/curl << 'EOF'
@@ -2145,7 +2349,7 @@ restore_image_url=$(jq -r '.url // empty' <<< "$restore_image_json")
 restore_image_thumb_url=$(jq -r '.thumbUrl // empty' <<< "$restore_image_json")
 if [[ $url == */api/http/routers ]]; then
   if [[ -f $MOCK_LOG.restore-routes ]]; then
-    jq -c '[.http.routers | to_entries[] |
+    file_routers=$(jq '[.http.routers | to_entries[] |
       (.value.entrypoints // ["web"]) as $entrypoints |
       select(any($entrypoints[]; . == "web" or . == "websecure")) |
       {name:(.key + "@file"),status:"enabled",rule:.value.rule,
@@ -2153,9 +2357,50 @@ if [[ $url == */api/http/routers ]]; then
         priority:(.value.priority // (.value.rule | utf8bytelength)),
         middlewares:(["identity-strip@file"] +
           [(.value.middlewares // [])[] | if contains("@") then . else . + "@file" end])}]' \
-      "$MOCK_LOG.restore-routes"
+      "$MOCK_LOG.restore-routes")
   else
-    echo '[{"name":"graphql@file","status":"enabled"}]'
+    file_routers='[{"name":"graphql@file","status":"enabled"}]'
+  fi
+  crd_routers='[]'
+  if [[ -s $MOCK_LOG.kubernetes-routes ]]; then
+    crd_routers=$(yq -o=json -I=0 '.' "$MOCK_LOG.kubernetes-routes" |
+      jq -sc --arg ns recipe-db '
+        [
+          .[] | select(.metadata.namespace == $ns and .kind == "IngressRoute") as $route
+          | $route.spec as $spec
+          | select(any($spec.entryPoints[]?; . == "web" or . == "websecure"))
+          | $spec.routes[0] as $routeSpec
+          | ($ns + "-" + $route.metadata.name + "-mock") as $name
+          | {name:($name + "@kubernetescrd"),status:"enabled",rule:$routeSpec.match,
+              service:$name,
+              priority:($routeSpec.priority // ($routeSpec.match | utf8bytelength)),
+              entryPoints:$spec.entryPoints,
+              middlewares:(["identity-strip@file"] +
+                [($routeSpec.middlewares // [])[] | .name])}
+        ]')
+  fi
+  jq -n --argjson file "$file_routers" --argjson crd "$crd_routers" '$file + $crd'
+elif [[ $url == */api/http/services ]]; then
+  if [[ -s $MOCK_LOG.kubernetes-routes ]]; then
+    yq -o=json -I=0 '.' "$MOCK_LOG.kubernetes-routes" |
+      jq -sc --arg ns recipe-db \
+        --arg backendDrift "${MOCK_RESTORE_CRD_SERVICE_BACKEND_DRIFT:-false}" '
+        [.[] | select(.metadata.namespace == $ns and .kind == "IngressRoute") as $route
+          | select(any($route.spec.entryPoints[]?; . == "web" or . == "websecure"))
+          | $route.spec.routes[]?.services[]? |
+            . + {routerName:$route.metadata.name}] as $backends |
+        [
+          $backends[] as $backend |
+          ($ns + "-" + $backend.routerName + "-mock") as $name |
+          {name:($name + "@kubernetescrd"),provider:"kubernetescrd",
+            type:"loadbalancer",status:"enabled",
+            loadBalancer:{servers:[{url:(($backend.scheme // "http") + "://" +
+              (if $backendDrift == "true" then "10.0.0.2" else "10.0.0.1" end) +
+              ":" + ($backend.port | tostring))}]}}
+        ] | unique_by(.name)
+      '
+  else
+    echo '[]'
   fi
 elif [[ $url == */graphql ]]; then
   query=$(jq -r .query "$request_file")

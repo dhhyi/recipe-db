@@ -197,7 +197,7 @@
 #@     end
 #@   end
 #@   if name == "graphql":
-#@     env.update({"REST_ENDPOINT": "http://traefik:3000", "AUTH_TRUSTED_ISSUER": cfg["runtime"]["trustedIssuer"], "NATS_URL": "nats://nats:4222"})
+#@     env.update({"REST_ENDPOINT": "http://traefik:3000", "AUTH_TRUSTED_ISSUER": cfg["runtime"]["trustedIssuer"], "NATS_URL": "nats://nats:4222", "TRAEFIK_NAMESPACE": ns, "TRAEFIK_ENTRYPOINTS": "websecure,rest-internal" if https_config != None else "web,rest-internal"})
 #@     secrets = ["auth-accounts.json", "graphql-ingress-secret"]
 #@     init = [wait_for_nats()]
 #@   elif name == "search":
@@ -417,7 +417,7 @@
 
 #@ def helm_values():
 #@   image = cfg["infrastructure"]["traefik"].split(":", 1)
-#@   values = {"image": {"registry": "docker.io", "repository": image[0], "tag": image[1]}, "deployment": {"replicas": 1}, "api": {"dashboard": True}, "providers": {"kubernetesCRD": {"enabled": False}, "kubernetesIngress": {"enabled": False}}, "volumes": [{"name": "recipe-db-routes", "mountPath": "/etc/recipe-db", "type": "secret"}], "ports": {"websecure": {"expose": {"default": False}}, "rest-internal": {"port": 3000, "expose": {"default": False}, "exposedPort": 3000, "protocol": "TCP"}, "web-internal": {"port": 3001, "expose": {"default": False}, "exposedPort": 3001, "protocol": "TCP"}}, "additionalArguments": ["--providers.file.filename=/etc/recipe-db/routes.yml", "--providers.file.watch=true", "--entrypoints.web.http.middlewares=identity-strip@file", "--entrypoints.rest-internal.http.middlewares=identity-strip@file", "--entrypoints.web-internal.http.middlewares=identity-strip@file", "--entrypoints.web.http.aliasHeadersStrategy=delete", "--entrypoints.rest-internal.http.aliasHeadersStrategy=delete", "--entrypoints.web-internal.http.aliasHeadersStrategy=delete"]}
+#@   values = {"image": {"registry": "docker.io", "repository": image[0], "tag": image[1]}, "deployment": {"replicas": 1}, "api": {"dashboard": True}, "providers": {"kubernetesCRD": {"enabled": True, "allowEmptyServices": True, "namespaces": [ns], "crossProviderNamespaces": [ns]}, "kubernetesIngress": {"enabled": False}}, "volumes": [{"name": "recipe-db-routes", "mountPath": "/etc/recipe-db", "type": "secret"}], "ports": {"websecure": {"expose": {"default": False}}, "rest-internal": {"port": 3000, "expose": {"default": False}, "exposedPort": 3000, "protocol": "TCP"}, "web-internal": {"port": 3001, "expose": {"default": False}, "exposedPort": 3001, "protocol": "TCP"}}, "additionalArguments": ["--providers.file.filename=/etc/recipe-db/routes.yml", "--providers.file.watch=true", "--entrypoints.web.http.middlewares=identity-strip@file", "--entrypoints.rest-internal.http.middlewares=identity-strip@file", "--entrypoints.web-internal.http.middlewares=identity-strip@file", "--entrypoints.web.http.aliasHeadersStrategy=delete", "--entrypoints.rest-internal.http.aliasHeadersStrategy=delete", "--entrypoints.web-internal.http.aliasHeadersStrategy=delete"]}
 #@   values["ports"]["rest-internal"]["observability"] = {}
 #@   values["ports"]["metrics"] = {"port": 9100, "expose": {"default": False}, "exposedPort": 9100, "protocol": "TCP"}
 #@   # Entrypoint redirects use noop@internal and require internal metrics to be counted.

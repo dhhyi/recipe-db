@@ -112,34 +112,45 @@ load production-k3d-restore-setup
 
 @test "fresh Pi HTTPS restore creates retained storage before applying Traefik certificate infrastructure" {
   restore_fixture
+  rm "$MOCK_LOG.helm-values"
   export MOCK_RETAINED_CLASS_MISSING=true
-  export MOCK_SERVICE_TYPE=ClusterIP
   pi_https_restore_values
   run_restore 12884901888
   printf '%s\n' "$output"
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 0 ]
   [ "$(cat "$FIXTURE_ROOT/package-validation-limit")" = 12884901888 ]
-  [[ $output == *"restore ingress is not a safe LoadBalancer"* ]]
-  local storage infrastructure inspection contact
+  [[ $output == *"awaiting operator sign-off"* ]]
+  local storage infrastructure inspection contact import first_config_apply
   storage=$(awk '/create -f .*retained-storage-class.json/ {print NR; exit}' "$MOCK_LOG")
   inspection=$(awk '/delete pod recipe-db-storage-inspection/ {print NR; exit}' "$MOCK_LOG")
   infrastructure=$(awk '/apply -f .*infrastructure.yml/ {print NR; exit}' "$MOCK_LOG")
   contact=$(awk '/create secret generic recipe-db-acme-contact/ {print NR; exit}' "$MOCK_LOG")
-  [ -n "$storage" ] && [ -n "$inspection" ] && [ -n "$infrastructure" ]
+  import=$(awk '/exec -i restore-volume-.*tar -xpkf/ {print NR; exit}' "$MOCK_LOG")
+  first_config_apply=$(awk '/apply -f .*restore-ingress-config.yml/ {print NR; exit}' "$MOCK_LOG")
+  [ -n "$storage" ] && [ -n "$inspection" ] && [ -n "$infrastructure" ] \
+    && [ -n "$import" ] && [ -n "$first_config_apply" ]
+  [ "$first_config_apply" -lt "$inspection" ]
   [ "$storage" -lt "$inspection" ]
-  [ "$inspection" -lt "$infrastructure" ]
-  [ -n "$contact" ] && [ "$contact" -lt "$infrastructure" ]
-  jq -e '.status == "recovery-required"' "$RESTORE_STATE/restore-state.json"
-  run ! grep -q 'exec -i restore-volume-' "$MOCK_LOG"
+  [ "$inspection" -lt "$contact" ]
+  [ "$contact" -lt "$infrastructure" ]
+  [ "$infrastructure" -lt "$import" ]
+  jq -s -e '.[0].service.type == "ClusterIP"
+    and (.[0] | has("persistence") | not)' "$MOCK_LOG.helm-values-history"
+  jq -e '.status == "awaiting-signoff" and .phase == "pending-signoff"
+    and .import.status == "complete" and .readChecks.status == "passed"
+    and .writesMayHaveOpened == false' "$RESTORE_STATE/restore-state.json"
+}
+
+@test "Pi HTTPS restore rejects an invalid ACME contact before applying infrastructure" {
+  restore_fixture
+  pi_https_restore_values
   export MOCK_ACME_CONTACT_ERROR=true
-  RESTORE_STATE="$FIXTURE_ROOT/backups/contact-failure"
-  rm "$MOCK_LOG.lease" "$MOCK_LOG.cluster-restore-state"
-  : > "$MOCK_LOG"
   run_restore
   [ "$status" -ne 0 ]
   [[ $output == *"ACME contact Secret could not be applied"* ]]
   [[ $output != *"unsafe-private-contact"* ]]
   [ -e "$MOCK_LOG.lease" ]
+  jq -e '.status == "recovery-required"' "$RESTORE_STATE/restore-state.json"
   run ! grep -Eq 'apply -f .*infrastructure.yml|exec -i restore-volume-' "$MOCK_LOG"
 }
 
@@ -149,7 +160,7 @@ load production-k3d-restore-setup
   export MOCK_PRIVATE_HTTP=true
   run_restore
   [ "$status" -ne 0 ]
-  [[ $output == *"restore ingress is not a safe LoadBalancer"* ]]
+  [[ $output == *"closed Traefik Service is not safely isolated or has unexpected ports"* ]]
   [ -e "$MOCK_LOG.lease" ]
   jq -e '.status == "recovery-required"' "$RESTORE_STATE/restore-state.json"
   run ! grep -Eq 'restore-final-routes|exec -i restore-volume-' "$MOCK_LOG"
@@ -161,7 +172,7 @@ load production-k3d-restore-setup
   export MOCK_TARGET_DRIFT=true
   run_restore
   [ "$status" -ne 0 ]
-  [[ $output == *"restore ingress is not a safe LoadBalancer"* ]]
+  [[ $output == *"closed Traefik Service is not safely isolated or has unexpected ports"* ]]
   [ -e "$MOCK_LOG.lease" ]
   jq -e '.status == "recovery-required"' "$RESTORE_STATE/restore-state.json"
   run ! grep -Eq 'restore-final-routes|exec -i restore-volume-' "$MOCK_LOG"
@@ -173,7 +184,7 @@ load production-k3d-restore-setup
   export MOCK_PROTOCOL_DRIFT=true
   run_restore
   [ "$status" -ne 0 ]
-  [[ $output == *"restore ingress is not a safe LoadBalancer"* ]]
+  [[ $output == *"closed Traefik Service is not safely isolated or has unexpected ports"* ]]
   [ -e "$MOCK_LOG.lease" ]
   jq -e '.status == "recovery-required"' "$RESTORE_STATE/restore-state.json"
   run ! grep -Eq 'restore-final-routes|exec -i restore-volume-' "$MOCK_LOG"

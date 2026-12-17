@@ -66,7 +66,7 @@ load production-k3d-backup-helpers
   run bash .scripts/production-k3d.sh release-recovery-reopen \
     "$VALUES" "$STATE" "$ARTIFACT" "OPEN-RECOVERY-$HOLDER-$revision"
   [ "$status" -ne 0 ]
-  [[ $output == *"reopening requires a verified complete recovery with the candidate aborted"* ]]
+  [[ $output == *"reopening requires a verified complete recovery with passed read-only checks and the candidate aborted"* ]]
   [ "$before" = "$(sha256sum "$STATE/backup-state.json" | cut -d ' ' -f 1)" ]
   run bash .scripts/production-k3d.sh release-migration-next "$VALUES" "$STATE" "$CANDIDATE"
   [ "$status" -ne 0 ]

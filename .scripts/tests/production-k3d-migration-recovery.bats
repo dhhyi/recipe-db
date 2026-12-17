@@ -285,7 +285,7 @@ PY
     and (.migrationRecovery.failureReason | contains("complete backup import failed"))' \
     "$STATE/backup-state.json" > /dev/null
   jq -e 'all(.items[]; .spec.replicas == 0)' "$MOCK_LOG.restore-deployments" > /dev/null
-  jq -e '.http.routers["restore-public-barrier"] != null' "$MOCK_LOG.restore-routes" > /dev/null
+  restore_public_ingress_closed
   jq -e 'any(.items[]; .metadata.name == "graphql" and
     any(.spec.template.spec.containers[0].env[]?;
       .name == "MODE" and .value == "backup"))' "$MOCK_LOG.restore-deployments" > /dev/null
@@ -503,11 +503,15 @@ PY
     and .migrationRecovery.leaseTransition.to == "migration-recovered"
     and [.migrationRecovery.attempts[].number] == [1,2,3]' \
     "$STATE/backup-state.json" > /dev/null
-  jq -e '.http.routers["restore-public-barrier"] != null' "$MOCK_LOG.restore-routes"
+  restore_public_ingress_closed
   [ ! -e "$MOCK_LOG.migration-claim" ]
-  jq -e '.items[] | select(.kind == "Role") |
-    all(.rules[]; (.verbs | index("create")) == null and (.resources | index("secrets")) == null)
-    and any(.rules[]; .resources == ["deployments/scale"] and (.resourceNames | index("graphql")) != null)' \
+  jq -e 'all(.items[] | select(.kind == "Role"); all(.rules[];
+      (.verbs | index("create")) == null
+      and ((.resources | index("secrets")) == null
+        or (.verbs == ["patch"] and .resourceNames == ["recipe-db-routes"]))))
+    and any(.items[] | select(.kind == "Role" and .metadata.namespace == "recipe-db");
+      any(.rules[]; .resources == ["deployments/scale"]
+        and (.resourceNames | index("graphql")) != null))' \
     "$MOCK_LOG.restore-guard" > /dev/null
   [ -e "$MOCK_LOG.lease" ]
   python3 - "$FIXTURE_ROOT/imported/recipes/recipes.sqlite3" << 'PY'
@@ -560,7 +564,7 @@ EOF
     and .metadata.annotations["recipe-db/phase"] == "migration-recovery-failed"' "$MOCK_LOG.lease" > /dev/null
   jq -e '.status == "recovery-required" and .phase == "migration-reopen-failed"
     and .migrationRecovery.status == "verified"' "$STATE/backup-state.json" > /dev/null
-  jq -e '.http.routers["restore-public-barrier"] != null' "$MOCK_LOG.restore-routes" > /dev/null
+  restore_public_ingress_closed
   jq -e 'any(.items[]; .metadata.name == "graphql" and
     any(.spec.template.spec.containers[]; .name == "graphql" and
       any(.env[]?; .name == "MODE" and .value == "backup")))' \
@@ -612,8 +616,19 @@ EOF
   [ "$status" -ne 0 ]
   [[ $output == *"another migration command owns the atomic cluster claim"* ]]
   [ "$before_reopen" = "$(sha256sum "$STATE/backup-state.json" | cut -d ' ' -f 1)" ]
-  jq -e '.http.routers["restore-public-barrier"] != null' "$MOCK_LOG.restore-routes" > /dev/null
+  restore_public_ingress_closed
   export MOCK_MIGRATION_CLAIM_HELD=false
+  cp "$STATE/backup-state.json" "$MOCK_LOG.recovery-checks-saved"
+  jq '.migrationRecovery.readChecks.status="unavailable"' "$STATE/backup-state.json" \
+    > "$STATE/backup-state.next"
+  mv "$STATE/backup-state.next" "$STATE/backup-state.json"
+  run bash .scripts/production-k3d.sh release-recovery-reopen \
+    "$VALUES" "$STATE" "$ARTIFACT" "OPEN-RECOVERY-$HOLDER-$revision"
+  [ "$status" -ne 0 ]
+  [[ $output == *"passed read-only checks"* ]]
+  [ ! -e "$MOCK_LOG.migration-claim" ]
+  restore_public_ingress_closed
+  mv "$MOCK_LOG.recovery-checks-saved" "$STATE/backup-state.json"
   jq '.metadata.annotations["recipe-db/phase"]="migration-reopened"' "$MOCK_LOG.lease" \
     > "$MOCK_LOG.terminal-lease"
   export MOCK_REOPEN_CLOSEOUT_KILL=true

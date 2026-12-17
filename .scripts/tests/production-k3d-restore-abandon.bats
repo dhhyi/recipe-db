@@ -25,10 +25,10 @@ restore_retained_fixture() {
       labels:{"app.kubernetes.io/part-of":"recipe-db"},
       annotations:{"recipe-db/operation":"restore","recipe-db/phase":"restore-import-recipes",
         "recipe-db/release":$artifact}},spec:{holderIdentity:$holder}}' > "$MOCK_LOG.lease"
-  jq -n '{http:{routers:{"restore-public-barrier":{
-    rule:"PathPrefix(`/`)",priority:2147482647,entrypoints:["web"],service:"restore-maintenance"}},
-    services:{"restore-maintenance":{loadBalancer:{servers:[
-      {url:"http://browse-maintenance.recipe-db.svc.cluster.local:80"}]}}}}}' > "$MOCK_LOG.restore-routes"
+  jq -n '{http:{routers:{graphql:{entrypoints:["web"],service:"graphql"}},
+    services:{graphql:{loadBalancer:{servers:[
+      {url:"http://graphql.recipe-db.svc.cluster.local:4000"}]}}}}}' > "$MOCK_LOG.restore-routes"
+  printf 'ClusterIP\n' > "$MOCK_LOG.service-type"
 }
 
 run_restore_abandon() {
@@ -49,7 +49,7 @@ run_restore_abandon() {
   [ ! -e "$MOCK_LOG.lease" ]
 }
 
-@test "restore abandonment releases only an investigated isolated target while preserving data and public barrier" {
+@test "restore abandonment releases only an investigated isolated target while preserving data and public ingress barrier" {
   restore_retained_fixture
   printf 'partial authoritative data\n' > partial-data
   run_restore_abandon
@@ -59,7 +59,7 @@ run_restore_abandon() {
   [ "$(cat partial-data)" = "partial authoritative data" ]
   jq -e '.status == "abandoned" and .phase == "isolated-new-target-required"' \
     "$RESTORE_STATE/restore-state.json"
-  jq -e '.http.routers["restore-public-barrier"] != null' "$MOCK_LOG.restore-routes"
+  restore_public_ingress_closed
   run ! grep -Eq 'tar -xpk?f|delete pvc|delete pv|scale deployment|set env deployment' "$MOCK_LOG"
   run bash .scripts/production-k3d.sh deploy "$VALUES" "$ARTIFACT"
   [ "$status" -ne 0 ]
