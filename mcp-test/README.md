@@ -13,6 +13,6 @@ Image uploads use the shared fixture service. Prepare owner and two member token
 
 ## Related documents
 
-- Tested project: [`mcp`](../mcp/README.md)
+- [Tested project: `mcp`](../mcp/README.md)
 - [Project overview](../docs/projects.md)
 - [Testing policy](../docs/guides/testing.md)

@@ -17,6 +17,6 @@ Run this suite against a ready development stack with `mise run integration-test
 
 ## Related documents
 
-- Tested project: [`images`](../images/README.md)
+- [Tested project: `images`](../images/README.md)
 - [Project overview](../docs/projects.md)
 - [Testing policy](../docs/guides/testing.md)

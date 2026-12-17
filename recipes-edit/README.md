@@ -22,4 +22,4 @@ mise run in-devcontainer recipes-edit precommit
 ## Related documents
 
 - [Project overview](../docs/projects.md)
-- [`recipe-edit-test`](../recipe-edit-test/README.md) suite
+- [`recipe-edit-test` suite](../recipe-edit-test/README.md)

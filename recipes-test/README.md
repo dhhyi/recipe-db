@@ -19,6 +19,6 @@ The standalone job image prefetches Maven dependencies during build and runs the
 
 ## Related documents
 
-- Tested project: [`recipes`](../recipes/README.md)
+- [Tested project: `recipes`](../recipes/README.md)
 - [Project overview](../docs/projects.md)
 - [Testing policy](../docs/guides/testing.md)

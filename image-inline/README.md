@@ -12,4 +12,4 @@ Convert an image URL to an inlined image. Implemented in [Haskell](https://www.h
 ## Related documents
 
 - [Project overview](../docs/projects.md)
-- [`image-inline-test`](../image-inline-test/README.md) suite
+- [`image-inline-test` suite](../image-inline-test/README.md)

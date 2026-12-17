@@ -17,7 +17,7 @@ Both complete outputs are stored in the data root's `public` directory before at
 
 Errors use Problem Details (RFC 9457).
 
-Integration testing (in [`images-test`](../images-test/README.md)) uses [Hurl](https://hurl.dev/). Deterministic storage tests run with `mise run --raw in-devcontainer images nimble test`.
+Integration testing (in the [`images-test` suite](../images-test/README.md)) uses [Hurl](https://hurl.dev/). Deterministic storage tests run with `mise run --raw in-devcontainer images nimble test`.
 
 ## API
 
@@ -56,4 +56,4 @@ The production image compiles a statically linked binary against musl and ships 
 ## Related documents
 
 - [Project overview](../docs/projects.md)
-- [`images-test`](../images-test/README.md) suite
+- [`images-test` suite](../images-test/README.md)

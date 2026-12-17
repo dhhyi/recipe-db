@@ -75,50 +75,72 @@ flowchart TD
 
 Even though the frontend parts have access to a unified GraphQL API, they use different technologies.
 
-### Parts with limited interaction — see [`browse`](../browse/README.md)
+<div id="parts-with-limited-interaction--see-browse"></div>
+
+### Parts with limited interaction — see the [`browse` project](../browse/README.md)
 
 ### Heavy interaction
 
 Pages for adding and editing recipes and images are implemented as dedicated frontends.
 
-#### Recipe adding and editing — see [`recipes-edit`](../recipes-edit/README.md)
+<div id="recipe-adding-and-editing--see-recipes-edit"></div>
 
-#### Image adding and editing — see [`images-edit`](../images-edit/README.md)
+#### Recipe adding and editing — see the [`recipes-edit` project](../recipes-edit/README.md)
+
+<div id="image-adding-and-editing--see-images-edit"></div>
+
+#### Image adding and editing — see the [`images-edit` project](../images-edit/README.md)
 
 ### Style
 
-Consistent styling including shared Web Components, see [`design`](../design/README.md).
+Consistent styling including shared Web Components, see the [`design` project](../design/README.md).
 
 ### Other frontends
 
-The [`pwa`](../pwa/) project serves the app's progressive web app assets. The [`documentation`](../documentation/) project publishes this site.
+The [`pwa` project](../pwa/) serves the app's progressive web app assets. The [`documentation` project](../documentation/) publishes this site.
 
 ### Agent integration
 
-Adding recipes and images from an AI agent via an [MCP](https://modelcontextprotocol.io/) server, see [`mcp`](../mcp/README.md) ([`mcp-test`](../mcp-test/README.md)).
+Adding recipes and images from an AI agent via an [MCP](https://modelcontextprotocol.io/) server, see the [`mcp` project](../mcp/README.md) ([`mcp-test` suite](../mcp-test/README.md)).
 
 ## API
 
-A GraphQL gateway combines the backend REST services into a single API (see [`graphql`](../graphql/README.md) and [`graphql-test`](../graphql-test/README.md)).
+A GraphQL gateway combines the backend REST services into a single API (see the [`graphql` project](../graphql/README.md) and [`graphql-test` suite](../graphql-test/README.md)).
 
-### Search — see [`search`](../search/README.md) ([`search-test`](../search-test/))
+<div id="search--see-search-search-test"></div>
+
+### Search — see the [`search` project](../search/README.md) ([`search-test` suite](../search-test/))
 
 ## Backend
 
 The backend is organized in a variety of services where the only one _actually_ necessary is the one holding recipe data. Each service exposes a REST API which is tested with a different integration testing framework.
 
-### Recipes — see [`recipes`](../recipes/README.md) ([`recipes-test`](../recipes-test/README.md))
+<div id="recipes--see-recipes-recipes-test"></div>
 
-### Ratings — see [`ratings`](../ratings/README.md) ([`ratings-test`](../ratings-test/README.md))
+### Recipes — see the [`recipes` project](../recipes/README.md) ([`recipes-test` suite](../recipes-test/README.md))
 
-### Images — see [`images`](../images/README.md) ([`images-test`](../images-test/README.md))
+<div id="ratings--see-ratings-ratings-test"></div>
 
-### Inspiration — see [`inspirations`](../inspirations/README.md) ([`inspirations-test`](../inspirations-test/README.md))
+### Ratings — see the [`ratings` project](../ratings/README.md) ([`ratings-test` suite](../ratings-test/README.md))
 
-### Tags — see [`tags`](../tags/) ([`tags-test`](../tags-test/))
+<div id="images--see-images-images-test"></div>
+
+### Images — see the [`images` project](../images/README.md) ([`images-test` suite](../images-test/README.md))
+
+<div id="inspiration--see-inspirations-inspirations-test"></div>
+
+### Inspiration — see the [`inspirations` project](../inspirations/README.md) ([`inspirations-test` suite](../inspirations-test/README.md))
+
+<div id="tags--see-tags-tags-test"></div>
+
+### Tags — see the [`tags` project](../tags/) ([`tags-test` suite](../tags-test/))
 
 ### Utility services
 
-#### Link extract — see [`link-extract`](../link-extract/README.md) ([`link-extract-test`](../link-extract-test/README.md))
+<div id="link-extract--see-link-extract-link-extract-test"></div>
 
-#### Image inline — see [`image-inline`](../image-inline/README.md) ([`image-inline-test`](../image-inline-test/README.md))
+#### Link extract — see the [`link-extract` project](../link-extract/README.md) ([`link-extract-test` suite](../link-extract-test/README.md))
+
+<div id="image-inline--see-image-inline-image-inline-test"></div>
+
+#### Image inline — see the [`image-inline` project](../image-inline/README.md) ([`image-inline-test` suite](../image-inline-test/README.md))

@@ -85,4 +85,4 @@ Shared look and feel (colors, buttons, links, feedback, typography) lives in `de
 
 ## Related documents
 
-- [`design`](../../design/README.md) project
+- [`design` project](../../design/README.md)

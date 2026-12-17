@@ -13,6 +13,6 @@ Run this suite against a ready development stack with `mise run integration-test
 
 ## Related documents
 
-- Tested project: [`inspirations`](../inspirations/README.md)
+- [Tested project: `inspirations`](../inspirations/README.md)
 - [Project overview](../docs/projects.md)
 - [Testing policy](../docs/guides/testing.md)

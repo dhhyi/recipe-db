@@ -11,7 +11,7 @@ This project tests browser behavior in the real Recipes Edit application with is
 
 ## Related documents
 
-- Tested project: [`recipes-edit`](../recipes-edit/README.md)
+- [Tested project: `recipes-edit`](../recipes-edit/README.md)
 - [Project overview](../docs/projects.md)
 - [Testing placement and validation policy](../docs/guides/testing.md)
 

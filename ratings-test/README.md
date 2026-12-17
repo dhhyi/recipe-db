@@ -11,6 +11,6 @@ Integration tests for the ratings service, implemented in [Karate](https://www.k
 
 ## Related documents
 
-- Tested project: [`ratings`](../ratings/README.md)
+- [Tested project: `ratings`](../ratings/README.md)
 - [Project overview](../docs/projects.md)
 - [Testing policy](../docs/guides/testing.md)

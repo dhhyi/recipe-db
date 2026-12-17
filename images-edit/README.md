@@ -12,4 +12,4 @@ The ordered thumbnail gallery and single-file crop editor are implemented in [El
 ## Related documents
 
 - [Project overview](../docs/projects.md)
-- [`e2e-test`](../e2e-test/README.md) suite
+- [`e2e-test` suite](../e2e-test/README.md)

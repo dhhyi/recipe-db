@@ -15,6 +15,6 @@ Run this suite against a ready development stack with `mise run integration-test
 
 ## Related documents
 
-- Tested project: [`image-inline`](../image-inline/README.md)
+- [Tested project: `image-inline`](../image-inline/README.md)
 - [Project overview](../docs/projects.md)
 - [Testing policy](../docs/guides/testing.md)

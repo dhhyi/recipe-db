@@ -13,6 +13,6 @@ Run this suite against a ready development stack with `mise run integration-test
 
 ## Related documents
 
-- Tested project: [`link-extract`](../link-extract/README.md)
+- [Tested project: `link-extract`](../link-extract/README.md)
 - [Project overview](../docs/projects.md)
 - [Testing policy](../docs/guides/testing.md)

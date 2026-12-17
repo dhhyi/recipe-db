@@ -13,6 +13,6 @@ The inspiration tests use the shared fixture service. Run this suite against a r
 
 ## Related documents
 
-- Tested project: [`graphql`](../graphql/README.md)
+- [Tested project: `graphql`](../graphql/README.md)
 - [Project overview](../docs/projects.md)
 - [Testing policy](../docs/guides/testing.md)

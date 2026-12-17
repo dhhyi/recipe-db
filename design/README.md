@@ -19,4 +19,4 @@ Run Design's local browser tests with `mise run --raw in-devcontainer design tes
 - [Shared styling](../docs/guides/shared-styling.md)
 - [Storybook and shared-component testing](../docs/guides/testing.md#storybook-and-shared-components)
 - [Project overview](../docs/projects.md)
-- [`e2e-test`](../e2e-test/README.md) suite
+- [`e2e-test` suite](../e2e-test/README.md)

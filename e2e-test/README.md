@@ -20,6 +20,6 @@ For browser history checks after a full-page link, wait for the destination URL 
 
 ## Related documents
 
-- Tested projects: [`browse`](../browse/README.md), [`documentation`](../documentation/README.md), [`design`](../design/README.md), [`recipes-edit`](../recipes-edit/README.md), [`images-edit`](../images-edit/README.md)
+- Tested projects: [`browse` project](../browse/README.md), [`documentation` project](../documentation/README.md), [`design` project](../design/README.md), [`recipes-edit` project](../recipes-edit/README.md), [`images-edit` project](../images-edit/README.md)
 - [Project overview](../docs/projects.md)
 - [Testing policy](../docs/guides/testing.md)

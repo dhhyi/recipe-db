@@ -29,7 +29,7 @@ Run unit tests with:
 mise run in-devcontainer recipes test
 ```
 
-Integration testing in [`recipes-test`](../recipes-test/README.md) uses [Venom](https://github.com/ovh/venom).
+Integration testing in the [`recipes-test` suite](../recipes-test/README.md) uses [Venom](https://github.com/ovh/venom).
 
 ## Related documents
 

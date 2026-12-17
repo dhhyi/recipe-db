@@ -26,4 +26,4 @@ Configure `LocationMapping` at each mutation's backend call: map a JSON pointer 
 ## Related documents
 
 - [Project overview](../docs/projects.md)
-- [`graphql-test`](../graphql-test/README.md) suite
+- [`graphql-test` suite](../graphql-test/README.md)

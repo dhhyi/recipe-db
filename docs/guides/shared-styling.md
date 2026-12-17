@@ -31,6 +31,6 @@ Frontend devcontainers configure Tailwind CSS IntelliSense to use [`design/src/d
 
 ## Related documents
 
-- [`design`](../../design/README.md) project
+- [`design` project](../../design/README.md)
 - [Design guidelines](design.md)
 - [Project overview](../projects.md)

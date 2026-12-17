@@ -14,4 +14,4 @@ Implemented in [Crystal](https://crystal-lang.org/) using the standard HTTP, XML
 ## Related documents
 
 - [Project overview](../docs/projects.md)
-- [`link-extract-test`](../link-extract-test/README.md) suite
+- [`link-extract-test` suite](../link-extract-test/README.md)

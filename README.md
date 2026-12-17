@@ -51,7 +51,7 @@ mise run dev-up
 mise run integration-tests -- --development
 ```
 
-The browser-based end-to-end suite is in [`e2e-test`](./e2e-test/).
+The browser-based end-to-end suite is in the [`e2e-test` project](./e2e-test/).
 
 ## Dev Support
 
