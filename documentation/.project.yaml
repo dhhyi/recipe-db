@@ -9,12 +9,22 @@ devcontainer:
   build:
     packages:
       - libatomic1
+      - nginx
+      - rsync
+    root:
+      - RUN rm -f /etc/nginx/sites-enabled/default && install -d -o vscode -g vscode /usr/share/nginx/html/documentation
     user:
       - RUN mise settings idiomatic_version_file_enable_tools=pnpm
       - RUN mise use -g node@26
   instantiate: mise -y install
-  initialize: pnpm install --frozen-lockfile
+  initialize: |
+    sudo ln -sf ${containerWorkspaceFolder}/nginx.conf /etc/nginx/conf.d/default.conf
+    sudo chown -R vscode:vscode /usr/share/nginx/html/documentation
+    pnpm install --frozen-lockfile
+    pnpm publish:dev
+    sudo /etc/init.d/nginx start
   environment:
+    DOCUMENTATION_DIR: "${containerWorkspaceFolder}"
     MISE_CEILING_PATHS: "${containerWorkspaceFolder}/.."
   ports:
     - 80
@@ -23,9 +33,15 @@ vscode:
     window.title: "${dirty}${rootName}${separator}${profileName}${separator}"
     peacock.remoteColor: "#dbb894"
     tailwindCSS.experimental.configFile: ../design/src/design.css
+    runOnSave.commands:
+      - match: '\.(md|njk|js|mjs)$'
+        command: cd "$DOCUMENTATION_DIR" && flock /tmp/documentation-publish.lock pnpm publish:dev
+        runningStatusMessage: "documentation..."
+        finishStatusMessage: "documentation ✔"
   extensions:
     - johnpapa.vscode-peacock
     - bradlc.vscode-tailwindcss
+    - pucelle.run-on-save
 extras:
   - named-volumes
   - traefik

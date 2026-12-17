@@ -1,6 +1,8 @@
 # Recipes Edit browser tests
 
-This project tests browser behavior in the real Recipes Edit application with isolated GraphQL mocks. It uses the running development stack for editor and Design assets, but never seeds or resets application data. See the [testing guide](../docs/testing.md) for placement decisions.
+This project tests browser behavior in the real Recipes Edit application with isolated GraphQL mocks.
+
+Tested project: [Recipes Edit](../recipes-edit/README.md). Project overview: [Projects](../docs/projects.md). Testing placement and validation policy: [testing guide](../docs/guides/testing.md).
 
 With the development stack running, run from the repository root:
 

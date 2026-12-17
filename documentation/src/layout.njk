@@ -18,14 +18,27 @@
         inset-inline-start: auto;
         inset-inline-end: 0;
       }
+      h1, h2, h3, h4, h5, h6 {
+        --pico-font-weight: bold;
+        border-bottom: 1px solid var(--pico-muted-border-color);
+        padding-bottom: 0.3em;
+      }
     </style>
     <script defer src="/documentation/assets/mermaid-lib.js"></script>
     <script type="module" src="/documentation/assets/mermaid.js"></script>
   </head>
-  <body>
-    <header class="container">
+  <body class="container">
+    <header class="py-0">
       <nav aria-label="Documentation">
-        <ul><li><strong>Recipe DB documentation</strong></li></ul>
+        <ul>
+          <li class="py-0">
+            <a href="/" aria-label="Recipe DB home">
+              <span style="color: var(--pico-h1-color)" class="contents *:h-8">
+                {{ banner | safe }}
+              </span>
+            </a>
+          </li>
+        </ul>
         <ul>
           {% for item in collections.all | eleventyNavigation %}
             {% if item.children.length %}
@@ -33,7 +46,9 @@
                 <details class="dropdown">
                   <summary role="link">{{ item.title }}</summary>
                   <ul>
-                    <li><a href="/documentation{{ item.url }}"{% if page.url == item.url %} aria-current="page"{% endif %}>Overview</a></li>
+                    {% if item.url %}
+                      <li><a href="/documentation{{ item.url }}"{% if page.url == item.url %} aria-current="page"{% endif %}>Overview</a></li>
+                    {% endif %}
                     {% for child in item.children %}
                       <li><a href="/documentation{{ child.url }}"{% if page.url == child.url %} aria-current="page"{% endif %}>{{ child.title }}</a></li>
                     {% endfor %}
@@ -47,7 +62,7 @@
         </ul>
       </nav>
     </header>
-    <main class="container">
+    <main>
       {{ content | safe }}
     </main>
   </body>

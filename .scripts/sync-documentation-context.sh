@@ -34,6 +34,11 @@ echo "Writing documentation/Dockerfile.dockerignore ..."
       if (path !~ /\/\*\*$/) print path "/**"
     }
   ' "$temporary_directory/root-ignores"
+  printf '%s\n' \
+    '!/design' \
+    '!/design/src' \
+    '!/design/src/assets' \
+    '!/design/src/assets/banner.svg'
   echo
   echo '# Private storage cannot be re-included by ignore negations.'
   for private in /.cache /.local /.generated /data /devcontainercli-runner \

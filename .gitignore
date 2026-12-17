@@ -10,6 +10,7 @@ dist-newstyle
 /devcontainercli-runner/
 /.restore-test-work/
 /.scripts/**/__pycache__/
+*.swp
 
 # dependencies
 node_modules

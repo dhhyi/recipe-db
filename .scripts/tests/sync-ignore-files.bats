@@ -123,12 +123,17 @@ EOF
   [ "$status" -eq 0 ]
   context=documentation/Dockerfile.dockerignore
   for rule in '**' '!**/*.[mM][dD]' '!**/.gitignore' '!/documentation' '!/documentation/**' \
+    '!/design' '!/design/src' '!/design/src/assets' '!/design/src/assets/banner.svg' \
     '/.secrets' '/.secrets/**' '/data/' '/data/**' \
     '/example/nested/**/*.md' '/example/nested/**/*.md/**' \
     '!/example/nested/**/keep.md' '!/example/nested/**/keep.md/**' \
     '!/example/nested/**/public.txt' '**/node_modules/**'; do
     grep -Fx -- "$rule" "$context"
   done
+  expected_design_negations=$(printf '%s\n' \
+    '!/design' '!/design/src' '!/design/src/assets' '!/design/src/assets/banner.svg')
+  actual_design_negations=$(grep -E '^!/design(/|$)' "$context")
+  [ "$actual_design_negations" = "$expected_design_negations" ]
   [ "$(grep -n -Fx '!/documentation/**' "$context" | cut -d: -f1)" \
     -lt "$(grep -n -Fx '/.secrets' "$context" | cut -d: -f1)" ]
   [ "$(grep -n -Fx '/example/nested/**/*.md' "$context" | cut -d: -f1)" \
