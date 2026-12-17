@@ -5,6 +5,8 @@ load test_helper
 setup() {
   unset RECIPE_DB_SKIP_PRECOMMIT
   setup_fixture precommit.sh
+  mkdir -p .scripts/lib
+  cp "$BATS_TEST_DIRNAME/../lib/project-documentation.sh" .scripts/lib/
   setup_mock_bin
   install_mock precommit-mise.sh mise
   install_mock precommit-pnpm.sh pnpm
@@ -56,6 +58,52 @@ mise run --raw generate-bazel-build
 mise run --raw bazel build --action_env=PATH --jobs=1 //:shellcheck
 EOF
   cmp expected-calls "$MOCK_LOG"
+}
+
+@test "project documentation alone does not select project checks" {
+  mkdir -p example/docs browse graphql
+  cp example/.project.yaml browse/.project.yaml
+  cp example/.project.yaml graphql/.project.yaml
+  sed -i '1a graphqlSchema: schema' graphql/.project.yaml
+  touch example/README.md example/AGENTS.md example/docs/guide.md \
+    browse/CACHE.md graphql/AUTHORIZATION.md
+  git add example/README.md example/AGENTS.md example/docs/guide.md \
+    browse/CACHE.md graphql/AUTHORIZATION.md
+
+  run bash .scripts/precommit.sh
+
+  [ "$status" -eq 0 ]
+  run -1 grep -E 'create-intranet|merge-graphql-schemas|//:(example|browse|graphql)_' "$MOCK_LOG"
+  grep -F 'pnpm exec prettier' "$MOCK_LOG"
+  grep -F '//:shellcheck' "$MOCK_LOG"
+}
+
+@test "mixed project changes and Markdown data select their project checks" {
+  mkdir demo-data documentation
+  cp example/.project.yaml demo-data/.project.yaml
+  cp example/.project.yaml documentation/.project.yaml
+  touch example/README.md example/main.txt demo-data/recipe1.method.md documentation/README.md
+  git add example/README.md example/main.txt demo-data/recipe1.method.md documentation/README.md
+
+  run bash .scripts/precommit.sh
+
+  [ "$status" -eq 0 ]
+  for project in example demo-data documentation; do
+    grep -F "//:${project}_format_check" "$MOCK_LOG"
+    grep -F "//:${project}_check" "$MOCK_LOG"
+  done
+}
+
+@test "renaming a project input to documentation still checks its deletion" {
+  printf '%s\n' 'project input' > example/main.txt
+  git add example/main.txt
+  git -c user.name=Test -c user.email=test@example.com commit -qm fixture
+  git mv example/main.txt example/README.md
+
+  run bash .scripts/precommit.sh
+
+  [ "$status" -eq 0 ]
+  grep -F '//:example_check' "$MOCK_LOG"
 }
 
 @test "precommit stops before Bazel when rule generation fails" {

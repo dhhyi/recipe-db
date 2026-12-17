@@ -32,6 +32,7 @@ EOF
   cp "$BATS_TEST_DIRNAME/../create-auth-accounts.sh" .scripts/
   cp "$BATS_TEST_DIRNAME/../create-auth-test-fixture.sh" .scripts/
   cp "$BATS_TEST_DIRNAME/../lib/project-metadata.sh" .scripts/
+  cp "$BATS_TEST_DIRNAME/../lib/project-documentation.sh" .scripts/lib/
   touch example/main.txt .scripts/tests/example.bats .scripts/tests/other.bats .scripts/tests/test_helper.bash
   touch .scripts/templates/example.yml deploy/local.yaml deploy/pi.yaml .bazelversion mise.toml \
     package.json \

@@ -3,6 +3,7 @@ set -euo pipefail
 
 workspace_root=$(cd -- "$(dirname -- "$0")/.." && pwd -P)
 cd "$workspace_root"
+source .scripts/lib/project-documentation.sh
 
 output=$(mktemp .BUILD.bazel.XXXXXX)
 integration_metadata=$(mktemp)
@@ -88,6 +89,9 @@ for project_file in */.project.yaml; do
   while IFS= read -r -d '' file; do
     [[ -f "$file" ]] || continue
     if [[ "$project" == documentation ]] && git check-ignore --no-index -q -- "$file"; then
+      continue
+    fi
+    if [[ "$project" != documentation ]] && is_project_documentation "$file"; then
       continue
     fi
     format_files+=("$file")

@@ -399,6 +399,44 @@ EOF
   cmp original-migrator-tests-rule migrator-tests-rule
 }
 
+@test "project documentation is excluded without losing Markdown data or site inputs" {
+  mkdir -p example/docs demo-data documentation
+  cp example/.project.yaml demo-data/.project.yaml
+  for project in example demo-data; do
+    cat >> "$project/.project.yaml" << 'EOF'
+test: echo tested
+generate:
+  - command: echo generated
+    output: generated.txt
+EOF
+  done
+  cat > documentation/.project.yaml << 'EOF'
+name: documentation
+---
+check: echo checked
+EOF
+  touch example/README.md example/AGENTS.md example/docs/guide.md \
+    demo-data/README.md demo-data/recipe1.method.md
+
+  run bash .scripts/generate-bazel-build.sh
+
+  [ "$status" -eq 0 ]
+  for target in example_generate example_format_check example_check example_precommit example_test; do
+    sed -n "/name = \"$target\"/,/^)/p" BUILD.bazel > "$BATS_TEST_TMPDIR/$target"
+    run -1 grep -E 'example/(README.md|AGENTS.md|docs/guide.md)' "$BATS_TEST_TMPDIR/$target"
+  done
+  for target in demo-data_generate demo-data_check demo-data_precommit demo-data_test; do
+    sed -n "/name = \"$target\"/,/^)/p" BUILD.bazel > "$BATS_TEST_TMPDIR/$target"
+    grep -Fx '        "demo-data/recipe1.method.md",' "$BATS_TEST_TMPDIR/$target"
+    run -1 grep -F 'demo-data/README.md' "$BATS_TEST_TMPDIR/$target"
+  done
+  sed -n '/name = "documentation_check"/,/^)/p' BUILD.bazel > "$BATS_TEST_TMPDIR/documentation-check"
+  for file in example/README.md example/AGENTS.md example/docs/guide.md \
+    demo-data/README.md demo-data/recipe1.method.md; do
+    grep -Fx "        \"$file\"," "$BATS_TEST_TMPDIR/documentation-check"
+  done
+}
+
 @test "documentation project and link validation track distinct repository inputs" {
   mkdir -p documentation/.devcontainer docs private
   cat > documentation/.project.yaml << 'EOF'
