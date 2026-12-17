@@ -45,6 +45,8 @@ eleventyNavigation:
 
 `key` is a unique navigation label. Set `parent` to `Guides`, `Cookbooks`, or `Projects` as appropriate; navigation supports at most two levels. `order` is an optional number. The Projects overview is linked as Overview in its dropdown. Unpublished documents do not appear in navigation.
 
+The root `README.md` is published automatically as Home and does not need front matter.
+
 The root `README.md` becomes `/documentation/`. Other paths retain their repository location without the `.md` suffix, and directory `README.md` files become the directory route. For example, `docs/guides/testing.md` becomes `/documentation/docs/guides/testing/` and `recipes/README.md` becomes `/documentation/recipes/`.
 
 ### 3. Check local links

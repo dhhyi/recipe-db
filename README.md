@@ -1,10 +1,3 @@
----
-publish: true
-eleventyNavigation:
-  key: Home
-  order: 1
----
-
 # Recipe DB
 
 [Visit the live Recipe DB](https://rezept-db.freeddns.org/)
