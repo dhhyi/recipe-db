@@ -13,9 +13,17 @@ Recipe DB is a monorepo of independently built services and frontends. This over
 
 - [Architecture](#architecture)
 - [Frontend](#frontend)
+  - [Limited interaction](#limited-interaction)
+  - [Heavy interaction](#heavy-interaction)
+  - [Style](#style)
+  - [Other frontends](#other-frontends)
+  - [Agent integration](#agent-integration)
 - [API](#api)
 - [Backend](#backend)
+  - [Utility services](#utility-services)
 - [Infrastructure](#infrastructure)
+  - [Search](#search)
+  - [Message bus](#message-bus)
 
 ## Architecture
 
@@ -63,7 +71,7 @@ flowchart TD
     click design "../design/README.md" "Design"
     click mcp "../mcp/README.md" "MCP"
     click pwa "../pwa/" "PWA"
-    click documentation "../documentation/" "Documentation"
+    click documentation "../documentation/README.md" "Documentation"
     click graphql "../graphql/README.md" "GraphQL"
     click recipes "../recipes/README.md" "Recipes"
     click ratings "../ratings/README.md" "Ratings"
@@ -80,21 +88,16 @@ flowchart TD
 
 Even though the frontend parts have access to a unified GraphQL API, they use different technologies.
 
-<div id="parts-with-limited-interaction--see-browse"></div>
+### Limited interaction
 
-### Parts with limited interaction — see the [`browse` project](../browse/README.md)
+- <span id="parts-with-limited-interaction--see-browse"></span>[`browse` project](../browse/README.md)
 
 ### Heavy interaction
 
 Pages for adding and editing recipes and images are implemented as dedicated frontends.
 
-<div id="recipe-adding-and-editing--see-recipes-edit"></div>
-
-#### Recipe adding and editing — see the [`recipes-edit` project](../recipes-edit/README.md)
-
-<div id="image-adding-and-editing--see-images-edit"></div>
-
-#### Image adding and editing — see the [`images-edit` project](../images-edit/README.md)
+- <span id="recipe-adding-and-editing--see-recipes-edit"></span>[`recipes-edit` project](../recipes-edit/README.md)
+- <span id="image-adding-and-editing--see-images-edit"></span>[`images-edit` project](../images-edit/README.md)
 
 ### Style
 
@@ -102,7 +105,7 @@ Consistent styling including shared Web Components, see the [`design` project](.
 
 ### Other frontends
 
-The [`pwa` project](../pwa/) serves the app's progressive web app assets. The [`documentation` project](../documentation/) publishes this site.
+The [`pwa` project](../pwa/) serves the app's progressive web app assets. The [`documentation` project](../documentation/README.md) publishes this site.
 
 ### Agent integration
 
@@ -112,44 +115,27 @@ Adding recipes and images from an AI agent via an [MCP](https://modelcontextprot
 
 A GraphQL gateway combines the backend REST services into a single API (see the [`graphql` project](../graphql/README.md) and [`graphql-test` suite](../graphql-test/README.md)).
 
-<div id="search--see-search-search-test"></div>
-
-### Search — see the [`search` project](../search/README.md) ([`search-test` suite](../search-test/))
-
 ## Backend
 
 The backend is organized in a variety of services where the only one _actually_ necessary is the one holding recipe data. Each service exposes a REST API which is tested with a different integration testing framework.
 
-<div id="recipes--see-recipes-recipes-test"></div>
-
-### Recipes — see the [`recipes` project](../recipes/README.md) ([`recipes-test` suite](../recipes-test/README.md))
-
-<div id="ratings--see-ratings-ratings-test"></div>
-
-### Ratings — see the [`ratings` project](../ratings/README.md) ([`ratings-test` suite](../ratings-test/README.md))
-
-<div id="images--see-images-images-test"></div>
-
-### Images — see the [`images` project](../images/README.md) ([`images-test` suite](../images-test/README.md))
-
-<div id="inspiration--see-inspirations-inspirations-test"></div>
-
-### Inspiration — see the [`inspirations` project](../inspirations/README.md) ([`inspirations-test` suite](../inspirations-test/README.md))
-
-<div id="tags--see-tags-tags-test"></div>
-
-### Tags — see the [`tags` project](../tags/) ([`tags-test` suite](../tags-test/))
+- <span id="recipes--see-recipes-recipes-test"></span>[`recipes` project](../recipes/README.md) ([`recipes-test` suite](../recipes-test/README.md))
+- <span id="ratings--see-ratings-ratings-test"></span>[`ratings` project](../ratings/README.md) ([`ratings-test` suite](../ratings-test/README.md))
+- <span id="images--see-images-images-test"></span>[`images` project](../images/README.md) ([`images-test` suite](../images-test/README.md))
+- <span id="inspiration--see-inspirations-inspirations-test"></span>[`inspirations` project](../inspirations/README.md) ([`inspirations-test` suite](../inspirations-test/README.md))
+- <span id="tags--see-tags-tags-test"></span>[`tags` project](../tags/) ([`tags-test` suite](../tags-test/README.md))
 
 ### Utility services
 
-<div id="link-extract--see-link-extract-link-extract-test"></div>
-
-#### Link extract — see the [`link-extract` project](../link-extract/README.md) ([`link-extract-test` suite](../link-extract-test/README.md))
-
-<div id="image-inline--see-image-inline-image-inline-test"></div>
-
-#### Image inline — see the [`image-inline` project](../image-inline/README.md) ([`image-inline-test` suite](../image-inline-test/README.md))
+- <span id="link-extract--see-link-extract-link-extract-test"></span>[`link-extract` project](../link-extract/README.md) ([`link-extract-test` suite](../link-extract-test/README.md))
+- <span id="image-inline--see-image-inline-image-inline-test"></span>[`image-inline` project](../image-inline/README.md) ([`image-inline-test` suite](../image-inline-test/README.md))
 
 ## Infrastructure
+
+### Search
+
+- <span id="search--see-search-search-test"></span>[`search` project](../search/README.md) ([`search-test` suite](../search-test/))
+
+### Message bus
 
 The [`message-bus` project](../message-bus/README.md) provides shared [NATS JetStream](https://docs.nats.io/nats-concepts/jetstream) infrastructure. GraphQL publishes recipe-change notifications; Search and Browse consume them independently to refresh the search index and invalidate cached HTML. See the [message-bus guide](guides/message-bus.md) for the event contract and delivery guarantees.
