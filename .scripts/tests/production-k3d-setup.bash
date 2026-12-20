@@ -441,12 +441,10 @@ esac
         if [[ -f $MOCK_LOG.restore-deployments ]]; then cat "$MOCK_LOG.restore-deployments"
         else echo '{"items":[]}'; fi
         exit ;;
-      *"get secret recipe-db-routes --ignore-not-found"*)
-        if [[ -f $MOCK_LOG.routes-applied ]]; then
-          echo '{"metadata":{"name":"recipe-db-routes"}}'
-        fi
-        exit ;;
       *"get secret recipe-db-routes"*)
+        if [[ $* == *"--ignore-not-found"* && ! -f $MOCK_LOG.routes-applied ]]; then
+          exit 0
+        fi
         if [[ ${MOCK_ABANDON_BAD_BARRIER:-false} == true ]]; then
           jq '.http.routers=null |
             {metadata:{labels:{"app.kubernetes.io/part-of":"recipe-db"}},
