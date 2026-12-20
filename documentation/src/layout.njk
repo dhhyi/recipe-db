@@ -127,7 +127,7 @@
       </nav>
     </header>
     <main>
-      {% if eleventyNavigation.key != "Home" %}
+      {% if eleventyNavigation.key != "Home" and eleventyNavigation.key != "Projects" %}
         {% set breadcrumbs = collections.all | eleventyNavigationBreadcrumb(eleventyNavigation.key, { includeSelf: true }) %}
         <nav aria-label="breadcrumb">
           <ul>
