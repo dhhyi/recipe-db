@@ -11,7 +11,7 @@ load production-k3d-restore-setup
   export MOCK_ROUTE_SECRET_REQUIRED=true MOCK_ROUTES_REQUIRE_BACKENDS=true
   run_restore
   [ "$status" -eq 0 ]
-  local closed infrastructure restart converged second_restart secret routes imported checks route_probe reopened reopened_config
+  local closed infrastructure restart converged second_restart secret routes verified_routes verified_closed imported checks route_probe reopened reopened_config
   closed=$(awk '/^public-service-patch ClusterIP$/ {print NR; exit}' "$MOCK_LOG")
   infrastructure=$(awk '/apply -f .*infrastructure.yml/ {print NR; exit}' "$MOCK_LOG")
   restart=$(awk '/rollout restart deployment\/traefik/ {print NR; exit}' "$MOCK_LOG")
@@ -19,6 +19,8 @@ load production-k3d-restore-setup
   second_restart=$(awk '/rollout restart deployment\/traefik/ && ++n == 2 {print NR; exit}' "$MOCK_LOG")
   secret=$(awk '/^route-secret-applied$/ {print NR; exit}' "$MOCK_LOG")
   routes=$(awk '/create secret generic recipe-db-routes/ && ++n == 2 {print NR; exit}' "$MOCK_LOG")
+  verified_routes=$(awk -v start="$infrastructure" 'NR > start && /get secret recipe-db-routes -o json/ {print NR; exit}' "$MOCK_LOG")
+  verified_closed=$(awk -v start="$verified_routes" 'NR > start && /get service traefik -o json/ {print NR; exit}' "$MOCK_LOG")
   imported=$(awk '/exec -i restore-volume-.*tar -xpkf/ {print NR; exit}' "$MOCK_LOG")
   checks=$(awk '/smoke-verifier .* read-only .*private=true/ {print NR; exit}' "$MOCK_LOG")
   route_probe=$(awk '/curl .*api\/http\/routers/ {print NR; exit}' "$MOCK_LOG")
@@ -26,11 +28,13 @@ load production-k3d-restore-setup
   reopened_config=$(awk '/^public-service-type LoadBalancer$/ {print NR; exit}' "$MOCK_LOG")
   [ -n "$closed" ] && [ -n "$infrastructure" ] && [ -n "$restart" ] \
     && [ -n "$converged" ] && [ -n "$second_restart" ] && [ -n "$secret" ] && [ -n "$routes" ] \
+    && [ -n "$verified_routes" ] && [ -n "$verified_closed" ] \
     && [ -n "$imported" ] && [ -n "$checks" ] && [ -n "$route_probe" ] \
     && [ -n "$reopened" ] && [ -n "$reopened_config" ]
   [ "$closed" -lt "$restart" ] && [ "$converged" -lt "$secret" ] && [ "$secret" -lt "$second_restart" ] \
     && [ "$second_restart" -lt "$routes" ] && [ "$routes" -lt "$infrastructure" ] \
-    && [ "$infrastructure" -lt "$imported" ]
+    && [ "$infrastructure" -lt "$verified_routes" ] && [ "$verified_routes" -lt "$verified_closed" ] \
+    && [ "$verified_closed" -lt "$imported" ]
   [ "$restart" -lt "$converged" ] && [ "$converged" -lt "$second_restart" ] \
     && [ "$second_restart" -lt "$imported" ]
   [ "$checks" -lt "$reopened" ]
