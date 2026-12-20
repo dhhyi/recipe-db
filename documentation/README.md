@@ -11,8 +11,8 @@ The documentation project publishes selected repository Markdown as a static doc
 
 Technologies: [Eleventy](https://www.11ty.dev/), [Nunjucks](https://mozilla.github.io/nunjucks/), [Mermaid](https://mermaid.js.org/) and [nginx](https://nginx.org/).
 
-Follow the [documentation standards](../docs/guides/documentation.md) and the [documentation-site cookbook](../docs/cookbooks/documentation-site.md) for authoring, publication and validation.
-
 ## Related documents
 
 - [Project overview](../docs/projects.md)
+- [Documentation standards](../docs/guides/documentation.md)
+- [Documentation-site cookbook](../docs/cookbooks/documentation-site.md)
