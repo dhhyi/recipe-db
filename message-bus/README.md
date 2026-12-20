@@ -2,7 +2,7 @@
 publish: true
 eleventyNavigation:
   key: message-bus
-  parent: Projects
+  parent: "Projects: API & Infrastructure"
 ---
 
 # `message-bus`

@@ -2,7 +2,7 @@
 publish: true
 eleventyNavigation:
   key: mcp-test
-  parent: Projects
+  parent: "Projects: Testing"
 ---
 
 # `mcp-test`

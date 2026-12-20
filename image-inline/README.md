@@ -2,7 +2,7 @@
 publish: true
 eleventyNavigation:
   key: image-inline
-  parent: Projects
+  parent: "Projects: Backend"
 ---
 
 # `image-inline`

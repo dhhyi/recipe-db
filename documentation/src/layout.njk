@@ -7,50 +7,114 @@
     <link rel="stylesheet" href="/design/styles.css">
     <style>
       nav[aria-label="Documentation"] {
-        flex-wrap: wrap;
+        summary[role="button"] {
+          border: 0;
+          background-color: transparent;
+          color: var(--pico-primary);
+          box-shadow: none;
+
+          &:hover {
+            color: var(--pico-primary-hover);
+          }
+
+          &:focus-visible {
+            outline: var(--pico-outline-width) solid var(--pico-primary-focus);
+            outline-offset: 2px;
+          }
+        }
+
+        summary::after {
+          display: none;
+        }
+
+        .dropdown {
+          > summary {
+            padding: var(--pico-nav-link-spacing-vertical) var(--pico-nav-link-spacing-horizontal);
+            margin: calc(-1 * var(--pico-nav-link-spacing-vertical)) calc(-1 * var(--pico-nav-link-spacing-horizontal));
+
+            @media (width < 576px) {
+              &::before {
+                display: none;
+              }
+            }
+          }
+
+          > ul {
+            max-width: calc(100vw - 2rem);
+            max-height: min(70dvh, calc(100dvh - var(--spacing-21)));
+
+            @media (width < 576px) {
+              max-width: 100%;
+              max-height: 100dvh;
+            }
+          }
+
+          @media (width < 576px) {
+            &[open] > summary {
+              padding: var(--spacing-3);
+              margin: 0;
+              background-color: var(--pico-dropdown-background-color);
+            }
+          }
+        }
+
+        details[name="project-category"][open] > summary > span {
+          transform: rotate(90deg);
+        }
       }
 
-      nav[aria-label="Documentation"] .dropdown > summary::after {
-        display: none;
-      }
-
-      nav[aria-label="Documentation"] .dropdown > ul {
-        inset-inline-start: auto;
-        inset-inline-end: 0;
-      }
-      h1, h2, h3, h4, h5, h6 {
-        --pico-font-weight: bold;
-        border-bottom: 1px solid var(--pico-muted-border-color);
-        padding-bottom: 0.3em;
+      main {
+        :is(h1, h2, h3, h4, h5, h6) {
+          font-weight: 700;
+          border-bottom: 1px solid var(--pico-muted-border-color);
+          padding-bottom: var(--spacing-1);
+        }
       }
     </style>
     <script defer src="/documentation/assets/mermaid-lib.js"></script>
     <script type="module" src="/documentation/assets/mermaid.js"></script>
+    <script type="module" src="/documentation/assets/navigation.js"></script>
   </head>
   <body class="container">
     <header class="py-0">
-      <nav aria-label="Documentation">
+      <nav aria-label="Documentation" class="flex-wrap">
         <ul>
           <li class="py-0">
             <a href="/" aria-label="Recipe DB home">
-              <span style="color: var(--pico-h1-color)" class="contents *:h-8">
+              <span class="contents *:h-8" style="color: var(--pico-h1-color)">
                 {{ banner | safe }}
               </span>
             </a>
           </li>
         </ul>
-        <ul>
+        <ul class="max-w-full flex-wrap justify-end *:shrink-0">
           {% for item in collections.all | eleventyNavigation %}
             {% if item.children.length %}
               <li>
-                <details class="dropdown">
-                  <summary role="link">{{ item.title }}</summary>
-                  <ul>
+                <details class="dropdown group/menu" name="documentation-menu">
+                  <summary role="button" aria-label="{{ item.title }}" class="w-auto whitespace-nowrap max-sm:group-open/menu:fixed max-sm:group-open/menu:inset-x-0 max-sm:group-open/menu:top-0 max-sm:group-open/menu:z-50 max-sm:group-open/menu:flex max-sm:group-open/menu:justify-between">
+                    {{ item.title }}
+                    <span aria-hidden="true" class="hidden max-sm:group-open/menu:inline">&times;</span>
+                  </summary>
+                  <ul class="block min-w-0 overflow-y-auto max-sm:fixed max-sm:inset-0 max-sm:z-40 max-sm:m-0 max-sm:h-dvh max-sm:w-full max-sm:rounded-none max-sm:pt-13 max-sm:pb-3 max-sm:overscroll-contain sm:w-max{% if item.title == 'Projects' %} sm:right-0 sm:left-auto{% endif %}">
                     {% if item.url %}
-                      <li><a href="/documentation{{ item.url }}"{% if page.url == item.url %} aria-current="page"{% endif %}>Overview</a></li>
+                      <li class="block"><a href="/documentation{{ item.url }}"{% if page.url == item.url %} aria-current="page"{% endif %}>Overview</a></li>
                     {% endif %}
                     {% for child in item.children %}
-                      <li><a href="/documentation{{ child.url }}"{% if page.url == child.url %} aria-current="page"{% endif %}>{% if item.title == "Projects" %}<code>{{ child.title }}</code>{% else %}{{ child.title }}{% endif %}</a></li>
+                      {% if child.children.length %}
+                        <li class="block">
+                          <details class="m-0" name="project-category">
+                            <summary role="button" class="p-0"><span aria-hidden="true" class="inline-block me-2">&rsaquo;</span>{{ child.title }}</summary>
+                            <ul class="block pl-3">
+                              {% for project in child.children %}
+                                <li class="block"><a href="/documentation{{ project.url }}"{% if page.url == project.url %} aria-current="page"{% endif %}><code>{{ project.title }}</code></a></li>
+                              {% endfor %}
+                            </ul>
+                          </details>
+                        </li>
+                      {% else %}
+                        <li class="block"><a href="/documentation{{ child.url }}"{% if page.url == child.url %} aria-current="page"{% endif %}>{% if item.title == "Projects" %}<code>{{ child.title }}</code>{% else %}{{ child.title }}{% endif %}</a></li>
+                      {% endif %}
                     {% endfor %}
                   </ul>
                 </details>

@@ -2,7 +2,7 @@
 publish: true
 eleventyNavigation:
   key: mcp
-  parent: Projects
+  parent: "Projects: API & Infrastructure"
 ---
 
 # `mcp`

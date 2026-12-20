@@ -2,7 +2,7 @@
 publish: true
 eleventyNavigation:
   key: recipe-edit-test
-  parent: Projects
+  parent: "Projects: Testing"
 ---
 
 # `recipe-edit-test`

@@ -2,7 +2,7 @@
 publish: true
 eleventyNavigation:
   key: image-inline-test
-  parent: Projects
+  parent: "Projects: Testing"
 ---
 
 # `image-inline-test`

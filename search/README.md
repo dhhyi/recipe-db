@@ -2,7 +2,7 @@
 publish: true
 eleventyNavigation:
   key: search
-  parent: Projects
+  parent: "Projects: API & Infrastructure"
 ---
 
 # `search`

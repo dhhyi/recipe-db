@@ -2,7 +2,7 @@
 publish: true
 eleventyNavigation:
   key: recipes-edit
-  parent: Projects
+  parent: "Projects: Frontend"
 ---
 
 # `recipes-edit`

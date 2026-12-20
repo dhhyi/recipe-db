@@ -2,7 +2,7 @@
 publish: true
 eleventyNavigation:
   key: e2e-test
-  parent: Projects
+  parent: "Projects: Testing"
 ---
 
 # `e2e-test`

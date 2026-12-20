@@ -2,7 +2,7 @@
 publish: true
 eleventyNavigation:
   key: images-edit
-  parent: Projects
+  parent: "Projects: Frontend"
 ---
 
 # `images-edit`

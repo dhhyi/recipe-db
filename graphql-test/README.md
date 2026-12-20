@@ -2,7 +2,7 @@
 publish: true
 eleventyNavigation:
   key: graphql-test
-  parent: Projects
+  parent: "Projects: Testing"
 ---
 
 # `graphql-test`

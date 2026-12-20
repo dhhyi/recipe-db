@@ -2,7 +2,7 @@
 publish: true
 eleventyNavigation:
   key: browse
-  parent: Projects
+  parent: "Projects: Frontend"
 ---
 
 # `browse`

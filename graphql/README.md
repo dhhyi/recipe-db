@@ -2,7 +2,7 @@
 publish: true
 eleventyNavigation:
   key: graphql
-  parent: Projects
+  parent: "Projects: API & Infrastructure"
 ---
 
 # `graphql`

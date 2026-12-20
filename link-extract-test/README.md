@@ -2,7 +2,7 @@
 publish: true
 eleventyNavigation:
   key: link-extract-test
-  parent: Projects
+  parent: "Projects: Testing"
 ---
 
 # `link-extract-test`

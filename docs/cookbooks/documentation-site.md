@@ -37,13 +37,13 @@ Add YAML front matter at the start of the Markdown file:
 ---
 publish: true
 eleventyNavigation:
-  key: Recipes
-  parent: Projects
+  key: my-project
+  parent: "Projects: Backend"
   order: 1
 ---
 ```
 
-`key` is a unique navigation label. Set `parent` to `Guides`, `Cookbooks`, or `Projects` as appropriate; navigation supports at most two levels. `order` is an optional number. The Projects overview is linked as Overview in its dropdown. Unpublished documents do not appear in navigation.
+`key` is a unique navigation label. Set `parent` to `Guides` or `Cookbooks` for those documents. Project pages use `"Projects: Frontend"`, `"Projects: Backend"`, `"Projects: API & Infrastructure"`, or `"Projects: Testing"`; these appear under Projects without the prefix. Guides and Cookbooks support two navigation levels; Projects supports three. `order` is an optional number. The Projects overview is linked as Overview in its dropdown. Unpublished documents do not appear in navigation.
 
 The root `README.md` is published automatically as Home and does not need front matter.
 

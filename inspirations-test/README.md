@@ -2,7 +2,7 @@
 publish: true
 eleventyNavigation:
   key: inspirations-test
-  parent: Projects
+  parent: "Projects: Testing"
 ---
 
 # `inspirations-test`

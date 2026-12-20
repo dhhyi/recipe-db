@@ -2,7 +2,7 @@
 publish: true
 eleventyNavigation:
   key: tags-test
-  parent: Projects
+  parent: "Projects: Testing"
 ---
 
 # `tags-test`

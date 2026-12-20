@@ -2,7 +2,7 @@
 publish: true
 eleventyNavigation:
   key: ratings
-  parent: Projects
+  parent: "Projects: Backend"
 ---
 
 # `ratings`

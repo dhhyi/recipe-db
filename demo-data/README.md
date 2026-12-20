@@ -2,7 +2,7 @@
 publish: true
 eleventyNavigation:
   key: demo-data
-  parent: Projects
+  parent: "Projects: API & Infrastructure"
 ---
 
 # `demo-data`

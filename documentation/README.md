@@ -2,7 +2,7 @@
 publish: true
 eleventyNavigation:
   key: documentation
-  parent: Projects
+  parent: "Projects: Frontend"
 ---
 
 # `documentation`
