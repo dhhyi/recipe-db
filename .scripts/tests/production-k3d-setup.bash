@@ -1617,6 +1617,12 @@ PY
         then .spec.ports |= map(. + {nodePort:30080}) else . end' ;;
   *"patch service traefik --type=strategic --patch-file "*restore-service-type-patch.json)
     [[ ${MOCK_SERVICE_TYPE_PATCH_FAIL:-false} != true ]] || exit 1
+    if [[ ${MOCK_DRIFT_PATCH_FAIL_ONCE:-false} == true && -f $MOCK_LOG.helm-drifted &&
+      ! -f $MOCK_LOG.drift-patch-failed ]]; then
+      touch "$MOCK_LOG.drift-patch-failed"
+      printf 'public-service-patch-failed ClusterIP\n' >> "$MOCK_LOG"
+      exit 1
+    fi
     patchfile="${*: -1}"
     jq -e --arg https "$MOCK_HTTPS" --arg private "${MOCK_PRIVATE_HTTP:-false}" '
       if .spec.type == "ClusterIP" then

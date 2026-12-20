@@ -238,7 +238,11 @@ restore_wait_public_ingress_type() {
       elif [[ $service_type == ClusterIP ]] \
         && jq -e '.spec.type == "LoadBalancer" or .spec.type == "NodePort"' \
           "$work/traefik-service.json" > /dev/null; then
-        restore_patch_public_ingress_type ClusterIP || return 1
+        if ! restore_patch_public_ingress_type ClusterIP; then
+          restore_restart_traefik \
+            || printf 'production: could not terminate public ingress connections; isolate it immediately\n' >&2
+          return 1
+        fi
         restore_restart_traefik || return 1
       fi
     fi

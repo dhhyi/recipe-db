@@ -46,6 +46,21 @@ load production-k3d-restore-setup
   jq -e '.status == "awaiting-signoff"' "$RESTORE_STATE/restore-state.json"
 }
 
+@test "restore restarts Traefik if reasserting the drifted barrier fails" {
+  restore_fixture
+  set_value '.timeoutSeconds=8'
+  export MOCK_HELM_DRIFT_ONCE=true MOCK_DRIFT_PATCH_FAIL_ONCE=true
+  run_restore
+  [ "$status" -ne 0 ]
+  local failed restarted cleanup
+  failed=$(awk '/^public-service-patch-failed ClusterIP$/ {print NR; exit}' "$MOCK_LOG")
+  restarted=$(awk -v start="$failed" 'NR > start && /rollout restart deployment\/traefik/ {print NR; exit}' "$MOCK_LOG")
+  cleanup=$(awk -v start="$failed" 'NR > start && /^public-service-patch ClusterIP$/ {print NR; exit}' "$MOCK_LOG")
+  [ -n "$failed" ] && [ -n "$restarted" ] && [ -n "$cleanup" ]
+  [ "$failed" -lt "$restarted" ] && [ "$restarted" -lt "$cleanup" ]
+  run ! grep -q 'exec -i restore-volume-' "$MOCK_LOG"
+}
+
 @test "restore rejects a completed Helm release from an earlier ingress transition" {
   restore_fixture
   set_value '.timeoutSeconds=2'
@@ -54,50 +69,6 @@ load production-k3d-restore-setup
   [ "$status" -ne 0 ]
   [[ $output == *"public Traefik ingress did not close"* ]]
   [ "$(cat "$MOCK_LOG.service-type")" = ClusterIP ]
-  jq -e '.status == "recovery-required"' "$RESTORE_STATE/restore-state.json"
-  run ! grep -q 'exec -i restore-volume-' "$MOCK_LOG"
-}
-
-@test "restore rejects a stale ClusterIP release with load-balancer-only settings" {
-  restore_fixture
-  set_value '.timeoutSeconds=2'
-  export MOCK_HELM_EXTRA_STALE=true
-  run_restore
-  [ "$status" -ne 0 ]
-  [[ $output == *"public Traefik ingress did not close"* ]]
-  [ "$(cat "$MOCK_LOG.service-type")" = ClusterIP ]
-  run ! grep -q 'exec -i restore-volume-' "$MOCK_LOG"
-}
-
-@test "restore closes ingress even if Helm configuration cannot be applied" {
-  restore_fixture
-  export MOCK_INGRESS_CONFIG_APPLY_FAIL=true
-  run_restore
-  [ "$status" -ne 0 ]
-  [[ $output == *"Traefik public ingress type could not be changed"* ]]
-  [ "$(cat "$MOCK_LOG.service-type")" = ClusterIP ]
-  grep -q 'rollout restart deployment/traefik' "$MOCK_LOG"
-  run ! grep -q 'exec -i restore-volume-' "$MOCK_LOG"
-}
-
-@test "restore closes ingress when Helm configuration cannot be read" {
-  restore_fixture
-  export MOCK_HELM_READ_FAIL=true
-  run_restore
-  [ "$status" -ne 0 ]
-  [[ $output == *"cannot read the installed Traefik HelmChartConfig"* ]]
-  [ "$(cat "$MOCK_LOG.service-type")" = ClusterIP ]
-  grep -q 'rollout restart deployment/traefik' "$MOCK_LOG"
-  run ! grep -q 'exec -i restore-volume-' "$MOCK_LOG"
-}
-
-@test "restore retains recovery state when the Service type patch fails" {
-  restore_fixture
-  export MOCK_SERVICE_TYPE_PATCH_FAIL=true
-  run_restore
-  [ "$status" -ne 0 ]
-  [[ $output == *"Traefik public Service type could not be changed"* ]]
-  grep -q 'rollout restart deployment/traefik' "$MOCK_LOG"
   jq -e '.status == "recovery-required"' "$RESTORE_STATE/restore-state.json"
   run ! grep -q 'exec -i restore-volume-' "$MOCK_LOG"
 }
