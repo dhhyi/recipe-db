@@ -8,9 +8,15 @@ load production-k3d-restore-setup
 @test "restore closes public ingress and restarts Traefik before import, then reopens read-only" {
   restore_fixture
   set_value '.timeoutSeconds=8'
-  export MOCK_ROUTE_SECRET_REQUIRED=true MOCK_ROUTES_REQUIRE_BACKENDS=true
+  export MOCK_ROUTE_SECRET_REQUIRED=true MOCK_ROUTES_REQUIRE_BACKENDS=true MOCK_WEB_ROUTES=true
   run_restore
   [ "$status" -eq 0 ]
+  yq -o=json -I=0 '.' "$MOCK_LOG.kubernetes-routes" \
+    | jq -se '[.[].metadata.name] | index("route-graphql") != null and index("route-graphql-bearer") != null'
+  curl http://127.0.0.1/api/http/routers \
+    | jq -e '[.[].name] |
+      index("recipe-db-route-graphql-mock@kubernetescrd") != null and
+      index("recipe-db-route-graphql-bearer-mock@kubernetescrd") != null'
   local closed infrastructure restart converged second_restart secret routes verified_routes verified_closed imported checks route_probe reopened reopened_config
   closed=$(awk '/^public-service-patch ClusterIP$/ {print NR; exit}' "$MOCK_LOG")
   infrastructure=$(awk '/apply -f .*infrastructure.yml/ {print NR; exit}' "$MOCK_LOG")
@@ -44,6 +50,10 @@ load production-k3d-restore-setup
     (.service.spec | has("allocateLoadBalancerNodePorts") | not)' "$MOCK_LOG.infrastructure-helm-values"
   [ "$(cat "$MOCK_LOG.service-type")" = LoadBalancer ]
   jq -e '.status == "awaiting-signoff"' "$RESTORE_STATE/restore-state.json"
+  export MOCK_RESTORE_CRD_SERVICE_BACKEND_DRIFT=true
+  run bash .scripts/production-k3d.sh restore-status "$VALUES" "$RESTORE_STATE"
+  [ "$status" -eq 0 ]
+  jq -e '(.observed.publicRoutes.activeRoutesMatchConfiguration | not) and .writesMayHaveOpened' <<< "$output"
 }
 
 @test "restore hardens historical default LoadBalancer and removes allocated NodePorts" {

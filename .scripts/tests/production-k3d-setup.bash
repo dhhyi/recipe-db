@@ -155,6 +155,11 @@ application_project_metadata_to_jsonl() {
       '{"name":"search","category":"backend","backupRole":"derived-stateless","devcontainer":{"ports":[3000],"environment":{}}}' \
       '{"name":"browse","category":"frontend","devcontainer":{"ports":[3000],"environment":{}}}' \
       > "$2"
+    if [[ ${MOCK_WEB_ROUTES:-false} == true && ${MOCK_STARTUP_GROUPS:-false} != true ]]; then
+      printf '%s\n' \
+        '{"name":"graphql","category":"api","backupRole":"derived-stateless","devcontainer":{"ports":[4000],"environment":{}},"traefik":{"labels":{"http":{"services":{"recipe-db-graphql":{"loadBalancer":{}}},"routers":{"graphql":{"entrypoints":"web"},"graphql-bearer":{"entrypoints":"web"}}}}}}' \
+        >> "$2"
+    fi
     if [[ ${MOCK_STARTUP_GROUPS:-false} == true ]]; then
       jq -c 'if .name == "search" then .category = "api" else . end |
         .startupGroup = (if .name == "search" then "projection"

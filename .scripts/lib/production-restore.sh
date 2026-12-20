@@ -2776,8 +2776,13 @@ restore_public_routers_match() {
     ($expected[0]) as $expectedRoutes |
     ($actual[0]) as $actualRoutes |
     ($expectedRoutes | length) == ($actualRoutes | length)
+    and (($expectedRoutes | map(.namePrefix) | unique | length) == ($expectedRoutes | length))
     and all($expectedRoutes[]; . as $wanted |
-      [$actualRoutes[] | select(.name | startswith($wanted.namePrefix))] as $matches |
+      [$actualRoutes[] | select(. as $route |
+        ($route.name | startswith($wanted.namePrefix)) and
+        ([$expectedRoutes[] | .namePrefix |
+          select(length > ($wanted.namePrefix | length)) | . as $prefix |
+          select($route.name | startswith($prefix))] | length == 0))] as $matches |
       ($matches | length) == 1
       and $matches[0].status == "enabled"
       and $matches[0].rule == $wanted.rule
@@ -2827,7 +2832,11 @@ restore_public_routers_match() {
     ($activeServices | type == "array") and
     ($backendResources | type == "object" and (.items | type == "array"))
     and all($expectedRoutes[]; . as $wanted |
-      [$actualRoutes[] | select(.name | startswith($wanted.namePrefix))] as $routers |
+      [$actualRoutes[] | select(. as $route |
+        ($route.name | startswith($wanted.namePrefix)) and
+        ([$expectedRoutes[] | .namePrefix |
+          select(length > ($wanted.namePrefix | length)) | . as $prefix |
+          select($route.name | startswith($prefix))] | length == 0))] as $routers |
       if ($routers | length) != 1 then false else
         [$activeServices[] |
           select(.name == ($routers[0].service + "@kubernetescrd"))] as $matches |
