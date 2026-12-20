@@ -441,6 +441,11 @@ esac
         if [[ -f $MOCK_LOG.restore-deployments ]]; then cat "$MOCK_LOG.restore-deployments"
         else echo '{"items":[]}'; fi
         exit ;;
+      *"get secret recipe-db-routes --ignore-not-found"*)
+        if [[ -f $MOCK_LOG.routes-applied ]]; then
+          echo '{"metadata":{"name":"recipe-db-routes"}}'
+        fi
+        exit ;;
       *"get secret recipe-db-routes"*)
         if [[ ${MOCK_ABANDON_BAD_BARRIER:-false} == true ]]; then
           jq '.http.routers=null |
@@ -768,7 +773,7 @@ esac
               ;;
           esac
         done
-        echo '{"kind":"Secret"}'; exit ;;
+        echo '{"kind":"Secret","metadata":{"name":"recipe-db-routes"}}'; exit ;;
       *"get deployments -o json")
         if [[ ${MOCK_CUTOVER_CAPTURE:-false} == true ]]; then transition_deployments
         else cat "$MOCK_LOG.restore-deployments"; fi
@@ -1769,7 +1774,12 @@ PY
     if [[ ${MOCK_REOPEN_CLOSEOUT_KILL:-false} == true && $phase == migration-reopened ]]; then
       kill -KILL "$PPID"
     fi ;;
-  *"rollout status "*) [[ $MOCK_ROLLOUT != true ]] ;;
+  *"rollout status "*)
+    if [[ ${MOCK_ROUTE_SECRET_REQUIRED:-false} == true && $* == *"deployment/traefik"* &&
+      ! -f $MOCK_LOG.routes-applied ]]; then
+      exit 1
+    fi
+    [[ $MOCK_ROLLOUT != true ]] ;;
   *"create secret generic recipe-db-routes"*)
     for argument in "$@"; do
       case "$argument" in
@@ -1850,13 +1860,18 @@ PY
     echo '{"kind":"Secret","data":{}}' ;;
   *"create namespace "* | *"create secret "*) echo '{"kind":"Secret","data":{}}' ;;
   *"apply -f -")
-    cat > /dev/null
+    input=$(cat)
     if [[ $MOCK_SECRET_ERROR = true ]]; then
       # Namespace creation is also piped through apply; fail only after acquiring the lock.
       if grep -q 'create -f .*lease.json' "$MOCK_LOG"; then
         echo 'unsafe-private-secret-contents' >&2
         exit 1
       fi
+    fi
+    if jq -e '.kind == "Secret" and .metadata.name == "recipe-db-routes"' \
+      <<< "$input" > /dev/null 2>&1; then
+      touch "$MOCK_LOG.routes-applied"
+      printf 'route-secret-applied\n' >> "$MOCK_LOG"
     fi ;;
   *"apply -f "*kubernetes-routes.yml)
     cp "${*: -1}" "$MOCK_LOG.kubernetes-routes" ;;

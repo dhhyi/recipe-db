@@ -238,7 +238,7 @@ restore_patch_public_ingress_type() {
 }
 
 restore_wait_public_ingress_type() {
-  local service_type=$1 deadline=$((SECONDS + timeout))
+  local service_type=$1 defer_readiness=${2:-false} deadline=$((SECONDS + timeout))
   while ((SECONDS < deadline)); do
     if kube --namespace kube-system get service traefik -o json \
       > "$work/traefik-service.json" 2> /dev/null; then
@@ -262,7 +262,11 @@ restore_wait_public_ingress_type() {
             || printf 'production: could not terminate public ingress connections; isolate it immediately\n' >&2
           return 1
         fi
-        restore_restart_traefik || return 1
+        if [[ $defer_readiness == true ]]; then
+          kube --namespace kube-system rollout restart deployment/traefik > /dev/null || return 1
+        else
+          restore_restart_traefik || return 1
+        fi
       fi
     fi
     sleep 1
@@ -289,11 +293,16 @@ restore_apply_public_ingress_barrier() {
       || printf 'production: could not terminate public ingress connections; isolate it immediately\n' >&2
     return 1
   fi
-  restore_restart_traefik || return 1
-  restore_wait_public_ingress_type ClusterIP || {
+  kube --namespace kube-system rollout restart deployment/traefik > /dev/null || return 1
+  restore_wait_public_ingress_type ClusterIP true || {
     printf 'production: public Traefik ingress did not close; isolate it immediately\n' >&2
     return 1
   }
+  if ! restore_ensure_route_secret; then
+    restore_restart_traefik \
+      || printf 'production: could not terminate public ingress connections; isolate it immediately\n' >&2
+    return 1
+  fi
   restore_restart_traefik || return 1
 }
 
@@ -409,14 +418,39 @@ restore_phase() {
   cluster_operation_lock_update "restore-$1"
 }
 
-restore_routes_apply() {
+restore_apply_route_secret() {
   local file=$1
   {
     kube --namespace kube-system create secret generic recipe-db-routes \
       "--from-file=routes.yml=$file" --dry-run=client -o json \
       | jq '.metadata.labels["app.kubernetes.io/part-of"]="recipe-db"' \
       | kube --namespace kube-system apply -f - > /dev/null
-  } 2> "$work/restore-route-error" || return 1
+  } 2> "$work/restore-route-error"
+}
+
+restore_ensure_route_secret() {
+  kube --namespace kube-system get secret recipe-db-routes --ignore-not-found -o json \
+    > "$work/restore-existing-route-secret.json" \
+    || {
+      printf 'production: cannot inspect the Traefik route Secret\n' >&2
+      return 1
+    }
+  [[ ! -s $work/restore-existing-route-secret.json ]] || return 0
+  [[ -s $work/restore-barrier-routes.json ]] \
+    || {
+      printf 'production: cannot prepare the missing Traefik route Secret\n' >&2
+      return 1
+    }
+  restore_apply_route_secret "$work/restore-barrier-routes.json" \
+    || {
+      printf 'production: cannot create the missing Traefik route Secret\n' >&2
+      return 1
+    }
+}
+
+restore_routes_apply() {
+  local file=$1
+  restore_apply_route_secret "$file" || return 1
   restore_apply_kubernetes_routes "$work/kubernetes-routes.yml" || return 1
 }
 
@@ -3604,6 +3638,7 @@ restore_run() {
   fi
   restore_barrier=true
   apply_acme_contact
+  restore_routes_apply "$work/restore-barrier-routes.json"
   kube --namespace kube-system apply -f "$work/infrastructure.yml" > /dev/null
   restore_set_public_ingress_type ClusterIP \
     || production_fail "public Traefik ingress could not be closed before restore preparation"
@@ -3612,7 +3647,6 @@ restore_run() {
   restore_restart_traefik \
     || production_fail "Traefik could not restart immediately after closing public ingress"
   wait_traefik
-  restore_routes_apply "$work/restore-barrier-routes.json"
   restore_reload_public_routes "$work/restore-barrier-routes.json" \
     || production_fail "restore public barrier did not become active; isolate ingress immediately"
   restore_verify_installed_public_barrier

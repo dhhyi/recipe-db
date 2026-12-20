@@ -25,6 +25,7 @@ load production-k3d-restore-setup
   [[ $output == *"cannot prevent Helm from reopening public ingress; isolate it immediately"* ]]
   [ "$(cat "$MOCK_LOG.service-type")" = ClusterIP ]
   grep -q 'rollout restart deployment/traefik' "$MOCK_LOG"
+  run ! grep -q 'create secret generic recipe-db-routes' "$MOCK_LOG"
   run ! grep -q 'exec -i restore-volume-' "$MOCK_LOG"
 }
 
@@ -48,4 +49,14 @@ load production-k3d-restore-setup
   grep -q 'rollout restart deployment/traefik' "$MOCK_LOG"
   jq -e '.status == "recovery-required"' "$RESTORE_STATE/restore-state.json"
   run ! grep -q 'exec -i restore-volume-' "$MOCK_LOG"
+}
+
+@test "restore does not create routes when Helm and Service closure both fail" {
+  restore_fixture
+  export MOCK_INGRESS_CONFIG_APPLY_FAIL=true MOCK_SERVICE_TYPE_PATCH_FAIL=true
+  run_restore
+  [ "$status" -ne 0 ]
+  [[ $output == *"could not close public ingress; isolate it immediately"* ]]
+  grep -q 'rollout restart deployment/traefik' "$MOCK_LOG"
+  run ! grep -q 'create secret generic recipe-db-routes' "$MOCK_LOG"
 }

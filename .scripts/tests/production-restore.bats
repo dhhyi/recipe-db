@@ -138,6 +138,41 @@ EOF
   done
 }
 
+@test "route Secret preparation preserves an existing Secret and reports failures" {
+  printf '{}\n' > work/restore-barrier-routes.json
+  cat > route-secret-harness.sh << 'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+source "$FIXTURE_ROOT/.scripts/production-restore.sh"
+work="$FIXTURE_ROOT/work"
+kube() {
+  case "$*" in
+    *"get secret recipe-db-routes"*)
+      case "$MODE" in
+        existing) echo '{"metadata":{"name":"recipe-db-routes"}}' ;;
+        read-failure) return 1 ;;
+      esac ;;
+    *"create secret generic recipe-db-routes"*)
+      [[ $MODE != create-failure ]] || return 1
+      echo '{"kind":"Secret","metadata":{"name":"recipe-db-routes"}}' ;;
+    *"apply -f -")
+      jq -e '.kind == "Secret" and .metadata.name == "recipe-db-routes"' > /dev/null || return 1
+      touch "$work/applied" ;;
+    *) return 1 ;;
+  esac
+}
+restore_ensure_route_secret
+EOF
+  MODE=existing run bash route-secret-harness.sh
+  [ "$status" -eq 0 ]
+  [ ! -e work/applied ]
+  for mode in read-failure create-failure; do
+    MODE="$mode" run bash route-secret-harness.sh
+    [ "$status" -ne 0 ]
+    [ ! -e work/applied ]
+  done
+}
+
 @test "public ingress convergence rejects Services with incorrect ownership or no ports" {
   cat > ingress-identity.sh << 'EOF'
 #!/usr/bin/env bash
