@@ -1565,6 +1565,8 @@ PY
     if $handled; then exit 0; fi
   fi
   case "$*" in
+  *"get secret recipe-db-routes --ignore-not-found -o json"*)
+    echo '{"metadata":{"name":"recipe-db-routes"}}' ;;
   *"get job helm-install-traefik -o json")
     jq -n '{spec:{template:{metadata:{annotations:{
       "helmcharts.helm.cattle.io/configHash":"SHA256=fixture"}}}},
