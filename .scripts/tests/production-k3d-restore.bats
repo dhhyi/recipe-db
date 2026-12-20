@@ -120,16 +120,18 @@ load production-k3d-restore-setup
   [ "$status" -eq 0 ]
   [ "$(cat "$FIXTURE_ROOT/package-validation-limit")" = 12884901888 ]
   [[ $output == *"awaiting operator sign-off"* ]]
-  local storage infrastructure inspection contact import first_config_apply
+  local storage infrastructure inspection contact import first_config_apply second_restart
   storage=$(awk '/create -f .*retained-storage-class.json/ {print NR; exit}' "$MOCK_LOG")
   inspection=$(awk '/delete pod recipe-db-storage-inspection/ {print NR; exit}' "$MOCK_LOG")
   infrastructure=$(awk '/apply -f .*infrastructure.yml/ {print NR; exit}' "$MOCK_LOG")
   contact=$(awk '/create secret generic recipe-db-acme-contact/ {print NR; exit}' "$MOCK_LOG")
   import=$(awk '/exec -i restore-volume-.*tar -xpkf/ {print NR; exit}' "$MOCK_LOG")
   first_config_apply=$(awk '/apply -f .*restore-ingress-config.yml/ {print NR; exit}' "$MOCK_LOG")
+  second_restart=$(awk '/rollout restart deployment\/traefik/ && ++n == 2 {print NR; exit}' "$MOCK_LOG")
   [ -n "$storage" ] && [ -n "$inspection" ] && [ -n "$infrastructure" ] \
-    && [ -n "$import" ] && [ -n "$first_config_apply" ]
+    && [ -n "$import" ] && [ -n "$first_config_apply" ] && [ -n "$second_restart" ]
   [ "$first_config_apply" -lt "$inspection" ]
+  [ "$second_restart" -lt "$inspection" ]
   [ "$storage" -lt "$inspection" ]
   [ "$inspection" -lt "$contact" ]
   [ "$contact" -lt "$infrastructure" ]

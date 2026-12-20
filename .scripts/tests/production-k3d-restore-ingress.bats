@@ -10,23 +10,28 @@ load production-k3d-restore-setup
   set_value '.timeoutSeconds=8'
   run_restore
   [ "$status" -eq 0 ]
-  local closed infrastructure restart routes imported checks reopened reopened_config
-  closed=$(awk '/^public-service-type ClusterIP$/ {print NR; exit}' "$MOCK_LOG")
+  local closed infrastructure restart converged second_restart routes imported checks reopened reopened_config
+  closed=$(awk '/^public-service-patch ClusterIP$/ {print NR; exit}' "$MOCK_LOG")
   infrastructure=$(awk '/apply -f .*infrastructure.yml/ {print NR; exit}' "$MOCK_LOG")
   restart=$(awk '/rollout restart deployment\/traefik/ {print NR; exit}' "$MOCK_LOG")
+  converged=$(awk '/get secrets -l owner=helm,name=traefik,status=deployed/ {print NR; exit}' "$MOCK_LOG")
+  second_restart=$(awk '/rollout restart deployment\/traefik/ && ++n == 2 {print NR; exit}' "$MOCK_LOG")
   routes=$(awk '/create secret generic recipe-db-routes/ {print NR; exit}' "$MOCK_LOG")
   imported=$(awk '/exec -i restore-volume-.*tar -xpkf/ {print NR; exit}' "$MOCK_LOG")
   checks=$(awk '/smoke-verifier .* read-only .*private=true/ {print NR; exit}' "$MOCK_LOG")
   reopened=$(awk '/^public-service-patch LoadBalancer$/ {print NR; exit}' "$MOCK_LOG")
   reopened_config=$(awk '/^public-service-type LoadBalancer$/ {print NR; exit}' "$MOCK_LOG")
-  [ -n "$closed" ] && [ -n "$infrastructure" ] && [ -n "$restart" ] && [ -n "$routes" ] \
+  [ -n "$closed" ] && [ -n "$infrastructure" ] && [ -n "$restart" ] \
+    && [ -n "$converged" ] && [ -n "$second_restart" ] && [ -n "$routes" ] \
     && [ -n "$imported" ] && [ -n "$checks" ] && [ -n "$reopened" ] && [ -n "$reopened_config" ]
-  [ "$closed" -lt "$infrastructure" ] && [ "$infrastructure" -lt "$restart" ] \
-    && [ "$restart" -lt "$routes" ] && [ "$routes" -lt "$imported" ]
+  [ "$closed" -lt "$restart" ] && [ "$restart" -lt "$infrastructure" ] \
+    && [ "$infrastructure" -lt "$routes" ] && [ "$routes" -lt "$imported" ]
+  [ "$restart" -lt "$converged" ] && [ "$converged" -lt "$second_restart" ] \
+    && [ "$second_restart" -lt "$imported" ]
   [ "$checks" -lt "$reopened" ]
   [ "$checks" -lt "$reopened_config" ]
-  run ! grep -q '^public-service-patch ClusterIP$' "$MOCK_LOG"
-  jq -e '.service.spec.type == "ClusterIP"' "$MOCK_LOG.infrastructure-helm-values"
+  jq -e '.service.spec.type == "ClusterIP" and
+    (.service.spec | has("allocateLoadBalancerNodePorts") | not)' "$MOCK_LOG.infrastructure-helm-values"
   [ "$(cat "$MOCK_LOG.service-type")" = LoadBalancer ]
   jq -e '.status == "awaiting-signoff"' "$RESTORE_STATE/restore-state.json"
 }
@@ -67,28 +72,6 @@ load production-k3d-restore-setup
   [ "$status" -ne 0 ]
   [[ $output == *"public Traefik ingress did not close"* ]]
   [ -s "$RESTORE_STATE/restore-state.json" ]
-  jq -e '.status == "recovery-required"' "$RESTORE_STATE/restore-state.json"
-  run ! grep -Eq 'patch service traefik|exec -i restore-volume-' "$MOCK_LOG"
-}
-
-@test "restore does not import before Helm closes the public Service" {
-  restore_fixture
-  set_value '.timeoutSeconds=2'
-  export MOCK_SERVICE_TYPE=LoadBalancer
-  run_restore
-  [ "$status" -ne 0 ]
-  [[ $output == *"public Traefik ingress did not close"* ]]
-  jq -e '.status == "recovery-required"' "$RESTORE_STATE/restore-state.json"
-  run ! grep -Eq 'patch service traefik|exec -i restore-volume-' "$MOCK_LOG"
-}
-
-@test "restore does not import while the deployed Helm release can reopen ingress" {
-  restore_fixture
-  set_value '.timeoutSeconds=2'
-  export MOCK_HELM_STALE=true
-  run_restore
-  [ "$status" -ne 0 ]
-  [[ $output == *"public Traefik ingress did not close"* ]]
   jq -e '.status == "recovery-required"' "$RESTORE_STATE/restore-state.json"
   run ! grep -Eq 'patch service traefik|exec -i restore-volume-' "$MOCK_LOG"
 }

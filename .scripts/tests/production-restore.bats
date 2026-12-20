@@ -81,6 +81,44 @@ EOF
   [[ $output == *"exactly one Traefik HelmChartConfig"* ]]
 }
 
+@test "public ingress convergence rejects Services with incorrect ownership or no ports" {
+  cat > ingress-identity.sh << 'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+source "$FIXTURE_ROOT/.scripts/production-restore.sh"
+work="$FIXTURE_ROOT/work"
+timeout=1
+restore_helm_ingress_converged() { return 0; }
+case_name=$1
+kube() {
+  if [[ $* == *"patch service traefik"* ]]; then
+    touch "$work/unexpected-patch"
+    return 0
+  fi
+  jq -n --arg invalid "$case_name" '
+    {metadata:{name:"traefik",namespace:"kube-system"},
+      spec:{type:"ClusterIP",selector:{"app.kubernetes.io/name":"traefik"},
+        ports:[{port:80}]},status:{loadBalancer:{}}} |
+    if $invalid == "name" then .metadata.name = "other"
+    elif $invalid == "namespace" then .metadata.namespace = "other"
+    elif $invalid == "selector" then .spec.selector["app.kubernetes.io/name"] = "other"
+    else .spec.ports = [] end'
+}
+if [[ $2 == patch ]]; then
+  restore_patch_public_ingress_type ClusterIP
+else
+  restore_wait_public_ingress_type ClusterIP
+fi
+EOF
+  for case_name in name namespace selector ports; do
+    run bash ingress-identity.sh "$case_name" wait
+    [ "$status" -ne 0 ]
+    run bash ingress-identity.sh "$case_name" patch
+    [ "$status" -ne 0 ]
+    [ ! -e work/unexpected-patch ]
+  done
+}
+
 @test "recovery barrier preserves the generated routes without adding a maintenance route" {
   jq -n '{
     http:{routers:{

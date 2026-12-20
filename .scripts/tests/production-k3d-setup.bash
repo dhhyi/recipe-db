@@ -1565,14 +1565,22 @@ PY
       "helmcharts.helm.cattle.io/configHash":"SHA256=fixture"}}}},
       status:{conditions:[{type:"Complete",status:"True"}]}}' ;;
   *"get secrets -l owner=helm,name=traefik,status=deployed -o json")
-    release_type=$(cat "$MOCK_LOG.service-type")
-    [[ ${MOCK_HELM_STALE:-false} != true ]] || release_type=LoadBalancer
-    release=$(jq -cn --arg type "$release_type" \
-      '{info:{status:"deployed"},config:{service:{spec:{type:$type}}}}' \
+    release=$(jq -cn --slurpfile values "$MOCK_LOG.helm-values" \
+      --arg stale "${MOCK_HELM_STALE:-false}" --arg config_stale "${MOCK_HELM_CONFIG_STALE:-false}" \
+      --arg extra_stale "${MOCK_HELM_EXTRA_STALE:-false}" '
+      {info:{status:"deployed"},config:($values[0] |
+        if $stale == "true" then .service.spec.type = "LoadBalancer" else . end |
+        if $config_stale == "true" then .deployment.podAnnotations["recipe-db/ingress-transition"] = "stale" else . end |
+        if $extra_stale == "true" then .service.spec.allocateLoadBalancerNodePorts = false else . end)}' \
       | gzip -c | base64 -w0 | base64 -w0)
     jq -n --arg release "$release" '{items:[{metadata:{labels:{
       "helmcharts.helm.cattle.io/configHash":"fixture",version:"1"}},data:{release:$release}}]}' ;;
   *"get service traefik -o json"*)
+    if [[ ${MOCK_HELM_DRIFT_ONCE:-false} == true && -f $MOCK_LOG.clusterip-patched &&
+      ! -f $MOCK_LOG.helm-drifted ]]; then
+      printf 'LoadBalancer\n' > "$MOCK_LOG.service-type"
+      touch "$MOCK_LOG.helm-drifted"
+    fi
     service_type=$MOCK_SERVICE_TYPE
     if [[ $service_type == auto && -f $MOCK_LOG.service-type ]]; then
       service_type=$(cat "$MOCK_LOG.service-type")
@@ -1621,6 +1629,7 @@ PY
         .spec.allocateLoadBalancerNodePorts == false end
     ' "$patchfile" > /dev/null || exit 1
     jq -r '.spec.type' "$patchfile" > "$MOCK_LOG.service-type"
+    [[ $(cat "$MOCK_LOG.service-type") != ClusterIP ]] || touch "$MOCK_LOG.clusterip-patched"
     printf 'public-service-patch %s\n' "$(cat "$MOCK_LOG.service-type")" >> "$MOCK_LOG" ;;
   *"patch service traefik --type=strategic --patch-file "*)
     [[ ${MOCK_INGRESS_PATCH_FAIL:-false} != true ]] || exit 1
@@ -1677,6 +1686,7 @@ PY
         spec:{valuesContent:$values}}'
     fi ;;
   *"get helmchartconfig traefik --ignore-not-found -o json"*)
+    [[ ${MOCK_HELM_READ_FAIL:-false} != true ]] || exit 1
     if [[ $MOCK_FOREIGN_HELM = true ]]; then
       echo '{"metadata":{"labels":{"owner":"someone-else"}}}'
     elif [[ -f $MOCK_LOG.helm-values ]]; then
@@ -1857,6 +1867,7 @@ PY
   *"delete ingressroute.traefik.io"*)
     [[ ${MOCK_ROUTE_DELETE_FAIL:-false} != true ]] || exit 1 ;;
   *"apply -f "*restore-ingress-config.yml)
+    [[ ${MOCK_INGRESS_CONFIG_APPLY_FAIL:-false} != true ]] || exit 1
     yq -o=json -I=0 '.spec.valuesContent | from_yaml' "${*: -1}" \
       > "$MOCK_LOG.helm-values"
     jq -c . "$MOCK_LOG.helm-values" >> "$MOCK_LOG.helm-values-history"

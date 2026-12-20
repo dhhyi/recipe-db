@@ -55,8 +55,22 @@ restore_helm_ingress_converged() {
       | .data.release | @base64d
     ' "$work/traefik-helm-releases.json" 2> /dev/null \
     | base64 -d 2> /dev/null | gzip -dc 2> /dev/null \
-      | jq -e --arg serviceType "$service_type" \
-        '.info.status == "deployed" and .config.service.spec.type == $serviceType' \
+      | jq -e --arg serviceType "$service_type" --slurpfile desired "$work/restore-helm-desired.json" '
+        def matches($expected):
+          . as $actual |
+          if ($expected | type) == "object" then
+            type == "object" and all($expected | keys[]; . as $key |
+              ($actual | has($key)) and ($actual[$key] | matches($expected[$key])))
+          elif ($expected | type) == "array" then
+            type == "array" and length == ($expected | length)
+              and all(range(0; length); . as $index | $actual[$index] | matches($expected[$index]))
+          else . == $expected end;
+        .info.status == "deployed" and .config.service.spec.type == $serviceType
+          and (if $serviceType == "ClusterIP"
+            then (.config.service.spec | has("allocateLoadBalancerNodePorts") | not)
+            else true end)
+          and (.config | matches($desired[0]))
+      ' \
         > /dev/null 2>&1
 }
 
@@ -100,16 +114,22 @@ remove_ingress_nodeports() {
 
 restore_set_public_ingress_type() {
   local service_type=$1 config_source=${2:-rendered} rendered=$work/rendered.yml
-  local patch=$work/restore-service-type-patch.json
+  local transition
   if [[ $config_source == installed || ! -s $rendered ]]; then
     kube --namespace kube-system get helmchartconfig traefik --ignore-not-found -o json \
       > "$work/restore-active-helmchartconfig.json" \
-      || production_fail "cannot read the installed Traefik HelmChartConfig"
+      || {
+        printf 'production: cannot read the installed Traefik HelmChartConfig\n' >&2
+        return 1
+      }
     if [[ -s $work/restore-active-helmchartconfig.json ]]; then
       jq -e '.metadata.labels["app.kubernetes.io/part-of"] == "recipe-db"
         and (.spec.valuesContent | type == "string")' \
         "$work/restore-active-helmchartconfig.json" > /dev/null \
-        || production_fail "installed Traefik HelmChartConfig is not owned or is malformed"
+        || {
+          printf 'production: installed Traefik HelmChartConfig is not owned or is malformed\n' >&2
+          return 1
+        }
     else
       jq -n --arg serviceType "$service_type" '{
         apiVersion:"helm.cattle.io/v1",kind:"HelmChartConfig",
@@ -123,31 +143,55 @@ restore_set_public_ingress_type() {
       > "$work/restore-active-helmchartconfig.yml" || return 1
     rendered=$work/restore-active-helmchartconfig.yml
   fi
-  SERVICE_TYPE="$service_type" yq '
+  transition=$(openssl rand -hex 16) \
+    || {
+      printf 'production: cannot generate Traefik ingress transition identity\n' >&2
+      return 1
+    }
+  SERVICE_TYPE="$service_type" TRANSITION="$transition" yq '
     select(.kind == "HelmChartConfig" and .metadata.name == "traefik" and
       .metadata.namespace == "kube-system") |
     (.spec.valuesContent) |=
       (from_yaml | .service.spec.type = strenv(SERVICE_TYPE) |
-        .service.spec.allocateLoadBalancerNodePorts = false | to_yaml)
+        if strenv(SERVICE_TYPE) == "ClusterIP" then
+          del(.service.spec.allocateLoadBalancerNodePorts)
+        else .service.spec.allocateLoadBalancerNodePorts = false end |
+        .deployment.podAnnotations."recipe-db/ingress-transition" = strenv(TRANSITION) | to_yaml)
   ' "$rendered" > "$work/restore-ingress-config.yml"
   [[ -s $work/restore-ingress-config.yml ]] || {
     printf 'production: rendered Traefik ingress configuration is missing\n' >&2
     return 1
   }
+  yq -o=json '.spec.valuesContent | from_yaml' "$work/restore-ingress-config.yml" \
+    > "$work/restore-helm-desired.json" || return 1
   kube --namespace kube-system apply -f "$work/restore-ingress-config.yml" > /dev/null \
     || {
       printf 'production: Traefik public ingress type could not be changed\n' >&2
       return 1
     }
-  # Let Helm close the Service itself. Patching it first can falsely appear
-  # converged while an older Helm reconciliation still intends to reopen it.
-  [[ $service_type != ClusterIP ]] || return 0
+  [[ $service_type == ClusterIP ]] || restore_patch_public_ingress_type "$service_type"
+}
+
+restore_patch_public_ingress_type() {
+  local service_type=$1 patch=$work/restore-service-type-patch.json deadline=$((SECONDS + timeout))
   kube --namespace kube-system get service traefik -o json \
     > "$work/restore-public-service.json" \
     || {
       printf 'production: cannot read the Traefik public Service\n' >&2
       return 1
     }
+  if [[ $service_type == ClusterIP ]]; then
+    while jq -e '((.spec.externalIPs // []) | length > 0)' \
+      "$work/restore-public-service.json" > /dev/null; do
+      if ((SECONDS >= deadline)); then
+        printf 'production: public Traefik ingress did not close\n' >&2
+        return 1
+      fi
+      sleep 1
+      kube --namespace kube-system get service traefik -o json \
+        > "$work/restore-public-service.json" || return 1
+    done
+  fi
   jq -e '.metadata.name == "traefik" and .metadata.namespace == "kube-system"
     and .spec.selector["app.kubernetes.io/name"] == "traefik"
     and (.spec.ports | type == "array" and length > 0)' \
@@ -156,9 +200,12 @@ restore_set_public_ingress_type() {
       printf 'production: installed Traefik public Service is not owned or is malformed\n' >&2
       return 1
     }
-  jq -n --arg serviceType "$service_type" '
-    {spec:{type:$serviceType,allocateLoadBalancerNodePorts:false}}
-  ' > "$patch" \
+  jq --arg serviceType "$service_type" '
+    {spec:({type:$serviceType} +
+      (if $serviceType == "ClusterIP" then
+        {ports:[.spec.ports[] | {port,nodePort:null}]}
+      else {allocateLoadBalancerNodePorts:false} end))}
+  ' "$work/restore-public-service.json" > "$patch" \
     || {
       printf 'production: cannot build the Traefik public Service type patch\n' >&2
       return 1
@@ -175,8 +222,8 @@ restore_wait_public_ingress_type() {
   local service_type=$1 deadline=$((SECONDS + timeout))
   while ((SECONDS < deadline)); do
     if kube --namespace kube-system get service traefik -o json \
-      > "$work/traefik-service.json" 2> /dev/null \
-      && jq -e --arg serviceType "$service_type" '
+      > "$work/traefik-service.json" 2> /dev/null; then
+      if jq -e --arg serviceType "$service_type" '
         .metadata.name == "traefik" and .metadata.namespace == "kube-system" and
         .spec.selector["app.kubernetes.io/name"] == "traefik" and
         (.spec.ports | type == "array" and length > 0) and
@@ -186,9 +233,14 @@ restore_wait_public_ingress_type() {
         (if $serviceType == "ClusterIP"
           then all(.spec.ports[]; .nodePort == null)
           else true end)
-      ' "$work/traefik-service.json" > /dev/null 2>&1 \
-      && restore_helm_ingress_converged "$service_type"; then
-      return 0
+      ' "$work/traefik-service.json" > /dev/null 2>&1; then
+        if restore_helm_ingress_converged "$service_type"; then return 0; fi
+      elif [[ $service_type == ClusterIP ]] \
+        && jq -e '.spec.type == "LoadBalancer" or .spec.type == "NodePort"' \
+          "$work/traefik-service.json" > /dev/null; then
+        restore_patch_public_ingress_type ClusterIP || return 1
+        restore_restart_traefik || return 1
+      fi
     fi
     sleep 1
   done
@@ -201,9 +253,22 @@ restore_restart_traefik() {
 }
 
 restore_apply_public_ingress_barrier() {
-  restore_set_public_ingress_type ClusterIP installed || return 1
+  if ! restore_set_public_ingress_type ClusterIP installed; then
+    restore_patch_public_ingress_type ClusterIP \
+      || printf 'production: could not close public ingress; isolate it immediately\n' >&2
+    restore_restart_traefik \
+      || printf 'production: could not terminate public ingress connections; isolate it immediately\n' >&2
+    printf 'production: cannot prevent Helm from reopening public ingress; isolate it immediately\n' >&2
+    return 1
+  fi
+  if ! restore_patch_public_ingress_type ClusterIP; then
+    restore_restart_traefik \
+      || printf 'production: could not terminate public ingress connections; isolate it immediately\n' >&2
+    return 1
+  fi
+  restore_restart_traefik || return 1
   restore_wait_public_ingress_type ClusterIP || {
-    printf 'production: public Traefik ingress did not close\n' >&2
+    printf 'production: public Traefik ingress did not close; isolate it immediately\n' >&2
     return 1
   }
   restore_restart_traefik || return 1
@@ -3505,7 +3570,7 @@ restore_run() {
     if .kind == "HelmChartConfig" and .metadata.name == "traefik" then
       (.spec.valuesContent) |=
         (from_yaml | .service.spec.type = "ClusterIP" |
-          .service.spec.allocateLoadBalancerNodePorts = false | to_yaml)
+          del(.service.spec.allocateLoadBalancerNodePorts) | to_yaml)
     elif .kind == "Service" and .metadata.name == "recipe-db-internal" then
       (.spec.ports[] | select(.name == "web").targetPort) = 3000
     else . end' "$work/rendered.yml" > "$work/infrastructure.yml"
