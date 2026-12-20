@@ -15,7 +15,7 @@ There are really just three rules:
 The project follows some core principles:
 
 - Dedicated technologies for different purposes:
-  - Fast, cacheable, read-only [server-side responses for browsing](browse/README.md).
+  - Fast, [cacheable](docs/guides/browse-caching.md), read-only [server-side responses for browsing](browse/README.md).
   - Flexible browser-side apps for [recipe editing](recipes-edit/README.md) and [image editing](images-edit/README.md).
 - [Shared styling](docs/guides/shared-styling.md) across all user-facing technologies.
 - Developer support with [swap-in devcontainers](docs/guides/getting-started.md#project-devcontainers) and [demo-data](demo-data/README.md).

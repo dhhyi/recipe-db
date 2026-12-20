@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	cacheTTL      = time.Minute
+	cacheTTL      = 7 * 24 * time.Hour
 	cacheMaxBytes = 32 * 1024 * 1024
 	cacheDir      = "/tmp/recipe-db-browse-html"
 )

@@ -88,7 +88,7 @@ A process crash between a REST write and publication, missed notifications durin
 
 A local GraphQL queue written after a REST call would not close this atomicity gap. A stronger guarantee requires a separately designed transactional outbox at the authoritative write boundary or durable reconciliation protocol.
 
-Monitor approaching stream capacity and alert before it is exhausted; alert separately on publication rejections. After lost retained history, rebuild the affected projection or clear the relevant cache; merely creating a consumer is insufficient. Use the [search recovery cookbook](../cookbooks/search-recovery.md) for Search and the [Browse cache document](../../browse/CACHE.md) for cache behavior.
+Monitor approaching stream capacity and alert before it is exhausted; alert separately on publication rejections. After lost retained history, rebuild the affected projection or clear the relevant cache; merely creating a consumer is insufficient. Use the [search recovery cookbook](../cookbooks/search-recovery.md) for Search and the [Browse caching guide](browse-caching.md) for cache behavior.
 
 ## Related documents
 

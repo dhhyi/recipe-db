@@ -16,6 +16,7 @@ The frontend pages are annotated with HTML microdata for better SEO and structur
 ## Related documents
 
 - [Project overview](../docs/projects.md)
+- [Browse caching guide](../docs/guides/browse-caching.md)
 - [Search and indexing guide](../docs/guides/search.md)
 - [Shared styling guide](../docs/guides/shared-styling.md)
 - [`browse-test` suite](../browse-test)
