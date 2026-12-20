@@ -115,22 +115,37 @@ remove_ingress_nodeports() {
 restore_set_public_ingress_type() {
   local service_type=$1 config_source=${2:-rendered} rendered=$work/rendered.yml
   local transition
-  if [[ $config_source == installed || ! -s $rendered ]]; then
-    kube --namespace kube-system get helmchartconfig traefik --ignore-not-found -o json \
-      > "$work/restore-active-helmchartconfig.json" \
+  kube --namespace kube-system get helmchartconfig traefik --ignore-not-found -o json \
+    > "$work/restore-active-helmchartconfig.json" \
+    || {
+      printf 'production: cannot read the installed Traefik HelmChartConfig\n' >&2
+      return 1
+    }
+  if [[ -s $work/restore-active-helmchartconfig.json ]]; then
+    jq -e '.metadata.labels["app.kubernetes.io/part-of"] == "recipe-db"
+      and (.spec.valuesContent | type == "string")' \
+      "$work/restore-active-helmchartconfig.json" > /dev/null \
       || {
-        printf 'production: cannot read the installed Traefik HelmChartConfig\n' >&2
+        printf 'production: installed Traefik HelmChartConfig is not owned or is malformed\n' >&2
         return 1
       }
-    if [[ -s $work/restore-active-helmchartconfig.json ]]; then
-      jq -e '.metadata.labels["app.kubernetes.io/part-of"] == "recipe-db"
-        and (.spec.valuesContent | type == "string")' \
-        "$work/restore-active-helmchartconfig.json" > /dev/null \
+    if jq -e '
+      (.metadata.annotations["kubectl.kubernetes.io/last-applied-configuration"] // "{}"
+        | try fromjson catch {} | .metadata // {}) as $metadata |
+      ($metadata | type == "object") and
+      (["resourceVersion","uid","creationTimestamp","generation","managedFields"] |
+        any(. as $key | $metadata | has($key)))
+    ' "$work/restore-active-helmchartconfig.json" > /dev/null; then
+      kube --namespace kube-system annotate helmchartconfig traefik \
+        kubectl.kubernetes.io/last-applied-configuration- > /dev/null \
         || {
-          printf 'production: installed Traefik HelmChartConfig is not owned or is malformed\n' >&2
+          printf 'production: cannot repair Traefik HelmChartConfig apply metadata\n' >&2
           return 1
         }
-    else
+    fi
+  fi
+  if [[ $config_source == installed || ! -s $rendered ]]; then
+    if [[ ! -s $work/restore-active-helmchartconfig.json ]]; then
       jq -n --arg serviceType "$service_type" '{
         apiVersion:"helm.cattle.io/v1",kind:"HelmChartConfig",
         metadata:{name:"traefik",namespace:"kube-system",
@@ -139,8 +154,12 @@ restore_set_public_ingress_type() {
           "\n    allocateLoadBalancerNodePorts: false\n")}
       }' > "$work/restore-active-helmchartconfig.json" || return 1
     fi
-    yq -o=yaml '.' "$work/restore-active-helmchartconfig.json" \
-      > "$work/restore-active-helmchartconfig.yml" || return 1
+    jq 'del(.metadata.annotations["kubectl.kubernetes.io/last-applied-configuration"],
+      .metadata.resourceVersion, .metadata.uid, .metadata.creationTimestamp,
+      .metadata.generation, .metadata.managedFields, .status)' \
+      "$work/restore-active-helmchartconfig.json" \
+      | yq -o=yaml '.' \
+        > "$work/restore-active-helmchartconfig.yml" || return 1
     rendered=$work/restore-active-helmchartconfig.yml
   fi
   transition=$(openssl rand -hex 16) \

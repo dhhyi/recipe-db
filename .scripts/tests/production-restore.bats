@@ -81,6 +81,63 @@ EOF
   [[ $output == *"exactly one Traefik HelmChartConfig"* ]]
 }
 
+@test "restore applies Traefik values without recording server-managed metadata" {
+  jq -n '{
+    apiVersion:"helm.cattle.io/v1",kind:"HelmChartConfig",
+    metadata:{name:"traefik",namespace:"kube-system",
+      labels:{"app.kubernetes.io/part-of":"recipe-db"},
+      annotations:{"example.org/keep":"value"},
+      resourceVersion:"123",uid:"fixture",creationTimestamp:"2026-01-01T00:00:00Z",
+      generation:2,managedFields:[]},
+    spec:{valuesContent:"service:\n  spec:\n    type: ClusterIP\n"},status:{}
+  }' > work/installed.json
+  jq 'del(.metadata.resourceVersion,.metadata.uid,.metadata.creationTimestamp,
+    .metadata.generation,.metadata.managedFields,.status)' work/installed.json > work/rendered.yml
+  cat > ingress-apply.sh << 'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+source "$FIXTURE_ROOT/.scripts/production-restore.sh"
+work="$FIXTURE_ROOT/work"
+kube() {
+  case "$*" in
+    *"get helmchartconfig traefik"*) cat "$work/installed.json" ;;
+    *"annotate helmchartconfig traefik kubectl.kubernetes.io/last-applied-configuration-"*)
+      touch "$work/repaired" ;;
+    *"apply -f "*)
+      [[ ${POLLUTED:-false} != true || -f $work/repaired ]]
+      yq -o=json '.' "${*: -1}" | jq -e '
+        .metadata.labels["app.kubernetes.io/part-of"] == "recipe-db"
+        and .metadata.annotations["example.org/keep"] == "value"
+        and (.metadata | has("resourceVersion") | not)
+        and (.metadata | has("uid") | not)
+        and (.metadata | has("creationTimestamp") | not)
+        and (.metadata | has("generation") | not)
+        and (.metadata | has("managedFields") | not)
+        and (.metadata.annotations | has("kubectl.kubernetes.io/last-applied-configuration") | not)
+        and (has("status") | not)' > /dev/null ;;
+    *) return 1 ;;
+  esac
+}
+restore_set_public_ingress_type ClusterIP "$1"
+EOF
+  for source in installed rendered; do
+    rm -f work/repaired
+    run bash ingress-apply.sh "$source"
+    [ "$status" -eq 0 ]
+    [ ! -e work/repaired ]
+    jq '.metadata.annotations["kubectl.kubernetes.io/last-applied-configuration"] =
+      ({metadata:{resourceVersion:"old",uid:"old"}} | tojson)' \
+      work/installed.json > work/polluted.json
+    mv work/polluted.json work/installed.json
+    POLLUTED=true run bash ingress-apply.sh "$source"
+    [ "$status" -eq 0 ]
+    [ -e work/repaired ]
+    jq 'del(.metadata.annotations["kubectl.kubernetes.io/last-applied-configuration"])' \
+      work/installed.json > work/clean.json
+    mv work/clean.json work/installed.json
+  done
+}
+
 @test "public ingress convergence rejects Services with incorrect ownership or no ports" {
   cat > ingress-identity.sh << 'EOF'
 #!/usr/bin/env bash
