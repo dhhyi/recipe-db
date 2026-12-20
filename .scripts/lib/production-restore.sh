@@ -499,13 +499,30 @@ restore_delete_with_uid_precondition() {
 
 restore_apply_kubernetes_routes() {
   local file=$1 desired="$work/kubernetes-route-names.json"
-  local existing="$work/kubernetes-routes-existing.json" name uid
+  local existing="$work/kubernetes-routes-existing.json" name uid deadline remaining
   [[ -f $file ]] || return 0
-  if ! kube wait --for=create crd/ingressroutes.traefik.io --timeout="${timeout}s" \
-    || ! kube wait --for=condition=Established crd/ingressroutes.traefik.io --timeout="${timeout}s"; then
+  if ! kube wait --for=create crd/ingressroutes.traefik.io --timeout="${timeout}s"; then
     printf 'production: Traefik IngressRoute CRD did not become established\n' >&2
     return 1
   fi
+  deadline=$((SECONDS + timeout))
+  remaining=$timeout
+  while ! kube wait --for=condition=Established crd/ingressroutes.traefik.io \
+    --timeout="${remaining}s" > "$work/restore-crd-wait.log" 2>&1; do
+    if ! grep -Fq '.status.conditions accessor error: <nil>' "$work/restore-crd-wait.log" \
+      || ((SECONDS >= deadline)); then
+      cat "$work/restore-crd-wait.log" >&2
+      printf 'production: Traefik IngressRoute CRD did not become established\n' >&2
+      return 1
+    fi
+    sleep 1
+    remaining=$((deadline - SECONDS))
+    if ((remaining <= 0)); then
+      cat "$work/restore-crd-wait.log" >&2
+      printf 'production: Traefik IngressRoute CRD did not become established\n' >&2
+      return 1
+    fi
+  done
   if [[ -s $file ]]; then
     yq -o=json -I=0 '.' "$file" | jq -se --arg ns "$namespace" '
       length > 0 and all(.[];

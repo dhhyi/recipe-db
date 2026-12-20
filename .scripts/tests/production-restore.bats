@@ -273,13 +273,19 @@ set -euo pipefail
 source "$FIXTURE_ROOT/.scripts/production-restore.sh"
 work="$FIXTURE_ROOT/work"
 namespace=recipe-db
-timeout=1
+timeout=${CRD_TIMEOUT:-1}
 kube() {
   printf '%s\n' "$*" >> "$MOCK_LOG"
   case "$*" in
     "wait --for=create crd/ingressroutes.traefik.io "*)
       [[ ${FAIL_ROUTE_CRD_CREATE:-false} != true ]] || return 1 ;;
     "wait --for=condition=Established crd/ingressroutes.traefik.io "*)
+      if [[ ${CRD_CONDITIONS_PENDING:-false} == always ||
+        (${CRD_CONDITIONS_PENDING:-false} == true && ! -f $work/crd-observed) ]]; then
+        touch "$work/crd-observed"
+        echo 'error: .status.conditions accessor error: <nil> is of the type <nil>, expected []interface{}' >&2
+        return 1
+      fi
       [[ ${FAIL_ROUTE_CRD:-false} != true ]] || return 1 ;;
     *"apply -f "*)
       [[ ${FAIL_ROUTE_APPLY:-false} != true ]] || return 1 ;;
@@ -318,6 +324,17 @@ EOF
   run env FAIL_ROUTE_CRD=true bash reconcile-routes.sh
   [ "$status" -ne 0 ]
   [[ $output == *"Traefik IngressRoute CRD did not become established"* ]]
+  run ! grep -q 'apply -f ' "$MOCK_LOG"
+  : > "$MOCK_LOG"
+  run env CRD_TIMEOUT=3 CRD_CONDITIONS_PENDING=true bash reconcile-routes.sh
+  [ "$status" -eq 0 ]
+  [ "$(grep -c 'wait --for=condition=Established crd/ingressroutes.traefik.io' "$MOCK_LOG")" -eq 2 ]
+  grep -q '^--namespace recipe-db apply -f ' "$MOCK_LOG"
+  : > "$MOCK_LOG"
+  run env CRD_TIMEOUT=2 CRD_CONDITIONS_PENDING=always bash reconcile-routes.sh
+  [ "$status" -ne 0 ]
+  [[ $output == *".status.conditions accessor error"* &&
+    $output == *"Traefik IngressRoute CRD did not become established"* ]]
   run ! grep -q 'apply -f ' "$MOCK_LOG"
   : > "$MOCK_LOG"
   jq '.items += [{metadata:{name:"stale",namespace:"recipe-db",uid:"stale-uid",
