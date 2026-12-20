@@ -8,10 +8,10 @@ load production-k3d-restore-setup
 @test "restore closes public ingress and restarts Traefik before import, then reopens read-only" {
   restore_fixture
   set_value '.timeoutSeconds=8'
-  export MOCK_ROUTE_SECRET_REQUIRED=true
+  export MOCK_ROUTE_SECRET_REQUIRED=true MOCK_ROUTES_REQUIRE_BACKENDS=true
   run_restore
   [ "$status" -eq 0 ]
-  local closed infrastructure restart converged second_restart secret routes imported checks reopened reopened_config
+  local closed infrastructure restart converged second_restart secret routes imported checks route_probe reopened reopened_config
   closed=$(awk '/^public-service-patch ClusterIP$/ {print NR; exit}' "$MOCK_LOG")
   infrastructure=$(awk '/apply -f .*infrastructure.yml/ {print NR; exit}' "$MOCK_LOG")
   restart=$(awk '/rollout restart deployment\/traefik/ {print NR; exit}' "$MOCK_LOG")
@@ -21,17 +21,20 @@ load production-k3d-restore-setup
   routes=$(awk '/create secret generic recipe-db-routes/ && ++n == 2 {print NR; exit}' "$MOCK_LOG")
   imported=$(awk '/exec -i restore-volume-.*tar -xpkf/ {print NR; exit}' "$MOCK_LOG")
   checks=$(awk '/smoke-verifier .* read-only .*private=true/ {print NR; exit}' "$MOCK_LOG")
+  route_probe=$(awk '/curl .*api\/http\/routers/ {print NR; exit}' "$MOCK_LOG")
   reopened=$(awk '/^public-service-patch LoadBalancer$/ {print NR; exit}' "$MOCK_LOG")
   reopened_config=$(awk '/^public-service-type LoadBalancer$/ {print NR; exit}' "$MOCK_LOG")
   [ -n "$closed" ] && [ -n "$infrastructure" ] && [ -n "$restart" ] \
     && [ -n "$converged" ] && [ -n "$second_restart" ] && [ -n "$secret" ] && [ -n "$routes" ] \
-    && [ -n "$imported" ] && [ -n "$checks" ] && [ -n "$reopened" ] && [ -n "$reopened_config" ]
+    && [ -n "$imported" ] && [ -n "$checks" ] && [ -n "$route_probe" ] \
+    && [ -n "$reopened" ] && [ -n "$reopened_config" ]
   [ "$closed" -lt "$restart" ] && [ "$converged" -lt "$secret" ] && [ "$secret" -lt "$second_restart" ] \
     && [ "$second_restart" -lt "$routes" ] && [ "$routes" -lt "$infrastructure" ] \
     && [ "$infrastructure" -lt "$imported" ]
   [ "$restart" -lt "$converged" ] && [ "$converged" -lt "$second_restart" ] \
     && [ "$second_restart" -lt "$imported" ]
   [ "$checks" -lt "$reopened" ]
+  [ "$checks" -lt "$route_probe" ] && [ "$route_probe" -lt "$reopened" ]
   [ "$checks" -lt "$reopened_config" ]
   jq -e '.service.spec.type == "ClusterIP" and
     (.service.spec | has("allocateLoadBalancerNodePorts") | not)' "$MOCK_LOG.infrastructure-helm-values"

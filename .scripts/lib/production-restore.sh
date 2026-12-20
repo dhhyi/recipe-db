@@ -3647,8 +3647,9 @@ restore_run() {
   restore_restart_traefik \
     || production_fail "Traefik could not restart immediately after closing public ingress"
   wait_traefik
-  restore_reload_public_routes "$work/restore-barrier-routes.json" \
-    || production_fail "restore public barrier did not become active; isolate ingress immediately"
+  restore_verify_configured_routes "$work/restore-barrier-routes.json" \
+    "$work/restore-public-routes-secret.json" "$work/restore-public-routes.json" \
+    || production_fail "restore routes could not be verified; public ingress remains blocked"
   restore_verify_installed_public_barrier
   if [[ $target == pi ]]; then restore_verify_closed_ingress_service; fi
   if [[ $mode != migration-recovery ]]; then restore_phase installing-barrier; fi

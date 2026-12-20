@@ -791,7 +791,9 @@ esac
           '{data:{artifact:$artifact,revision:$revision}}'
         exit ;;
       *"get services,endpointslices.discovery.k8s.io -o json")
-        if [[ -s $MOCK_LOG.kubernetes-routes ]]; then
+        if [[ ${MOCK_ROUTES_REQUIRE_BACKENDS:-false} == true && ! -f $MOCK_LOG.restore-deployments ]]; then
+          echo '{"items":[]}'
+        elif [[ -s $MOCK_LOG.kubernetes-routes ]]; then
           yq -o=json -I=0 '.' "$MOCK_LOG.kubernetes-routes" |
             jq -sc --arg ns recipe-db '
             [.[] | select(.metadata.namespace == $ns and .kind == "IngressRoute")
