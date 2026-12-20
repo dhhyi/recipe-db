@@ -609,6 +609,7 @@ class GhcrHousekeepingTests(unittest.TestCase):
                 housekeeper._clean_cache(housekeeper.packages[name])
 
                 self.assertEqual(api.deleted, [])
+
                 self.assertEqual(len(housekeeper.failures), 1)
 
     def test_release_graph_reads_are_bounded_parallel_and_deduplicated(self):

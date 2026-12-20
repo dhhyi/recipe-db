@@ -55,7 +55,9 @@ target_cleanup=not-attempted
 files_cleanup=not-attempted
 active_cleanup_pid=''
 result_created=false
+keepalive_pid=''
 finish_signal=0
+ratings_availability=null
 exec {report_fd}>&2
 
 mark() {
@@ -262,8 +264,138 @@ graphql_at() {
     "$response" > /dev/null
 }
 
+ratings_graphql_state_matches() {
+  local response_file=$1 state=$2
+  jq -e --arg state "$state" '
+    def online($name): (.data.onlineServices | index($name)) != null;
+    if $state == "unavailable" then
+      (online("ratings") | not)
+      and online("images") and online("images-edit")
+      and online("recipes-edit") and online("inspirations")
+      and .data.ratings == false and .data.images == true
+      and .data.editors == true and .data.all == false
+    elif $state == "ready" or $state == "recovered" then
+      online("ratings") and online("images") and online("images-edit")
+      and online("recipes-edit") and online("inspirations")
+      and .data.ratings == true and .data.images == true
+      and .data.editors == true and .data.all == true
+    else false end
+  ' "$response_file" > /dev/null
+}
+
+record_ratings_availability_state() {
+  local state=$1 response_file=$2
+  jq --arg state "$state" --slurpfile response "$response_file" '
+    (if type == "object" then . else
+      {requiredServices:["ratings","images","images-edit","recipes-edit","inspirations"],
+        ready:null,unavailable:null,recovered:null,routeStatusCodes:{}} end)
+    | .[$state]=$response[0].data
+  ' "$result_directory/ratings-availability.json" \
+    > "$result_directory/ratings-availability.next" \
+    && mv "$result_directory/ratings-availability.next" \
+      "$result_directory/ratings-availability.json"
+}
+
+record_ratings_route_status() {
+  local state=$1 status=$2
+  jq --arg state "$state" --argjson status "$status" \
+    '.routeStatusCodes[$state]=$status' "$result_directory/ratings-availability.json" \
+    > "$result_directory/ratings-availability.next" \
+    && mv "$result_directory/ratings-availability.next" \
+      "$result_directory/ratings-availability.json"
+}
+
+wait_for_ratings_graphql_state() {
+  local values=$1 query=$2 state=$3 output=$4 deadline=$((SECONDS + 120))
+  while ((SECONDS < deadline)); do
+    if graphql_at "$values" "$query" \
+      && ratings_graphql_state_matches "$response" "$state"; then
+      cp "$response" "$output"
+      return
+    fi
+    sleep 2
+  done
+  printf 'Backup recovery rehearsal: GraphQL did not report Ratings %s\n' "$state" >&2
+  return 1
+}
+
+# shellcheck disable=SC2030,SC2031
+verify_source_ratings_readiness() (
+  local values=$1
+  local query='{ onlineServices ratings: isServiceOnline(name: "ratings") images: isServiceOnline(name: "images") editors: allServicesOnline(names: ["images-edit", "recipes-edit"]) all: allServicesOnline(names: ["ratings", "images", "images-edit", "recipes-edit", "inspirations"]) }'
+  local smoke_values=$1 namespace context restore_forward_pid=''
+  local timeout=60 port http_status replicas ratings_scaled=false
+  local ready_response="$result_directory/source-ratings-ready.json"
+  local unavailable_response="$result_directory/source-ratings-unavailable.json"
+  local recovered_response="$result_directory/source-ratings-recovered.json"
+
+  # shellcheck disable=SC2329
+  restore_source_ratings() {
+    local status=$?
+    trap - EXIT
+    if [[ $ratings_scaled == true ]]; then
+      if ! kube --namespace "$namespace" scale deployment/ratings "--replicas=$replicas" \
+        > "$result_directory/logs/source-ratings-restore-scale.log" 2>&1 \
+        || ! kube --namespace "$namespace" rollout status deployment/ratings --timeout=120s \
+          > "$result_directory/logs/source-ratings-restore-rollout.log" 2>&1; then
+        printf 'Backup recovery rehearsal: could not restore the source Ratings replicas\n' >&2
+        status=1
+      fi
+    fi
+    restore_stop_forwards
+    exit "$status"
+  }
+  trap restore_source_ratings EXIT
+
+  namespace=$(yq -er '.namespace' "$values")
+  context=$(yq -er '.context' "$values")
+  replicas=$(kube --namespace "$namespace" get deployment ratings -o json \
+    | jq -er '.spec.replicas | select(type == "number" and . > 0)')
+  kube --namespace "$namespace" rollout status deployment/ratings --timeout=120s \
+    > "$result_directory/logs/source-ratings-initial-rollout.log" 2>&1
+  k3d kubeconfig get "$source_cluster" > "$work/kubeconfig"
+  chmod 600 "$work/kubeconfig"
+  restore_forward deployment/traefik 3000 \
+    "$result_directory/logs/source-ratings-forward.log" > "$result_directory/source-ratings-port"
+  port=$(cat "$result_directory/source-ratings-port")
+
+  wait_for_ratings_graphql_state "$values" "$query" ready "$ready_response"
+  record_ratings_availability_state ready "$ready_response"
+  http_status=$(curl --silent --show-error --connect-timeout 5 --max-time 10 \
+    --output /dev/null --write-out '%{http_code}' "http://127.0.0.1:$port/ratings")
+  record_ratings_route_status ready "$http_status"
+  [[ $http_status == 200 ]] \
+    || die "ready Ratings route returned HTTP $http_status instead of 200"
+
+  ratings_scaled=true
+  run_logged "$result_directory/logs/source-ratings-scale-down.log" \
+    kube --namespace "$namespace" scale deployment/ratings --replicas=0
+  wait_for_ratings_graphql_state "$values" "$query" unavailable "$unavailable_response"
+  record_ratings_availability_state unavailable "$unavailable_response"
+  http_status=$(curl --silent --show-error --connect-timeout 5 --max-time 10 \
+    --output /dev/null --write-out '%{http_code}' "http://127.0.0.1:$port/ratings")
+  record_ratings_route_status unavailable "$http_status"
+  [[ $http_status == 503 ]] \
+    || die "unready Ratings route returned HTTP $http_status instead of 503"
+
+  run_logged "$result_directory/logs/source-ratings-scale-up.log" \
+    kube --namespace "$namespace" scale deployment/ratings "--replicas=$replicas"
+  kube --namespace "$namespace" rollout status deployment/ratings --timeout=120s \
+    > "$result_directory/logs/source-ratings-recovered-rollout.log" 2>&1
+  wait_for_ratings_graphql_state "$values" "$query" recovered "$recovered_response"
+  record_ratings_availability_state recovered "$recovered_response"
+  http_status=$(curl --silent --show-error --connect-timeout 5 --max-time 10 \
+    --output /dev/null --write-out '%{http_code}' "http://127.0.0.1:$port/ratings")
+  record_ratings_route_status recovered "$http_status"
+  [[ $http_status == 200 ]] \
+    || die "recovered Ratings route returned HTTP $http_status instead of 200"
+  ratings_scaled=false
+
+)
+
 write_result() {
   local success=$1 finished elapsed staging_bytes available_bytes
+  local ratings_availability_json=${ratings_availability:-null}
   finished=$(date -u +%FT%TZ) || return 1
   elapsed=$(date +%s) || return 1
   elapsed=$((elapsed - started_epoch))
@@ -277,6 +409,10 @@ write_result() {
     fi
   done
   available_bytes=$(df -B1 --output=avail "$result_directory" | awk 'NR == 2 {print $1}') || return 1
+  if [[ -s $result_directory/ratings-availability.json ]]; then
+    ratings_availability_json=$(jq -ce 'select(type == "object" or type == "null")' \
+      "$result_directory/ratings-availability.json") || return 1
+  fi
   jq -n --arg release "$release" --arg candidateRelease "$candidate_release" \
     --arg source "$source_cluster" --arg target "$target_cluster" \
     --arg backupId "$backup_id" --arg revision "$revision" \
@@ -285,6 +421,7 @@ write_result() {
     --argjson sourceApiPort "$source_api_port" --argjson targetApiPort "$target_api_port" \
     --arg phase "$phase" --arg started "$started" \
     --arg finished "$finished" --argjson elapsedSeconds "$elapsed" \
+    --argjson ratingsAvailability "$ratings_availability_json" \
     --argjson stagingBytes "$staging_bytes" --argjson availableBytes "$available_bytes" \
     --argjson success "$success" --argjson cleanupSucceeded "$cleanup_succeeded" \
     --arg sourceCleanup "$source_cleanup" --arg targetCleanup "$target_cleanup" \
@@ -295,7 +432,8 @@ write_result() {
       elapsedSeconds:$elapsedSeconds,release:$release,candidateRelease:$candidateRelease,revision:$revision,
       sourceCluster:{name:$source,containerId:$sourceContainer,httpPort:$sourceHttpPort,apiPort:$sourceApiPort},
       targetCluster:{name:$target,containerId:$targetContainer,httpPort:$targetHttpPort,apiPort:$targetApiPort},
-      backupId:$backupId,phases:$phases[0],smokeVerifierChecks:$verifierResults[0],
+      backupId:$backupId,phases:$phases[0],ratingsAvailability:$ratingsAvailability,
+      smokeVerifierChecks:$verifierResults[0],
       smokeVerifierCleanupSucceeded:$cleanupSucceeded,stagingBytes:$stagingBytes,
       availableBytesAfter:$availableBytes,
       cleanup:{sourceCluster:$sourceCleanup,targetCluster:$targetCleanup,files:$filesCleanup}}' \
@@ -309,6 +447,17 @@ finish() {
   trap - EXIT
   trap 'finish_signal=130' INT
   trap 'finish_signal=143' TERM
+  if [[ -n ${keepalive_pid:-} ]]; then
+    kill "$keepalive_pid" 2> /dev/null || :
+    wait "$keepalive_pid" 2> /dev/null || :
+    keepalive_pid=''
+  fi
+  # shellcheck disable=SC2031
+  if [[ -n ${restore_forward_pid:-} ]]; then
+    kill "$restore_forward_pid" 2> /dev/null || :
+    wait "$restore_forward_pid" 2> /dev/null || :
+    restore_forward_pid=''
+  fi
   if ((status == 0)); then
     phase=complete
     mark || status=1
@@ -325,7 +474,8 @@ finish() {
       write_result false || :
     fi
   fi
-  if ((status == 0)) && ! rm -f -- "$result_directory/verifier-results.jsonl"; then
+  if ((status == 0)) && ! rm -f -- "$result_directory/verifier-results.jsonl" \
+    "$result_directory/ratings-availability.json"; then
     status=1
     write_result false || :
   fi
@@ -451,6 +601,13 @@ phase=source-cluster
 run_logged "$result_directory/logs/source-create.log" bash "$driver" create-new "$source_values"
 source_container=$(docker inspect --format '{{.Id}}' "k3d-$source_cluster-server-0")
 run_logged "$result_directory/logs/source-deploy.log" bash "$driver" deploy "$source_values" "$release"
+mark
+
+phase=source-ratings-readiness
+run_logged "$result_directory/logs/source-ratings-readiness.log" \
+  verify_source_ratings_readiness "$source_values"
+ratings_availability=$(jq -ce 'select(type == "object")' \
+  "$result_directory/ratings-availability.json")
 mark
 
 phase=source-verifier-seed
@@ -664,8 +821,94 @@ verify_recovery_isolation() {
   verify_recovery_barrier "$state"
 }
 
+start_public_keepalive_probe() {
+  local values=$1 origin ready release
+  origin=$(yq -r '.origin' "$values")
+  [[ $origin == http://* ]] || die 'keep-alive rehearsal requires plain HTTP'
+  ready="$result_directory/public-keepalive-ready"
+  release="$result_directory/public-keepalive-release"
+  rm -f -- "$ready" "$release" "$result_directory/public-keepalive-result.json"
+  python3 - "$origin" "$ready" "$release" "$result_directory/public-keepalive-result.json" << 'PY' \
+    > "$result_directory/logs/public-keepalive.log" 2>&1 &
+import http.client
+import json
+import pathlib
+import sys
+import time
+import urllib.parse
+
+origin, ready_path, release_path, result_path = sys.argv[1:]
+parsed = urllib.parse.urlsplit(origin)
+if parsed.scheme != "http" or not parsed.hostname:
+    raise SystemExit("keep-alive probe requires a plain HTTP origin")
+connection = http.client.HTTPConnection(parsed.hostname, parsed.port or 80, timeout=30)
+body = b'{"query":"query { maintenance }"}'
+connection.request("POST", (parsed.path.rstrip("/") + "/graphql"),
+                   body=body, headers={"Content-Type": "application/json"})
+response = connection.getresponse()
+payload = response.read()
+result = json.loads(payload)
+if response.status != 200 or result.get("data", {}).get("maintenance") is not False:
+    raise SystemExit(f"pre-barrier GraphQL probe failed with HTTP {response.status}")
+if response.will_close or connection.sock is None:
+    raise SystemExit("pre-barrier GraphQL response did not retain an HTTP keep-alive connection")
+pathlib.Path(ready_path).write_text("ready")
+deadline = time.monotonic() + 1800
+while not pathlib.Path(release_path).exists():
+    if time.monotonic() >= deadline:
+        raise SystemExit("timed out waiting for the public barrier")
+    time.sleep(0.2)
+sock = connection.sock
+try:
+    if sock is None:
+        raise SystemExit("public keep-alive connection closed before the barrier check")
+    connection.request("POST", (parsed.path.rstrip("/") + "/graphql"),
+                       body=body, headers={"Content-Type": "application/json"})
+    if connection.sock is not sock:
+        raise SystemExit("HTTP client replaced the established connection")
+    response = connection.getresponse()
+    response.read()
+except (http.client.RemoteDisconnected, BrokenPipeError, ConnectionResetError,
+        ConnectionAbortedError):
+    pathlib.Path(result_path).write_text(json.dumps({"connectionClosed": True}))
+else:
+    pathlib.Path(result_path).write_text(json.dumps({
+        "connectionClosed": False,
+        "httpStatus": response.status
+    }))
+    raise SystemExit(f"public keep-alive connection remained active (HTTP {response.status})")
+finally:
+    connection.close()
+PY
+  keepalive_pid=$!
+  local deadline=$((SECONDS + 30))
+  while ((SECONDS < deadline)); do
+    [[ -s $ready ]] && return 0
+    if ! kill -0 "$keepalive_pid" 2> /dev/null; then
+      wait "$keepalive_pid" || :
+      cat "$result_directory/logs/public-keepalive.log" >&2
+      return 1
+    fi
+    sleep 1
+  done
+  cat "$result_directory/logs/public-keepalive.log" >&2
+  return 1
+}
+
+finish_public_keepalive_probe() {
+  touch "$result_directory/public-keepalive-release"
+  if ! wait "$keepalive_pid"; then
+    keepalive_pid=''
+    cat "$result_directory/logs/public-keepalive.log" >&2
+    return 1
+  fi
+  keepalive_pid=''
+  jq -e '.connectionClosed == true' \
+    "$result_directory/public-keepalive-result.json" > /dev/null
+}
+
 verify_recovery_barrier() {
-  local state=$1 origin status
+  local state=$1 origin status curl_status
   bash "$driver" kubectl "$target_values" get pods -o json \
     > "$result_directory/recovery-pods.json"
   jq -e "$production_monitoring_jq"'all(.items[];
@@ -677,27 +920,48 @@ verify_recovery_barrier() {
   release_lifecycle restore-status "$target_values" "$state" \
     > "$result_directory/recovery-barrier-status.json" \
     2> "$result_directory/logs/recovery-barrier-status.log" || return 1
-  jq -e '.observed.publicRoutes.barrierValidated == true
+  jq -e '.observed.publicIngress.closed == true
+    and .observed.publicRoutes.barrierValidated == true
     and .observed.publicRoutes.activeRoutesMatchConfiguration == true' \
     "$result_directory/recovery-barrier-status.json" > /dev/null || return 1
   origin=$(yq -r '.origin' "$target_values")
   local path
-  for path in / /graphql /public/rehearsal-missing.png; do
-    status=$(curl --silent --show-error --connect-timeout 5 --max-time 30 \
-      --output /dev/null --write-out '%{http_code}' "$origin$path")
-    [[ $status == 404 || $status == 503 ]] || {
-      die "recovery barrier did not block $path"
-      # shellcheck disable=SC2317
-      return 1
-    }
-    status=$(curl --silent --show-error --connect-timeout 5 --max-time 40 \
-      --header 'Accept: text/html' --output /dev/null --write-out '%{http_code}' "$origin$path")
-    [[ $status == 502 || $status == 503 || $status == 504 ]] || {
-      die "recovery HTML barrier did not block $path"
-      # shellcheck disable=SC2317
-      return 1
-    }
+  for path in / /public/rehearsal-missing.png; do
+    if status=$(curl --silent --show-error --connect-timeout 5 --max-time 30 \
+      --output /dev/null --write-out '%{http_code}' "$origin$path"); then
+      [[ $status =~ ^[45][0-9][0-9]$ ]] || {
+        die "recovery barrier unexpectedly served $path with HTTP $status"
+        # shellcheck disable=SC2317
+        return 1
+      }
+    else
+      curl_status=$?
+      [[ $curl_status == 7 || $curl_status == 28 || $curl_status == 52 || $curl_status == 56 ]] || {
+        die "recovery barrier probe failed unexpectedly for $path (curl exit $curl_status)"
+        # shellcheck disable=SC2317
+        return 1
+      }
+    fi
   done
+  printf '%s\n' '{"query":"query { maintenance }"}' \
+    > "$result_directory/recovery-barrier-query.json"
+  if status=$(curl --silent --show-error --connect-timeout 5 --max-time 30 \
+    --header 'Content-Type: application/json' \
+    --data-binary "@$result_directory/recovery-barrier-query.json" \
+    --output /dev/null --write-out '%{http_code}' "$origin/graphql"); then
+    [[ $status =~ ^[45][0-9][0-9]$ ]] || {
+      die "recovery barrier unexpectedly served GraphQL POST with HTTP $status"
+      # shellcheck disable=SC2317
+      return 1
+    }
+  else
+    curl_status=$?
+    [[ $curl_status == 7 || $curl_status == 28 || $curl_status == 52 || $curl_status == 56 ]] || {
+      die "recovery GraphQL POST probe failed unexpectedly (curl exit $curl_status)"
+      # shellcheck disable=SC2317
+      return 1
+    }
+  fi
 }
 
 verify_retained_recovery_lease() {
@@ -800,8 +1064,12 @@ phase=idle-site-reset
 reset_state="$result_directory/state/idle-reset"
 run_logged "$result_directory/logs/idle-reset-plan.log" release_lifecycle recovery-plan "$target_values" \
   "$package_manifest" "$archive" "$backup_id" "$reset_state"
+start_public_keepalive_probe "$target_values" \
+  || die 'could not establish a public GraphQL HTTP keep-alive connection before recovery reset'
 run_logged "$result_directory/logs/idle-reset.log" release_lifecycle recovery-reset "$target_values" \
   "$package_manifest" "$archive" "$backup_id" "$reset_state" "RESET-$backup_id"
+finish_public_keepalive_probe \
+  || die 'recovery reset did not close the established public GraphQL connection'
 verify_recovery_isolation "$reset_state"
 verify_preserved_storage idle-reset
 mark
@@ -874,8 +1142,12 @@ mark
 
 phase="retained-release-preparation"
 release_state="$result_directory/state/maintenance"
+start_public_keepalive_probe "$target_values" \
+  || die 'could not establish a public GraphQL HTTP keep-alive connection before maintenance entry'
 run_logged "$result_directory/logs/release-enter.log" \
   release_lifecycle maintenance-enter "$target_values" "$release" "$release_state"
+finish_public_keepalive_probe \
+  || die 'maintenance entry did not close the established public GraphQL connection'
 release_holder=$(jq -er .backupId "$release_state/backup-state.json")
 run_logged "$result_directory/logs/release-capture.log" \
   release_lifecycle backup-capture "$target_values" "$release_state"

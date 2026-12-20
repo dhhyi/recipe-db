@@ -169,6 +169,7 @@ backup_validate_startup_inventory() {
   lifecycle_inventory "$1" "$work/expected.json" "$work/prior-workloads.json" "$2"
 }
 restore_validate_public_barrier() { jq -e '.blocked == true' "$1" > /dev/null; }
+restore_verify_installed_public_barrier() { return 0; }
 EOF
   for function in lifecycle_inventory backup_validate_workload_images backup_verify_recovered_workloads release_recovery_verify_preopen; do
     sed -n "/^$function() {/,/^}/p" "$BATS_TEST_DIRNAME/../production-k3d.sh" \
