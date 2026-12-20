@@ -11,15 +11,6 @@ Recipe creation and editing application, implemented in [ClojureScript](https://
 
 `/edit/new` creates a recipe and `/edit/:id` edits an existing recipe. Browser queries and mutations go through GraphQL at `/graphql`.
 
-## Development and testing
-
-Run the watcher or unit tests through the devcontainer from the repository root:
-
-```sh
-mise run --raw in-devcontainer recipes-edit pnpm watch
-mise run --raw in-devcontainer recipes-edit test
-```
-
 ## Related documents
 
 - [Project overview](../docs/projects.md)
