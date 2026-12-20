@@ -13,6 +13,6 @@ Run the integration tests through VS Code tasks inside the project's devcontaine
 
 ## Related documents
 
-- [Tested project: `tags`](../tags/)
+- [Tested project: `tags`](../tags/README.md)
 - [Project overview](../docs/projects.md)
 - [Testing policy](../docs/guides/testing.md)

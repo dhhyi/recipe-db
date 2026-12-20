@@ -70,14 +70,14 @@ flowchart TD
     click imagesEdit "../images-edit/README.md" "Image editor"
     click design "../design/README.md" "Design"
     click mcp "../mcp/README.md" "MCP"
-    click pwa "../pwa/" "PWA"
+    click pwa "../pwa/README.md" "PWA"
     click documentation "../documentation/README.md" "Documentation"
     click graphql "../graphql/README.md" "GraphQL"
     click recipes "../recipes/README.md" "Recipes"
     click ratings "../ratings/README.md" "Ratings"
     click images "../images/README.md" "Images"
     click inspirations "../inspirations/README.md" "Inspirations"
-    click tags "../tags/" "Tags"
+    click tags "../tags/README.md" "Tags"
     click search "../search/README.md" "Search"
     click linkExtract "../link-extract/README.md" "Link extract"
     click imageInline "../image-inline/README.md" "Image inline"
@@ -105,7 +105,7 @@ Consistent styling including shared Web Components, see the [`design` project](.
 
 ### Other frontends
 
-The [`pwa` project](../pwa/) serves the app's progressive web app assets. The [`documentation` project](../documentation/README.md) publishes this site.
+The [`pwa` project](../pwa/README.md) serves the app's progressive web app assets. The [`documentation` project](../documentation/README.md) publishes this site.
 
 ### Agent integration
 
@@ -123,7 +123,7 @@ The backend is organized in a variety of services where the only one _actually_ 
 - <span id="ratings--see-ratings-ratings-test"></span>[`ratings` project](../ratings/README.md) ([`ratings-test` suite](../ratings-test/README.md))
 - <span id="images--see-images-images-test"></span>[`images` project](../images/README.md) ([`images-test` suite](../images-test/README.md))
 - <span id="inspiration--see-inspirations-inspirations-test"></span>[`inspirations` project](../inspirations/README.md) ([`inspirations-test` suite](../inspirations-test/README.md))
-- <span id="tags--see-tags-tags-test"></span>[`tags` project](../tags/) ([`tags-test` suite](../tags-test/README.md))
+- <span id="tags--see-tags-tags-test"></span>[`tags` project](../tags/README.md) ([`tags-test` suite](../tags-test/README.md))
 
 ### Utility services
 
@@ -134,7 +134,7 @@ The backend is organized in a variety of services where the only one _actually_ 
 
 ### Search
 
-- <span id="search--see-search-search-test"></span>[`search` project](../search/README.md) ([`search-test` suite](../search-test/))
+- <span id="search--see-search-search-test"></span>[`search` project](../search/README.md) ([`search-test` suite](../search-test/README.md))
 
 ### Message bus
 

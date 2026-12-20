@@ -14,7 +14,7 @@ The private REST API provides `POST /search` for recipe search, `POST /search/ta
 ## Related documents
 
 - [Project overview](../docs/projects.md)
-- [`search-test` suite](../search-test/)
+- [`search-test` suite](../search-test/README.md)
 - [Search and indexing guide](../docs/guides/search.md)
 - [Search recovery cookbook](../docs/cookbooks/search-recovery.md)
 - [API errors](../docs/guides/api-errors.md)
