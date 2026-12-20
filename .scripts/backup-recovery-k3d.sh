@@ -285,11 +285,15 @@ ratings_graphql_state_matches() {
 
 record_ratings_availability_state() {
   local state=$1 response_file=$2
+  if [[ ! -e $result_directory/ratings-availability.json ]]; then
+    jq -n '{requiredServices:["ratings","images","images-edit","recipes-edit","inspirations"],
+      ready:null,unavailable:null,recovered:null,routeStatusCodes:{}}' \
+      > "$result_directory/ratings-availability.next" || return 1
+    mv "$result_directory/ratings-availability.next" \
+      "$result_directory/ratings-availability.json" || return 1
+  fi
   jq --arg state "$state" --slurpfile response "$response_file" '
-    (if type == "object" then . else
-      {requiredServices:["ratings","images","images-edit","recipes-edit","inspirations"],
-        ready:null,unavailable:null,recovered:null,routeStatusCodes:{}} end)
-    | .[$state]=$response[0].data
+    .[$state]=$response[0].data
   ' "$result_directory/ratings-availability.json" \
     > "$result_directory/ratings-availability.next" \
     && mv "$result_directory/ratings-availability.next" \
