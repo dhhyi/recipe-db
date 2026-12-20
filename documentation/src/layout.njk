@@ -127,6 +127,26 @@
       </nav>
     </header>
     <main>
+      {% if eleventyNavigation.key != "Home" %}
+        {% set breadcrumbs = collections.all | eleventyNavigationBreadcrumb(eleventyNavigation.key, { includeSelf: true }) %}
+        <nav aria-label="breadcrumb">
+          <ul>
+            {% for crumb in breadcrumbs %}
+              <li{% if loop.last %} aria-current="page"{% endif %}>
+                {% if crumb.url and not loop.last %}
+                  <a href="/documentation{{ crumb.url }}">{{ crumb.title }}</a>
+                {% elif loop.last and breadcrumbs[0].key == "Projects" and not loop.first %}
+                  <code>{{ crumb.title }}</code>
+                {% elif not loop.last %}
+                  <span style="padding-inline-end: var(--pico-nav-link-spacing-horizontal)">{{ crumb.title }}</span>
+                {% else %}
+                  {{ crumb.title }}
+                {% endif %}
+              </li>
+            {% endfor %}
+          </ul>
+        </nav>
+      {% endif %}
       {{ content | safe }}
     </main>
   </body>

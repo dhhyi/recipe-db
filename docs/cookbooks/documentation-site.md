@@ -45,6 +45,8 @@ eleventyNavigation:
 
 `key` is a unique navigation label. Set `parent` to `Guides` or `Cookbooks` for those documents. Project pages use `"Projects: Frontend"`, `"Projects: Backend"`, `"Projects: API & Infrastructure"`, or `"Projects: Testing"`; these appear under Projects without the prefix. Guides and Cookbooks support two navigation levels; Projects supports three. `order` is an optional number. The Projects overview is linked as Overview in its dropdown. Unpublished documents do not appear in navigation.
 
+Published pages show breadcrumbs above their title using this hierarchy. Home is omitted, categories without a page remain unlinked, and the current document is unlinked. Breadcrumbs are generated automatically; do not add them to source Markdown.
+
 The root `README.md` is published automatically as Home and does not need front matter.
 
 The root `README.md` becomes `/documentation/`. Other paths retain their repository location without the `.md` suffix, and directory `README.md` files become the directory route. For example, `docs/guides/testing.md` becomes `/documentation/docs/guides/testing/` and `recipes/README.md` becomes `/documentation/recipes/`.
