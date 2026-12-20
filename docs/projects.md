@@ -38,7 +38,10 @@ flowchart TD
     end
     subgraph api["API"]
         graphql["GraphQL"]
+    end
+    subgraph infrastructure["Infrastructure"]
         search["Search"]
+        messageBus["Message Bus"]
     end
     subgraph backend["Backend"]
         recipes["Recipes"]
@@ -49,17 +52,11 @@ flowchart TD
         linkExtract["Link extract"]
         imageInline["Image inline"]
     end
-    subgraph infrastructure["Infrastructure"]
-        messageBus["Message bus (NATS JetStream)"]
-    end
     users --> support
-    users --> graphql
-    mcp --> graphql
-    graphql <--> search
+    users --> api
+    mcp --> api
     graphql --> backend
-    graphql -. publishes .-> messageBus
-    messageBus -. notifications .-> search
-    messageBus -. notifications .-> browse
+    infrastructure <--> graphql
     click browse "../browse/README.md" "Browse"
     click recipesEdit "../recipes-edit/README.md" "Recipe editor"
     click imagesEdit "../images-edit/README.md" "Image editor"
