@@ -40,3 +40,4 @@ There is intentionally no tool for deleting recipes. Tool descriptions and adver
 - [`mcp-test` suite](../mcp-test/README.md)
 - [MCP configured-token access](../docs/browser-authentication.md#mcp-configured-token-access)
 - [Search and indexing guide](../docs/guides/search.md)
+- [Image handling](../docs/guides/image-handling.md)
