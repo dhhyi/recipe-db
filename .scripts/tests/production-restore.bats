@@ -2165,9 +2165,10 @@ restore_fixture_manifest="$work/fixtures.json"
 smoke_verifier_run() {
   printf '%s\n' "$*" >> "$MOCK_LOG"
   [[ $1 == "$work/pulled/release.json" && $2 == read-only &&
-    $3 == "$restore_fixture_manifest" ]]
+    $3 == "$restore_fixture_manifest" && $smoke_verifier_web_ingress == true ]]
 }
 mkdir -p "$work/pulled"
+printf '{"https":null}\n' > "$work/config.json"
 printf '{"schemaVersion":3,"smokeTest":"ghcr.io/dhhyi/recipe-db-smoke-test@sha256:%064d"}\n' 0 \
   > "$work/pulled/release.json"
 printf '{"fixture":"unchanged"}\n' > "$restore_fixture_manifest"

@@ -131,6 +131,13 @@ kube() {
   [ "$(jq -r '.data["manifest.json"]' "$CASE_DIR/ConfigMap.json")" = '{"opaque":"unchanged"}' ]
   grep -q 'delete job/' "$CASE_DIR/calls"
   grep -q 'delete configmap/' "$CASE_DIR/calls"
+
+  export smoke_verifier_web_ingress=true
+  run smoke_verifier_run "$CASE_DIR/inventory.json" read-only "$CASE_DIR/input.json"
+  [ "$status" -eq 0 ]
+  jq -e '.spec.template.spec.containers[0].env |
+    all(.[] | select(.name == "SMOKE_BASE_URL" or .name == "SMOKE_FRONTEND_URL");
+      .value == "http://recipe-db-web.kube-system.svc.cluster.local")' "$CASE_DIR/Job.json"
 }
 
 @test "missing successful results or inaccessible logs fail without deleting resources" {

@@ -11,8 +11,8 @@
 # inputs until its whole workflow succeeds, then call
 # smoke_verifier_cleanup_retained. Failed and interrupted resources are always
 # retained. Set smoke_verifier_private_ingress=true only when that release's
-# public routes are blocked and private verifier routes have been installed;
-# this uses cluster-only Traefik rest-internal and web-internal services.
+# public routes are blocked and private verifier routes have been installed.
+# HTTP restore checks may instead use the cluster-only actual web entrypoint.
 # Isolation probes use the separate service for the actual web entrypoint.
 # The inherited kube() configuration selects the Kubernetes context.
 #
@@ -187,6 +187,7 @@ smoke_verifier_run() (
   local inventory=$1 op=$2 manifest=$3 image job rc=0 config_created=false
   local retain_success=${smoke_verifier_retain_success:-false}
   local private_ingress=${smoke_verifier_private_ingress:-false}
+  local web_ingress=${smoke_verifier_web_ingress:-false} base_url=http://traefik frontend_url=http://traefik
   local resources_file=${smoke_verifier_resources_file:-} run_id=${smoke_verifier_run_id:-}
   local smoke_verifier_recovery_pod=
   [[ -n ${namespace:-} && -d ${work:-} && ${smoke_verifier_timeout:-} =~ ^[1-9][0-9]*$ &&
@@ -207,6 +208,17 @@ smoke_verifier_run() (
     echo "smoke verifier: invalid private-ingress setting" >&2
     return 1
   }
+  [[ $web_ingress == false || ($web_ingress == true && $private_ingress == true) ]] || {
+    echo "smoke verifier: invalid internal web-ingress setting" >&2
+    return 1
+  }
+  if [[ $web_ingress == true ]]; then
+    base_url=http://recipe-db-web.kube-system.svc.cluster.local
+    frontend_url=$base_url
+  elif [[ $private_ingress == true ]]; then
+    base_url=http://traefik:3000
+    frontend_url=http://traefik:3001
+  fi
   if [[ $retain_success == true ]]; then
     [[ -n $resources_file && -f $resources_file &&
       $run_id =~ ^[a-f0-9]{24}$ ]] || {
@@ -255,8 +267,7 @@ smoke_verifier_run() (
       | kube --namespace "$namespace" --request-timeout=30s create -f - >&2 || return 1
   fi
   jq -nc --arg name "$job" --arg image "$image" --arg op "$op" --arg run "$run_id" \
-    --arg base "$(if [[ $private_ingress == true ]]; then printf '%s' http://traefik:3000; else printf '%s' http://traefik; fi)" \
-    --arg frontend "$(if [[ $private_ingress == true ]]; then printf '%s' http://traefik:3001; else printf '%s' http://traefik; fi)" \
+    --arg base "$base_url" --arg frontend "$frontend_url" \
     --arg secret "${smoke_verifier_secret:-}" --arg key "${smoke_verifier_secret_key:-}" \
     --arg manifest "$manifest" --argjson deadline "$smoke_verifier_timeout" '
     {apiVersion:"batch/v1",kind:"Job",metadata:{name:$name,labels:{
