@@ -9,7 +9,9 @@ eleventyNavigation:
 
 Recipe storage service implemented in [Elixir](https://elixir-lang.org/) with [Plug](https://hexdocs.pm/plug/), [Bandit](https://hexdocs.pm/bandit/), and [SQLite](https://sqlite.org/) through [Exqlite](https://hexdocs.pm/exqlite/).
 
-Recipes are stored as JSON documents and identified by UUID v4 IDs. Writes validate editable documents against the recipe schema; existing documents are left unchanged until a successful update. The service exposes the following endpoints on port 5000:
+## API
+
+Normal client data operations go through GraphQL; these REST endpoints are internal and listen on port 5000. Recipes are JSON documents identified by UUID v4 IDs.
 
 - `GET /health`
 - `GET /recipes`
@@ -19,20 +21,22 @@ Recipes are stored as JSON documents and identified by UUID v4 IDs. Writes valid
 - `PATCH /recipes/:id`
 - `DELETE /recipes/:id`
 
-Create requests use `application/json`. Updates implement JSON Merge Patch (RFC 7396) and require `application/merge-patch+json`. Writes trim the recipe name and ingredient name, amount, and unit strings and validate the complete editable document against [`priv/recipe.schema.json`](priv/recipe.schema.json); a patch must also repair any invalid existing values before it can be saved. Errors use Problem Details (RFC 9457); validation failures include an `errors` array with JSON Pointer locations.
+Create requests use `application/json`. Updates implement JSON Merge Patch (RFC 7396) and require `application/merge-patch+json`. Writes trim the recipe name and ingredient name, amount, and unit strings and validate the complete editable document against [`priv/recipe.schema.json`](priv/recipe.schema.json); a patch must also repair any invalid existing values before it can be saved. Existing documents remain unchanged until a successful update.
+
+## Configuration
 
 The database defaults to `db/recipes.sqlite3`. Set `DATA_LOCATION` to change its directory.
+
+## Testing
 
 Run unit tests with:
 
 ```sh
-mise run in-devcontainer recipes test
+mise run --raw in-devcontainer recipes test
 ```
-
-Integration testing in the [`recipes-test` suite](../recipes-test/README.md) uses [Venom](https://github.com/ovh/venom).
 
 ## Related documents
 
 - [Project overview](../docs/projects.md)
-
-Still open: versioning of recipe data and rollback of edits.
+- [`recipes-test` suite](../recipes-test/README.md)
+- [API errors](../docs/guides/api-errors.md)
