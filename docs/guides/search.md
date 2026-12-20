@@ -13,6 +13,9 @@ Recipe DB uses a derived search index for recipe discovery and tag selection. Th
 
 - [Data ownership and updates](#data-ownership-and-updates)
 - [Searching and sorting](#searching-and-sorting)
+- [Search request and result contracts](#search-request-and-result-contracts)
+  - [Recipe search](#recipe-search)
+  - [Tag search](#tag-search)
 - [Availability and recovery](#availability-and-recovery)
 - [Related documents](#related-documents)
 
@@ -34,6 +37,20 @@ Browse offers relevance, rating, name and date sorting. Explicit relevance break
 
 Search pagination is not a snapshot: concurrent changes can cause results to move or be skipped between pages. Similar recipes share at least one assigned tag; the source recipe is excluded. Search relevance may omit some otherwise eligible recipes, and an untagged recipe has no similar results. Incomplete similarity results are reported as errors rather than returned as a successful partial list.
 
+## Search request and result contracts
+
+These contracts describe the search service's internal requests and results. Normal clients access search through GraphQL.
+
+### Recipe search
+
+Recipe search accepts a flat object of Typesense options. It returns `hits`, `facetCounts`, `found`, `outOf`, `page`, `perPage` and boolean `searchCutoff`; each hit has `id`, `name`, `ratingAverage`, `ratingCount`, `tagIds` and nullable `thumbnailUrl`. The hit projection is fixed. Missing or invalid cutoff metadata fails the request rather than hiding incomplete results.
+
+The defaults are `query_by=name,tag_names,method,ingredients` and `num_typos=2`. With the default search fields, three-value `num_typos`, `prefix`, `infix` and `query_by_weights` options retain their name/method/ingredients positions. The tag value inserted into those lists is `2` for `num_typos`, `true` for `prefix`, `off` for `infix`, and the method weight for `query_by_weights`. Explicit `query_by` and four-value lists pass through unchanged.
+
+### Tag search
+
+Tag search accepts a string `query`, optional `excludedTagIds`, and an optional `mode` (`automatic`, `prefix`, or `infix`). Its response contains ranked IDs in a `tagIds` array. Explicit `prefix` and `infix` modes also return a `mode` field; `automatic` omits that field. The mode behavior is described under [Searching and sorting](#searching-and-sorting).
+
 ## Availability and recovery
 
 Recipe and tag indexes have independent readiness. A recipe rebuild makes recipe search unavailable until it succeeds; a tag rebuild failure does not make recipe search unavailable. In backup mode, normal search and rebuild requests are unavailable while the health endpoint remains available. The [production operations guide](../production-kubernetes.md) owns the backup and restore lifecycle.
@@ -45,4 +62,5 @@ Use the [search recovery cookbook](../cookbooks/search-recovery.md) to inspect a
 - [`search` project](../../search/README.md)
 - [`graphql` project](../../graphql/README.md)
 - [Search recovery cookbook](../cookbooks/search-recovery.md)
+- [API errors](api-errors.md)
 - [Project overview](../projects.md)
