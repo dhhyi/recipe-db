@@ -7,19 +7,23 @@ eleventyNavigation:
 
 # `recipes-edit`
 
-Implemented as a client-side ClojureScript application with Reagent, re-frame, and re-graph. An nginx container serves the compiled shadow-cljs bundle and falls back to `index.html` for the `/edit/new` and `/edit/:id` routes. The browser sends queries and mutations directly to `/graphql`.
+Recipe creation and editing application, implemented in [ClojureScript](https://clojurescript.org/) with [Reagent](https://github.com/reagent-project/reagent), [re-frame](https://github.com/day8/re-frame), and [re-graph](https://github.com/oliyh/re-graph).
 
-`operations.graphql` remains the source of GraphQL operations. A Clojure macro validates those operations against `recipe-db.graphqls` with graphql-java during compilation, then embeds the named operations in the browser bundle.
+`/edit/new` creates a recipe and `/edit/:id` edits an existing recipe. Browser queries and mutations go through GraphQL at `/graphql`.
 
-Run project commands through the devcontainer from the repository root:
+## Development and testing
+
+Run the watcher or unit tests through the devcontainer from the repository root:
 
 ```sh
-mise run in-devcontainer recipes-edit pnpm watch
-mise run in-devcontainer recipes-edit pnpm test
-mise run in-devcontainer recipes-edit precommit
+mise run --raw in-devcontainer recipes-edit pnpm watch
+mise run --raw in-devcontainer recipes-edit test
 ```
 
 ## Related documents
 
 - [Project overview](../docs/projects.md)
 - [`recipe-edit-test` suite](../recipe-edit-test/README.md)
+- [`e2e-test` suite](../e2e-test/README.md)
+- [Shared styling](../docs/guides/shared-styling.md)
+- [API errors](../docs/guides/api-errors.md)
