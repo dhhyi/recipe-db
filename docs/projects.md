@@ -15,6 +15,7 @@ Recipe DB is a monorepo of independently built services and frontends. This over
 - [Frontend](#frontend)
 - [API](#api)
 - [Backend](#backend)
+- [Infrastructure](#infrastructure)
 
 ## Architecture
 
@@ -48,11 +49,17 @@ flowchart TD
         linkExtract["Link extract"]
         imageInline["Image inline"]
     end
+    subgraph infrastructure["Infrastructure"]
+        messageBus["Message bus (NATS JetStream)"]
+    end
     users --> support
     users --> graphql
     mcp --> graphql
     graphql <--> search
     graphql --> backend
+    graphql -. publishes .-> messageBus
+    messageBus -. notifications .-> search
+    messageBus -. notifications .-> browse
     click browse "../browse/README.md" "Browse"
     click recipesEdit "../recipes-edit/README.md" "Recipe editor"
     click imagesEdit "../images-edit/README.md" "Image editor"
@@ -69,6 +76,7 @@ flowchart TD
     click search "../search/README.md" "Search"
     click linkExtract "../link-extract/README.md" "Link extract"
     click imageInline "../image-inline/README.md" "Image inline"
+    click messageBus "../message-bus/README.md" "Message bus"
 ```
 
 ## Frontend
@@ -144,3 +152,7 @@ The backend is organized in a variety of services where the only one _actually_ 
 <div id="image-inline--see-image-inline-image-inline-test"></div>
 
 #### Image inline — see the [`image-inline` project](../image-inline/README.md) ([`image-inline-test` suite](../image-inline-test/README.md))
+
+## Infrastructure
+
+The [`message-bus` project](../message-bus/README.md) provides shared [NATS JetStream](https://docs.nats.io/nats-concepts/jetstream) infrastructure. GraphQL publishes recipe-change notifications; Search and Browse consume them independently to refresh the search index and invalidate cached HTML. See the [message-bus guide](guides/message-bus.md) for the event contract and delivery guarantees.
