@@ -134,7 +134,7 @@ load production-k3d-restore-setup
   [ "$inspection" -lt "$contact" ]
   [ "$contact" -lt "$infrastructure" ]
   [ "$infrastructure" -lt "$import" ]
-  jq -s -e '.[0].service.type == "ClusterIP"
+  jq -s -e '.[0].service.spec.type == "ClusterIP"
     and (.[0] | has("persistence") | not)' "$MOCK_LOG.helm-values-history"
   jq -e '.status == "awaiting-signoff" and .phase == "pending-signoff"
     and .import.status == "complete" and .readChecks.status == "passed"

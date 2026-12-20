@@ -11,7 +11,7 @@ load production-k3d-restore-setup
   run_restore
   [ "$status" -eq 0 ]
   local closed infrastructure restart routes imported checks reopened reopened_config
-  closed=$(awk '/^public-service-patch ClusterIP$/ {print NR; exit}' "$MOCK_LOG")
+  closed=$(awk '/^public-service-type ClusterIP$/ {print NR; exit}' "$MOCK_LOG")
   infrastructure=$(awk '/apply -f .*infrastructure.yml/ {print NR; exit}' "$MOCK_LOG")
   restart=$(awk '/rollout restart deployment\/traefik/ {print NR; exit}' "$MOCK_LOG")
   routes=$(awk '/create secret generic recipe-db-routes/ {print NR; exit}' "$MOCK_LOG")
@@ -25,7 +25,8 @@ load production-k3d-restore-setup
     && [ "$restart" -lt "$routes" ] && [ "$routes" -lt "$imported" ]
   [ "$checks" -lt "$reopened" ]
   [ "$checks" -lt "$reopened_config" ]
-  jq -e '.service.type == "ClusterIP"' "$MOCK_LOG.infrastructure-helm-values"
+  run ! grep -q '^public-service-patch ClusterIP$' "$MOCK_LOG"
+  jq -e '.service.spec.type == "ClusterIP"' "$MOCK_LOG.infrastructure-helm-values"
   [ "$(cat "$MOCK_LOG.service-type")" = LoadBalancer ]
   jq -e '.status == "awaiting-signoff"' "$RESTORE_STATE/restore-state.json"
 }
@@ -38,7 +39,7 @@ load production-k3d-restore-setup
   [ "$status" -eq 0 ]
   [ -e "$MOCK_LOG.ingress-nodeports-removed" ]
   [ "$(cat "$MOCK_LOG.service-check-count")" -ge 3 ]
-  jq -e '.service.type == "LoadBalancer" and
+  jq -e '.service.spec.type == "LoadBalancer" and
     .service.spec.allocateLoadBalancerNodePorts == false and .deployment != null' "$MOCK_LOG.helm-values"
   local patch imports
   patch=$(awk '/patch service traefik --type=strategic --patch-file .*restore-ingress-patch.json/ {print NR; exit}' "$MOCK_LOG")
@@ -70,14 +71,26 @@ load production-k3d-restore-setup
   run ! grep -Eq 'patch service traefik|exec -i restore-volume-' "$MOCK_LOG"
 }
 
-@test "restore retains recovery state when the Service type patch fails" {
+@test "restore does not import before Helm closes the public Service" {
   restore_fixture
-  export MOCK_SERVICE_TYPE_PATCH_FAIL=true
+  set_value '.timeoutSeconds=2'
+  export MOCK_SERVICE_TYPE=LoadBalancer
   run_restore
   [ "$status" -ne 0 ]
-  [[ $output == *"Traefik public Service type could not be changed"* ]]
+  [[ $output == *"public Traefik ingress did not close"* ]]
   jq -e '.status == "recovery-required"' "$RESTORE_STATE/restore-state.json"
-  run ! grep -Eq 'exec -i restore-volume-' "$MOCK_LOG"
+  run ! grep -Eq 'patch service traefik|exec -i restore-volume-' "$MOCK_LOG"
+}
+
+@test "restore does not import while the deployed Helm release can reopen ingress" {
+  restore_fixture
+  set_value '.timeoutSeconds=2'
+  export MOCK_HELM_STALE=true
+  run_restore
+  [ "$status" -ne 0 ]
+  [[ $output == *"public Traefik ingress did not close"* ]]
+  jq -e '.status == "recovery-required"' "$RESTORE_STATE/restore-state.json"
+  run ! grep -Eq 'patch service traefik|exec -i restore-volume-' "$MOCK_LOG"
 }
 
 @test "restore rechecks ingress before reopening and retains the barrier on drift" {

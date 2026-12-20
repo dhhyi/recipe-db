@@ -62,7 +62,7 @@ EOF
     [ "$status" -eq 0 ]
     yq -o=json '.spec.valuesContent | from_yaml' work/rendered-base.yml \
       | jq -e '
-        .service.type == "LoadBalancer" and
+        .service.spec.type == "LoadBalancer" and
         .service.spec.allocateLoadBalancerNodePorts == false and
         .providers.kubernetesCRD.enabled == true and
         .providers.kubernetesCRD.allowEmptyServices == true and

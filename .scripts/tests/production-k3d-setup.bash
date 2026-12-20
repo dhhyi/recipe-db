@@ -55,7 +55,7 @@ smoke_verifier_cleanup_retained() {
 EOF
   use_mise_tools
   setup_mock_bin
-  printf 'service:\n  type: LoadBalancer\n' > "$MOCK_LOG.helm-values"
+  printf 'service:\n  spec:\n    type: LoadBalancer\n' > "$MOCK_LOG.helm-values"
   cp "$BATS_TEST_DIRNAME/production-k3d-transition-double.bash" bin/transition-double.bash
   export MOCK_TRANSITION_DOUBLE="$FIXTURE_ROOT/bin/transition-double.bash"
   export XDG_CACHE_HOME="$BATS_TEST_TMPDIR/cache"
@@ -1560,6 +1560,18 @@ PY
     if $handled; then exit 0; fi
   fi
   case "$*" in
+  *"get job helm-install-traefik -o json")
+    jq -n '{spec:{template:{metadata:{annotations:{
+      "helmcharts.helm.cattle.io/configHash":"SHA256=fixture"}}}},
+      status:{conditions:[{type:"Complete",status:"True"}]}}' ;;
+  *"get secrets -l owner=helm,name=traefik,status=deployed -o json")
+    release_type=$(cat "$MOCK_LOG.service-type")
+    [[ ${MOCK_HELM_STALE:-false} != true ]] || release_type=LoadBalancer
+    release=$(jq -cn --arg type "$release_type" \
+      '{info:{status:"deployed"},config:{service:{spec:{type:$type}}}}' \
+      | gzip -c | base64 -w0 | base64 -w0)
+    jq -n --arg release "$release" '{items:[{metadata:{labels:{
+      "helmcharts.helm.cattle.io/configHash":"fixture",version:"1"}},data:{release:$release}}]}' ;;
   *"get service traefik -o json"*)
     service_type=$MOCK_SERVICE_TYPE
     if [[ $service_type == auto && -f $MOCK_LOG.service-type ]]; then
@@ -1848,7 +1860,7 @@ PY
     yq -o=json -I=0 '.spec.valuesContent | from_yaml' "${*: -1}" \
       > "$MOCK_LOG.helm-values"
     jq -c . "$MOCK_LOG.helm-values" >> "$MOCK_LOG.helm-values-history"
-    jq -r '.service.type' "$MOCK_LOG.helm-values" > "$MOCK_LOG.service-type"
+    jq -r '.service.spec.type' "$MOCK_LOG.helm-values" > "$MOCK_LOG.service-type"
     printf 'public-service-type %s\n' "$(cat "$MOCK_LOG.service-type")" >> "$MOCK_LOG" ;;
   *"apply -f "*infrastructure.yml)
     last="${*: -1}"
@@ -1860,7 +1872,7 @@ PY
       "$last" > "$MOCK_LOG.route-checksum"
     yq -o=json -I=0 'select(.kind == "HelmChartConfig").spec.valuesContent | from_yaml' \
       "$last" > "$MOCK_LOG.helm-values"
-    jq -r '.service.type' "$MOCK_LOG.helm-values" > "$MOCK_LOG.service-type"
+    jq -r '.service.spec.type' "$MOCK_LOG.helm-values" > "$MOCK_LOG.service-type"
     cat "$MOCK_LOG.route-checksum" >> "$MOCK_LOG.route-checksums"
     [[ $* == *"--namespace kube-system apply"* ]] ;;
   *"apply -f "*application.yml)
@@ -2192,7 +2204,7 @@ if jq -e 'has("config")' "$2" > /dev/null; then
       }' "$2"
     done < <(jq -r '.config.volumes | keys[]' "$2")
   fi
-  printf '%s\n' '---' 'apiVersion: helm.cattle.io/v1' 'kind: HelmChartConfig' 'metadata:' '  name: traefik' '  namespace: kube-system' 'spec:' '  valuesContent: "service: {type: LoadBalancer, spec: {allocateLoadBalancerNodePorts: false}}\ndeployment: {}"'
+  printf '%s\n' '---' 'apiVersion: helm.cattle.io/v1' 'kind: HelmChartConfig' 'metadata:' '  name: traefik' '  namespace: kube-system' 'spec:' '  valuesContent: "service: {spec: {type: LoadBalancer, allocateLoadBalancerNodePorts: false}}\ndeployment: {}"'
 else
   jq -e --slurpfile config "$VALUES" '
     has("googleOAuthClientId") and
