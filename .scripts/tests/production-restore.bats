@@ -286,7 +286,10 @@ kube() {
         echo 'error: .status.conditions accessor error: <nil> is of the type <nil>, expected []interface{}' >&2
         return 1
       fi
-      [[ ${FAIL_ROUTE_CRD:-false} != true ]] || return 1 ;;
+      if [[ ${FAIL_ROUTE_CRD:-false} == true ]]; then
+        echo 'permission denied inspecting CRD' >&2
+        return 1
+      fi ;;
     *"apply -f "*)
       [[ ${FAIL_ROUTE_APPLY:-false} != true ]] || return 1 ;;
     *"get ingressroutes.traefik.io"*)
@@ -323,7 +326,9 @@ EOF
   : > "$MOCK_LOG"
   run env FAIL_ROUTE_CRD=true bash reconcile-routes.sh
   [ "$status" -ne 0 ]
-  [[ $output == *"Traefik IngressRoute CRD did not become established"* ]]
+  [[ $output == *"permission denied inspecting CRD"* &&
+    $output == *"Traefik IngressRoute CRD did not become established"* ]]
+  [ "$(grep -c 'wait --for=condition=Established crd/ingressroutes.traefik.io' "$MOCK_LOG")" -eq 1 ]
   run ! grep -q 'apply -f ' "$MOCK_LOG"
   : > "$MOCK_LOG"
   run env CRD_TIMEOUT=3 CRD_CONDITIONS_PENDING=true bash reconcile-routes.sh
