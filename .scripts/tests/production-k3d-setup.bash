@@ -1692,7 +1692,10 @@ PY
         spec:{valuesContent:$values}}'
     fi ;;
   *"get helmchartconfig traefik --ignore-not-found -o json"*)
-    [[ ${MOCK_HELM_READ_FAIL:-false} != true ]] || exit 1
+    if [[ ${MOCK_HELM_READ_FAIL:-false} == true ]]; then
+      [[ ! -f $MOCK_LOG.helm-read-seen ]] || exit 1
+      touch "$MOCK_LOG.helm-read-seen"
+    fi
     if [[ $MOCK_FOREIGN_HELM = true ]]; then
       echo '{"metadata":{"labels":{"owner":"someone-else"}}}'
     elif [[ -f $MOCK_LOG.helm-values ]]; then
