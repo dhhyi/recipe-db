@@ -147,6 +147,10 @@ timeout=1
 kube() {
   printf '%s\n' "$*" >> "$MOCK_LOG"
   case "$*" in
+    "wait --for=create crd/ingressroutes.traefik.io "*)
+      [[ ${FAIL_ROUTE_CRD_CREATE:-false} != true ]] || return 1 ;;
+    "wait --for=condition=Established crd/ingressroutes.traefik.io "*)
+      [[ ${FAIL_ROUTE_CRD:-false} != true ]] || return 1 ;;
     *"apply -f "*)
       [[ ${FAIL_ROUTE_APPLY:-false} != true ]] || return 1 ;;
     *"get ingressroutes.traefik.io"*)
@@ -164,11 +168,27 @@ restore_apply_kubernetes_routes "$work/kubernetes-routes.json"
 EOF
   run bash reconcile-routes.sh
   [ "$status" -eq 0 ]
+  grep -Fxq 'wait --for=create crd/ingressroutes.traefik.io --timeout=1s' "$MOCK_LOG"
+  grep -Fxq 'wait --for=condition=Established crd/ingressroutes.traefik.io --timeout=1s' "$MOCK_LOG"
+  [ "$(awk '/wait --for=create crd\/ingressroutes.traefik.io/ {print NR; exit}' "$MOCK_LOG")" \
+    -lt "$(awk '/wait --for=condition=Established crd\/ingressroutes.traefik.io/ {print NR; exit}' "$MOCK_LOG")" ]
+  [ "$(awk '/wait --for=condition=Established crd\/ingressroutes.traefik.io/ {print NR; exit}' "$MOCK_LOG")" \
+    -lt "$(awk '/--namespace recipe-db apply -f / {print NR; exit}' "$MOCK_LOG")" ]
   grep -q '^--namespace recipe-db apply -f ' "$MOCK_LOG"
   grep -q 'delete --raw /apis/traefik.io/v1alpha1/namespaces/recipe-db/ingressroutes/stale' "$MOCK_LOG"
   jq -e '.apiVersion == "meta.k8s.io/v1" and .kind == "DeleteOptions"
     and .preconditions.uid == "stale-uid"' work/restore-delete-options.json
   run ! grep -q 'ingressroutes/keep' "$MOCK_LOG"
+  : > "$MOCK_LOG"
+  run env FAIL_ROUTE_CRD_CREATE=true bash reconcile-routes.sh
+  [ "$status" -ne 0 ]
+  [[ $output == *"Traefik IngressRoute CRD did not become established"* ]]
+  run ! grep -q 'wait --for=condition=Established\|apply -f ' "$MOCK_LOG"
+  : > "$MOCK_LOG"
+  run env FAIL_ROUTE_CRD=true bash reconcile-routes.sh
+  [ "$status" -ne 0 ]
+  [[ $output == *"Traefik IngressRoute CRD did not become established"* ]]
+  run ! grep -q 'apply -f ' "$MOCK_LOG"
   : > "$MOCK_LOG"
   jq '.items += [{metadata:{name:"stale",namespace:"recipe-db",uid:"stale-uid",
     labels:{"recipe-db/traefik-managed":"true"}},spec:{}}]' \
