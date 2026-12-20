@@ -84,7 +84,7 @@ An empty result can be valid. During a rebuild, tag search may return 503; wait 
 
 ## Investigate failures
 
-Inspect search logs and restore unavailable dependencies before retrying. Do not delete an index to bypass a schema incompatibility or treat an upstream outage as a deletion. Malformed events require the operator recovery described in the [message-bus contract](../../message-bus/README.md).
+Inspect search logs and restore unavailable dependencies before retrying. Do not delete an index to bypass a schema incompatibility or treat an upstream outage as a deletion. Malformed events require the operator recovery described in the [message-bus guide](../guides/message-bus.md#consumer-responsibilities).
 
 For an unreadable checkpoint, verify the target deployment and search data volume, stop search, and repair access for the search service. For a corrupt local Compose checkpoint, use the steps below. For production, coordinate recovery under the [production operations guide](../production-kubernetes.md); do not use the local Compose steps. Never advance the checkpoint manually or delete the volume.
 

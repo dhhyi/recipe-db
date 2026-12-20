@@ -20,7 +20,7 @@ Recipe DB uses a derived search index for recipe discovery and tag selection. Th
 
 The [`search` project](../../search/README.md) maintains separate recipe and tag indexes in [Typesense](https://typesense.org/). Recipe and tag data remain authoritative in their respective services and are accessed by clients through GraphQL. Indexed hits and facets are eventually consistent; fetch current recipe and tag details through GraphQL.
 
-Recipe changes are refreshed from GraphQL after notifications. Tag creation and deletion request a separate tag-index rebuild on a best-effort basis. Both indexes also rebuild at startup and every 24 hours after a successful rebuild; a failed rebuild retries after 30 seconds. This reconciliation also repairs missed notifications and direct backend changes. See the [message-bus contract](../../message-bus/README.md) for notification guarantees.
+Recipe changes are refreshed from GraphQL after notifications. Tag creation and deletion request a separate tag-index rebuild on a best-effort basis. Both indexes also rebuild at startup and every 24 hours after a successful rebuild; a failed rebuild retries after 30 seconds. This reconciliation also repairs missed notifications and direct backend changes. See the [message-bus guide](message-bus.md) for notification guarantees.
 
 An upstream outage is not evidence that a recipe was deleted. When optional data such as ratings, images, inspirations or tags is unavailable, previously indexed values are retained where possible; without recoverable previous data, indexing fails rather than silently discarding it. A confirmed missing recipe is removed from the index.
 
