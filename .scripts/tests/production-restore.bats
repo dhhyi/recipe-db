@@ -2165,10 +2165,10 @@ restore_fixture_manifest="$work/fixtures.json"
 smoke_verifier_run() {
   printf '%s\n' "$*" >> "$MOCK_LOG"
   [[ $1 == "$work/pulled/release.json" && $2 == read-only &&
-    $3 == "$restore_fixture_manifest" && $smoke_verifier_web_ingress == true ]]
+    $3 == "$restore_fixture_manifest" && $smoke_verifier_web_ingress == "${EXPECT_WEB:-true}" ]]
 }
 mkdir -p "$work/pulled"
-printf '{"https":null}\n' > "$work/config.json"
+printf '{"https":%s}\n' "${HTTPS_CONFIG:-null}" > "$work/config.json"
 printf '{"schemaVersion":3,"smokeTest":"ghcr.io/dhhyi/recipe-db-smoke-test@sha256:%064d"}\n' 0 \
   > "$work/pulled/release.json"
 printf '{"fixture":"unchanged"}\n' > "$restore_fixture_manifest"
@@ -2181,6 +2181,8 @@ EOF
   [ "$status" -eq 0 ]
   [ "$(cat "$MOCK_LOG")" = "$FIXTURE_ROOT/work/pulled/release.json read-only $FIXTURE_ROOT/work/fixtures.json" ]
   run ! grep -Eq 'curl|query|mutation|deployment/(recipes|images|graphql|browse)' "$MOCK_LOG"
+  EXPECT_WEB=false HTTPS_CONFIG='{}' run bash readonly-verification.sh
+  [ "$status" -eq 0 ]
 }
 
 @test "restore verifier retries failures and blocks unavailable historical releases" {
