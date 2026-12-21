@@ -2,7 +2,7 @@
 
 ## Frontend design
 
-Before designing or changing a frontend, read and follow the [design guidelines](design/README.md).
+Before designing or changing a frontend, read and follow the [design guidelines](docs/guides/design.md).
 
 ## README changes
 
@@ -173,11 +173,11 @@ Every production application service image must declare a bounded, non-mutating 
 
 Reuse an existing curl or wget. Otherwise, prefer BusyBox wget; for scratch images, copy a pinned, static multi-architecture BusyBox binary into the runtime image.
 
-## REST API error responses
+## API error handling
 
-Every REST backend must report errors as [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) Problem Details: `Content-Type: application/problem+json`, body `{ "type": "about:blank", "title", "status", "detail", "code", "errors"? }`. `code` is a stable, dash-cased machine-readable identifier; `title` and `detail` are human-readable. For input errors with identifiable locations, `errors` contains every failure with its human-readable `detail` and a locator: `pointer` is an RFC 6901 JSON Pointer (including `""` for the root), `queryParameter` names a query parameter, or `formParameter` names a form field. Missing-property pointers identify the expected property; PATCH validation pointers address the merged candidate document. Locationless errors remain actionable through their top-level `code` and `detail`. See [`recipes/lib/recipes/problem.ex`](recipes/lib/recipes/problem.ex) for the canonical implementation.
+When developing or changing REST API error responses, follow the [REST API errors section](docs/guides/api-errors.md#rest-api-errors).
 
-`graphql` preserves the backend `code` and status in error `extensions`. Configure the reusable location mapper at each mutation's backend call site to map every error entry to its GraphQL `argumentName` and, for nested input, a pointer relative to that argument. Preserve unmapped backend locators with `argumentName: null`, all details, and existing partial-effect metadata. See [`graphql/README.md`](graphql/README.md) for examples.
+When developing or changing GraphQL backend calls or error forwarding, follow the [GraphQL error forwarding section](docs/guides/api-errors.md#graphql-error-forwarding).
 
 ## Investigating CI errors
 

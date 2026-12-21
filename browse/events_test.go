@@ -223,9 +223,9 @@ func TestJetStreamInvalidationRetriesAndOutageRecovery(t *testing.T) {
 	s.Shutdown()
 	s.WaitForShutdown()
 	offline.Store(true)
-	clock.Store(59)
+	clock.Store(int64(c.ttl/time.Second) - 1)
 	getPage(t, c, id)
-	clock.Store(60)
+	clock.Store(int64(c.ttl / time.Second))
 	if _, err := c.get(ctx, id); err == nil {
 		t.Fatal("bus outage allowed stale fallback past TTL")
 	}

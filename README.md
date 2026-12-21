@@ -12,51 +12,21 @@ There are really just three rules:
 - Cut as early as possible to get as many running parts as possible.
 - Limit the amount of JavaScript/TypeScript to a minimum. (I see enough of it in my day job.)
 
+The project follows some core principles:
+
+- Dedicated technologies for different purposes:
+  - Fast, [cacheable](docs/guides/browse-caching.md), read-only [server-side responses for browsing](browse/README.md).
+  - Flexible browser-side apps for [recipe editing](recipes-edit/README.md) and [image editing](images-edit/README.md).
+- [Shared styling](docs/guides/shared-styling.md) across all user-facing technologies.
+- Developer support with [swap-in devcontainers](docs/guides/getting-started.md#project-devcontainers) and [demo-data](demo-data/README.md).
+- [Layered testing](docs/guides/testing.md).
+- Efficient [static code analysis and formatting](CONTRIBUTING.md#project-checks-tests-and-formatting), backed by [Bazel build caching](docs/bazel-cache-artifacts.md).
+
 # Documentation
 
-- **Develop locally:** [Getting started](#getting-started) and [contributing](CONTRIBUTING.md).
+- **Develop locally:** [Getting started](docs/guides/getting-started.md) and [contributing](CONTRIBUTING.md).
 - **Authentication and MCP access:** [Browser authentication and configured tokens](docs/browser-authentication.md).
 - **Deploy a release:** [Production release cookbook](docs/production-release-cookbook.md) and [Kubernetes operations reference](docs/production-kubernetes.md).
 - **Configure and recover production:** [Private configuration and recovery](docs/production-configuration.md) and [clean Raspberry Pi rebuild](docs/raspberry-pi-rebuild.md).
 
 Individual service documentation is linked from the [project overview](docs/projects.md).
-
-# Getting Started
-
-Required for running anything:
-
-- [mise](https://mise.jdx.dev/) (to install development tools)
-- docker or comparable container builder
-- docker compose
-
-After checkout, run these commands in order:
-
-```sh
-mise install
-mise run dev-up
-```
-
-`mise install` installs the required tools and runs the project's setup tasks. The project will be available on http://localhost:8080. Traefik is listening on http://localhost:3000/dashboard/. GraphQL is available on http://localhost:8080/graphql.
-
-To supply your own recipes, you can use the [demo-data project](demo-data/README.md) to generate demo recipes, ratings, inspirations and images via the GraphQL API.
-
-Run a subproject command in its devcontainer with `mise run --raw in-devcontainer <project> <command>`, for example `mise run --raw in-devcontainer graphql cargo build`. Use `format`, `check`, or `test` to run the corresponding script from the second document of the project's `.project.yaml`.
-
-Use the devcontainers for development. They are set up with all necessary dependencies and configurations for file watchers and tasks for running watch serve commands efficiently.
-
-Integration tests run as standalone Compose jobs. Start the development stack first, then explicitly target it when running tests:
-
-```sh
-mise run dev-up
-mise run integration-tests -- --development
-```
-
-The browser-based end-to-end suite is in [`e2e-test`](./e2e-test/).
-
-## Dev Support
-
-- VSCode devcontainers for easy setup
-- Bazel-cached custom precommit checks
-- prettier as formatter for general
-- testing with integration test projects
-- [demo-data project](demo-data/README.md)

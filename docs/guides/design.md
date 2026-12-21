@@ -1,0 +1,88 @@
+---
+publish: true
+eleventyNavigation:
+  key: Design guidelines
+  parent: Guides
+---
+
+# Design guidelines
+
+These guidelines keep the application's interfaces consistent and usable.
+
+## Contents
+
+- [Form labels](#form-labels)
+- [Actions and navigation](#actions-and-navigation)
+- [Button styles](#button-styles)
+- [Links](#links)
+- [Feedback](#feedback)
+- [Loading](#loading)
+- [Motion](#motion)
+- [App-specific styles](#app-specific-styles)
+- [Related documents](#related-documents)
+
+## Form labels
+
+- Do not use floating labels or visible labels above text-like inputs (`text`, `url`, `search`).
+- Text-like inputs show their hint as a `placeholder` and set the same text as `aria-label`.
+- File inputs may keep a visible `<label for>`, since they cannot show a placeholder.
+- A textarea directly below a section heading uses only `aria-label`; the heading is its visible hint.
+- Selects use `aria-label`; the selected option is their visible hint.
+
+## Actions and navigation
+
+- Each page, or self-contained context within it such as a dialog or panel, has at most one primary action, shown as a button.
+- A page has at most one back-navigation action, shown as a link. It goes up one level in the hierarchy to a fixed target, not via browser history.
+- A page can have multiple secondary actions.
+- Links navigate (a GET without side effects); buttons perform actions (submit, save, toggle, delete), even when a redirect follows.
+
+## Button styles
+
+- Primary actions use the default Blades button (solid fill in the primary color).
+- Secondary actions use the Blades `outline` button (primary color for text and border, no fill).
+- Do not use the Blades `secondary` or `contrast` button classes. The only exception is the file input's button, which `design.css` styles as a secondary outline button.
+- All buttons, including link and dropdown buttons (`role="button"`), use the default Blades font weight. Do not make button text bold.
+
+## Links
+
+- Links use the default Blades link (primary color).
+- Links are not underlined at rest; the underline appears only on hover, active, and focus (set globally in `design.css`).
+- Footer links use the Blades `secondary` link class. Do not use `secondary` links elsewhere, and do not use `contrast` links.
+- Footer links are low-priority meta links, so their reduced light-theme contrast (about 2.7:1 against white, below WCAG AA) is accepted. Do not use the `secondary` link color for content or navigation that users need.
+
+## Feedback
+
+- Messages about the outcome of an action or the state of loaded content use the `feedback` classes defined in `design.css`, combined with `role="status"` or `role="alert"`:
+  - `feedback success` (Pico `--pico-ins-color`): an action succeeded, for example "Gespeichert".
+  - `feedback warning` (`--feedback-warning-color`, our own color because Blades has none): the action works, but the result has a drawback, or there are unsaved changes.
+  - `feedback error` (Pico `--pico-del-color`): an action, loading, or access failed, or content was not found. Include what is preserved for a retry in the same message.
+- Do not show neutral state messages such as "Keine ungespeicherten Änderungen."
+- Form field validation uses the Blades `aria-invalid` styling with a helper `<small>`, not `feedback`.
+
+## Loading
+
+- The Blades spinner (`aria-busy="true"`) is the only loading indicator. Do not show loading status texts.
+- An action triggered by a button sets `aria-busy` on that button only and disables it. Other controls that could start a conflicting request are disabled too, without a spinner.
+- Button labels do not change while loading. The only allowed label change is to a retry wording ("Erneut speichern", "Erneut versuchen") after a failure.
+- Content that is loading, or that loads when scrolled into view, is an empty spinner placeholder in its place, with an `aria-label` describing what is loading (for example `aria-label="Rezept wird geladen"`), without an ellipsis.
+- A placeholder must handle errors: on failure, it is replaced by a `feedback error` message and an `Erneut versuchen` button, which follows the button rule above.
+- Spinner placeholders have no no-JavaScript fallback; see #150.
+
+## Motion
+
+- Use motion to clarify navigation, changes, or feedback.
+- Use browser View Transitions, CSS transitions, or CSS animations. JavaScript may trigger them but must not animate directly; the existing rating-star animation is an exception.
+- Keep transitions brief, typically 200 ms; playful feedback may take longer.
+- Respect reduced-motion preferences and provide an immediate fallback.
+- Preserve focus, scroll, and interaction; do not obscure unrelated content.
+- Animate success only after the action is confirmed.
+
+## App-specific styles
+
+Use semantic HTML and the existing Blades and shared component defaults first. For layout and spacing, prefer Tailwind utilities with the values configured in `design.css`. Avoid arbitrary values and custom CSS when the existing defaults and utilities meet the need.
+
+Shared look and feel (colors, buttons, links, feedback, typography) lives in `design.css`. Apps must not restyle or extend shared elements locally. App-specific CSS is reserved for needs that the shared defaults and utilities cannot reasonably meet, such as the image editor's crop area.
+
+## Related documents
+
+- [`design` project](../../design/README.md)

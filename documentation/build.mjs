@@ -113,8 +113,15 @@ const pages = new Map();
 const keys = new Map();
 const routes = new Map();
 const navigationGroups = new Map([
-  ["Guides", 2],
-  ["Cookbooks", 3],
+  ["Guides", { order: 2 }],
+  ["Cookbooks", { order: 3 }],
+  ["Projects: Frontend", { title: "Frontend", parent: "Projects", order: 1 }],
+  [
+    "Projects: API & Infrastructure",
+    { title: "API & Infrastructure", parent: "Projects", order: 2 },
+  ],
+  ["Projects: Backend", { title: "Backend", parent: "Projects", order: 3 }],
+  ["Projects: Testing", { title: "Testing", parent: "Projects", order: 4 }],
 ]);
 for (const source of files.sort()) {
   const absolute = path.join(root, source);
@@ -164,10 +171,11 @@ for (const source of files.sort()) {
   if (
     (nav.parent === undefined && !["Home", "Projects"].includes(nav.key)) ||
     (nav.parent !== undefined &&
-      !["Guides", "Cookbooks", "Projects"].includes(nav.parent))
+      nav.parent !== "Projects" &&
+      !navigationGroups.has(nav.parent))
   ) {
     throw new Error(
-      `${source}: navigation must be Home or Projects, or belong to Guides, Cookbooks, or Projects`,
+      `${source}: navigation must be Home or Projects, or belong to Guides, Cookbooks, Projects, or a project subcategory`,
     );
   }
   if (keys.has(nav.key) || navigationGroups.has(nav.key))
@@ -186,22 +194,23 @@ for (const page of pages.values()) {
   const seen = new Set([page.nav.key]);
   let parent = page.nav.parent;
   let depth = 1;
+  let rootKey = page.nav.key;
   while (parent !== undefined) {
-    if (navigationGroups.has(parent)) {
-      depth++;
-      break;
-    }
     if (seen.has(parent))
       throw new Error(`${page.source}: navigation cycle at ${parent}`);
     seen.add(parent);
-    const ancestor = keys.get(parent);
+    const ancestor = keys.get(parent)?.nav ?? navigationGroups.get(parent);
     if (!ancestor)
       throw new Error(`${page.source}: missing navigation parent ${parent}`);
     depth++;
-    parent = ancestor.nav.parent;
+    rootKey = parent;
+    parent = ancestor.parent;
   }
-  if (depth > 2)
-    throw new Error(`${page.source}: navigation exceeds two levels`);
+  const maximumDepth = rootKey === "Projects" ? 3 : 2;
+  if (depth > maximumDepth)
+    throw new Error(
+      `${page.source}: navigation exceeds ${maximumDepth} levels for ${rootKey}`,
+    );
 }
 
 for (const page of pages.values()) {
@@ -394,13 +403,13 @@ if (checkLinks) {
   await rm(".generated", { recursive: true, force: true });
   await rm("_site", { recursive: true, force: true });
   await mkdir(".generated", { recursive: true });
-  for (const [key, order] of navigationGroups) {
-    const basename = `navigation-${key.toLowerCase()}`;
+  for (const [key, nav] of navigationGroups) {
+    const basename = `navigation-${slug(key)}`;
     await writeFile(
       `.generated/${basename}.json`,
       JSON.stringify({
         permalink: false,
-        eleventyNavigation: { key, order },
+        eleventyNavigation: { key, ...nav },
       }),
     );
     await writeFile(`.generated/${basename}.njk`, "");
@@ -432,4 +441,5 @@ if (checkLinks) {
     "_site/assets/mermaid-lib.js",
   );
   await cp("src/mermaid.js", "_site/assets/mermaid.js");
+  await cp("src/navigation.js", "_site/assets/navigation.js");
 }

@@ -1,5 +1,24 @@
-# Inspiration
+---
+publish: true
+eleventyNavigation:
+  key: inspirations
+  parent: "Projects: Backend"
+---
 
-Sources of inspiration web links for a recipe. Implemented in [Lua](https://www.lua.org/) using [Milua](https://github.com/MiguelMJ/Milua) for setting up REST API. Data stored as plain JSON file, initialized to an empty dataset on first startup in production or testing mode; backup mode requires an existing file and does not initialize storage. Errors use Problem Details (RFC 9457).
+# `inspirations`
 
-Testing (in [`inspirations-test`](../inspirations-test)) is done using [Venom](https://github.com/ovh/venom) with [Tavern Executor](https://github.com/intercloud/venom/tree/executor-tavern/executors/tavern).
+Stores recipe inspiration links. Implemented in [Lua](https://www.lua.org/) using [Milua](https://github.com/MiguelMJ/Milua) for the REST API.
+
+## API
+
+Normal client data operations go through GraphQL; these REST endpoints are internal.
+
+- `GET /inspirations/:recipeId`: read a recipe's inspiration links.
+- `PUT /inspirations/:recipeId`: replace a recipe's inspiration links with a JSON array of URLs.
+- `DELETE /inspirations/:recipeId`: delete a recipe's inspiration links.
+
+## Related documents
+
+- [Project overview](../docs/projects.md)
+- [`inspirations-test` suite](../inspirations-test/README.md)
+- [API errors](../docs/guides/api-errors.md)

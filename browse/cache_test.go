@@ -92,6 +92,7 @@ func TestInvalidationDuringRender(t *testing.T) {
 }
 
 func TestTTLDoesNotExtendOnHitsAndNeverFallsBack(t *testing.T) {
+	const expirySeconds int64 = 7 * 24 * 60 * 60
 	var clock atomic.Int64
 	var calls atomic.Int32
 	fail := atomic.Bool{}
@@ -104,9 +105,14 @@ func TestTTLDoesNotExtendOnHitsAndNeverFallsBack(t *testing.T) {
 	})
 	c.now = func() time.Time { return time.Unix(clock.Load(), 0) }
 	getPage(t, c, "42")
-	clock.Store(59)
-	getPage(t, c, "42")
-	clock.Store(60)
+	for _, seconds := range []int64{60, expirySeconds - 1} {
+		clock.Store(seconds)
+		getPage(t, c, "42")
+		if calls.Load() != 1 {
+			t.Fatalf("entry expired before one week at %d seconds", seconds)
+		}
+	}
+	clock.Store(expirySeconds)
 	fail.Store(true)
 	if _, err := c.get(context.Background(), "42"); err == nil {
 		t.Fatal("expired entry fell back to stale or partial HTML")
