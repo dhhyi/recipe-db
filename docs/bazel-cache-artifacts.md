@@ -7,7 +7,7 @@ eleventyNavigation:
 
 # Bazel disk-cache workflow artifacts
 
-The Publish workflow reuses Bazel disk-cache snapshots to avoid repeating work in CI. This guide describes their use, trust boundaries, retention and diagnostics. The cache is separate from [application release artifacts](production-releases.md) and the [GHCR housekeeping workflow](../.github/workflows/ghcr-housekeeping.yaml).
+The Publish workflow reuses Bazel disk-cache snapshots to avoid repeating work in CI. This guide describes their use, trust boundaries, retention and diagnostics. The cache is separate from application release artifacts and the GHCR housekeeping workflow.
 
 ## Contents
 
@@ -15,6 +15,7 @@ The Publish workflow reuses Bazel disk-cache snapshots to avoid repeating work i
 - [Trust boundary](#trust-boundary)
 - [Retention and cleanup](#retention-and-cleanup)
 - [Cache health and diagnostics](#cache-health-and-diagnostics)
+- [Related documents](#related-documents)
 
 ## Cache use
 
@@ -43,3 +44,8 @@ Successful main checks may prune older, unused cache content before upload. The 
 The main-only cache-health job reports cache failures and required pruning independently of publication. A cache-health failure can mark the workflow red without blocking publication when the required validation jobs succeed.
 
 The Publish job logs distinguish cache misses, rejected snapshots and operational errors. They also report cache hits and executed actions. Rebuild explanations and execution logs are available as workflow artifacts, including after a build failure. Execution logs contain action commands, environment variables and cache information. A missing prior local action record on a fresh runner does not by itself establish a disk-cache miss.
+
+## Related documents
+
+- [Application release artifacts](production-releases.md)
+- [GHCR housekeeping workflow](../.github/workflows/ghcr-housekeeping.yaml)
