@@ -63,6 +63,8 @@ When a public contract or procedure changes, update the existing authoritative g
 
 ## Project READMEs
 
+Use the lowercase project-directory name as the document title, formatted in monospace. Use the same name and monospace styling in the documentation menu. Publish all project READMEs, including test projects, under **Projects**, not a separate top-level test category. Follow the [documentation-site cookbook](../cookbooks/documentation-site.md#2-opt-in-to-publishing) for publishing steps and category metadata.
+
 Project READMEs have a dedicated layout:
 
 - briefly introduce the project;
@@ -71,7 +73,7 @@ Project READMEs have a dedicated layout:
 - link to the project overview; and
 - link to integration-test projects that test the project.
 
-Do not turn project READMEs into long guides or procedural cookbooks. Link to the dedicated source instead of duplicating it.
+Do not turn project READMEs into long guides or procedural cookbooks. Link to the dedicated source instead of duplicating it. Include execution or task-running instructions only in integration-test READMEs.
 
 ## Integration-test READMEs
 
@@ -81,6 +83,8 @@ Integration-test READMEs must link to:
 - the project overview.
 
 Keep their suite overview short and link to the testing guide for placement and validation policy.
+
+Include the prerequisites needed to run the suite and warn explicitly when it modifies or deletes existing data.
 
 ## Repository routing surfaces
 
