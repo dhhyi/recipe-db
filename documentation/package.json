@@ -16,6 +16,7 @@
     "markdown-it": "14.3.3",
     "markdown-it-anchor": "10.1.0",
     "mermaid": "12.4.1",
+    "pagefind": "1.6.0",
     "yaml": "2.8.3"
   },
   "devEngines": {

@@ -185,6 +185,11 @@ for (const source of files.sort()) {
     throw new Error(
       `${source}: route ${url} collides with ${routes.get(url.toLowerCase())}`,
     );
+  if (url === "/_find/" || url.startsWith("/_find/")) {
+    throw new Error(
+      `${source}: route ${url} collides with reserved search route /_find/`,
+    );
+  }
   const page = { source, body, nav, url };
   pages.set(source, page);
   keys.set(nav.key, page);
@@ -429,12 +434,27 @@ if (checkLinks) {
     );
     await writeFile(`.generated/${basename}.njk`, "{{ rendered | safe }}");
   }
+  await writeFile(
+    ".generated/search.json",
+    JSON.stringify({
+      layout: "layout.njk",
+      permalink: "_find/index.html",
+      eleventyNavigation: { key: "Search" },
+      eleventyExcludeFromCollections: true,
+      searchPage: true,
+    }),
+  );
+  await writeFile(
+    ".generated/search.njk",
+    '<section class="documentation-search" aria-labelledby="documentation-search-heading">\n  <h1 id="documentation-search-heading" class="mb-4">Search documentation</h1>\n  <form role="search" class="mb-6" onsubmit="return false">\n    <input id="documentation-search-input" type="search" aria-label="Search documentation" placeholder="Search documentation" autocomplete="off">\n  </form>\n  <noscript><p class="feedback warning" role="status">JavaScript is required to search the documentation index.</p></noscript>\n  <div id="documentation-search-status" class="mb-4" role="status" aria-live="polite"></div>\n  <div id="documentation-search-results" class="grid gap-4"></div>\n</section>\n',
+  );
   function run(command, args) {
     const result = spawnSync(command, args, { stdio: "inherit" });
     if (result.error) throw result.error;
     if (result.status !== 0) process.exit(result.status ?? 1);
   }
   run("pnpm", ["exec", "eleventy"]);
+  run("pnpm", ["exec", "pagefind", "--site", "_site", "--glob", "**/*.html"]);
   await mkdir("_site/assets", { recursive: true });
   await cp(
     "node_modules/mermaid/dist/mermaid.min.js",
@@ -442,4 +462,5 @@ if (checkLinks) {
   );
   await cp("src/mermaid.js", "_site/assets/mermaid.js");
   await cp("src/navigation.js", "_site/assets/navigation.js");
+  await cp("src/search.js", "_site/assets/search.js");
 }
