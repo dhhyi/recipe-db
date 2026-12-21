@@ -30,7 +30,7 @@ Run `mise run test-scripts .scripts/tests/mise-tasks.bats` to verify project cov
 
 ## Ignore-file synchronization
 
-Run `mise run sync-ignore-files` to synchronize generated ignore files. See [project configuration](docs/guides/project-configuration.md#ignore-settings) for project-specific patterns.
+Run `mise run sync-files` to synchronize generated ignore files. See [project configuration](docs/guides/project-configuration.md#ignore-settings) for project-specific patterns.
 
 ## Generated source synchronization
 
