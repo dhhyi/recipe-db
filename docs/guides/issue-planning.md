@@ -2,7 +2,8 @@
 publish: true
 eleventyNavigation:
   key: Issue planning and workflow
-  parent: Guides
+  parent: "Guides: Development"
+  order: 3
 ---
 
 # Issue planning and workflow

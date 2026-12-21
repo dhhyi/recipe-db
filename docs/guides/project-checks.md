@@ -2,7 +2,8 @@
 publish: true
 eleventyNavigation:
   key: Project checks
-  parent: Guides
+  parent: "Guides: Development"
+  order: 5
 ---
 
 # Project checks

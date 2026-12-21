@@ -2,7 +2,8 @@
 publish: true
 eleventyNavigation:
   key: API errors
-  parent: Guides
+  parent: "Guides: Architecture & APIs"
+  order: 1
 ---
 
 # API errors

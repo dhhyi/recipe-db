@@ -2,7 +2,8 @@
 publish: true
 eleventyNavigation:
   key: Development synchronization
-  parent: Cookbooks
+  parent: "Cookbooks: Development"
+  order: 2
 ---
 
 # Development synchronization

@@ -2,12 +2,13 @@
 publish: true
 eleventyNavigation:
   key: Raspberry Pi rebuild
-  parent: Cookbooks
+  parent: "Cookbooks: Operations"
+  order: 7
 ---
 
 # Clean Raspberry Pi rebuild cookbook
 
-This cookbook is for operators replacing or erasing the Raspberry Pi boot device and restoring the Recipe DB application onto a newly provisioned host. It covers hardware, host provisioning, and data restoration; the [production configuration and recovery guide](production-configuration.md) defines private inputs, and the [production release cookbook](production-release-cookbook.md) covers deployment and backup activation after restore.
+This cookbook is for operators replacing or erasing the Raspberry Pi boot device and restoring the Recipe DB application onto a newly provisioned host. It covers hardware, host provisioning, and data restoration; the [production configuration and recovery guide](../guides/production-configuration.md) defines private inputs, and the [production release cookbook](production-release-cookbook.md) covers deployment and backup activation after restore.
 
 **Table of contents**
 
@@ -75,7 +76,7 @@ Confirm cooling is installed before sustained workloads.
 
 ## 4. Prepare private configuration
 
-Create the private directory structure from the [configuration guide](production-configuration.md#private-workstation-directory). From the repository root:
+Create the private directory structure from the [configuration guide](../guides/production-configuration.md#private-workstation-directory). From the repository root:
 
 ```sh
 umask 077
@@ -100,7 +101,7 @@ chmod 600 ~/.config/recipe-db/provisioning/inventory.yml \
 Update `inventory.yml` to match the Pi Imager settings and the checks above:
 
 - `ansible_host`: `recipe-pi.home`; `ansible_user`: `piadmin`
-- Set `operator_ssh_private_key` to `ssh/recipe-db-pi`, relative to `~/.config/recipe-db/`. For an existing inventory, also [adopt the resolver wiring](production-configuration.md#private-workstation-directory). The dedicated operator provisioning command mounts that root at `/home/vscode/.config/recipe-db`; the mount path is container-only.
+- Set `operator_ssh_private_key` to `ssh/recipe-db-pi`, relative to `~/.config/recipe-db/`. For an existing inventory, also [adopt the resolver wiring](../guides/production-configuration.md#private-workstation-directory). The dedicated operator provisioning command mounts that root at `/home/vscode/.config/recipe-db`; the mount path is container-only.
 - `expected_root_uuid`: the UUID you just recorded
 - `admin_networks` and `application_networks`: the actual trusted network ranges
 
@@ -109,7 +110,7 @@ Update `pi-values.yaml`:
 - Set `piStorage.expectedRootUuid` to the UUID recorded above.
 - Update the same UUID in `backup/backup-values.yaml`.
 - Set `origin` to the deployment's `https://` URL and set `https.hostname` to the same hostname without the scheme.
-- Set private input references as listed in the [configuration inventory](production-configuration.md), preferably relative to `~/.config/recipe-db/`. Backup provisioning copies those source files into `/etc/recipe-db/application-inputs/` and writes those absolute Pi paths into installed values.
+- Set private input references as listed in the [configuration inventory](../guides/production-configuration.md), preferably relative to `~/.config/recipe-db/`. Backup provisioning copies those source files into `/etc/recipe-db/application-inputs/` and writes those absolute Pi paths into installed values.
 - Keep the template's data path, images and resource defaults unless intentionally changing them.
 
 Create `~/.config/recipe-db` before starting the operator provisioning session. Its dedicated container mounts this directory at `/home/vscode/.config/recipe-db`.
@@ -178,7 +179,7 @@ If the existing host and disk are trustworthy and only application data needs re
 
 Authorize Drive on the new Pi using the [Google Drive authorization cookbook](google-drive-authorization.md#1-authorize-on-a-new-pi). No authorized rclone config is restored from operator home. If the verified package was already downloaded before the rebuild, authorization can wait until backup configuration.
 
-Follow the [production restore cookbook](cookbooks/production-restore.md#fresh-deployment-restore) to retrieve and verify the backup, restore it into the empty cluster, and complete sign-off. Do not deploy the application first. For a cutover release, that cookbook also owns the required Pi capture and exact-package local rehearsal before sign-off.
+Follow the [production restore cookbook](production-restore.md#fresh-deployment-restore) to retrieve and verify the backup, restore it into the empty cluster, and complete sign-off. Do not deploy the application first. For a cutover release, that cookbook also owns the required Pi capture and exact-package local rehearsal before sign-off.
 
 After the restore is accepted and writes are reopened, perform operator-directed write checks, then reboot the Pi and confirm Recipe DB becomes accessible again.
 

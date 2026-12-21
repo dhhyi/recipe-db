@@ -5,7 +5,7 @@ description: Guide an operator through a fresh Recipe DB production release usin
 
 # Guide a Recipe DB release
 
-The [release cookbook](../../../docs/production-release-cookbook.md) is the source of truth for release steps. The [production configuration guide](../../../docs/production-configuration.md) is the source of truth for configuration values, their authoritative sources, ownership and workstation-to-Pi mappings. Read both without waiting for the operator to point them out. Follow [repository instructions](../../../AGENTS.md).
+The [release cookbook](../../../docs/cookbooks/production-release-cookbook.md) is the source of truth for release steps. The [production configuration guide](../../../docs/guides/production-configuration.md) is the source of truth for configuration values, their authoritative sources, ownership and workstation-to-Pi mappings. Read both without waiting for the operator to point them out. Follow [repository instructions](../../../AGENTS.md).
 
 This skill defines communication and pacing, not a second release procedure. Do not duplicate the cookbook's steps, commands or configuration inventories here. Derive each instruction batch from the current authoritative documents.
 

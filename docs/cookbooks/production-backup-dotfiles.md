@@ -2,12 +2,13 @@
 publish: true
 eleventyNavigation:
   key: Backup input dotfiles
-  parent: Cookbooks
+  parent: "Cookbooks: Operations"
+  order: 3
 ---
 
 # Sync production backup inputs to dotfiles
 
-Use this cookbook after preparing the operator-managed backup inputs for a release or restore. It saves the selected files in the private chezmoi repository; it does not install them on the Pi. See the [production configuration guide](../production-configuration.md#private-workstation-directory) for file ownership and locations.
+Use this cookbook after preparing the operator-managed backup inputs for a release or restore. It saves the selected files in the private chezmoi repository; it does not install them on the Pi. See the [production configuration guide](../guides/production-configuration.md#private-workstation-directory) for file ownership and locations.
 
 **Table of contents**
 

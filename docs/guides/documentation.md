@@ -2,8 +2,8 @@
 publish: true
 eleventyNavigation:
   key: Documentation standards
-  parent: Guides
-  order: 1
+  parent: "Guides: Development"
+  order: 2
 ---
 
 # Documentation standards

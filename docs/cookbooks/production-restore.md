@@ -2,12 +2,13 @@
 publish: true
 eleventyNavigation:
   key: Production restore
-  parent: Cookbooks
+  parent: "Cookbooks: Operations"
+  order: 5
 ---
 
 # Restore production data
 
-This cookbook covers restoring a verified backup onto a newly provisioned Pi and the Pi capture and local rehearsal required for cutover acceptance. For the full host replacement procedure, start with the [clean Pi rebuild cookbook](../raspberry-pi-rebuild.md). For replacing data on a trusted existing cluster, follow the [existing-cluster restore cookbook](../production-existing-cluster-restore.md).
+This cookbook covers restoring a verified backup onto a newly provisioned Pi and the Pi capture and local rehearsal required for cutover acceptance. For the full host replacement procedure, start with the [clean Pi rebuild cookbook](raspberry-pi-rebuild.md). For replacing data on a trusted existing cluster, follow the [existing-cluster restore cookbook](production-existing-cluster-restore.md).
 
 ## Contents
 
@@ -22,7 +23,7 @@ This cookbook covers restoring a verified backup onto a newly provisioned Pi and
 
 Restore is recovery at the backup's recorded immutable application release, not an upgrade or in-place repair. It targets explicitly identified, empty application storage on the newly provisioned Pi; the separate local k3d rehearsal appears below. Never deploy the normal application first: initialization populates databases and derived volumes. Restore itself never wipes, merges or overwrites existing data.
 
-For an existing cluster, including a healthy idle site, a retained failed-release operation, or a failed restore, follow the [existing-cluster restore cookbook](../production-existing-cluster-restore.md). It separates failed-release closeout, explicitly approved application-data reset, and the unchanged empty-storage restore. Use that cookbook when restore reports that storage is not empty; do not bypass the check. This preserves the Pi, K3s, HTTPS state, configuration and backup authorization. Use the [Pi rebuild cookbook](../raspberry-pi-rebuild.md) instead when the host is lost or its integrity or disk is suspect.
+For an existing cluster, including a healthy idle site, a retained failed-release operation, or a failed restore, follow the [existing-cluster restore cookbook](production-existing-cluster-restore.md). It separates failed-release closeout, explicitly approved application-data reset, and the unchanged empty-storage restore. Use that cookbook when restore reports that storage is not empty; do not bypass the check. This preserves the Pi, K3s, HTTPS state, configuration and backup authorization. Use the [Pi rebuild cookbook](raspberry-pi-rebuild.md) instead when the host is lost or its integrity or disk is suspect.
 
 ### Retrieve and verify a backup
 
@@ -51,7 +52,7 @@ and mise run --raw retrieve-verified-backup --backup-id "$BACKUP_ID" \
 
 The selected package is verified before publication. Missing, ambiguous, incomplete, changed or corrupt points fail without leaving a download. Backup files are never staged on the Pi; only read-only Drive access is used, which may refresh authorization.
 
-If the original Pi is unavailable and no verified package was downloaded beforehand, provision the replacement Pi and [authorize Drive interactively there](../google-drive-authorization.md#1-authorize-on-a-new-pi) before retrieving the backup. Recovery no longer depends on an authorized rclone config in the workstation or encrypted dotfiles.
+If the original Pi is unavailable and no verified package was downloaded beforehand, provision the replacement Pi and [authorize Drive interactively there](google-drive-authorization.md#1-authorize-on-a-new-pi) before retrieving the backup. Recovery no longer depends on an authorized rclone config in the workstation or encrypted dotfiles.
 
 ### Restore into empty storage
 
@@ -73,7 +74,7 @@ mise run production-k3d restore "$VALUES" "$PACKAGE_MANIFEST" "$PACKAGE_ARCHIVE"
 
 All file arguments are absolute. The values file explicitly selects target, context, namespace, storage and workstation-held secret inputs; confirmation binds the operation to the selected backup identity. Preserve the original package/manifest pair. Restore verifies package integrity, release identity and the complete application-data inventory before modifying the target. It refuses invalid or unsafe packages and does not extract untrusted paths directly into the target.
 
-The optional final `MAX_STAGING_BYTES` argument defaults to 8 GiB. If the selected package was prepared with a higher staging limit, pass that exact value; for a package from the [cutover package preparation procedure](../production-infrastructure-cutover-cookbook.md#3-prepare-and-rehearse-the-cutover-package-locally), use the limit recorded during preparation. This does not bypass the restore's storage-space or package-integrity checks.
+The optional final `MAX_STAGING_BYTES` argument defaults to 8 GiB. If the selected package was prepared with a higher staging limit, pass that exact value; for a package from the [cutover package preparation procedure](production-infrastructure-cutover-cookbook.md#3-prepare-and-rehearse-the-cutover-package-locally), use the limit recorded during preparation. This does not bypass the restore's storage-space or package-integrity checks.
 
 The recorded release artifact and every application image must remain available. The corresponding release commit and unchanged render inputs must be present locally, and all configured secret inputs must be supplied independently; secrets are not recovered from backup. Restore verification performs no application writes and does not require an owner bearer token. No mutable image tag, replacement release, application build or implicit upgrade substitutes for a missing prerequisite. Pi restore retains the provisioning/storage-identity safeguards above; this command does not provision or reimage a device.
 
@@ -83,7 +84,7 @@ Restore holds a cluster-wide operation lock, refuses populated target storage an
 
 Restore refuses saved zero-replica backend or infrastructure workloads, including search, because their dependencies cannot be inferred safely. It reports each affected Deployment and does not start it automatically. This preflight runs before a fresh restore acquires its Lease or creates a barrier, and before an existing-cluster reset clears storage. For an existing recovery operation, preserve its barrier, Lease, state and storage while the operator investigates; the existing reset/restore path does not override the saved replica counts. Do not retry an import or manually alter recovery state to bypass this safeguard. Zero-replica frontends retain their supported behavior; browse may run temporarily for read verification only when release metadata identifies it as a frontend.
 
-On a fresh Pi, restore runs the guarded storage preflight and creates the retained StorageClass before applying Traefik infrastructure. HTTPS needs this class for its separate ACME certificate PVC and the private ACME contact Secret, which deploy and restore both install before starting Traefik. The Let's Encrypt certificate and ACME account key are outside the application backup; preserve them separately or allow certificate reissuance, as described in [HTTPS certificate operations and recovery](../production-kubernetes.md#https-certificate-operations-and-recovery). Certificate-challenge access is separate from application access; router forwarding need not be disabled solely for guarded restore.
+On a fresh Pi, restore runs the guarded storage preflight and creates the retained StorageClass before applying Traefik infrastructure. HTTPS needs this class for its separate ACME certificate PVC and the private ACME contact Secret, which deploy and restore both install before starting Traefik. The Let's Encrypt certificate and ACME account key are outside the application backup; preserve them separately or allow certificate reissuance, as described in [HTTPS certificate operations and recovery](../guides/production-kubernetes.md#https-certificate-operations-and-recovery). Certificate-challenge access is separate from application access; router forwarding need not be disabled solely for guarded restore.
 
 ### Verify and approve reopening
 
@@ -123,11 +124,11 @@ mise run production-k3d restore-abandon "$VALUES" "$STATE_DIRECTORY" \
   "$HOLDER" "ABANDON-$HOLDER-AFTER-ISOLATION"
 ```
 
-Abandonment does not make partial volumes reusable. Collect any investigation evidence by hand before discarding data, then either select another genuinely fresh target or follow the separately confirmed [existing-cluster reset procedure](../production-existing-cluster-restore.md).
+Abandonment does not make partial volumes reusable. Collect any investigation evidence by hand before discarding data, then either select another genuinely fresh target or follow the separately confirmed [existing-cluster reset procedure](production-existing-cluster-restore.md).
 
 ## Restore-owned Pi capture and local rehearsal
 
-This procedure applies only to cutover acceptance after a clean Pi restore has reached `awaiting-signoff`. It makes one backup of the restored immutable release without signing off, reopening writes, or releasing the restore Lease. Keep the backup timer disabled. For a rebuilt host, first authorize Drive interactively using the [fresh-host procedure](../google-drive-authorization.md#1-authorize-on-a-new-pi). Use the already-installed backup inputs and immutable release reference for the exact package; if inputs are not aligned, stop because this procedure does not perform alignment.
+This procedure applies only to cutover acceptance after a clean Pi restore has reached `awaiting-signoff`. It makes one backup of the restored immutable release without signing off, reopening writes, or releasing the restore Lease. Keep the backup timer disabled. For a rebuilt host, first authorize Drive interactively using the [fresh-host procedure](google-drive-authorization.md#1-authorize-on-a-new-pi). Use the already-installed backup inputs and immutable release reference for the exact package; if inputs are not aligned, stop because this procedure does not perform alignment.
 
 On the **workstation fish shell**, confirm the pending restore and save the exact Lease UID. Keep `VALUES`, `STATE`, and all downloaded package files private:
 
@@ -258,6 +259,6 @@ and mise run --raw production-k3d --release-sources-from-git restore-status "$LO
   > "$RUN_DIRECTORY/local-restore-status.json"
 ```
 
-Require the saved status to identify this backup, a complete import, passed read checks, GraphQL maintenance and public read routes, with the restore still awaiting sign-off. Do not reopen the disposable local restore. Record the exact Pi backup ID and read-only rehearsal outcome in the [cutover acceptance record](../production-infrastructure-cutover-cookbook.md#8-sign-off-and-close-out); keep the record data-free. A local rehearsal does not prove Pi hardware, networking, HTTPS or Drive behavior.
+Require the saved status to identify this backup, a complete import, passed read checks, GraphQL maintenance and public read routes, with the restore still awaiting sign-off. Do not reopen the disposable local restore. Record the exact Pi backup ID and read-only rehearsal outcome in the [cutover acceptance record](production-infrastructure-cutover-cookbook.md#8-sign-off-and-close-out); keep the record data-free. A local rehearsal does not prove Pi hardware, networking, HTTPS or Drive behavior.
 
-After a successful rehearsal, remove the disposable cluster only when its data is no longer needed, using the exact confirmation procedure in [Kubernetes storage and deletion](../production-kubernetes.md#storage-pi-adaptation-and-destructive-deletion). If any command fails or status is uncertain, do not delete or reset the cluster, package or state; retain them for investigation and stop for operator direction.
+After a successful rehearsal, remove the disposable cluster only when its data is no longer needed, using the exact confirmation procedure in [Kubernetes storage and deletion](../guides/production-kubernetes.md#storage-pi-adaptation-and-destructive-deletion). If any command fails or status is uncertain, do not delete or reset the cluster, package or state; retain them for investigation and stop for operator direction.

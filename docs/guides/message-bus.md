@@ -2,7 +2,8 @@
 publish: true
 eleventyNavigation:
   key: Message bus
-  parent: Guides
+  parent: "Guides: Architecture & APIs"
+  order: 3
 ---
 
 # Message bus

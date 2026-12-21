@@ -35,7 +35,7 @@ nav.addEventListener("keydown", (event) => {
     active.querySelector("summary").focus();
   } else if (event.key === "Tab") {
     const controls = [...active.querySelectorAll("summary, a[href]")].filter(
-      (element) => element.getClientRects().length,
+      (element) => element.checkVisibility(),
     );
     const first = controls[0];
     const last = controls.at(-1);

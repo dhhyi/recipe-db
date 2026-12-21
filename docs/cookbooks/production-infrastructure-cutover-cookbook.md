@@ -2,7 +2,8 @@
 publish: true
 eleventyNavigation:
   key: Infrastructure cutover
-  parent: Cookbooks
+  parent: "Cookbooks: Operations"
+  order: 2
 ---
 
 # Production infrastructure cutover cookbook
@@ -11,7 +12,7 @@ Use this cookbook when incompatible infrastructure or release-workflow changes r
 
 The cutover release changes infrastructure and wiring only. Service data contents, formats and storage-version markers remain unchanged: no migrations, data-format changes, compatibility layers or unrelated release work. If that precondition is not true, stop and plan a separate change.
 
-The [production configuration guide](production-configuration.md) is authoritative for private inputs. Use the [production operations guide](guides/production-operations.md) to select the workflow; the [Production Kubernetes operations reference](production-kubernetes.md) describes deployment boundaries. Follow the [clean-Pi rebuild cookbook](raspberry-pi-rebuild.md) for host reconstruction.
+The [production configuration guide](../guides/production-configuration.md) is authoritative for private inputs. Use the [production operations guide](../guides/production-operations.md) to select the workflow; the [Production Kubernetes operations reference](../guides/production-kubernetes.md) describes deployment boundaries. Follow the [clean-Pi rebuild cookbook](raspberry-pi-rebuild.md) for host reconstruction.
 
 **Table of contents**
 
@@ -28,7 +29,7 @@ The [production configuration guide](production-configuration.md) is authoritati
 
 **Where:** workstation, fish shell.
 
-Start from the freshly released, verified production baseline agreed for this cutover. Prepare the immutable cutover-release artifact using the candidate [publication](production-release-cookbook.md#publish-the-candidate) and [tagging](production-release-cookbook.md#tag-the-release-candidate) procedures, then verify its [immutable release identity](production-releases.md#artifact-identity). Use only those candidate-artifact steps; do not follow the ordinary Pi tooling, infrastructure-upgrade or old-to-new release sequence.
+Start from the freshly released, verified production baseline agreed for this cutover. Prepare the immutable cutover-release artifact using the candidate [publication](production-release-cookbook.md#publish-the-candidate) and [tagging](production-release-cookbook.md#tag-the-release-candidate) procedures, then verify its [immutable release identity](../guides/production-releases.md#artifact-identity). Use only those candidate-artifact steps; do not follow the ordinary Pi tooling, infrastructure-upgrade or old-to-new release sequence.
 
 Keep the artifact reference and its source commit for the later restore and publication steps:
 
@@ -107,7 +108,7 @@ sudo /usr/local/sbin/recipe-db-backup-upload maintenance-enter \
 
 The `&&` chain prevents capture or status commands from running if `maintenance-enter` fails. Continue only when status confirms the final backup is complete and remotely verified and the maintenance barrier is retained. On the workstation, use the [retained-backup retrieval procedure](production-release-cookbook.md#4-rehearse-using-the-retained-backup) to retrieve that exact backup and its maintenance receipt to a new private directory. Verify the retrieved manifest and archive identify the previous immutable release and match the Pi's backup ID. Keep the Pi blocked and retain the operation state, Lease, backup and receipt.
 
-If entry or capture fails, inspect the existing status and follow [snapshot capture recovery](production-kubernetes.md#snapshot-capture). Do not retry an uncertain entry, start a new backup operation, release the retained barrier, or erase the host. A failure or interruption requires operator direction.
+If entry or capture fails, inspect the existing status and follow [snapshot capture recovery](../guides/production-kubernetes.md#snapshot-capture). Do not retry an uncertain entry, start a new backup operation, release the retained barrier, or erase the host. A failure or interruption requires operator direction.
 
 ## 3. Prepare and rehearse the cutover package locally
 
@@ -154,7 +155,7 @@ Before authorizing erasure, verify all of the following:
 - The operator can reauthorize Drive on the rebuilt Pi.
 - The selected boot device, new host identity and expected loss of all Pi-local state are understood.
 
-The operator must explicitly approve erasing the selected device. Before erasure, an explicit operator-directed abort may return to the previous release using the [snapshot recovery procedure](production-kubernetes.md#snapshot-capture) and the old release's supported recovery command. Do not guess an exit command. After erasure, returning to it requires another approved rebuild with matching old inputs. If any prerequisite is missing or uncertain, do not erase; stop for operator direction.
+The operator must explicitly approve erasing the selected device. Before erasure, an explicit operator-directed abort may return to the previous release using the [snapshot recovery procedure](../guides/production-kubernetes.md#snapshot-capture) and the old release's supported recovery command. Do not guess an exit command. After erasure, returning to it requires another approved rebuild with matching old inputs. If any prerequisite is missing or uncertain, do not erase; stop for operator direction.
 
 ## 5. Rebuild the Pi without deploying the application
 
@@ -209,7 +210,7 @@ and mise run production-k3d restore "$VALUES" "$PACKAGE_MANIFEST" "$PACKAGE_ARCH
   "$BACKUP_ID" "$STATE" "RESTORE-$BACKUP_ID" "$MAX_STAGING_BYTES"
 ```
 
-Follow [fresh-deployment restore](cookbooks/production-restore.md#fresh-deployment-restore) for its safety contract and failure handling. Do not deploy the application first, re-import into populated storage, or use an old Pi backup. A successful command is **pending operator sign-off**, not permission to write.
+Follow [fresh-deployment restore](production-restore.md#fresh-deployment-restore) for its safety contract and failure handling. Do not deploy the application first, re-import into populated storage, or use an old Pi backup. A successful command is **pending operator sign-off**, not permission to write.
 
 Inspect the retained restore status and continue only when it reports `awaiting-signoff`, completed import, passed read checks, GraphQL maintenance, public read routes, and no indication that writes may have opened:
 
@@ -231,7 +232,7 @@ Verify production HTTPS, the intended public routes and the private administrati
 
 **Where:** workstation, fish shell, and Raspberry Pi, POSIX shell.
 
-Follow [Restore-owned Pi capture and local rehearsal](cookbooks/production-restore.md#restore-owned-pi-capture-and-local-rehearsal) for the exact commands. It captures the restored cutover release under the pending restore's retained Lease, retrieves that exact Pi-produced package, and rehearses it in a separate empty local cluster.
+Follow [Restore-owned Pi capture and local rehearsal](production-restore.md#restore-owned-pi-capture-and-local-rehearsal) for the exact commands. It captures the restored cutover release under the pending restore's retained Lease, retrieves that exact Pi-produced package, and rehearses it in a separate empty local cluster.
 
 Keep writes blocked and the timer disabled throughout. Continue only when the Pi upload is verified for the restored immutable release, its exact package restores locally with passed read checks, and the original restore is still awaiting sign-off with the same Lease and public read-only maintenance state. Record the exact Pi backup ID for the publication step. Preserve the verified Pi backup and data-free evidence. Follow the linked procedure on failure; it requires operator direction and preserves its clusters and operation state for investigation.
 
@@ -239,9 +240,9 @@ Keep writes blocked and the timer disabled throughout. Continue only when the Pi
 
 **Where:** workstation and Raspberry Pi. Operator approval is required before writes open.
 
-First inspect the restore status and confirm the intended target, retained Lease, passed read checks, public reads and GraphQL maintenance. The operator must explicitly approve opening writes. Use the guarded `restore-reopen` operation from [fresh-deployment restore](cookbooks/production-restore.md#verify-and-approve-reopening); do not use ordinary deployment or `backup-exit`. After it succeeds, perform operator-directed write checks and record their outcome. If reopening or a write check fails, inspect status and stop for operator direction; do not infer that writes stayed blocked or restore the old backup automatically.
+First inspect the restore status and confirm the intended target, retained Lease, passed read checks, public reads and GraphQL maintenance. The operator must explicitly approve opening writes. Use the guarded `restore-reopen` operation from [fresh-deployment restore](production-restore.md#verify-and-approve-reopening); do not use ordinary deployment or `backup-exit`. After it succeeds, perform operator-directed write checks and record their outcome. If reopening or a write check fails, inspect status and stop for operator direction; do not infer that writes stayed blocked or restore the old backup automatically.
 
-Before accepting, perform the real public website check described in [Production HTTPS on the Pi](production-kubernetes.md#production-https-on-the-pi): verify the trusted HTTPS hostname and certificate, application routes and read behavior, HTTP-to-HTTPS redirect, and that backend and administrative paths remain private. Do this while reads are available and before recording acceptance. A failed or incomplete website check blocks publication and normal backup scheduling.
+Before accepting, perform the real public website check described in [Production HTTPS on the Pi](../guides/production-kubernetes.md#production-https-on-the-pi): verify the trusted HTTPS hostname and certificate, application routes and read behavior, HTTP-to-HTTPS redirect, and that backend and administrative paths remain private. Do this while reads are available and before recording acceptance. A failed or incomplete website check blocks publication and normal backup scheduling.
 
 After the operator accepts the restore and write checks, prepare a cutover-specific acceptance record from the exact Pi backup package retrieved in step 7. The local rehearsal procedure removes its package after success, so retrieve the same verified backup ID again into a new private evidence directory. This uses the existing publisher's required schema without reusing routine-release state. Set `RELEASE`, `REVISION` and `PI_BACKUP_ID` to the artifact, source commit and backup ID recorded in the earlier steps. In workstation fish:
 

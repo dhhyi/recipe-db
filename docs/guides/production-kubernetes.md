@@ -2,12 +2,13 @@
 publish: true
 eleventyNavigation:
   key: Production Kubernetes
-  parent: Guides
+  parent: "Guides: Operations"
+  order: 3
 ---
 
 # Production Kubernetes operations
 
-This guide describes the operational boundaries of Recipe DB's Kubernetes deployment. It is a reference, not a release or recovery procedure; use the [production operations guide](guides/production-operations.md) to choose a workflow.
+This guide describes the operational boundaries of Recipe DB's Kubernetes deployment. It is a reference, not a release or recovery procedure; use the [production operations guide](production-operations.md) to choose a workflow.
 
 **Table of contents**
 
@@ -39,7 +40,7 @@ This guide describes the operational boundaries of Recipe DB's Kubernetes deploy
 | Local k3d | Isolated rehearsal of Kubernetes workflows | Disposable; it does not prove Pi hardware, production HTTPS, or real Drive access. |
 | Raspberry Pi with K3s | Live production deployment | Changes to the host, public exposure, or application data require the corresponding approved cookbook. |
 
-Use the [Pi rebuild cookbook](raspberry-pi-rebuild.md) for host replacement, and the [production restore cookbook](cookbooks/production-restore.md) for fresh-target recovery. Do not treat successful provisioning, rollout, or local rehearsal as production acceptance.
+Use the [Pi rebuild cookbook](../cookbooks/raspberry-pi-rebuild.md) for host replacement, and the [production restore cookbook](../cookbooks/production-restore.md) for fresh-target recovery. Do not treat successful provisioning, rollout, or local rehearsal as production acceptance.
 
 ## Runtime modes and access
 
@@ -53,7 +54,7 @@ Separately, GraphQL can be placed in read-only maintenance during an approved op
 
 ## Release, backup and recovery boundaries
 
-Follow the [production release cookbook](production-release-cookbook.md) for ordinary releases and backup schedule changes. Use the [infrastructure cutover cookbook](production-infrastructure-cutover-cookbook.md) for a reviewed incompatible infrastructure change, the [production restore cookbook](cookbooks/production-restore.md) for a fresh empty target, and the [existing-cluster restore cookbook](production-existing-cluster-restore.md) only for a trusted existing host.
+Follow the [production release cookbook](../cookbooks/production-release-cookbook.md) for ordinary releases and backup schedule changes. Use the [infrastructure cutover cookbook](../cookbooks/production-infrastructure-cutover-cookbook.md) for a reviewed incompatible infrastructure change, the [production restore cookbook](../cookbooks/production-restore.md) for a fresh empty target, and the [existing-cluster restore cookbook](../cookbooks/production-existing-cluster-restore.md) only for a trusted existing host.
 
 Operations that can affect application data or access are guarded and require explicit operator decisions. Keep writes blocked and preserve operation state when a result is uncertain; do not bypass a guard, repeat an uncertain import, or assume a reachable page means recovery is complete.
 
@@ -63,11 +64,11 @@ Local rehearsals use disposable k3d clusters and synthetic data to exercise the 
 
 ### Snapshot capture
 
-Production capture is coordinated with application maintenance. It covers the selected application data and verifies the resulting package before treating it as a backup. It does not include operator secrets, host state, Drive authorization, or HTTPS certificate state. On the Pi, use the [release cookbook](production-release-cookbook.md); do not manually copy live application volumes or chain lower-level operations to bypass its guards.
+Production capture is coordinated with application maintenance. It covers the selected application data and verifies the resulting package before treating it as a backup. It does not include operator secrets, host state, Drive authorization, or HTTPS certificate state. On the Pi, use the [release cookbook](../cookbooks/production-release-cookbook.md); do not manually copy live application volumes or chain lower-level operations to bypass its guards.
 
 ### Verified remote packaging
 
-A backup is usable only after its complete manifest and archive have been verified and the remote copy has been checked. A partial transfer or a successful capture alone is not a verified off-device backup. Retrieve and restore through the [production restore cookbook](cookbooks/production-restore.md).
+A backup is usable only after its complete manifest and archive have been verified and the remote copy has been checked. A partial transfer or a successful capture alone is not a verified off-device backup. Retrieve and restore through the [production restore cookbook](../cookbooks/production-restore.md).
 
 ## Backup cleanup
 
@@ -87,21 +88,21 @@ The [production configuration guide](production-configuration.md) owns private i
 
 ## HTTPS and certificate recovery
 
-The Pi serves the application on its configured HTTPS hostname. Keep backend, maintenance, and administrative paths private; router or firewall changes belong to the separately reviewed [infrastructure cutover cookbook](production-infrastructure-cutover-cookbook.md).
+The Pi serves the application on its configured HTTPS hostname. Keep backend, maintenance, and administrative paths private; router or firewall changes belong to the separately reviewed [infrastructure cutover cookbook](../cookbooks/production-infrastructure-cutover-cookbook.md).
 
-Application backups do not contain the HTTPS certificate or ACME account state. Preserve certificate state separately or allow it to be reissued after recovery. Keep the dedicated [Google Drive authorization cookbook](google-drive-authorization.md) separate as well: Drive access is authorized on the Pi and is not restored from an application backup.
+Application backups do not contain the HTTPS certificate or ACME account state. Preserve certificate state separately or allow it to be reissued after recovery. Keep the dedicated [Google Drive authorization cookbook](../cookbooks/google-drive-authorization.md) separate as well: Drive access is authorized on the Pi and is not restored from an application backup.
 
 ### Production HTTPS on the Pi
 
-Before accepting a Pi release, verify the trusted HTTPS hostname and certificate, expected application routes, HTTP-to-HTTPS behavior, and that backend and administrative paths remain private. The [release cookbook](production-release-cookbook.md) owns the ordered acceptance checks.
+Before accepting a Pi release, verify the trusted HTTPS hostname and certificate, expected application routes, HTTP-to-HTTPS behavior, and that backend and administrative paths remain private. The [release cookbook](../cookbooks/production-release-cookbook.md) owns the ordered acceptance checks.
 
 ### Google sign-in on the existing HTTPS application
 
-Google sign-in is optional. When enabled, application roles and permissions remain controlled by the account policy; a successful Google login does not itself grant elevated access. Follow the [authentication and authorization guide](guides/authentication-and-authorization.md) and the [production configuration guide](production-configuration.md) for the applicable policy and private inputs.
+Google sign-in is optional. When enabled, application roles and permissions remain controlled by the account policy; a successful Google login does not itself grant elevated access. Follow the [authentication and authorization guide](authentication-and-authorization.md) and the [production configuration guide](production-configuration.md) for the applicable policy and private inputs.
 
 ### HTTPS certificate operations and recovery
 
-Certificate and ACME state is separate from application data. Protect it independently or plan for certificate reissuance; do not assume a database restore recovers it. The [Pi rebuild cookbook](raspberry-pi-rebuild.md) and [infrastructure cutover cookbook](production-infrastructure-cutover-cookbook.md) define the host and exposure boundaries.
+Certificate and ACME state is separate from application data. Protect it independently or plan for certificate reissuance; do not assume a database restore recovers it. The [Pi rebuild cookbook](../cookbooks/raspberry-pi-rebuild.md) and [infrastructure cutover cookbook](../cookbooks/production-infrastructure-cutover-cookbook.md) define the host and exposure boundaries.
 
 ## Local HTTP rehearsal
 
@@ -109,15 +110,15 @@ Local Kubernetes rehearsals use HTTP and isolated values. They do not exercise t
 
 ## Monitoring
 
-The public monitoring overview reports observed Kubernetes readiness and traffic; it does not prove every route, user workflow, or the health of a fully unavailable cluster. Keep detailed diagnostics and metrics private. Use the [release cookbook](production-release-cookbook.md) for application acceptance rather than relying on monitoring alone.
+The public monitoring overview reports observed Kubernetes readiness and traffic; it does not prove every route, user workflow, or the health of a fully unavailable cluster. Keep detailed diagnostics and metrics private. Use the [release cookbook](../cookbooks/production-release-cookbook.md) for application acceptance rather than relying on monitoring alone.
 
 ## Public ingress boundaries
 
-The managed ingress exposes only approved application routes. Backend, maintenance, and administrative interfaces remain private. Change public routing or firewall exposure only through the reviewed [infrastructure cutover cookbook](production-infrastructure-cutover-cookbook.md).
+The managed ingress exposes only approved application routes. Backend, maintenance, and administrative interfaces remain private. Change public routing or firewall exposure only through the reviewed [infrastructure cutover cookbook](../cookbooks/production-infrastructure-cutover-cookbook.md).
 
 ## Check Traefik after a K3s upgrade
 
-After an approved K3s upgrade, confirm the new ingress controller is active, the public HTTPS site is reachable, and private application paths remain inaccessible. A ready node or successful installer alone is not proof that the upgraded ingress is working. Follow [Check Pi infrastructure before rehearsal](production-release-cookbook.md#check-pi-infrastructure-before-rehearsal) for the ordered checks and stop conditions; do not retry an uncertain upgrade or change public access blindly.
+After an approved K3s upgrade, confirm the new ingress controller is active, the public HTTPS site is reachable, and private application paths remain inaccessible. A ready node or successful installer alone is not proof that the upgraded ingress is working. Follow [Check Pi infrastructure before rehearsal](../cookbooks/production-release-cookbook.md#check-pi-infrastructure-before-rehearsal) for the ordered checks and stop conditions; do not retry an uncertain upgrade or change public access blindly.
 
 ## Deployment behavior
 

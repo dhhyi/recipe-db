@@ -26,9 +26,9 @@ Do not add or change documentation about specific migrators in the `docs/` folde
 
 All normal client data operations go through GraphQL via trusted ingress. Do not introduce direct client-to-backend access. Backend maintenance APIs must remain private and be available only in backup mode. Testing-only data-reset APIs are available only in testing mode, not backup mode. They may be reached through private/internal ingress for isolated testing, but must not be exposed through public ingress, GraphQL, or MCP. Public static/image delivery is an intentional exception.
 
-Every API/backend project must declare a `backupRole` in its `.project.yaml`. Services classified as an authoritative source or cleanup participant must implement the versioned private maintenance API described in [the production Kubernetes operations guide](docs/production-kubernetes.md). Do not expose maintenance or test-reset routes through public ingress, GraphQL, or MCP; private/internal ingress may route testing resets for isolated tests.
+Every API/backend project must declare a `backupRole` in its `.project.yaml`. Services classified as an authoritative source or cleanup participant must implement the versioned private maintenance API described in [the production Kubernetes operations guide](docs/guides/production-kubernetes.md). Do not expose maintenance or test-reset routes through public ingress, GraphQL, or MCP; private/internal ingress may route testing resets for isolated tests.
 
-When developing or changing a service, follow the [backup-participant checklist](docs/production-kubernetes.md#backup-participant-development-checklist).
+When developing or changing a service, follow the [backup-participant checklist](docs/guides/production-kubernetes.md#backup-participant-development-checklist).
 
 ## GitHub issue planning
 
