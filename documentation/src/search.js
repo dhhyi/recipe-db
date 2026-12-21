@@ -63,7 +63,7 @@ function addCard(title, excerpt, url) {
   heading.append(link);
 
   const copy = document.createElement("p");
-  copy.textContent = excerpt || "";
+  copy.textContent = excerpt ? excerpt.replace(/<[^>]*>/g, "") : "";
   card.append(heading, copy);
   results.append(card);
 }
