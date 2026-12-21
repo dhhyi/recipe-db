@@ -51,21 +51,25 @@ function resultUrl(url) {
   return `${resolved.pathname}${resolved.search}${resolved.hash}`;
 }
 
-function addCard(pageTitle, sectionTitle, excerpt, url) {
+function addCard(pageTitle, sectionTitle, excerpt, pageUrl, sectionUrl) {
   const card = document.createElement("article");
   card.className = "card";
 
   const heading = document.createElement("h2");
-  heading.className = "text-xl";
   const link = document.createElement("a");
-  link.href = resultUrl(url);
-  link.textContent = sectionTitle || pageTitle;
+  const hasSection = sectionTitle && sectionTitle !== pageTitle;
+  link.href = resultUrl(hasSection ? pageUrl : sectionUrl);
+  link.textContent = pageTitle;
   heading.append(link);
+  card.append(heading);
 
-  if (sectionTitle && sectionTitle !== pageTitle) {
-    const source = document.createElement("p");
-    source.textContent = pageTitle;
-    card.append(source);
+  if (hasSection) {
+    const subheading = document.createElement("h3");
+    const sectionLink = document.createElement("a");
+    sectionLink.href = resultUrl(sectionUrl);
+    sectionLink.textContent = sectionTitle;
+    subheading.append(sectionLink);
+    card.append(subheading);
   }
 
   const copy = document.createElement("p");
@@ -87,7 +91,6 @@ function addCard(pageTitle, sectionTitle, excerpt, url) {
     }
   }
   appendExcerpt(copy, template.content.childNodes);
-  card.prepend(heading);
   card.append(copy);
   results.append(card);
 }
@@ -135,6 +138,7 @@ async function runSearch() {
           data.meta?.title || "Documentation",
           subResult.title,
           subResult.excerpt || data.excerpt,
+          data.url,
           subResult.url || data.url,
         );
       }
