@@ -31,13 +31,21 @@ set search_url http://127.0.0.1:3000
 
 Compose publishes port 3000 on the host's network interfaces. Using a loopback URL does not restrict access by other hosts; use the local stack only on a trusted network.
 
-For production, use the intended Kubernetes context and the loopback-only private Traefik tunnel described in [production monitoring](../production-kubernetes.md#monitoring), then select that tunnel in another workstation terminal:
+For production, use the intended Kubernetes context to open a loopback-only tunnel to the private ingress listener. Run this in a separate workstation fish terminal:
+
+```fish
+set -l KUBE_CONTEXT '<verified-Pi-context>'
+kubectl --context "$KUBE_CONTEXT" --namespace kube-system \
+  port-forward --address 127.0.0.1 deployment/traefik 3002:3000
+```
+
+Keep the tunnel running, then select it in another workstation terminal:
 
 ```fish
 set search_url http://127.0.0.1:3002
 ```
 
-Keep the tunnel private and close it when finished. Do not copy development credentials into production; see [production credential ownership](../production-configuration.md#ownership-and-lifecycle).
+Keep the tunnel private and close it when finished. Do not copy development credentials into production; see [production credential ownership](../production-configuration.md#input-ownership-and-recovery).
 
 ## Inspect recipe status
 
@@ -86,7 +94,7 @@ An empty result can be valid. During a rebuild, tag search may return 503; wait 
 
 Inspect search logs and restore unavailable dependencies before retrying. Do not delete an index to bypass a schema incompatibility or treat an upstream outage as a deletion. Malformed events require the operator recovery described in the [message-bus guide](../guides/message-bus.md#consumer-responsibilities).
 
-For an unreadable checkpoint, verify the target deployment and search data volume, stop search, and repair access for the search service. For a corrupt local Compose checkpoint, use the steps below. For production, coordinate recovery under the [production operations guide](../production-kubernetes.md); do not use the local Compose steps. Never advance the checkpoint manually or delete the volume.
+For an unreadable checkpoint, verify the target deployment and search data volume, stop search, and repair access for the search service. For a corrupt local Compose checkpoint, use the steps below. For production, coordinate recovery under the [production operations guide](../guides/production-operations.md); do not use the local Compose steps. Never advance the checkpoint manually or delete the volume.
 
 ### Recover a local checkpoint
 

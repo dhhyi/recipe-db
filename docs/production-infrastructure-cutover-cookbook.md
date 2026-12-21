@@ -1,14 +1,19 @@
+---
+publish: true
+eleventyNavigation:
+  key: Infrastructure cutover
+  parent: Cookbooks
+---
+
 # Production infrastructure cutover cookbook
 
 Use this cookbook when incompatible infrastructure or release-workflow changes require a dedicated production cutover instead of the [normal release cookbook](production-release-cookbook.md). It is written for the operator and does not authorize erasing or changing the live Pi. The operator must review and approve the steps before execution.
 
 The cutover release changes infrastructure and wiring only. Service data contents, formats and storage-version markers remain unchanged: no migrations, data-format changes, compatibility layers or unrelated release work. If that precondition is not true, stop and plan a separate change.
 
-The [production configuration guide](production-configuration.md) is authoritative for private inputs. The [production operations guide](production-kubernetes.md) and [clean-Pi rebuild cookbook](raspberry-pi-rebuild.md) remain authoritative for their detailed procedures.
+The [production configuration guide](production-configuration.md) is authoritative for private inputs. Use the [production operations guide](guides/production-operations.md) to select the workflow; the [Production Kubernetes operations reference](production-kubernetes.md) describes deployment boundaries. Follow the [clean-Pi rebuild cookbook](raspberry-pi-rebuild.md) for host reconstruction.
 
 **Table of contents**
-
-- [First v4-to-v5 mapping](#first-v4-to-v5-mapping)
 
 1. [Prepare the candidate and recovery inputs](#1-prepare-the-candidate-and-recovery-inputs)
 2. [Block the previous release and verify its final backup](#2-block-the-previous-release-and-verify-its-final-backup)
@@ -19,15 +24,11 @@ The [production configuration guide](production-configuration.md) is authoritati
 7. [Prove the Pi backup cycle](#7-prove-the-pi-backup-cycle)
 8. [Sign off and close out](#8-sign-off-and-close-out)
 
-## First v4-to-v5 mapping
-
-The reusable sequence below is not tied to a particular old release. For this first cutover, the previous release is `v4`, whose `maintenance-enter` command causes a full site outage. The new private Pi values use `https` instead of `httpsStaging` and omit `runtime.ingressMode`. Fresh provisioning establishes production-only HTTPS, the revised firewall and route names, and private administration without carrying old in-cluster resources across the reflash. Confirm these first-cutover values separately from the generic cutover preconditions.
-
 ## 1. Prepare the candidate and recovery inputs
 
 **Where:** workstation, fish shell.
 
-Start from the freshly released, verified production baseline agreed for this cutover. Prepare the immutable cutover-release artifact using the candidate [publication](production-release-cookbook.md#publish-the-candidate) and [tagging](production-release-cookbook.md#tag-the-release-candidate) procedures, then verify it using [immutable artifact verification](production-releases.md#get-and-verify-a-release). Use only those candidate-artifact steps; do not follow the ordinary Pi tooling, infrastructure-upgrade or old-to-new release sequence.
+Start from the freshly released, verified production baseline agreed for this cutover. Prepare the immutable cutover-release artifact using the candidate [publication](production-release-cookbook.md#publish-the-candidate) and [tagging](production-release-cookbook.md#tag-the-release-candidate) procedures, then verify its [immutable release identity](production-releases.md#artifact-identity). Use only those candidate-artifact steps; do not follow the ordinary Pi tooling, infrastructure-upgrade or old-to-new release sequence.
 
 Keep the artifact reference and its source commit for the later restore and publication steps:
 

@@ -1,8 +1,15 @@
+---
+publish: true
+eleventyNavigation:
+  key: Google Drive authorization
+  parent: Cookbooks
+---
+
 # Authorize Google Drive backups
 
 Use this cookbook to give a new Pi access to Google Drive backups, or restore access when its authorization stops working.
 
-For a new Pi, provision the host first using the [rebuild cookbook](raspberry-pi-rebuild.md). The [configuration guide](production-configuration.md#drive-authorization) explains which credentials you need. After authorization, follow the [release cookbook](production-release-cookbook.md) to configure and enable backups.
+For a new Pi, provision the host first using the [rebuild cookbook](raspberry-pi-rebuild.md). The [configuration guide](production-configuration.md#input-ownership-and-recovery) explains which credentials you need. After authorization, follow the [release cookbook](production-release-cookbook.md) to configure and enable backups.
 
 **Table of contents**
 
@@ -93,7 +100,7 @@ sudo rclone lsf "gdrive:RecipeDB Backups" \
 
 Success: the command finishes without an error. This checks folder access, not backup integrity. If it fails, investigate; do not create another folder or request broader permissions.
 
-Follow the [release cookbook](production-release-cookbook.md#10-align-backups-and-record-the-result) to configure backups, verify a backup run and enable the schedule. Close the SSH connection when finished.
+Follow the [release cookbook](production-release-cookbook.md#11-align-backups-and-record-the-result) to configure backups, verify a backup run and enable the schedule. Close the SSH connection when finished.
 
 ## 2. Reauthorize only when needed
 

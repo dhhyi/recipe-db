@@ -231,7 +231,7 @@ Classify tests by the boundary they verify, not their runner. Shell or Bats orch
 | **Script regression tests** | Verify guards, sequencing and failure cleanup with controlled command responses. |
 | **Real infrastructure integration** | Use real dependencies when routing, protocol behavior, event delivery or outage recovery is the contract. See the [validation tasks](../../.mise/tasks/validation.toml). |
 | **Image and migration contracts** | Verify the built image and data transformation. Keep migration behavior with its migrator, separate from generic synthetic packaging checks; see [production image releases](../production-releases.md). |
-| **Operational rehearsals** | Verify deployed wiring, persistence, upgrades and recovery with real workloads. Follow the [protocol smoke](../production-kubernetes.md#what-the-protocol-smoke-verifies) and [backup/recovery rehearsal](../production-kubernetes.md#end-to-end-backup-and-recovery-rehearsal) contracts. |
+| **Operational rehearsals** | Verify deployed wiring, persistence, upgrades and recovery with real workloads. The protocol smoke checks application routes and persistence in an isolated cluster; it is not browser-login or production acceptance. Follow the [backup/recovery rehearsal](../production-kubernetes.md#end-to-end-backup-and-recovery-rehearsal) contract. |
 
 Use the smallest real environment that proves the contract. Reserve full rehearsals for risks lower-level tests cannot establish, rather than repeating their exhaustive cases. Use owned, isolated test resources, bound waits and report cleanup failures.
 

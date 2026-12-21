@@ -1,3 +1,10 @@
+---
+publish: true
+eleventyNavigation:
+  key: Raspberry Pi rebuild
+  parent: Cookbooks
+---
+
 # Clean Raspberry Pi rebuild cookbook
 
 This cookbook is for operators replacing or erasing the Raspberry Pi boot device and restoring the Recipe DB application onto a newly provisioned host. It covers hardware, host provisioning, and data restoration; the [production configuration and recovery guide](production-configuration.md) defines private inputs, and the [production release cookbook](production-release-cookbook.md) covers deployment and backup activation after restore.

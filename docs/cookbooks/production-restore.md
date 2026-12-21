@@ -33,9 +33,9 @@ mkdir -p "$HOME/.local/share/recipe-db"
 mise run --raw retrieve-verified-backup "$HOME/.local/share/recipe-db/rehearsal-backup"
 ```
 
-The command uses the operator SSH key and verified host keys under `~/.config/recipe-db/ssh/`, connecting to `piadmin@recipe-pi.home` by default; pass `--pi user@hostname` to select another Pi. Keep `--raw`: SSH may request the key's passphrase, and Mise must leave the command in the terminal foreground for that prompt. One authenticated SSH connection is shared across all steps and closed on success or failure, so the key needs unlocking only once. Its temporary control socket is kept in a private local directory; no key passphrase is saved. If sudo requires authentication, a separate `Pi sudo password` prompt requests the Pi login password, not the SSH key passphrase. The password stays in process memory for this invocation and is sent only through encrypted SSH standard input, never command arguments or files. The Pi must already have the configured backup uploader, Python 3, rclone, working Drive authorization and sudo permission.
+The command uses the operator SSH key and verified host keys under `~/.config/recipe-db/ssh/`, connecting to `piadmin@recipe-pi.home` by default; pass `--pi user@hostname` to select another Pi. Keep `--raw` so an interactive key-passphrase prompt remains in the foreground. If sudo prompts, enter the Pi login password, not the SSH key passphrase; do not put credentials in command arguments or files. The Pi must already have the configured backup uploader, Python 3, rclone, working Drive authorization and sudo permission.
 
-Success prints JSON containing `backupId` and absolute `manifest` and `archive` paths. The command requires a healthy, non-overdue uploader check, selects the exact verified baseline (including for `verified-unchanged`), and streams both files from Drive through SSH without staging backup files on the Pi or copying authorization. It verifies baseline hashes, manifest identity and archive size/hash, then rechecks backup health and baseline identity before publishing the local pair. If the baseline changes, rerun the command. No manual backup-ID confirmation is needed.
+Success prints JSON containing `backupId` and absolute `manifest` and `archive` paths. The command requires a healthy, non-overdue uploader check, selects the exact verified baseline (including for `verified-unchanged`), and verifies the downloaded package before publishing the local pair. Backup files are not staged on the Pi. If the baseline changes, rerun the command.
 
 The destination has mode `0700` and files have mode `0600`. Existing destinations and destination symlinks are refused; failed or interrupted transfers are not published as completed downloads. This retrieves an existing backup only: it does not capture, upload, delete, prune, restore or start a rehearsal. Drive reads may refresh the Pi's authorization. Keep these production-data files private and out of shared logs and CI artifacts.
 
@@ -49,7 +49,7 @@ and mise run --raw retrieve-verified-backup --backup-id "$BACKUP_ID" \
   "$HOME/.local/share/recipe-db/rehearsals/backup-$BACKUP_ID"
 ```
 
-The selected package's identity and manifest are checked, and the archive and manifest are streamed over the existing authenticated SSH connection and verified before publication. Missing, ambiguous, incomplete, changed or corrupt points fail without leaving a download. Backup files are never staged on the Pi; only read-only Drive access is used, which may refresh authorization.
+The selected package is verified before publication. Missing, ambiguous, incomplete, changed or corrupt points fail without leaving a download. Backup files are never staged on the Pi; only read-only Drive access is used, which may refresh authorization.
 
 If the original Pi is unavailable and no verified package was downloaded beforehand, provision the replacement Pi and [authorize Drive interactively there](../google-drive-authorization.md#1-authorize-on-a-new-pi) before retrieving the backup. Recovery no longer depends on an authorized rclone config in the workstation or encrypted dotfiles.
 

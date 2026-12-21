@@ -1,3 +1,10 @@
+---
+publish: true
+eleventyNavigation:
+  key: Production release
+  parent: Cookbooks
+---
+
 # Release production in eleven steps
 
 This cookbook is for operators releasing Recipe DB to the Pi. It follows the agreed eleven-step release sequence. It covers routine releases, not first-time Pi provisioning or fresh-cluster restore; use the [clean-Pi rebuild cookbook](raspberry-pi-rebuild.md) for those.
@@ -10,23 +17,37 @@ The cookbook includes an isolated production-backup upgrade rehearsal, but it do
 
 For an infrastructure cutover, use the [production infrastructure cutover cookbook](production-infrastructure-cutover-cookbook.md) instead of this ordinary release sequence. It documents the separate preparation, erasure and restore gates.
 
-For current capabilities and limits, see the [release capability overview](production-kubernetes.md#release-capability-inventory). The agreed sequence and remaining work are tracked in [#143: Define a release process with better gates](https://github.com/dhhyi/recipe-db/issues/143).
+For technical deployment and backup boundaries, see [Production Kubernetes operations](production-kubernetes.md).
 
 **Table of contents**
 
 1. [Prepare the candidate](#1-prepare-the-candidate)
+   1. [Pause scheduled backups](#pause-scheduled-backups)
+   2. [Check backup health](#check-backup-health)
+   3. [Publish the candidate](#publish-the-candidate)
+   4. [Tag the release candidate](#tag-the-release-candidate)
+   5. [Prepare the workstation](#prepare-the-workstation)
+   6. [Prepare the Pi connection](#prepare-the-pi-connection)
+   7. [Check Pi infrastructure before rehearsal](#check-pi-infrastructure-before-rehearsal)
+   8. [Prepare the managed release tools](#prepare-the-managed-release-tools)
 2. [Enter read-only maintenance](#2-enter-read-only-maintenance)
 3. [Capture and verify the pre-migration backup](#3-capture-and-verify-the-pre-migration-backup)
 4. [Rehearse using the retained backup](#4-rehearse-using-the-retained-backup)
 5. [Stage the candidate without starting normal workloads](#5-stage-the-candidate-without-starting-normal-workloads)
 6. [Run and validate migrations](#6-run-and-validate-migrations)
-7. [Start the candidate and wait for readiness](#7-start-the-candidate-and-wait-for-readiness)
+   1. [Recover a failed or uncertain migration](#recover-a-failed-or-uncertain-migration)
+7. [Start the candidate only after successful migration](#7-start-the-candidate-only-after-successful-migration)
+   1. [Existing standalone deployment](#existing-standalone-deployment)
 8. [Run read-only checks before reopening](#8-run-read-only-checks-before-reopening)
 9. [Explicitly reopen application access](#9-explicitly-reopen-application-access)
 10. [Check writes after reopening](#10-check-writes-after-reopening)
 11. [Align backups and record the result](#11-align-backups-and-record-the-result)
-
-Other procedure: [Verify an ordinary backup](#verify-an-ordinary-backup).
+    1. [Align the existing backup service](#align-the-existing-backup-service)
+    2. [Install backup inputs after a standalone restore](#install-backup-inputs-after-a-standalone-restore)
+    3. [Run the normal backup service](#run-the-normal-backup-service)
+    4. [Publish, then clean up](#publish-then-clean-up)
+    5. [Verify a backup, then re-enable its schedule](#verify-a-backup-then-re-enable-its-schedule)
+12. [Separate procedure: verify an ordinary backup](#verify-an-ordinary-backup)
 
 ## 1. Prepare the candidate
 
@@ -87,7 +108,7 @@ Record both values from the successful workflow:
 - The full 40-character source commit SHA (`REVISION`).
 - The exact `ghcr.io/dhhyi/recipe-db-releases@sha256:<64-hex-digest>` artifact reference (`RELEASE`).
 
-Use the artifact digest, not a `sha-<revision>` or `latest` tag. The workflow's successful publication verifies the inventory and its platform images. If you need to independently inspect or retrieve the artifact, follow [Get and verify a release](production-releases.md#get-and-verify-a-release).
+Use the artifact digest, not a `sha-<revision>` or `latest` tag. The workflow's successful publication verifies the inventory and its platform images. For digest-addressed retrieval and independent metadata checks, use [step 1 of the cutover cookbook](production-infrastructure-cutover-cookbook.md#1-prepare-the-candidate-and-recovery-inputs).
 
 ### Tag the release candidate
 
@@ -179,7 +200,7 @@ Keep the task running in the foreground. It uses the dedicated Pi key and verifi
 Compare the Pi's running K3s version with the candidate's [provisioning target](../provisioning/group_vars/pi.yml). If an upgrade is needed, complete it as separate infrastructure maintenance before step 2:
 
 1. Verify a recoverable backup, a recovery plan covering Kubernetes state, and an idle backup service with no retained maintenance operation. An application backup alone is not a Kubernetes rollback plan.
-2. Check the [Traefik image and bundled chart compatibility](production-kubernetes.md#bundled-traefik-configuration) and update private deployment and backup values if needed. Keep the image digest and `backup_capture_revision` matched to `OLD_RELEASE`, not the candidate; install changed backup inputs only while backup is idle and outside retained maintenance. Changing private values alone does not update the live HelmChartConfig. If the live configuration is incompatible with the new chart, plan and review its transition before upgrading; do not assume the ingress controller will reconcile successfully.
+2. Confirm that the planned change preserves the [public ingress boundaries](production-kubernetes.md#public-ingress-boundaries) and check image/chart compatibility before upgrading. Update private deployment and backup values if needed. Keep the image digest and `backup_capture_revision` matched to `OLD_RELEASE`, not the candidate; install changed backup inputs only while backup is idle and outside retained maintenance. Changing private values alone does not update the live HelmChartConfig. If the live configuration is incompatible with the new chart, plan and review its transition before upgrading; do not assume the ingress controller will reconcile successfully.
 3. Review the [provisioning commands](raspberry-pi-rebuild.md#5-provision-the-host) and allow downtime. Pass `-e allow_k3s_upgrade=true` explicitly to the preflight and provisioning invocations; downgrades remain forbidden.
 4. Verify Kubernetes, system components and the existing application are healthy. Follow [Check Traefik after a K3s upgrade](production-kubernetes.md#check-traefik-after-a-k3s-upgrade): a ready old controller or successful installer job alone is not proof the new chart was installed. Stop if the chart, image, rollout or installer outcome does not match. Keep scheduled backups disabled and [verify a fresh backup](#verify-an-ordinary-backup) using the old release's inputs as part of this separate infrastructure maintenance.
 
@@ -633,7 +654,7 @@ set -g BACKUP_CONFIG_FILES "$HOME/.config/recipe-db/backup/backup-release-ref" \
 set -g BACKUP_CONFIG_MESSAGE "Align Recipe DB backup inputs for $RC_TAG"
 ```
 
-Follow [Sync production backup inputs to dotfiles](production-backup-dotfiles.md), then return here to install the aligned reference.
+Follow [Sync production backup inputs to dotfiles](cookbooks/production-backup-dotfiles.md), then return here to install the aligned reference.
 
 #### Install the aligned release backup reference
 
@@ -668,7 +689,7 @@ set -g BACKUP_CONFIG_FILES "$HOME/.config/recipe-db/backup/backup-release-ref" \
 set -g BACKUP_CONFIG_MESSAGE "Sync Recipe DB backup inputs after restore"
 ```
 
-Follow [Sync production backup inputs to dotfiles](production-backup-dotfiles.md), then return here to install them.
+Follow [Sync production backup inputs to dotfiles](cookbooks/production-backup-dotfiles.md), then return here to install them.
 
 From workstation fish, open the dedicated operator provisioning container:
 

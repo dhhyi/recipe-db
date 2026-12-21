@@ -89,7 +89,7 @@ Successful metadata responses use `Cache-Control: no-store`.
 
 `DELETE /images/:recipeId/:imageId` removes an entry from the collection and returns `204`. It accepts a trailing slash. An absent image returns `404 image-not-found`; a malformed image ID returns `400 invalid-image-id`.
 
-Removing a collection entry does not immediately remove its published files. Unreferenced files are removed later by backup-mode compaction; see [production backup cleanup](../production-kubernetes.md#backup-cleanup-job). Retained image versions consume disk space until deletion or compaction.
+Removing a collection entry does not immediately remove its published files. Unreferenced files are removed later by backup-mode compaction; see [production backup cleanup](../production-kubernetes.md#backup-cleanup). Retained image versions consume disk space until deletion or compaction.
 
 `DELETE /images/:recipeId` deletes every retained and orphaned image output for exactly that recipe. It returns `204`, or `404` when no image data exists.
 

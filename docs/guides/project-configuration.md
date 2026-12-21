@@ -36,7 +36,7 @@ Every project declares a `category`. The `frontend`, `api` and `backend` categor
 
 Production application projects require `startupGroup` to identify workloads that can transition together, not to enforce dependency order. See [deployment behavior](../production-kubernetes.md#deployment-behavior) for details.
 
-API and backend projects require `backupRole` to declare their role in backup cleanup. The `authoritative-read-only` and `cleanup-participant` roles require a positive `storageVersion` for captured storage; other roles must omit it. Cleanup participants can opt into compaction with `backupCompact`. See [backup cleanup](../production-kubernetes.md#backup-cleanup-job) and the [backup-participant checklist](../production-kubernetes.md#backup-participant-development-checklist) for details.
+API and backend projects require `backupRole` to declare their role in backup cleanup. The `authoritative-read-only` and `cleanup-participant` roles require a positive `storageVersion` for captured storage; other roles must omit it. Cleanup participants can opt into compaction with `backupCompact`. See [backup cleanup](../production-kubernetes.md#backup-cleanup) and the [backup-participant checklist](../production-kubernetes.md#backup-participant-development-checklist) for details.
 
 ## Project commands
 
