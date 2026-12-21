@@ -9,7 +9,6 @@ test("Documentation opens from the application footer and searches through ingre
     .getByRole("link", { name: "Documentation", exact: true })
     .click();
 
-  // Keep this integration smoke test small: do not test navigation details or subpages.
   await expect(page.getByRole("banner")).toBeVisible();
   const navigation = page.getByRole("navigation", { name: "Documentation" });
   await expect(
@@ -28,7 +27,7 @@ test("Documentation opens from the application footer and searches through ingre
   await expect(search).toBeVisible();
   await expect(page.locator("#documentation-search-results")).toBeEmpty();
 
-  await search.fill("Eleventy");
+  await search.fill("Pagefind");
   await expect(
     page.locator("#documentation-search-results").getByRole("link").first(),
   ).toBeVisible();
