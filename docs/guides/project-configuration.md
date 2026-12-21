@@ -14,6 +14,7 @@ Each project's `.project.yaml` describes its development environment and reposit
 - [Configuration documents](#configuration-documents)
 - [Project category](#project-category)
 - [Project commands](#project-commands)
+- [Generator configuration](#generator-configuration)
 - [Formatter configuration](#formatter-configuration)
 - [GraphQL](#graphql)
 - [Integration dependencies](#integration-dependencies)
@@ -46,6 +47,12 @@ Projects declare their development commands in the second document. These comman
 | `format` | Apply formatting separately from checks and tests. The corresponding `format-check` verifies formatting without modifying files. |
 
 Integration discovery skips missing declarations. Blank scripts are skipped and produce a warning in GitHub Actions.
+
+## Generator configuration
+
+Declare `generate` as an ordered list of entries, each with a `command` and an `output`. Commands run in order in the project's devcontainer. Declare the generated files needed by checks and tests.
+
+Each `output` is a project-relative file path or glob; `**` matches zero or more directories. For checks and tests, every output pattern must match at least one file, and matching files must remain within the project.
 
 ## Formatter configuration
 
