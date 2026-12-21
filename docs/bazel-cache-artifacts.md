@@ -1,3 +1,10 @@
+---
+publish: true
+eleventyNavigation:
+  key: Bazel cache
+  parent: Guides
+---
+
 # Bazel disk-cache workflow artifacts
 
 The Publish workflow reuses Bazel disk-cache snapshots to avoid repeating work in CI. This guide describes their use, trust boundaries, retention and diagnostics. The cache is separate from [application release artifacts](production-releases.md) and the [GHCR housekeeping workflow](../.github/workflows/ghcr-housekeeping.yaml).
