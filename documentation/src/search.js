@@ -3,28 +3,52 @@ const status = document.querySelector("#documentation-search-status");
 const results = document.querySelector("#documentation-search-results");
 
 let pagefind;
+let pagefindInitialization;
 let requestId = 0;
 
-function setStatus(message, kind) {
+function showLoading() {
   status.replaceChildren();
-  if (!message) return;
+  const placeholder = document.createElement("div");
+  placeholder.setAttribute("aria-busy", "true");
+  placeholder.setAttribute("aria-label", "Search results are loading");
+  status.append(placeholder);
+}
 
-  const notice = document.createElement(kind === "error" ? "div" : "p");
-  if (kind === "error") {
-    notice.className = "feedback error";
-    notice.setAttribute("role", "alert");
-  } else if (kind === "loading") {
-    notice.setAttribute("aria-busy", "true");
-    notice.setAttribute("aria-label", "Search results are loading");
-  }
+function showError() {
+  status.replaceChildren();
+  const notice = document.createElement("div");
+  notice.className = "feedback error";
+  notice.setAttribute("role", "alert");
+  notice.append(
+    document.createTextNode("The search index could not be loaded."),
+  );
 
-  if (message) notice.append(document.createTextNode(message));
+  const retry = document.createElement("button");
+  retry.type = "button";
+  retry.className = "outline";
+  retry.textContent = "Retry";
+  retry.addEventListener("click", async () => {
+    retry.setAttribute("aria-busy", "true");
+    retry.disabled = true;
+    pagefind = undefined;
+    pagefindInitialization = undefined;
+    try {
+      await loadPagefind();
+      await runSearch();
+    } catch {
+      showError();
+    }
+  });
+  notice.append(retry);
   status.append(notice);
 }
 
 function resultUrl(url) {
-  if (url.startsWith("/")) return url;
-  return new URL(url, `${window.location.origin}/documentation/`).href;
+  const resolved = new URL(url, `${window.location.origin}/documentation/`);
+  if (!resolved.pathname.startsWith("/documentation/")) {
+    resolved.pathname = `/documentation/${resolved.pathname.replace(/^\/+/, "")}`;
+  }
+  return `${resolved.pathname}${resolved.search}${resolved.hash}`;
 }
 
 function addCard(title, excerpt, url) {
@@ -40,9 +64,17 @@ function addCard(title, excerpt, url) {
 
   const copy = document.createElement("p");
   copy.textContent = excerpt || "";
-
   card.append(heading, copy);
   results.append(card);
+}
+
+async function loadPagefind() {
+  if (pagefindInitialization) return pagefindInitialization;
+  pagefindInitialization = (async () => {
+    pagefind = await import("/documentation/pagefind/pagefind.js");
+    await pagefind.init();
+  })();
+  return pagefindInitialization;
 }
 
 async function runSearch() {
@@ -51,35 +83,28 @@ async function runSearch() {
   results.replaceChildren();
 
   if (!query) {
-    setStatus("");
+    status.replaceChildren();
     return;
   }
 
-  if (!pagefind) {
-    setStatus("", "loading");
-  } else {
-    setStatus("", "loading");
-  }
-  status.replaceChildren();
-  const placeholder = document.createElement("div");
-  placeholder.setAttribute("aria-busy", "true");
-  placeholder.setAttribute("aria-label", "Search results are loading");
-  status.append(placeholder);
-
+  showLoading();
   try {
+    await loadPagefind();
     const search = await pagefind.search(query);
     if (currentRequest !== requestId) return;
 
     if (!search.results.length) {
-      setStatus("No results found.");
+      status.replaceChildren();
+      const message = document.createElement("p");
+      message.textContent = "No results found.";
+      status.append(message);
       return;
     }
 
-    setStatus("");
+    status.replaceChildren();
     for (const found of search.results) {
       const data = await found.data();
       if (currentRequest !== requestId) return;
-
       const subResults = data.sub_results?.length ? data.sub_results : [data];
       for (const subResult of subResults) {
         addCard(
@@ -90,65 +115,7 @@ async function runSearch() {
       }
     }
   } catch (error) {
-    if (currentRequest !== requestId) return;
-    setStatus("", "error");
-    status.replaceChildren();
-
-    const notice = document.createElement("div");
-    notice.className = "feedback error";
-    notice.setAttribute("role", "alert");
-
-    const message = document.createElement("p");
-    message.textContent = "The search index could not be loaded.";
-    notice.append(message);
-
-    const retry = document.createElement("button");
-    retry.type = "button";
-    retry.className = "outline";
-    retry.textContent = "Retry";
-    retry.addEventListener("click", async () => {
-      retry.setAttribute("aria-busy", "true");
-      retry.disabled = true;
-      pagefind = undefined;
-      await loadPagefind();
-      retry.disabled = false;
-      retry.removeAttribute("aria-busy");
-      if (pagefind) runSearch();
-    });
-    notice.append(retry);
-    status.append(notice);
-  }
-}
-
-async function loadPagefind() {
-  try {
-    pagefind = await import("/documentation/pagefind/pagefind.js");
-    await pagefind.init();
-  } catch (error) {
-    pagefind = undefined;
-    setStatus("", "error");
-    status.replaceChildren();
-    const notice = document.createElement("div");
-    notice.className = "feedback error";
-    notice.setAttribute("role", "alert");
-    notice.append(
-      document.createTextNode("The search index could not be loaded."),
-    );
-
-    const retry = document.createElement("button");
-    retry.type = "button";
-    retry.className = "outline";
-    retry.textContent = "Retry";
-    retry.addEventListener("click", async () => {
-      retry.setAttribute("aria-busy", "true");
-      retry.disabled = true;
-      await loadPagefind();
-      retry.disabled = false;
-      retry.removeAttribute("aria-busy");
-      if (pagefind) runSearch();
-    });
-    notice.append(retry);
-    status.append(notice);
+    if (currentRequest === requestId) showError();
   }
 }
 
@@ -157,4 +124,4 @@ input.addEventListener("input", () => {
   input._searchTimer = setTimeout(runSearch, 150);
 });
 
-loadPagefind();
+loadPagefind().catch(showError);

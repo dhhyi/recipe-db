@@ -19,3 +19,15 @@ test("Documentation opens from the application footer through ingress", async ({
     navigation.getByRole("button", { name: "Cookbooks", exact: true }),
   ).toBeVisible();
 });
+
+test("Documentation search returns an indexed result", async ({ page }) => {
+  await page.goto("/documentation/_find/");
+  const search = page.getByRole("searchbox", { name: "Search documentation" });
+  await search.fill("Pagefind");
+  const result = page
+    .locator("#documentation-search-results")
+    .getByRole("link")
+    .first();
+  await expect(result).toBeVisible();
+  await expect(result).toHaveAttribute("href", /^\/documentation\//);
+});
