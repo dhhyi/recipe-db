@@ -60,7 +60,7 @@ Each `output` is a project-relative file path or glob; `**` matches zero or more
 
 ## Formatter configuration
 
-Declare `format` as an ordered list of entries with `check`, `apply` and `files`. Entries run sequentially. See [`search/.project.yaml`](../../search/.project.yaml) for an example.
+Declare `format` as an ordered list of entries with `check`, `apply` and `files`. Entries run sequentially.
 
 Both commands receive the same sorted, project-relative files as fish `$argv`. File patterns use Git `:(glob)` semantics and include tracked and non-ignored untracked files, but not deleted files.
 
