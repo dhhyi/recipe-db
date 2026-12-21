@@ -30,7 +30,7 @@ Run `mise run test-scripts .scripts/tests/mise-tasks.bats` to verify project cov
 
 ## Ignore-file synchronization
 
-Run `mise run sync-ignore-files` to synchronize generated ignore files. Declare additional Docker ignore patterns under `docker.ignore` in the second document of a project's `.project.yaml`. Use Docker ignore syntax and preserve files required by the build. Project-local contexts use the generated project `.dockerignore`; Design's root context also applies its project rules, while other root contexts use the root `.dockerignore`.
+Run `mise run sync-ignore-files` to synchronize generated ignore files. See [project configuration](docs/guides/project-configuration.md#ignore-settings) for project-specific patterns.
 
 ## Generated source synchronization
 

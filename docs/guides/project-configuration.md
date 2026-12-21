@@ -17,6 +17,7 @@ Each project's `.project.yaml` describes its development environment and reposit
 - [Formatter configuration](#formatter-configuration)
 - [GraphQL](#graphql)
 - [Integration dependencies](#integration-dependencies)
+- [Ignore settings](#ignore-settings)
 - [Shared styling](#shared-styling)
 - [Related documents](#related-documents)
 
@@ -67,6 +68,14 @@ Test projects can set `graphqlMock: true` to enable fail-closed routing to the s
 `integrationDependencies` declares projects, project categories or `nats` needed by integration tests. Dependencies are resolved transitively, including declarations on application projects. CI uses the resolved dependencies to decide when cached integration results can be reused; incomplete declarations can allow stale results. These declarations do not start services.
 
 When a test project enables `graphqlMock`, its resolved dependencies include the mock and omit the real GraphQL branch; other suites are unaffected. A suite with no resolved dependencies runs without the CI integration cache.
+
+## Ignore settings
+
+`docker.ignore` adds project-specific patterns to Docker build ignores. Use Docker ignore syntax and preserve files required by the build. Project-local builds use these patterns; Design's root-context build also applies Design's patterns. Other root-context builds use root-context rules instead.
+
+`prettier.ignore` adds project-specific patterns to the generated root Prettier ignore file. Both settings use project-relative patterns.
+
+After changing these settings, [synchronize the generated ignore files](../../CONTRIBUTING.md#ignore-file-synchronization). After changing Design's `docker.ignore`, also run `mise run sync-tailwind` to update its root-context rules.
 
 ## Shared styling
 
