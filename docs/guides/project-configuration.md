@@ -24,7 +24,7 @@ Each project's `.project.yaml` describes its development environment and reposit
 
 ## Configuration documents
 
-The first document configures the project's devcontainer and shared resources such as volumes and routing. Its [schema](https://raw.githubusercontent.com/dhhyi/devcontainer-creator/dist/language_schema.json) describes the available settings.
+The first document configures the project's devcontainer and editor, including the base image, build dependencies, setup, ports and image publication, plus shared resources such as volumes and routing. Its [schema](https://raw.githubusercontent.com/dhhyi/devcontainer-creator/dist/language_schema.json) describes the available settings.
 
 The second document declares repository-specific project metadata. See the [project metadata schema](../../.scripts/project-schema.json) for available settings.
 
@@ -34,9 +34,9 @@ After changing `.project.yaml`, run `mise run sync` to synchronize generated fil
 
 Every project declares a `category`. The `frontend`, `api` and `backend` categories identify production applications; `test` projects can declare integration tests. The schema also defines `job`, `static` and `tooling` categories for supporting projects.
 
-Production application projects require `startupGroup`. API and backend projects also require `backupRole`. The `authoritative-read-only` and `cleanup-participant` roles require `storageVersion`; other roles must omit it. See the [backup-participant checklist](../production-kubernetes.md#backup-participant-development-checklist) for backup responsibilities.
+Production application projects require `startupGroup` to identify workloads that can transition together, not to enforce dependency order. See [deployment behavior](../production-kubernetes.md#deployment-behavior) for details.
 
-Cleanup participants can opt into compaction with `backupCompact`; see [backup cleanup](../production-kubernetes.md#backup-cleanup-job) for details.
+API and backend projects require `backupRole` to declare their role in backup cleanup. The `authoritative-read-only` and `cleanup-participant` roles require a positive `storageVersion` for captured storage; other roles must omit it. Cleanup participants can opt into compaction with `backupCompact`. See [backup cleanup](../production-kubernetes.md#backup-cleanup-job) and the [backup-participant checklist](../production-kubernetes.md#backup-participant-development-checklist) for details.
 
 ## Project commands
 
@@ -82,9 +82,9 @@ When a test project enables `graphqlMock`, its resolved dependencies include the
 
 ## Ignore settings
 
-`docker.ignore` adds project-specific patterns to Docker build ignores. Use Docker ignore syntax and preserve files required by the build. Project-local builds use these patterns; Design's root-context build also applies Design's patterns. Other root-context builds use root-context rules instead.
+`docker.ignore` adds project-specific patterns to Docker build ignores. Use Docker ignore syntax and preserve files required by the build. Project-local builds use their project's patterns; Design's root-context build also uses Design's patterns. Other root-context builds do not use project-specific `docker.ignore` patterns.
 
-`prettier.ignore` adds project-specific patterns to the generated root Prettier ignore file. Both settings use project-relative patterns.
+`prettier.ignore` adds project-specific patterns to the generated root Prettier ignore file using gitignore syntax. Both settings use project-relative patterns.
 
 ## Shared styling
 
