@@ -183,19 +183,15 @@ Higher-level tests will naturally exercise lower-level functionality. That is ac
 
 #### Checking GraphQL mocks
 
-The shared GraphQL mock server validates actual operations and mock responses against its distributed schema during browser tests. Projects using it may rely on this runtime validation rather than duplicating it in `check`. Run all mocked browser tests in CI so their mocks are validated.
+Validate mocked GraphQL operations and responses against the schema, including selected fields and types. The shared mock server does this during browser tests; projects using it need not repeat validation in `check`. Run all mocked browser tests in CI.
 
-Other mocked browser projects must [declare the schema](project-configuration.md#graphql) and use a GraphQL parser and schema-aware validator to validate queries, mutations and response data against the distributed schema, including selected fields and their types. Explicit mock documents can be validated in `check`; mocks identified by operation name and variables must be validated against the actual request document during browser tests, without requiring the application's operations file. Checking JSON syntax or matching field names alone is not sufficient. See the [schema distribution](../../CONTRIBUTING.md#generated-source-synchronization) and [project script contract](project-configuration.md#project-commands).
+Other mocked browser projects must [declare the schema](project-configuration.md#graphql) and use schema-aware GraphQL validation. Explicit mock documents can be validated in `check`; mocks identified by operation name and variables must validate the actual request during browser tests without requiring the application's operations file. JSON syntax or field-name checks alone are insufficient.
 
-A GraphQL response can contain both data and errors. Compose mocks to reflect real backend responses, including scenarios where some data is available despite an error.
-
-Write mock responses for the scenario being tested. There is no need to record real responses or run every mocked scenario again against a real backend. Existing API and service contract tests check the real backend.
+Write scenario-specific mocks that reflect real backend responses, including scenarios with partial data and errors. Real responses need not be recorded, and mocked scenarios need not all be repeated against a real backend; API and service contract tests cover backend behavior.
 
 #### Updating mocks when the backend changes
 
-Passing schema validation does not prove that a mock matches the backend's behavior. For example, a mock can use the right field types but return an error code that the backend no longer uses.
-
-When backend behavior changes, check the mocks for that behavior and update them too. This includes changed error codes, returned fields and which data remains available after an error.
+Schema validity does not establish behavioral correctness. Update mocks when backend behavior changes, including error codes, returned fields and which data remains available after an error.
 
 ### Revisiting existing tests
 
@@ -245,8 +241,6 @@ Asset and configuration checks, such as PWA icon dimensions or provisioning inpu
 
 Keep fixtures and test tooling simple. Prefer application tests that exercise them over separate tests of test infrastructure. Add focused infrastructure tests only when they protect a meaningful risk not already covered by application tests; avoid exhaustive meta-testing.
 
-See [project configuration](project-configuration.md#graphql) for fail-closed GraphQL mock routing.
-
 ## Test credentials
 
 Use generated credentials dedicated to isolated test clusters, never production credentials. Test credentials may appear in local and CI logs or artifacts; do not add redaction machinery or disable useful diagnostics solely to hide them. This does not apply to production or shared-environment credentials.
@@ -254,3 +248,5 @@ Use generated credentials dedicated to isolated test clusters, never production 
 ## Related documents
 
 - [Project checks](project-checks.md)
+- [Project commands](project-configuration.md#project-commands)
+- [GraphQL schema distribution](../../CONTRIBUTING.md#generated-source-synchronization)
