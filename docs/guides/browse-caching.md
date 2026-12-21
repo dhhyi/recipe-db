@@ -57,5 +57,5 @@ HTMX Back/Forward history snapshots are another, separate reuse mechanism. Resto
 - [Search and indexing](search.md)
 - [Message bus](message-bus.md)
 - [Image handling](image-handling.md)
-- [Browser authentication](../browser-authentication.md)
+- [Authentication and authorization](authentication-and-authorization.md)
 - [Project overview](../projects.md)

@@ -38,6 +38,6 @@ There is intentionally no tool for deleting recipes. Tool descriptions and adver
 - [Project overview](../docs/projects.md)
 - [`graphql` project](../graphql/README.md)
 - [`mcp-test` suite](../mcp-test/README.md)
-- [MCP configured-token access](../docs/browser-authentication.md#mcp-configured-token-access)
+- [MCP configured-token access](../docs/guides/authentication-and-authorization.md#mcp-access)
 - [Search and indexing guide](../docs/guides/search.md)
 - [Image handling](../docs/guides/image-handling.md)

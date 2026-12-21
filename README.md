@@ -25,7 +25,7 @@ The project follows some core principles:
 # Documentation
 
 - **Develop locally:** [Getting started](docs/guides/getting-started.md) and [contributing](CONTRIBUTING.md).
-- **Authentication and MCP access:** [Browser authentication and configured tokens](docs/browser-authentication.md).
+- **Authentication and MCP access:** [Authentication and authorization](docs/guides/authentication-and-authorization.md).
 - **Deploy a release:** [Production release cookbook](docs/production-release-cookbook.md) and [Kubernetes operations reference](docs/production-kubernetes.md).
 - **Configure and recover production:** [Private configuration and recovery](docs/production-configuration.md) and [clean Raspberry Pi rebuild](docs/raspberry-pi-rebuild.md).
 

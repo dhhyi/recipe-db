@@ -19,7 +19,7 @@ Do not add or change documentation about specific migrators in the `docs/` folde
 ## Local demo Compose cluster
 
 - The local development/demo Docker Compose project is disposable: agents may independently reset, destroy, and [reseed its demo data](demo-data/README.md), which can be reconstructed.
-- Agents may independently change its credential-free default role to `anonymous`, `member`, or `owner`; see [local identity configuration](docs/browser-authentication.md#local-credential-free-and-token-identities).
+- Agents may independently change its credential-free default role to `anonymous`, `member`, or `owner`; see [local identity configuration](docs/guides/authentication-and-authorization.md#development-identities).
 - Verify the target is the intended local demo Compose project before acting; avoid affecting other users or unrelated data. This permission excludes production, shared, and other environments. Preserve secrets and do not weaken production defaults.
 
 ## GraphQL access boundary
