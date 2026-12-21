@@ -21,6 +21,19 @@ Browse serves fast, server-rendered pages by reusing shared recipe HTML and a de
 
 On the first request for an uncached recipe, Browse fetches its shared data through GraphQL and renders the detail page. Subsequent requests reuse that HTML instead of repeating recipe, image and aggregate-rating lookups. Concurrent requests for the same uncached recipe share the fetch and render.
 
+```mermaid
+flowchart LR
+    request["Recipe detail request"] --> browse["Browse"]
+    browse --> cache{"Shared HTML cached?"}
+    cache -->|Hit| html["Shared recipe HTML"]
+    cache -->|Miss| graphql["GraphQL"]
+    graphql --> services["Backend services"]
+    services --> render["Render and cache"]
+    render --> html
+    browse --> personal["Personal details per request"]
+    browse -.-> optional["Optional content loaded later"]
+```
+
 The cached page contains shared recipe content, ingredients, tags, image URLs, structured metadata and aggregate ratings. It does not contain a reader's identity, permissions, edit controls or personal rating. Authentication remains ahead of Browse; sharing rendered content does not bypass access controls.
 
 Identity, edit controls and personal ratings are fetched separately for the current request. Inspirations and similar recipes use lazy placeholders rather than becoming dependencies of the initial page render. This keeps optional content and personalized interactions out of the shared cache.
@@ -28,6 +41,19 @@ Identity, edit controls and personal ratings are fetched separately for the curr
 ## Search-backed overview pages
 
 Overview pages use search-index hits directly for recipe cards: names, thumbnail URLs and aggregate ratings come from the derived index rather than separate recipe, image and rating lookups for each card. The search index acts as a second read-optimized layer, supporting filtering, sorting and pagination without repeatedly assembling every recipe from its authoritative services.
+
+```mermaid
+flowchart LR
+    request["Overview request"] --> browse["Browse"]
+    browse --> query["GraphQL search query"]
+    query --> search["Search"]
+    search --> index["Derived search index"]
+    index --> hits["Search results"]
+    hits --> response["GraphQL search response"]
+    response --> cards["Browse renders recipe cards"]
+    browse -.-> tags["Tag inventory and availability checks"]
+    tags -.-> gateway["GraphQL"]
+```
 
 Tag labels and categories are enriched through GraphQL's reusable tag inventory. Loading that inventory and checking service availability can still require backend calls; the overview is not entirely independent of other services.
 
