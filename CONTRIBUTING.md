@@ -44,15 +44,7 @@ Run Bazel through `mise run --raw bazel ...`. The wrapper generates `BUILD.bazel
 
 ## Project checks, tests, and formatting
 
-Declare project commands in the second document of `.project.yaml`. Keep their roles separate:
-
-- `generate` produces declared outputs. Bazel `check` and `test` targets both depend on them.
-- `check` compiles, lints, and validates generated outputs; it does not run project-local tests.
-- `test` runs local unit or component tests in the project's devcontainer without requiring the shared application stack. Bazel discovers it independently, including for projects without `check`; CI runs it, but pre-commit does not.
-- `integration` is optional and available only for `category: test` projects; a `-test` directory suffix is not required. The runner executes it in the project's existing test-profile Compose service; the declaration does not create another service. Missing keys are ignored; blank scripts do nothing and produce a warning annotation in GitHub Actions.
-- `format` remains separate from both checks and tests.
-
-Start the development stack before running integration tests.
+See the [project-checks guide](docs/guides/project-checks.md) for command responsibilities and the [testing guide](docs/guides/testing.md) for test placement.
 
 Declare formatting in the second document of `.project.yaml`:
 
