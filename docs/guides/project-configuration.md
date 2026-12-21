@@ -12,9 +12,11 @@ Each project's `.project.yaml` describes its development environment and reposit
 ## Contents
 
 - [Configuration documents](#configuration-documents)
+- [Project category](#project-category)
 - [Project commands](#project-commands)
 - [Formatter configuration](#formatter-configuration)
 - [GraphQL](#graphql)
+- [Integration dependencies](#integration-dependencies)
 - [Shared styling](#shared-styling)
 - [Related documents](#related-documents)
 
@@ -23,6 +25,12 @@ Each project's `.project.yaml` describes its development environment and reposit
 The first document configures the project's devcontainer and shared resources such as volumes and routing. Its [schema](https://raw.githubusercontent.com/dhhyi/devcontainer-creator/dist/language_schema.json) describes the available settings.
 
 The second document declares repository-specific project metadata. See the [project metadata schema](../../.scripts/project-schema.json) for available settings.
+
+## Project category
+
+Every project declares a `category`. The `frontend`, `api` and `backend` categories identify production applications; `test` projects can declare integration tests. The schema also defines `job`, `static` and `tooling` categories for supporting projects.
+
+Production application projects require `startupGroup`. API and backend projects also require `backupRole`. The `authoritative-read-only` and `cleanup-participant` roles require `storageVersion`; other roles must omit it. See the [backup-participant checklist](../production-kubernetes.md#backup-participant-development-checklist) for backup responsibilities.
 
 ## Project commands
 
@@ -53,6 +61,12 @@ Keep formatter configuration and tool/version declarations in the project.
 `graphqlSchema` names the project-relative directory where the canonical GraphQL schema (`recipe-db.graphqls`) is distributed for project tooling. Mocked browser projects that do not use the shared GraphQL mock server must declare it for schema validation. See the [testing guide](testing.md#checking-and-updating-mocks) for validation policy.
 
 Test projects can set `graphqlMock: true` to enable fail-closed routing to the shared GraphQL mock server instead of the real GraphQL service.
+
+## Integration dependencies
+
+`integrationDependencies` declares projects, project categories or `nats` needed by integration tests. Dependencies are resolved transitively, including declarations on application projects. CI uses the resolved dependencies to decide when cached integration results can be reused; incomplete declarations can allow stale results. These declarations do not start services.
+
+When a test project enables `graphqlMock`, its resolved dependencies include the mock and omit the real GraphQL branch; other suites are unaffected. A suite with no resolved dependencies runs without the CI integration cache.
 
 ## Shared styling
 
