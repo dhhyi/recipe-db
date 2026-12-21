@@ -120,7 +120,7 @@ CI checks remain required before merging. Keep `[WIP]` in the title while a PR s
 
 ## Modifying .project.yaml files
 
-When modifying `.project.yaml` files, run `mise run sync` to apply the changes. Do not modify files in .devcontainer directories directly.
+When modifying `.project.yaml` files, follow the [project configuration guidance](docs/guides/project-configuration.md#configuration-documents). Do not modify files in .devcontainer directories directly.
 
 ### Peacock color palette
 
