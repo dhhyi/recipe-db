@@ -109,6 +109,16 @@ async function runSearch() {
   const currentRequest = ++requestId;
   results.replaceChildren();
 
+  const url = new URL(window.location.href);
+  if (query) {
+    url.searchParams.set("q", query);
+  } else {
+    url.searchParams.delete("q");
+  }
+  if (url.href !== window.location.href) {
+    history.replaceState(history.state, "", url);
+  }
+
   if (!query) {
     status.replaceChildren();
     return;
@@ -153,9 +163,24 @@ input.addEventListener("input", () => {
   input._searchTimer = setTimeout(runSearch, 150);
 });
 
-showLoading();
-loadPagefind()
-  .then(() => {
-    if (!input.value.trim()) status.replaceChildren();
-  })
-  .catch(showError);
+function restoreSearch() {
+  clearTimeout(input._searchTimer);
+  input.value = new URL(window.location.href).searchParams.get("q") ?? "";
+  runSearch();
+}
+
+window.addEventListener("popstate", restoreSearch);
+window.addEventListener("pageshow", (event) => {
+  if (event.persisted) restoreSearch();
+});
+
+if (new URL(window.location.href).searchParams.get("q")?.trim()) {
+  restoreSearch();
+} else {
+  showLoading();
+  loadPagefind()
+    .then(() => {
+      if (!input.value.trim()) status.replaceChildren();
+    })
+    .catch(showError);
+}
