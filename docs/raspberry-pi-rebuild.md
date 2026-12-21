@@ -169,54 +169,11 @@ mise exec -- kubectl --kubeconfig "$HOME/.config/recipe-db/kubeconfig/pi.yaml" \
 
 If the existing host and disk are trustworthy and only application data needs replacing, use the [existing-cluster restore cookbook](production-existing-cluster-restore.md) instead of rebuilding. Continue here for a lost or suspect host.
 
-First [authorize Drive interactively on the new Pi](google-drive-authorization.md#1-authorize-on-a-new-pi). No authorized rclone config is restored from operator home. Then follow the [production recovery guide](production-kubernetes.md#fresh-deployment-restore), which explains how to download and verify the backup and its matching release artifact. For a cutover release that must be backed up before sign-off, prepare the private backup inputs for that exact artifact and install them with `backup-configure.yml` before importing when possible; this install leaves the timer disabled. See [restore-owned Pi capture and local rehearsal](production-kubernetes.md#restore-owned-pi-capture-and-local-rehearsal) for the retained-Lease capture and exact-package rehearsal. If the verified package was already downloaded before the rebuild, Drive authorization can wait until backup configuration.
+Authorize Drive on the new Pi using the [Google Drive authorization cookbook](google-drive-authorization.md#1-authorize-on-a-new-pi). No authorized rclone config is restored from operator home. If the verified package was already downloaded before the rebuild, authorization can wait until backup configuration.
 
-Set the paths below to your backup manifest and archive. Use a new directory for restore progress. Restore into the empty cluster—**do not deploy the application first**.
+Follow the [production restore cookbook](cookbooks/production-restore.md#fresh-deployment-restore) to retrieve and verify the backup, restore it into the empty cluster, and complete sign-off. Do not deploy the application first. For a cutover release, that cookbook also owns the required Pi capture and exact-package local rehearsal before sign-off.
 
-During import, restore blocks public application routes. After the required non-mutating reads pass, it exposes the public read-only site but leaves GraphQL in maintenance and retains its Lease pending operator sign-off. Do not bypass the barrier or use ordinary deployment to reopen writes. HTTPS certificate-challenge access is separate from application access; router forwarding need not be disabled solely to run the guarded restore.
-
-Traefik's Let's Encrypt HTTPS certificate and ACME account key are stored separately from application backups. Preserve that state separately or allow certificate reissuance; see [HTTPS certificate operations and recovery](production-kubernetes.md#https-certificate-operations-and-recovery).
-
-Replace `MANIFEST` and `ARCHIVE` with the matching files obtained through the [recovery guide](production-kubernetes.md#fresh-deployment-restore). Leave the remaining lines unchanged.
-
-```sh
-VALUES="$HOME/.config/recipe-db/deployment/pi-values.yaml"
-MANIFEST=/absolute/path/to/backup/manifest.json
-ARCHIVE=/absolute/path/to/backup/snapshot.tar
-BACKUP_ID=$(jq -er .backupId "$MANIFEST")
-STATE="$HOME/.config/recipe-db/backup/restore-$BACKUP_ID"
-KUBECONFIG="$HOME/.config/recipe-db/kubeconfig/pi.yaml" \
-  mise run production-k3d restore "$VALUES" "$MANIFEST" "$ARCHIVE" \
-  "$BACKUP_ID" "$STATE" "RESTORE-$BACKUP_ID"
-```
-
-If restore fails, keep the target isolated and follow the [failure-recovery procedure](production-kubernetes.md#fresh-deployment-restore). Don't copy PVC data, apply rendered manifests, delete data or release a recovery lock manually to force success. A successful command means the restore is awaiting sign-off, not that writes are open:
-
-```sh
-KUBECONFIG="$HOME/.config/recipe-db/kubeconfig/pi.yaml" \
-  mise run production-k3d restore-status "$VALUES" "$STATE"
-HOLDER=$(jq -er .holder "$STATE/restore-state.json")
-```
-
-For a cutover restore, stop here: capturing a Pi backup of the restored release and successfully rehearsing that exact package locally are required before sign-off. Follow the [restore-owned Pi capture and local rehearsal procedure](production-kubernetes.md#restore-owned-pi-capture-and-local-rehearsal). Do not run `restore-reopen` until both steps succeed. For other restores, inspect status and approve reopening only after confirming the intended target, retained Lease, passed read checks and observed maintenance mode:
-
-```sh
-KUBECONFIG="$HOME/.config/recipe-db/kubeconfig/pi.yaml" \
-  mise run production-k3d restore-reopen "$VALUES" "$STATE" "OPEN-RESTORE-$BACKUP_ID-$HOLDER"
-```
-
-If reopening fails or its result is uncertain, inspect status and preserve the state and Lease; do not assume writes stayed blocked or restore the previous backup automatically.
-
-Before sign-off, verify reads:
-
-- Open Recipe DB; view a recipe and its image.
-- Search for a recipe.
-- Verify sign-in if configured.
-
-After separate operator sign-off and reopening, any write check is operator-directed and outside restore. Then verify:
-
-- Edit a recipe and confirm the change appears.
-- Reboot the Pi and confirm Recipe DB becomes accessible again.
+After the restore is accepted and writes are reopened, perform operator-directed write checks, then reboot the Pi and confirm Recipe DB becomes accessible again.
 
 ## 8. Configure automated backups
 

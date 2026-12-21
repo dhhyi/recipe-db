@@ -208,7 +208,7 @@ and mise run production-k3d restore "$VALUES" "$PACKAGE_MANIFEST" "$PACKAGE_ARCH
   "$BACKUP_ID" "$STATE" "RESTORE-$BACKUP_ID" "$MAX_STAGING_BYTES"
 ```
 
-Follow [fresh-deployment restore](production-kubernetes.md#fresh-deployment-restore) for its safety contract and failure handling. Do not deploy the application first, re-import into populated storage, or use an old Pi backup. A successful command is **pending operator sign-off**, not permission to write.
+Follow [fresh-deployment restore](cookbooks/production-restore.md#fresh-deployment-restore) for its safety contract and failure handling. Do not deploy the application first, re-import into populated storage, or use an old Pi backup. A successful command is **pending operator sign-off**, not permission to write.
 
 Inspect the retained restore status and continue only when it reports `awaiting-signoff`, completed import, passed read checks, GraphQL maintenance, public read routes, and no indication that writes may have opened:
 
@@ -230,7 +230,7 @@ Verify production HTTPS, the intended public routes and the private administrati
 
 **Where:** workstation, fish shell, and Raspberry Pi, POSIX shell.
 
-Follow [Restore-owned Pi capture and local rehearsal](production-kubernetes.md#restore-owned-pi-capture-and-local-rehearsal) for the exact commands. It captures the restored cutover release under the pending restore's retained Lease, retrieves that exact Pi-produced package, and rehearses it in a separate empty local cluster.
+Follow [Restore-owned Pi capture and local rehearsal](cookbooks/production-restore.md#restore-owned-pi-capture-and-local-rehearsal) for the exact commands. It captures the restored cutover release under the pending restore's retained Lease, retrieves that exact Pi-produced package, and rehearses it in a separate empty local cluster.
 
 Keep writes blocked and the timer disabled throughout. Continue only when the Pi upload is verified for the restored immutable release, its exact package restores locally with passed read checks, and the original restore is still awaiting sign-off with the same Lease and public read-only maintenance state. Record the exact Pi backup ID for the publication step. Preserve the verified Pi backup and data-free evidence. Follow the linked procedure on failure; it requires operator direction and preserves its clusters and operation state for investigation.
 
@@ -238,7 +238,7 @@ Keep writes blocked and the timer disabled throughout. Continue only when the Pi
 
 **Where:** workstation and Raspberry Pi. Operator approval is required before writes open.
 
-First inspect the restore status and confirm the intended target, retained Lease, passed read checks, public reads and GraphQL maintenance. The operator must explicitly approve opening writes. Use the guarded `restore-reopen` operation from [fresh-deployment restore](production-kubernetes.md#fresh-deployment-restore); do not use ordinary deployment or `backup-exit`. After it succeeds, perform operator-directed write checks and record their outcome. If reopening or a write check fails, inspect status and stop for operator direction; do not infer that writes stayed blocked or restore the old backup automatically.
+First inspect the restore status and confirm the intended target, retained Lease, passed read checks, public reads and GraphQL maintenance. The operator must explicitly approve opening writes. Use the guarded `restore-reopen` operation from [fresh-deployment restore](cookbooks/production-restore.md#verify-and-approve-reopening); do not use ordinary deployment or `backup-exit`. After it succeeds, perform operator-directed write checks and record their outcome. If reopening or a write check fails, inspect status and stop for operator direction; do not infer that writes stayed blocked or restore the old backup automatically.
 
 Before accepting, perform the real public website check described in [Production HTTPS on the Pi](production-kubernetes.md#production-https-on-the-pi): verify the trusted HTTPS hostname and certificate, application routes and read behavior, HTTP-to-HTTPS redirect, and that backend and administrative paths remain private. Do this while reads are available and before recording acceptance. A failed or incomplete website check blocks publication and normal backup scheduling.
 

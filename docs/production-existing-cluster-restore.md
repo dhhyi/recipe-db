@@ -2,7 +2,7 @@
 
 This cookbook is for operators replacing application data on a trustworthy Pi without reinstalling K3s or replacing HTTPS certificates. It covers an idle site, a retained failed-release operation, and a failed restore. For a lost host, suspected compromise of the host, or a suspect disk, use the [Pi rebuild cookbook](raspberry-pi-rebuild.md) instead.
 
-The [operations guide](production-kubernetes.md#fresh-deployment-restore) defines backup verification and empty-storage restore. The [configuration guide](production-configuration.md) defines private operator files. Closeout, reset and restore are separate decisions: none approves the next command.
+The [production restore cookbook](cookbooks/production-restore.md) defines backup verification and the shared empty-storage restore procedure. The [operations guide](production-kubernetes.md) remains the technical reference, and the [configuration guide](production-configuration.md) defines private operator files. Closeout, reset and restore are separate decisions: none approves the next command.
 
 1. [Prepare the recovery](#1-prepare-the-recovery)
 2. [Choose the entry path](#2-choose-the-entry-path)
@@ -16,7 +16,7 @@ Collect any evidence you want to investigate **before resetting**. Reset retains
 
 On the Pi, pause scheduled backups using [Pause scheduled backups](production-release-cookbook.md#pause-scheduled-backups). Keep the timer disabled throughout recovery. Let any running backup finish; do not terminate it or treat a healthy website as permission to release its lock. A retained failed-release operation is handled in step 2 rather than forced through the ordinary idle-maintenance check.
 
-Retrieve the chosen complete archive and manifest using the [backup retrieval procedure](production-kubernetes.md#fresh-deployment-restore), including its historical-backup alternative when necessary. Keep the matching immutable release and images available. Retrieval is not approval to discard current data.
+Retrieve the chosen complete archive and manifest using the [backup retrieval procedure](cookbooks/production-restore.md#retrieve-and-verify-a-backup), including its historical-backup alternative when necessary. Keep the matching immutable release and images available. Retrieval is not approval to discard current data.
 
 Use a clean checkout of the reviewed recovery tooling, with the selected release's Git commit available locally. The recovery commands below use `--release-sources-from-git` to render that exact historical release without switching the tooling checkout or substituting current metadata.
 
@@ -143,7 +143,7 @@ The reset preserves PVC/PV objects and identities, the separate `kube-system` AC
 
 ## 4. Restore and verify the site
 
-Follow the prerequisites and verification contract of the [existing empty-storage restore procedure](production-kubernetes.md#fresh-deployment-restore). For the reset target, use its retained-Lease handoff on the workstation with the same verified manifest, archive, backup ID, unchanged values and private operation directory:
+Follow the prerequisites and verification contract of the [shared empty-storage restore procedure](cookbooks/production-restore.md#restore-into-empty-storage). For the reset target, use its retained-Lease handoff on the workstation with the same verified manifest, archive, backup ID, unchanged values and private operation directory:
 
 ```fish
 mise run production-k3d --release-sources-from-git recovery-restore "$VALUES" "$STATE" "$MANIFEST" \
@@ -160,7 +160,7 @@ mise run production-k3d --release-sources-from-git restore-status "$VALUES" "$ST
 
 Confirm the saved backup, target, successful read checks, Lease ownership, maintenance mode and public read routes. Then separately approve reopening with the exact saved holder:
 
-For a cutover Pi restore, a backup of the restored release and a successful local rehearsal of that exact package are required before sign-off. Follow the [restore-owned Pi capture and local rehearsal procedure](production-kubernetes.md#restore-owned-pi-capture-and-local-rehearsal); it preserves this Lease and keeps writes blocked. Do not run `restore-reopen` until both have succeeded. For other restores, continue only after the remaining acceptance checks.
+For a cutover Pi restore, a backup of the restored release and a successful local rehearsal of that exact package are required before sign-off. Follow the [restore-owned Pi capture and local rehearsal procedure](cookbooks/production-restore.md#restore-owned-pi-capture-and-local-rehearsal); it preserves this Lease and keeps writes blocked. Do not run `restore-reopen` until both have succeeded. For other restores, continue only after the remaining acceptance checks.
 
 ```fish
 set -g HOLDER (jq -er .holder "$STATE/restore-state.json")

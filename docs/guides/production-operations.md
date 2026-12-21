@@ -30,7 +30,7 @@ A successful local rehearsal is not production acceptance.
 - **Develop or run the local stack:** Start with [Getting started](getting-started.md).
 - **Reflash or replace the production Pi:** Follow the [clean Pi rebuild cookbook](../raspberry-pi-rebuild.md). It covers host provisioning and restoring onto the fresh host.
 - **Release an application change:** Use the [production release cookbook](../production-release-cookbook.md) for a routine release. For incompatible infrastructure changes that require a dedicated cutover, use the [production infrastructure cutover cookbook](../production-infrastructure-cutover-cookbook.md) instead.
-- **Restore application data on a trusted existing Pi:** Follow the [existing-cluster restore cookbook](../production-existing-cluster-restore.md). If the host or disk is lost or suspect, use the rebuild cookbook instead. A fresh-host restore is part of that rebuild flow, not an existing-cluster reset.
+- **Restore application data:** For a fresh, empty cluster, follow the [production restore cookbook](../cookbooks/production-restore.md). If replacing the host, start with the [Pi rebuild cookbook](../raspberry-pi-rebuild.md). For replacing data on a trusted existing Pi, use the [existing-cluster restore cookbook](../production-existing-cluster-restore.md); if the host or disk is lost or suspect, rebuild it instead.
 
 ## Supporting references
 
