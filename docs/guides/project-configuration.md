@@ -34,6 +34,8 @@ Every project declares a `category`. The `frontend`, `api` and `backend` categor
 
 Production application projects require `startupGroup`. API and backend projects also require `backupRole`. The `authoritative-read-only` and `cleanup-participant` roles require `storageVersion`; other roles must omit it. See the [backup-participant checklist](../production-kubernetes.md#backup-participant-development-checklist) for backup responsibilities.
 
+Cleanup participants can opt into compaction with `backupCompact`; see [backup cleanup](../production-kubernetes.md#backup-cleanup-job) for details.
+
 ## Project commands
 
 Projects declare their development commands in the second document. These commands have separate responsibilities so checks, tests and formatting can run independently.
