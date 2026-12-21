@@ -51,7 +51,7 @@ Google sign-in is optional. When configured, a browser session is used if no `Au
 
 Google authentication alone does not grant application privileges. Only a configured, verified Google email receives its assigned role. An unconfigured or unverified Google account receives the fixed `anonymous` role, regardless of the role configured for credential-free requests.
 
-For OAuth settings, private credentials and deployment behavior, see [production configuration and recovery](../production-configuration.md) and [production Kubernetes operations](../production-kubernetes.md).
+For OAuth settings, private credentials and deployment behavior, see [production configuration and recovery](production-configuration.md) and [production Kubernetes operations](production-kubernetes.md).
 
 ## Browser write protections
 
@@ -75,7 +75,7 @@ See the [MCP test project](../../mcp-test/README.md) for an example test setup a
 
 GraphQL's accounts policy is the source of application roles for Google accounts, bearer tokens and credential-free requests. The policy is loaded at startup, so changes take effect after GraphQL is restarted or redeployed; in a multi-replica deployment, all serving replicas must use the updated policy.
 
-For operator-held production policy files and their lifecycle, see [production configuration and recovery](../production-configuration.md). For deployment and private-route boundaries, see [production Kubernetes operations](../production-kubernetes.md).
+For operator-held production policy files and their lifecycle, see [production configuration and recovery](production-configuration.md). For deployment and private-route boundaries, see [production Kubernetes operations](production-kubernetes.md).
 
 ## Related documents
 
@@ -83,5 +83,5 @@ For operator-held production policy files and their lifecycle, see [production c
 - [`mcp` project](../../mcp/README.md)
 - [`mcp-test` project](../../mcp-test/README.md)
 - [Testing guide](testing.md)
-- [Production configuration and recovery](../production-configuration.md)
-- [Production Kubernetes operations](../production-kubernetes.md)
+- [Production configuration and recovery](production-configuration.md)
+- [Production Kubernetes operations](production-kubernetes.md)

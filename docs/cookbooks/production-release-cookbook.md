@@ -10,7 +10,7 @@ eleventyNavigation:
 
 This cookbook is for operators releasing Recipe DB to the Pi. It follows the agreed eleven-step release sequence. It covers routine releases, not first-time Pi provisioning or fresh-cluster restore; use the [clean-Pi rebuild cookbook](raspberry-pi-rebuild.md) for those.
 
-The [production image releases guide](production-releases.md) explains the release artifact and registry requirements. The [production configuration guide](production-configuration.md) is authoritative for private inputs and their contents.
+The [production image releases guide](../guides/production-releases.md) explains the release artifact and registry requirements. The [production configuration guide](../guides/production-configuration.md) is authoritative for private inputs and their contents.
 
 Before starting step 1, finish testing the intended candidate website on demo data. Do not start the release sequence until these checks pass.
 
@@ -18,7 +18,7 @@ The cookbook includes an isolated production-backup upgrade rehearsal, but it do
 
 For an infrastructure cutover, use the [production infrastructure cutover cookbook](production-infrastructure-cutover-cookbook.md) instead of this ordinary release sequence. It documents the separate preparation, erasure and restore gates.
 
-For technical deployment and backup boundaries, see [Production Kubernetes operations](production-kubernetes.md).
+For technical deployment and backup boundaries, see [Production Kubernetes operations](../guides/production-kubernetes.md).
 
 **Table of contents**
 
@@ -85,7 +85,7 @@ If the attempt is aborted, leave the schedule disabled while resolving any activ
 
 ### Check backup health
 
-For this release, use the status returned above to check the existing backup without starting a capture or interrupting application operations. Require `verified-upload` or `verified-unchanged`, a non-overdue `lastCheck`, and `maintenanceActive: false`. The uploader reports checks older than 26 hours as `overdue`; see [backup status](production-kubernetes.md#verified-remote-packaging).
+For this release, use the status returned above to check the existing backup without starting a capture or interrupting application operations. Require `verified-upload` or `verified-unchanged`, a non-overdue `lastCheck`, and `maintenanceActive: false`. The uploader reports checks older than 26 hours as `overdue`; see [backup status](../guides/production-kubernetes.md#verified-remote-packaging).
 
 If status is unavailable or unhealthy, investigate and choose the appropriate recovery before proceeding. A retry or capture needed for that investigation is separate from the release sequence. Recheck the timer, service and status above after recovery; continue only when all checks pass.
 
@@ -168,7 +168,7 @@ and git switch --detach "$TOOLING_REVISION"
 and mise install
 ```
 
-Confirm `git rev-parse HEAD` equals `TOOLING_REVISION`. On a new workstation, restore the operator files described in the [production configuration guide](production-configuration.md), including decrypting encrypted files with the age identity. Relative secret-file references in `deployment/pi-values.yaml` resolve from `~/.config/recipe-db/`; existing absolute references work only when those exact files exist and are not rebased automatically. Migrate active private files and encrypted chezmoi sources separately when their paths need updating. Do not copy the generated Pi kubeconfig from another workstation or cluster.
+Confirm `git rev-parse HEAD` equals `TOOLING_REVISION`. On a new workstation, restore the operator files described in the [production configuration guide](../guides/production-configuration.md), including decrypting encrypted files with the age identity. Relative secret-file references in `deployment/pi-values.yaml` resolve from `~/.config/recipe-db/`; existing absolute references work only when those exact files exist and are not rebased automatically. Migrate active private files and encrypted chezmoi sources separately when their paths need updating. Do not copy the generated Pi kubeconfig from another workstation or cluster.
 
 Release and migration commands reuse verified immutable artifact manifests, inventories and image indexes under `$XDG_CACHE_HOME/recipe-db/releases`, defaulting to `~/.cache/recipe-db/releases`. Entries do not expire and may be deleted at any time. Only digest-addressed public release data is cached; source metadata and private inputs are prepared for each command.
 
@@ -198,12 +198,12 @@ Keep the task running in the foreground. It uses the dedicated Pi key and verifi
 
 ### Check Pi infrastructure before rehearsal
 
-Compare the Pi's running K3s version with the candidate's [provisioning target](../provisioning/group_vars/pi.yml). If an upgrade is needed, complete it as separate infrastructure maintenance before step 2:
+Compare the Pi's running K3s version with the candidate's [provisioning target](../../provisioning/group_vars/pi.yml). If an upgrade is needed, complete it as separate infrastructure maintenance before step 2:
 
 1. Verify a recoverable backup, a recovery plan covering Kubernetes state, and an idle backup service with no retained maintenance operation. An application backup alone is not a Kubernetes rollback plan.
-2. Confirm that the planned change preserves the [public ingress boundaries](production-kubernetes.md#public-ingress-boundaries) and check image/chart compatibility before upgrading. Update private deployment and backup values if needed. Keep the image digest and `backup_capture_revision` matched to `OLD_RELEASE`, not the candidate; install changed backup inputs only while backup is idle and outside retained maintenance. Changing private values alone does not update the live HelmChartConfig. If the live configuration is incompatible with the new chart, plan and review its transition before upgrading; do not assume the ingress controller will reconcile successfully.
+2. Confirm that the planned change preserves the [public ingress boundaries](../guides/production-kubernetes.md#public-ingress-boundaries) and check image/chart compatibility before upgrading. Update private deployment and backup values if needed. Keep the image digest and `backup_capture_revision` matched to `OLD_RELEASE`, not the candidate; install changed backup inputs only while backup is idle and outside retained maintenance. Changing private values alone does not update the live HelmChartConfig. If the live configuration is incompatible with the new chart, plan and review its transition before upgrading; do not assume the ingress controller will reconcile successfully.
 3. Review the [provisioning commands](raspberry-pi-rebuild.md#5-provision-the-host) and allow downtime. Pass `-e allow_k3s_upgrade=true` explicitly to the preflight and provisioning invocations; downgrades remain forbidden.
-4. Verify Kubernetes, system components and the existing application are healthy. Follow [Check Traefik after a K3s upgrade](production-kubernetes.md#check-traefik-after-a-k3s-upgrade): a ready old controller or successful installer job alone is not proof the new chart was installed. Stop if the chart, image, rollout or installer outcome does not match. Keep scheduled backups disabled and [verify a fresh backup](#verify-an-ordinary-backup) using the old release's inputs as part of this separate infrastructure maintenance.
+4. Verify Kubernetes, system components and the existing application are healthy. Follow [Check Traefik after a K3s upgrade](../guides/production-kubernetes.md#check-traefik-after-a-k3s-upgrade): a ready old controller or successful installer job alone is not proof the new chart was installed. Stop if the chart, image, rollout or installer outcome does not match. Keep scheduled backups disabled and [verify a fresh backup](#verify-an-ordinary-backup) using the old release's inputs as part of this separate infrastructure maintenance.
 
 Stop on failure. Do not run ordinary provisioning during retained release maintenance. Skip the upgrade when none is needed.
 
@@ -265,7 +265,7 @@ BACKUP_STATUS=$(sudo /usr/local/sbin/recipe-db-backup-upload status --config /et
   && printf '%s\n' "$BACKUP_STATUS" | jq -e '{status, code, backupId, maintenanceActive}'
 ```
 
-Entry stops and disables the scheduled timer, refuses to overlap an active capture, switches GraphQL to read-only maintenance, and retains the operation lock and recovery state while backends continue serving reads. Writes remain blocked. Continue only when status is `maintenance-entered` and `maintenanceActive` is `true`. If entry fails, inspect status before acting: when `maintenanceActive` is `true`, treat the operation as potentially across the access barrier, do not retry entry or proceed, and follow [snapshot recovery](production-kubernetes.md#snapshot-capture). When it is `false`, resolve the reported failure before retrying.
+Entry stops and disables the scheduled timer, refuses to overlap an active capture, switches GraphQL to read-only maintenance, and retains the operation lock and recovery state while backends continue serving reads. Writes remain blocked. Continue only when status is `maintenance-entered` and `maintenanceActive` is `true`. If entry fails, inspect status before acting: when `maintenanceActive` is `true`, treat the operation as potentially across the access barrier, do not retry entry or proceed, and follow [snapshot recovery](../guides/production-kubernetes.md#snapshot-capture). When it is `false`, resolve the reported failure before retrying.
 
 ## 3. Capture and verify the pre-migration backup
 
@@ -275,7 +275,7 @@ With maintenance active, start the existing service on the Pi. The capture tempo
 sudo systemctl start recipe-db-backup.service
 ```
 
-Continue only when the service succeeds. The exact uploader status, remote package identity and hashes are checked once by the step 4 retrieval before staging; the lock and access barrier remain in place, and the timer stays disabled. If upload fails after capture, the site stays unavailable in backup mode; starting the service again retries the same validated snapshot without recapturing. If restoration after a verified upload is interrupted, starting the service again resumes restoration without another capture or upload. If the service fails, inspect uploader status and follow [snapshot recovery](production-kubernetes.md#snapshot-capture) if recovery is required; do not start a new backup or release the lock. Secrets stay outside application backups.
+Continue only when the service succeeds. The exact uploader status, remote package identity and hashes are checked once by the step 4 retrieval before staging; the lock and access barrier remain in place, and the timer stays disabled. If upload fails after capture, the site stays unavailable in backup mode; starting the service again retries the same validated snapshot without recapturing. If restoration after a verified upload is interrupted, starting the service again resumes restoration without another capture or upload. If the service fails, inspect uploader status and follow [snapshot recovery](../guides/production-kubernetes.md#snapshot-capture) if recovery is required; do not start a new backup or release the lock. Secrets stay outside application backups.
 
 **Success:** one complete, locally validated and remotely verified snapshot tied to the old release. The same operation, Lease and GraphQL maintenance barrier remain active, with reads available and writes blocked. Do not run `backup-exit`; it is reserved for an explicit pre-staging exit or recovery.
 
@@ -390,7 +390,7 @@ mise run --raw production-release --pi piadmin@recipe-pi.home release-stage \
   "$VALUES" "$RELEASE" "$BACKUP_STATUS" "VERIFIED-$HOLDER-$BACKUP_STATUS"
 ```
 
-The receipt binds the status and holder to the exact package used by the passing rehearsal; do not run a new capture or repeat an uploader status check to advance staging. Staging validates the immutable candidate against this checkout, stops all workloads, applies the candidate with every Deployment at zero replicas, and retains the old-release state, access barrier and Lease. Continue only when it reports `candidate staged with workloads stopped`. Schema-2 migrators are created as release-specific Jobs with pinned images and are left suspended; staging never runs them. Immediately inspect the candidate's migration Jobs on first staging. The release-specific revision label selects only this candidate. An empty result is expected for a schema-2 inventory with `migrations: []`; a schema-1 inventory's missing metadata does not prove that no migration is needed. See [production image releases](production-releases.md) for the manifest and packaging contract and `mise run test-migrator-packaging`. Do not automatically delete migrator images; retain images needed by active releases, rehearsals, and immediate recovery.
+The receipt binds the status and holder to the exact package used by the passing rehearsal; do not run a new capture or repeat an uploader status check to advance staging. Staging validates the immutable candidate against this checkout, stops all workloads, applies the candidate with every Deployment at zero replicas, and retains the old-release state, access barrier and Lease. Continue only when it reports `candidate staged with workloads stopped`. Schema-2 migrators are created as release-specific Jobs with pinned images and are left suspended; staging never runs them. Immediately inspect the candidate's migration Jobs on first staging. The release-specific revision label selects only this candidate. An empty result is expected for a schema-2 inventory with `migrations: []`; a schema-1 inventory's missing metadata does not prove that no migration is needed. See [production image releases](../guides/production-releases.md) for the manifest and packaging contract and `mise run test-migrator-packaging`. Do not automatically delete migrator images; retain images needed by active releases, rehearsals, and immediate recovery.
 
 ```fish
 set -g NAMESPACE (mise exec -- yq -r '.namespace' "$VALUES")
@@ -463,7 +463,7 @@ This is the explicit exception to workstation-controlled release steps: an opera
 
 First inspect the failed Job, both Leases and every worker using the private commands printed by `release-migration-status`. Confirm the old `recipe-db-deploy` Lease and access barrier remain, and that no migration Job, worker, or other storage user is running or terminating. A disconnected terminal, expired Lease or delete request is not proof of termination. If anything is active or uncertain, stop and resolve it before recovery.
 
-Retrieve the exact complete backup package and sibling manifest recorded by the retained operation's `backupVerification.backupId`, using the private read-only download procedure in [fresh-deployment restore](cookbooks/production-restore.md#retrieve-and-verify-a-backup). Keep both files root-private on the Pi; do not use a partial snapshot, a different backup, production logs, or the candidate artifact. Define absolute paths and confirm the ID from the retained state:
+Retrieve the exact complete backup package and sibling manifest recorded by the retained operation's `backupVerification.backupId`, using the private read-only download procedure in [fresh-deployment restore](production-restore.md#retrieve-and-verify-a-backup). Keep both files root-private on the Pi; do not use a partial snapshot, a different backup, production logs, or the candidate artifact. Define absolute paths and confirm the ID from the retained state:
 
 In the **Pi `piadmin` shell**, set these Pi-local variables; workstation variables do not carry into this shell:
 
@@ -497,7 +497,7 @@ sudo /usr/local/sbin/recipe-db-backup-capture recovery release-migration-recover
 
 The command revalidates the package against the retained coordinated pre-migration snapshot, checks the previous immutable release and retained configuration/credentials, verifies all owned bound PVCs and stopped workers, and pulls every previous-release workload/infrastructure image before clearing any data. It then clears only the configured PVC data roots and restores the complete snapshot through the normal importer, rebuilding derived state and checking readiness while the barrier and Lease remain. This includes services whose migration already succeeded. Credentials, configuration, backups and private operation diagnostics are preserved. No versions are stamped and no migrator is rerun.
 
-On verified success, the candidate is recorded as aborted and the command prints a separate exact `release-recovery-reopen` command. Reopening requires a second explicit operator decision and takes the same exclusive command claim; recovery never opens public access automatically. After reopening and recorded ownership release, the uploader reports `maintenanceActive: false` and archives the recovery state and retained credentials before the next capture. Keep the previous release's backup configuration, run and verify an explicit capture, then use the existing [backup-enable playbook](../provisioning/backup-enable.yml) to approve resuming scheduled backups; the recovery command does not enable the timer itself. During recovery an in-cluster shutdown guard monitors the command heartbeat independently of the workstation, refreshes its projected authentication token per request, and acknowledges client pulses. If the command or host disappears, the guard stops recovery workloads and storage helpers after roughly 30–60 seconds without heartbeat, leaving access blocked and ownership retained. It verifies worker termination and remains armed through cleanup until explicitly stopped; a live command also terminates when its guard or heartbeat is lost, including when an active guard stops acknowledging pulses for 20 seconds. Reopening refuses any surviving guard Job or Pod. API failures can delay shutdown: inspect the guard Job and verify worker termination rather than assuming a timeout proves it.
+On verified success, the candidate is recorded as aborted and the command prints a separate exact `release-recovery-reopen` command. Reopening requires a second explicit operator decision and takes the same exclusive command claim; recovery never opens public access automatically. After reopening and recorded ownership release, the uploader reports `maintenanceActive: false` and archives the recovery state and retained credentials before the next capture. Keep the previous release's backup configuration, run and verify an explicit capture, then use the existing [backup-enable playbook](../../provisioning/backup-enable.yml) to approve resuming scheduled backups; the recovery command does not enable the timer itself. During recovery an in-cluster shutdown guard monitors the command heartbeat independently of the workstation, refreshes its projected authentication token per request, and acknowledges client pulses. If the command or host disappears, the guard stops recovery workloads and storage helpers after roughly 30–60 seconds without heartbeat, leaving access blocked and ownership retained. It verifies worker termination and remains armed through cleanup until explicitly stopped; a live command also terminates when its guard or heartbeat is lost, including when an active guard stops acknowledging pulses for 20 seconds. Reopening refuses any surviving guard Job or Pod. API failures can delay shutdown: inspect the guard Job and verify worker termination rather than assuming a timeout proves it.
 
 If cleanup failed, `safeToRetry` records historical cleanup safety, not permanent authorization or prohibition. Resolve the failure and stop every worker, including stateless or terminating GraphQL Pods; the guard remains armed until they are gone. Status recommends another full recovery only after fresh ownership, complete-package, worker and barrier checks. A retry still requires the new attempt-specific `CLEAR-AND-RESTORE` approval.
 
@@ -655,7 +655,7 @@ set -g BACKUP_CONFIG_FILES "$HOME/.config/recipe-db/backup/backup-release-ref" \
 set -g BACKUP_CONFIG_MESSAGE "Align Recipe DB backup inputs for $RC_TAG"
 ```
 
-Follow [Sync production backup inputs to dotfiles](cookbooks/production-backup-dotfiles.md), then return here to install the aligned reference.
+Follow [Sync production backup inputs to dotfiles](production-backup-dotfiles.md), then return here to install the aligned reference.
 
 #### Install the aligned release backup reference
 
@@ -680,7 +680,7 @@ Require a successful play recap. This narrowly scoped operation checks the exact
 
 This branch is for a completed empty-storage restore, not a retained release. Require `maintenanceActive: false` and an unlocked, verified application before changing backup inputs. Do not run `release-backup-align.yml`, release acceptance or publication against an archived operation.
 
-Update the [operator-managed inputs](production-configuration.md#private-workstation-directory): `backup/backup-release-ref` must contain the restored immutable artifact, and the provisioning inventory's `backup_capture_revision` must select the reviewed capture tooling. Keep the application secret inputs and Drive authorization unchanged.
+Update the [operator-managed inputs](../guides/production-configuration.md#private-workstation-directory): `backup/backup-release-ref` must contain the restored immutable artifact, and the provisioning inventory's `backup_capture_revision` must select the reviewed capture tooling. Keep the application secret inputs and Drive authorization unchanged.
 
 In workstation fish, select these two managed files and the restore commit message:
 
@@ -690,7 +690,7 @@ set -g BACKUP_CONFIG_FILES "$HOME/.config/recipe-db/backup/backup-release-ref" \
 set -g BACKUP_CONFIG_MESSAGE "Sync Recipe DB backup inputs after restore"
 ```
 
-Follow [Sync production backup inputs to dotfiles](cookbooks/production-backup-dotfiles.md), then return here to install them.
+Follow [Sync production backup inputs to dotfiles](production-backup-dotfiles.md), then return here to install them.
 
 From workstation fish, open the dedicated operator provisioning container:
 

@@ -8,7 +8,7 @@ eleventyNavigation:
 
 # Search recovery cookbook
 
-Use this cookbook to inspect or rebuild the derived recipe and tag search indexes. It does not replace the [production backup and restore lifecycle](../production-kubernetes.md).
+Use this cookbook to inspect or rebuild the derived recipe and tag search indexes. It does not replace the [production backup and restore lifecycle](../guides/production-kubernetes.md).
 
 ## Contents
 
@@ -46,7 +46,7 @@ Keep the tunnel running, then select it in another workstation terminal:
 set search_url http://127.0.0.1:3002
 ```
 
-Keep the tunnel private and close it when finished. Do not copy development credentials into production; see [production credential ownership](../production-configuration.md#input-ownership-and-recovery).
+Keep the tunnel private and close it when finished. Do not copy development credentials into production; see [production credential ownership](../guides/production-configuration.md#input-ownership-and-recovery).
 
 ## Inspect recipe status
 
@@ -135,4 +135,4 @@ docker compose start search
 
 - [Search and indexing guide](../guides/search.md)
 - [`search` project](../../search/README.md)
-- [Production Kubernetes operations](../production-kubernetes.md)
+- [Production Kubernetes operations](../guides/production-kubernetes.md)

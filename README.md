@@ -20,7 +20,7 @@ The project follows some core principles:
 - [Shared styling](docs/guides/shared-styling.md) across all user-facing technologies.
 - Developer support with [swap-in devcontainers](docs/guides/getting-started.md#project-devcontainers) and [demo-data](demo-data/README.md).
 - [Layered testing](docs/guides/testing.md).
-- Efficient [static code analysis and formatting](CONTRIBUTING.md#project-checks-tests-and-formatting), backed by [Bazel build caching](docs/bazel-cache-artifacts.md).
+- Efficient [static code analysis and formatting](CONTRIBUTING.md#project-checks-tests-and-formatting), backed by [Bazel build caching](docs/guides/bazel-cache-artifacts.md).
 
 # Documentation
 

@@ -49,4 +49,4 @@ The Publish job logs distinguish cache misses, rejected snapshots and operationa
 ## Related documents
 
 - [Application release artifacts](production-releases.md)
-- [GHCR housekeeping workflow](../.github/workflows/ghcr-housekeeping.yaml)
+- [GHCR housekeeping workflow](../../.github/workflows/ghcr-housekeeping.yaml)

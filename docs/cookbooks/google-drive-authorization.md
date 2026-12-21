@@ -10,7 +10,7 @@ eleventyNavigation:
 
 Use this cookbook to give a new Pi access to Google Drive backups, or restore access when its authorization stops working.
 
-For a new Pi, provision the host first using the [rebuild cookbook](raspberry-pi-rebuild.md). The [configuration guide](production-configuration.md#input-ownership-and-recovery) explains which credentials you need. After authorization, follow the [release cookbook](production-release-cookbook.md) to configure and enable backups.
+For a new Pi, provision the host first using the [rebuild cookbook](raspberry-pi-rebuild.md). The [configuration guide](../guides/production-configuration.md#input-ownership-and-recovery) explains which credentials you need. After authorization, follow the [release cookbook](production-release-cookbook.md) to configure and enable backups.
 
 **Table of contents**
 

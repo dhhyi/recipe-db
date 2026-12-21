@@ -8,7 +8,7 @@ eleventyNavigation:
 
 # Production image releases
 
-This guide explains how to identify and rely on a production release artifact. For ordered release steps, use the [production release cookbook](production-release-cookbook.md); for an infrastructure cutover, use the [cutover cookbook](production-infrastructure-cutover-cookbook.md).
+This guide explains how to identify and rely on a production release artifact. For ordered release steps, use the [production release cookbook](../cookbooks/production-release-cookbook.md); for an infrastructure cutover, use the [cutover cookbook](../cookbooks/production-infrastructure-cutover-cookbook.md).
 
 **Table of contents**
 
@@ -28,7 +28,7 @@ Do not deploy by a discovery tag such as `sha-<revision>` or a compatibility tag
 
 ## Get and verify a release
 
-The [production release cookbook](production-release-cookbook.md) defines the normal release sequence and its acceptance gates. For a reviewed infrastructure cutover, follow [step 1 of the cutover cookbook](production-infrastructure-cutover-cookbook.md#1-prepare-the-candidate-and-recovery-inputs) to retrieve the exact candidate artifact and verify its source revision before proceeding.
+The [production release cookbook](../cookbooks/production-release-cookbook.md) defines the normal release sequence and its acceptance gates. For a reviewed infrastructure cutover, follow [step 1 of the cutover cookbook](../cookbooks/production-infrastructure-cutover-cookbook.md#1-prepare-the-candidate-and-recovery-inputs) to retrieve the exact candidate artifact and verify its source revision before proceeding.
 
 If publication reports an error, do not infer success from a tag or a partially uploaded image. Stop and resolve the publication result using the applicable cookbook before changing production.
 

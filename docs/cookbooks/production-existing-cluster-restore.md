@@ -10,7 +10,7 @@ eleventyNavigation:
 
 This cookbook is for operators replacing application data on a trustworthy Pi without reinstalling K3s or replacing HTTPS certificates. It covers an idle site, a retained failed-release operation, and a failed restore. For a lost host, suspected compromise of the host, or a suspect disk, use the [Pi rebuild cookbook](raspberry-pi-rebuild.md) instead.
 
-The [production restore cookbook](cookbooks/production-restore.md) defines backup verification and the shared empty-storage restore procedure. The [operations guide](production-kubernetes.md) remains the technical reference, and the [configuration guide](production-configuration.md) defines private operator files. Closeout, reset and restore are separate decisions: none approves the next command.
+The [production restore cookbook](production-restore.md) defines backup verification and the shared empty-storage restore procedure. The [operations guide](../guides/production-kubernetes.md) remains the technical reference, and the [configuration guide](../guides/production-configuration.md) defines private operator files. Closeout, reset and restore are separate decisions: none approves the next command.
 
 **Table of contents**
 
@@ -26,7 +26,7 @@ Collect any evidence you want to investigate **before resetting**. Reset retains
 
 On the Pi, pause scheduled backups using [Pause scheduled backups](production-release-cookbook.md#pause-scheduled-backups). Keep the timer disabled throughout recovery. Let any running backup finish; do not terminate it or treat a healthy website as permission to release its lock. A retained failed-release operation is handled in step 2 rather than forced through the ordinary idle-maintenance check.
 
-Retrieve the chosen complete archive and manifest using the [backup retrieval procedure](cookbooks/production-restore.md#retrieve-and-verify-a-backup), including its historical-backup alternative when necessary. Keep the matching immutable release and images available. Retrieval is not approval to discard current data.
+Retrieve the chosen complete archive and manifest using the [backup retrieval procedure](production-restore.md#retrieve-and-verify-a-backup), including its historical-backup alternative when necessary. Keep the matching immutable release and images available. Retrieval is not approval to discard current data.
 
 Use a clean checkout of the reviewed recovery tooling, with the selected release's Git commit available locally. The recovery commands below use `--release-sources-from-git` to render that exact historical release without switching the tooling checkout or substituting current metadata.
 
@@ -145,7 +145,7 @@ The reset preserves PVC/PV objects and identities, the separate `kube-system` AC
 
 ## 4. Restore and verify the site
 
-Follow the prerequisites and verification contract of the [shared empty-storage restore procedure](cookbooks/production-restore.md#restore-into-empty-storage). For the reset target, use its retained-Lease handoff on the workstation with the same verified manifest, archive, backup ID, unchanged values and private operation directory:
+Follow the prerequisites and verification contract of the [shared empty-storage restore procedure](production-restore.md#restore-into-empty-storage). For the reset target, use its retained-Lease handoff on the workstation with the same verified manifest, archive, backup ID, unchanged values and private operation directory:
 
 ```fish
 mise run production-k3d --release-sources-from-git recovery-restore "$VALUES" "$STATE" "$MANIFEST" \
@@ -162,7 +162,7 @@ mise run production-k3d --release-sources-from-git restore-status "$VALUES" "$ST
 
 Confirm the saved backup, target, successful read checks, Lease ownership, maintenance mode and public read routes. Then separately approve reopening with the exact saved holder:
 
-For a cutover Pi restore, a backup of the restored release and a successful local rehearsal of that exact package are required before sign-off. Follow the [restore-owned Pi capture and local rehearsal procedure](cookbooks/production-restore.md#restore-owned-pi-capture-and-local-rehearsal); it preserves this Lease and keeps writes blocked. Do not run `restore-reopen` until both have succeeded. For other restores, continue only after the remaining acceptance checks.
+For a cutover Pi restore, a backup of the restored release and a successful local rehearsal of that exact package are required before sign-off. Follow the [restore-owned Pi capture and local rehearsal procedure](production-restore.md#restore-owned-pi-capture-and-local-rehearsal); it preserves this Lease and keeps writes blocked. Do not run `restore-reopen` until both have succeeded. For other restores, continue only after the remaining acceptance checks.
 
 ```fish
 set -g HOLDER (jq -er .holder "$STATE/restore-state.json")
@@ -172,7 +172,7 @@ mise run production-k3d --release-sources-from-git restore-reopen "$VALUES" "$ST
 
 The command records that writes may open before switching GraphQL to production and releases ownership only after success. After sign-off, the operator may perform directed write checks outside restore. A reachable home page alone is not acceptance.
 
-Keep the backup timer disabled. Follow [backup-input installation after standalone restore](production-release-cookbook.md#install-backup-inputs-after-a-standalone-restore) to match the restored release, [sync the backup inputs to private dotfiles](cookbooks/production-backup-dotfiles.md), install the inputs and verify a **fresh off-device backup** before schedule re-enable. This recovery is not a new release: do not run release acceptance, publication or retained-release alignment commands against the closed operation. Preserve an intentionally paused schedule.
+Keep the backup timer disabled. Follow [backup-input installation after standalone restore](production-release-cookbook.md#install-backup-inputs-after-a-standalone-restore) to match the restored release, [sync the backup inputs to private dotfiles](production-backup-dotfiles.md), install the inputs and verify a **fresh off-device backup** before schedule re-enable. This recovery is not a new release: do not run release acceptance, publication or retained-release alignment commands against the closed operation. Preserve an intentionally paused schedule.
 
 ## 5. Recover from a failure
 
