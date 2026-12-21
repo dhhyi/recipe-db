@@ -14,13 +14,15 @@ Each project's `.project.yaml` describes its development environment and reposit
 - [Configuration documents](#configuration-documents)
 - [Project commands](#project-commands)
 - [Formatter configuration](#formatter-configuration)
+- [GraphQL](#graphql)
+- [Shared styling](#shared-styling)
 - [Related documents](#related-documents)
 
 ## Configuration documents
 
-The first document configures the project's devcontainer. Its [schema](https://raw.githubusercontent.com/dhhyi/devcontainer-creator/dist/language_schema.json) describes the available development environment settings.
+The first document configures the project's devcontainer and shared resources such as volumes and routing. Its [schema](https://raw.githubusercontent.com/dhhyi/devcontainer-creator/dist/language_schema.json) describes the available settings.
 
-The second document declares repository-specific project metadata. See the [project metadata schema](../../.scripts/project-schema.json) for available settings. The [shared styling guide](shared-styling.md#contributing-frontend-styles) explains the styling declarations.
+The second document declares repository-specific project metadata. See the [project metadata schema](../../.scripts/project-schema.json) for available settings.
 
 ## Project commands
 
@@ -46,8 +48,19 @@ Checks must not modify checkout files. Prefer a formatter's native verification 
 
 Keep formatter configuration and tool/version declarations in the project.
 
+## GraphQL
+
+`graphqlSchema` names the project-relative directory where the canonical GraphQL schema (`recipe-db.graphqls`) is distributed for project tooling. Mocked browser projects that do not use the shared GraphQL mock server must declare it for schema validation. See the [testing guide](testing.md#checking-and-updating-mocks) for validation policy.
+
+Test projects can set `graphqlMock: true` to enable fail-closed routing to the shared GraphQL mock server instead of the real GraphQL service.
+
+## Shared styling
+
+Frontends that load the shared stylesheet declare the existing project-relative files or directories containing their utility classes in `tailwind.sources`. `tailwind.ignore` excludes project-relative paths or globs from scanning and the Design build context. See the [shared styling guide](shared-styling.md) for how frontends use the stylesheet.
+
 ## Related documents
 
 - [Getting started](getting-started.md)
 - [Project checks](project-checks.md)
+- [Shared styling](shared-styling.md)
 - [Testing guide](testing.md)

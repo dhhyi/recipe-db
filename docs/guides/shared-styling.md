@@ -23,7 +23,7 @@ The Design build gathers the Tailwind utilities used across participating fronte
 
 ## Contributing frontend styles
 
-A frontend that loads the shared stylesheet declares the files or directories containing its utility classes in `tailwind.sources` in the second document of its `.project.yaml`. The `tailwind.ignore` entries exclude project-relative paths or globs from scanning and the Design build context. For an example, see [`browse/.project.yaml`](../../browse/.project.yaml).
+Frontends that use the shared stylesheet [declare their styling sources](project-configuration.md#shared-styling) in their project configuration.
 
 Synchronizing these declarations makes the frontend sources available to the Design build and updates the Tailwind sources it scans. Follow the [generated source synchronization guidance](../../CONTRIBUTING.md#generated-source-synchronization) after changing them; rebuilding Design then includes the utilities found in the declared sources.
 

@@ -193,7 +193,7 @@ Keep exhaustive logic cases in unit tests, browser-specific cases in mocked brow
 
 The shared GraphQL mock server validates actual operations and mock responses against its distributed schema during browser tests. Projects using it may rely on this runtime validation rather than duplicating it in `check`. Run all mocked browser tests in CI so their mocks are validated.
 
-Other mocked browser projects must declare `graphqlSchema` in their metadata and use a GraphQL parser and schema-aware validator to validate queries, mutations and response data against the distributed schema, including selected fields and their types. Explicit mock documents can be validated in `check`; mocks identified by operation name and variables must be validated against the actual request document during browser tests, without requiring the application's operations file. Checking JSON syntax or matching field names alone is not sufficient. See the [schema distribution](../../CONTRIBUTING.md#generated-source-synchronization) and [project script contract](project-configuration.md#project-commands).
+Other mocked browser projects must [declare the schema](project-configuration.md#graphql) and use a GraphQL parser and schema-aware validator to validate queries, mutations and response data against the distributed schema, including selected fields and their types. Explicit mock documents can be validated in `check`; mocks identified by operation name and variables must be validated against the actual request document during browser tests, without requiring the application's operations file. Checking JSON syntax or matching field names alone is not sufficient. See the [schema distribution](../../CONTRIBUTING.md#generated-source-synchronization) and [project script contract](project-configuration.md#project-commands).
 
 A GraphQL response can contain both data and errors. Compose mocks to reflect real backend responses, including scenarios where some data is available despite an error.
 
@@ -253,7 +253,7 @@ Asset and configuration checks, such as PWA icon dimensions or provisioning inpu
 
 Keep fixtures and test tooling simple. Prefer application tests that exercise them over separate tests of test infrastructure. Add focused infrastructure tests only when they protect a meaningful risk not already covered by application tests; avoid exhaustive meta-testing.
 
-Set `graphqlMock: true` for fail-closed GraphQL mock routing.
+See [project configuration](project-configuration.md#graphql) for fail-closed GraphQL mock routing.
 
 ## Test credentials
 
