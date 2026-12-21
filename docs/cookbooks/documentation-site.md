@@ -43,7 +43,7 @@ eleventyNavigation:
 ---
 ```
 
-`key` is a unique navigation label. Set `parent` to `Guides` or `Cookbooks` for those documents. Project pages use `"Projects: Frontend"`, `"Projects: Backend"`, `"Projects: API & Infrastructure"`, or `"Projects: Testing"`; these appear under Projects without the prefix. Guides and Cookbooks support two navigation levels; Projects supports three. `order` is an optional number. The Projects overview is linked as Overview in its dropdown. Unpublished documents do not appear in navigation.
+`key` is a unique navigation label. Guide pages use `"Guides: Development"`, `"Guides: Frontend"`, `"Guides: Architecture & APIs"`, or `"Guides: Operations"`. Set `parent` to `Cookbooks` for cookbooks. Project pages use `"Projects: Frontend"`, `"Projects: Backend"`, `"Projects: API & Infrastructure"`, or `"Projects: Testing"`; categories appear without their prefix. Guides and Projects support three navigation levels; Cookbooks supports two. `order` is an optional number. The Projects overview is linked as Overview in its dropdown. Unpublished documents do not appear in navigation.
 
 Published pages show breadcrumbs above their title using this hierarchy, except on Home and the Projects overview. Home is omitted from trails, categories without a page remain unlinked, and the current document is unlinked. Breadcrumbs are generated automatically; do not add them to source Markdown.
 

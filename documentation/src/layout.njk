@@ -70,7 +70,7 @@
           }
         }
 
-        details[name="project-category"][open] > summary > span {
+        details[name$="-category"][open] > summary > span {
           transform: rotate(90deg);
         }
       }
@@ -126,11 +126,11 @@
                     {% for child in item.children %}
                       {% if child.children.length %}
                         <li class="block">
-                          <details class="m-0" name="project-category">
+                          <details class="m-0" name="{{ item.title | lower }}-category">
                             <summary role="button" class="p-0"><span aria-hidden="true" class="inline-block me-2">&rsaquo;</span>{{ child.title }}</summary>
                             <ul class="block pl-3">
-                              {% for project in child.children %}
-                                <li class="block"><a href="/documentation{{ project.url }}"{% if page.url == project.url %} aria-current="page"{% endif %}><code>{{ project.title }}</code></a></li>
+                              {% for entry in child.children %}
+                                <li class="block"><a href="/documentation{{ entry.url }}"{% if page.url == entry.url %} aria-current="page"{% endif %}>{% if item.title == "Projects" %}<code>{{ entry.title }}</code>{% else %}{{ entry.title }}{% endif %}</a></li>
                               {% endfor %}
                             </ul>
                           </details>

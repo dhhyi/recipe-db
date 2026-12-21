@@ -2,7 +2,8 @@
 publish: true
 eleventyNavigation:
   key: Bazel cache
-  parent: Guides
+  parent: "Guides: Development"
+  order: 7
 ---
 
 # Bazel disk-cache workflow artifacts

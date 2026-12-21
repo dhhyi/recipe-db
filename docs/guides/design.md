@@ -2,7 +2,8 @@
 publish: true
 eleventyNavigation:
   key: Design guidelines
-  parent: Guides
+  parent: "Guides: Frontend"
+  order: 1
 ---
 
 # Design guidelines

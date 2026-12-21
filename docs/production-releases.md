@@ -2,7 +2,8 @@
 publish: true
 eleventyNavigation:
   key: Production image releases
-  parent: Guides
+  parent: "Guides: Operations"
+  order: 4
 ---
 
 # Production image releases

@@ -2,7 +2,8 @@
 publish: true
 eleventyNavigation:
   key: Project configuration
-  parent: Guides
+  parent: "Guides: Development"
+  order: 4
 ---
 
 # Project configuration

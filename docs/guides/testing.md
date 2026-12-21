@@ -2,8 +2,8 @@
 publish: true
 eleventyNavigation:
   key: Testing
-  parent: Guides
-  order: 2
+  parent: "Guides: Development"
+  order: 6
 ---
 
 # Testing guide

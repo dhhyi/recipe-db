@@ -2,7 +2,8 @@
 publish: true
 eleventyNavigation:
   key: Production Kubernetes
-  parent: Guides
+  parent: "Guides: Operations"
+  order: 3
 ---
 
 # Production Kubernetes operations

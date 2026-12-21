@@ -2,7 +2,8 @@
 publish: true
 eleventyNavigation:
   key: Dependency security updates
-  parent: Guides
+  parent: "Guides: Development"
+  order: 8
 ---
 
 # Dependency security updates

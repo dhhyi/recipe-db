@@ -2,7 +2,8 @@
 publish: true
 eleventyNavigation:
   key: Image handling
-  parent: Guides
+  parent: "Guides: Frontend"
+  order: 3
 ---
 
 # Image handling

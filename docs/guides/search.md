@@ -2,7 +2,8 @@
 publish: true
 eleventyNavigation:
   key: Search and indexing
-  parent: Guides
+  parent: "Guides: Architecture & APIs"
+  order: 4
 ---
 
 # Search and indexing

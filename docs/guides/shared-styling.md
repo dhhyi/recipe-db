@@ -2,7 +2,8 @@
 publish: true
 eleventyNavigation:
   key: Shared styling
-  parent: Guides
+  parent: "Guides: Frontend"
+  order: 2
 ---
 
 # Shared styling

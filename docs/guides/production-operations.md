@@ -2,7 +2,8 @@
 publish: true
 eleventyNavigation:
   key: Production operations
-  parent: Guides
+  parent: "Guides: Operations"
+  order: 1
 ---
 
 # Production operations

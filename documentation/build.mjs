@@ -114,6 +114,13 @@ const keys = new Map();
 const routes = new Map();
 const navigationGroups = new Map([
   ["Guides", { order: 2 }],
+  ["Guides: Development", { title: "Development", parent: "Guides", order: 1 }],
+  ["Guides: Frontend", { title: "Frontend", parent: "Guides", order: 2 }],
+  [
+    "Guides: Architecture & APIs",
+    { title: "Architecture & APIs", parent: "Guides", order: 3 },
+  ],
+  ["Guides: Operations", { title: "Operations", parent: "Guides", order: 4 }],
   ["Cookbooks", { order: 3 }],
   ["Projects: Frontend", { title: "Frontend", parent: "Projects", order: 1 }],
   [
@@ -175,7 +182,7 @@ for (const source of files.sort()) {
       !navigationGroups.has(nav.parent))
   ) {
     throw new Error(
-      `${source}: navigation must be Home or Projects, or belong to Guides, Cookbooks, Projects, or a project subcategory`,
+      `${source}: navigation must be Home or Projects, or belong to Guides, Cookbooks, Projects, or a guide or project subcategory`,
     );
   }
   if (keys.has(nav.key) || navigationGroups.has(nav.key))
@@ -211,7 +218,7 @@ for (const page of pages.values()) {
     rootKey = parent;
     parent = ancestor.parent;
   }
-  const maximumDepth = rootKey === "Projects" ? 3 : 2;
+  const maximumDepth = ["Guides", "Projects"].includes(rootKey) ? 3 : 2;
   if (depth > maximumDepth)
     throw new Error(
       `${page.source}: navigation exceeds ${maximumDepth} levels for ${rootKey}`,

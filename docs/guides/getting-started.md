@@ -2,7 +2,8 @@
 publish: true
 eleventyNavigation:
   key: Getting started
-  parent: Guides
+  parent: "Guides: Development"
+  order: 1
 ---
 
 # Getting started

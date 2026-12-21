@@ -2,7 +2,8 @@
 publish: true
 eleventyNavigation:
   key: Browse caching
-  parent: Guides
+  parent: "Guides: Frontend"
+  order: 4
 ---
 
 # Browse caching

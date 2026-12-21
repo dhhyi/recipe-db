@@ -2,8 +2,8 @@
 publish: true
 eleventyNavigation:
   key: Authentication and authorization
-  parent: Guides
-  order: 3
+  parent: "Guides: Architecture & APIs"
+  order: 2
 ---
 
 # Authentication and authorization
