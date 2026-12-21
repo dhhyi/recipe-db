@@ -40,26 +40,11 @@ Run `mise run sync-tailwind` to synchronize shared Tailwind sources. See the [sh
 
 ## Bazel rule freshness
 
-Run Bazel through `mise run --raw bazel ...`. The wrapper generates `BUILD.bazel` only when it is missing; it does not check whether an existing file is current. After switching branches or changing project metadata, file membership, generator logic, or other generation inputs, run `mise run --raw generate-bazel-build` when current rules are required. Pre-commit and CI regenerate rules explicitly before their checks. Direct Bazel or Bazelisk invocations bypass the missing-file safeguard.
+See the [project-checks guide](docs/guides/project-checks.md#bazel-checks) for Bazel rule freshness.
 
 ## Project checks, tests, and formatting
 
-See the [project-checks guide](docs/guides/project-checks.md) for command responsibilities and the [testing guide](docs/guides/testing.md) for test placement.
-
-Declare formatting in the second document of `.project.yaml`:
-
-```yaml
-format:
-  - check: zig fmt --check $argv
-    apply: zig fmt $argv
-    files: ["**/*.zig"]
-```
-
-`mise run --raw in-devcontainer <project> format-check` checks formatting; `format` applies it. Both commands receive the same sorted, project-relative files as fish `$argv`. Globs use Git's `:(glob)` semantics, include tracked and non-ignored untracked files, and exclude deleted files.
-
-Declare `format` as an ordered list of formatter entries. Each entry has its own `check`, `apply`, and `files`, so mixed-language projects can run the appropriate tool only on its selected files. Format checks and applies run sequentially in list order, both directly and through the single project-level Bazel format target.
-
-Checks must not modify checkout files. Prefer a formatter's native non-mutating verification mode for each entry's `check`. When a formatter has no verification mode, declare `check: format-check-copy $format_apply $argv`: it runs that entry's `apply` command on temporary source/configuration copies inside the devcontainer and compares the selected files. CI only checks. Keep formatter configuration and tool/version declarations in the project so their changes invalidate its check; root documentation does not. For formatters that only accept a whole project, use `format-apply-copy 'formatter command' $argv` to copy back only selected files, paired with `format-check-copy 'formatter command' $argv`.
+See the [project-configuration guide](docs/guides/project-configuration.md#project-commands) for command declarations, the [project-checks guide](docs/guides/project-checks.md) for running checks and the [testing guide](docs/guides/testing.md) for test placement.
 
 ## Dependency security updates
 

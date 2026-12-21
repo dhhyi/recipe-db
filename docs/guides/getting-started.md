@@ -50,7 +50,7 @@ The [project overview](../projects.md) links to the individual projects.
 
 ## Integration tests
 
-Integration suites run as standalone Compose jobs against the development stack. Use a ready, disposable stack: tests may modify or delete its data. The [project-checks guide](project-checks.md) describes command roles; integration-test project READMEs provide execution instructions and suite-specific prerequisites.
+Integration suites run as standalone Compose jobs against the development stack. Use a ready, disposable stack: tests may modify or delete its data. The [project-configuration guide](project-configuration.md#project-commands) describes command roles; integration-test project READMEs provide execution instructions and suite-specific prerequisites.
 
 The browser-based end-to-end suite is in the [`e2e-test` project](../../e2e-test/README.md). The [testing guide](testing.md) explains test placement and validation policy.
 
@@ -59,6 +59,7 @@ The browser-based end-to-end suite is in the [`e2e-test` project](../../e2e-test
 - [Project overview](../projects.md)
 - [Contributing](../../CONTRIBUTING.md)
 - [Project-checks guide](project-checks.md)
+- [Project-configuration guide](project-configuration.md)
 - [Testing guide](testing.md)
 - [`demo-data` project](../../demo-data/README.md)
 - [`e2e-test` project](../../e2e-test/README.md)

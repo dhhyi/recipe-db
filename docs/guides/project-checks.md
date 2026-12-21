@@ -7,27 +7,34 @@ eleventyNavigation:
 
 # Project checks
 
-Projects declare their development commands in the second document of `.project.yaml`. These commands have separate responsibilities so checks, tests and formatting can run independently.
+Project checks run in the project's devcontainer. The [project-configuration guide](project-configuration.md#project-commands) describes the commands projects declare.
 
 ## Contents
 
-- [Command roles](#command-roles)
+- [Running checks](#running-checks)
+- [Bazel checks](#bazel-checks)
 - [Related documents](#related-documents)
 
-## Command roles
+## Running checks
 
-| Command | Responsibility |
-| --- | --- |
-| `generate` | Produce declared outputs. Bazel's `check` and `test` targets depend on these outputs. |
-| `check` | Compile, lint and validate generated outputs as applicable, without running project-local tests. |
-| `test` | Run local unit or component tests in the project's devcontainer without the shared application stack. Bazel discovers tests independently, including for projects without `check`. CI runs them; pre-commit does not. |
-| `integration` | Run integration tests against the development stack. This optional command is available to projects with `category: test`, regardless of their directory name. The shared integration runner uses the project's existing test-profile Compose service. |
-| `format` | Apply formatting separately from checks and tests. The corresponding `format-check` verifies formatting without modifying files. |
+For example, run GraphQL's checks, local tests or formatting check from the repository root:
 
-The integration runner skips projects without an `integration` declaration. Blank integration scripts do nothing and produce a warning annotation in GitHub Actions.
+```sh
+mise run --raw in-devcontainer graphql check
+mise run --raw in-devcontainer graphql test
+mise run --raw in-devcontainer graphql format-check
+```
+
+Use `format` instead of `format-check` to apply formatting. For integration tests, start a disposable development stack and follow the relevant test project's instructions.
+
+CI runs local project tests even when a project has no `check` command; pre-commit does not run them. CI checks formatting without applying it.
+
+## Bazel checks
+
+Run Bazel through `mise run --raw bazel ...`. This creates `BUILD.bazel` if missing but does not refresh existing rules. After switching branches or changing project metadata, file membership, generator logic or other rule-generation inputs, run `mise run --raw generate-bazel-build` when current rules are needed. Pre-commit and CI regenerate rules before their checks. Direct Bazel or Bazelisk calls do not provide the missing-file safeguard.
 
 ## Related documents
 
 - [Getting started](getting-started.md)
+- [Project configuration](project-configuration.md)
 - [Testing guide](testing.md)
-- [Formatter configuration](../../CONTRIBUTING.md#project-checks-tests-and-formatting)
