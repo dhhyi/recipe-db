@@ -114,7 +114,7 @@ Use the [documentation-site cookbook](../cookbooks/documentation-site.md) for pu
 
 The owner of a fact is the document that defines or operates the subject. Update it when the subject changes. Cross-reference the owner; do not maintain competing copies.
 
-Agents must not touch guides or cookbooks merely because implementation changed nearby code. Modify an existing guide or cookbook only when:
+Modify an existing guide or cookbook only when:
 
 - an observable contract changed;
 - an ordered procedure changed;
