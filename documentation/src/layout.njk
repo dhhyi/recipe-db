@@ -7,6 +7,8 @@
     <link rel="stylesheet" href="/design/styles.css">
     <style>
       nav[aria-label="Documentation"] {
+        position: relative;
+
         summary[role="button"] {
           border: 0;
           background-color: transparent;
@@ -28,6 +30,10 @@
         }
 
         .dropdown {
+          @media (width >= 576px) {
+            position: static;
+          }
+
           > summary {
             padding: var(--pico-nav-link-spacing-vertical) var(--pico-nav-link-spacing-horizontal);
             margin: calc(-1 * var(--pico-nav-link-spacing-vertical)) calc(-1 * var(--pico-nav-link-spacing-horizontal));
@@ -42,6 +48,12 @@
           > ul {
             max-width: calc(100vw - 2rem);
             max-height: min(70dvh, calc(100dvh - var(--spacing-21)));
+
+            @media (width >= 576px) {
+              right: 0;
+              left: auto;
+              max-width: 100%;
+            }
 
             @media (width < 576px) {
               max-width: 100%;
@@ -107,7 +119,7 @@
                     {{ item.title }}
                     <span aria-hidden="true" class="hidden max-sm:group-open/menu:inline">&times;</span>
                   </summary>
-                  <ul class="block min-w-0 overflow-y-auto max-sm:fixed max-sm:inset-0 max-sm:z-40 max-sm:m-0 max-sm:h-dvh max-sm:w-full max-sm:rounded-none max-sm:pt-13 max-sm:pb-3 max-sm:overscroll-contain sm:w-max{% if item.title == 'Projects' %} sm:right-0 sm:left-auto{% endif %}">
+                  <ul class="block min-w-0 overflow-y-auto max-sm:fixed max-sm:inset-0 max-sm:z-40 max-sm:m-0 max-sm:h-dvh max-sm:w-full max-sm:rounded-none max-sm:pt-13 max-sm:pb-3 max-sm:overscroll-contain sm:w-max">
                     {% if item.url %}
                       <li class="block"><a href="/documentation{{ item.url }}"{% if page.url == item.url %} aria-current="page"{% endif %}>Overview</a></li>
                     {% endif %}
