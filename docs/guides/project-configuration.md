@@ -28,7 +28,7 @@ The first document configures the project's devcontainer and editor, including t
 
 The second document declares repository-specific project metadata. See the [project metadata schema](../../.scripts/project-schema.json) for available settings.
 
-After changing `.project.yaml`, run `mise run sync` to synchronize generated files.
+After changing `.project.yaml`, run `mise run sync` to synchronize generated files. For targeted tasks, see [development synchronization](../cookbooks/development-synchronization.md).
 
 ## Project category
 

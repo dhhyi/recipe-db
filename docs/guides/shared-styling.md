@@ -25,7 +25,7 @@ The Design build gathers the Tailwind utilities used across participating fronte
 
 Frontends that use the shared stylesheet [declare their styling sources](project-configuration.md#shared-styling) in their project configuration.
 
-Synchronizing these declarations makes the frontend sources available to the Design build and updates the Tailwind sources it scans. Follow the [generated source synchronization guidance](../../CONTRIBUTING.md#generated-source-synchronization) after changing them; rebuilding Design then includes the utilities found in the declared sources.
+Synchronizing these declarations makes the frontend sources available to the Design build and updates the Tailwind sources it scans. Follow the [shared-file synchronization procedure](../cookbooks/development-synchronization.md#synchronize-shared-files) after changing them; rebuilding Design then includes the utilities found in the declared sources.
 
 Frontend devcontainers configure Tailwind CSS IntelliSense to use [`design/src/design.css`](../../design/src/design.css), so projects do not need copied Tailwind configuration.
 

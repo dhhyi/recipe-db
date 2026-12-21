@@ -173,7 +173,9 @@ These assertions protect requirements independently of the screenshot baseline. 
 
 Combine screenshots and explicit assertions when they protect distinct contracts: approved appearance and specific requirements within that appearance. Do not add assertions for every CSS property or pixel already represented in a screenshot.
 
-Follow the [screenshot baseline rules](../../CONTRIBUTING.md#e2e-screenshot-baselines). Review baseline changes against the intended appearance and requirements rather than accepting them solely because the implementation changed.
+Playwright screenshot baselines use Git LFS. Install Git LFS and run `git lfs install` before cloning or updating the repository. If a checkout contains pointer files, run `git lfs pull` before running E2E tests or updating baselines; `git lfs ls-files` marks downloaded files with `*` and pointers with `-`.
+
+Review baseline changes against the intended appearance and requirements rather than accepting them solely because the implementation changed.
 
 ### Avoiding duplicate coverage
 
@@ -249,4 +251,4 @@ Use generated credentials dedicated to isolated test clusters, never production 
 
 - [Project checks](project-checks.md)
 - [Project commands](project-configuration.md#project-commands)
-- [GraphQL schema distribution](../../CONTRIBUTING.md#generated-source-synchronization)
+- [GraphQL schema distribution](../cookbooks/development-synchronization.md#distribute-the-graphql-schema)
