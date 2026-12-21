@@ -2,7 +2,8 @@
 publish: true
 eleventyNavigation:
   key: Search recovery
-  parent: Cookbooks
+  parent: "Cookbooks: Operations"
+  order: 8
 ---
 
 # Search recovery cookbook

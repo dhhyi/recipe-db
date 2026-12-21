@@ -2,7 +2,8 @@
 publish: true
 eleventyNavigation:
   key: Infrastructure cutover
-  parent: Cookbooks
+  parent: "Cookbooks: Operations"
+  order: 2
 ---
 
 # Production infrastructure cutover cookbook

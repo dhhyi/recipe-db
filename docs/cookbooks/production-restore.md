@@ -2,7 +2,8 @@
 publish: true
 eleventyNavigation:
   key: Production restore
-  parent: Cookbooks
+  parent: "Cookbooks: Operations"
+  order: 5
 ---
 
 # Restore production data

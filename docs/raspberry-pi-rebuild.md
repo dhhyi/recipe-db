@@ -2,7 +2,8 @@
 publish: true
 eleventyNavigation:
   key: Raspberry Pi rebuild
-  parent: Cookbooks
+  parent: "Cookbooks: Operations"
+  order: 7
 ---
 
 # Clean Raspberry Pi rebuild cookbook

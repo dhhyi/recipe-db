@@ -2,7 +2,8 @@
 publish: true
 eleventyNavigation:
   key: Existing-cluster restore
-  parent: Cookbooks
+  parent: "Cookbooks: Operations"
+  order: 6
 ---
 
 # Restore an earlier backup on an existing cluster

@@ -2,7 +2,8 @@
 publish: true
 eleventyNavigation:
   key: Google Drive authorization
-  parent: Cookbooks
+  parent: "Cookbooks: Operations"
+  order: 4
 ---
 
 # Authorize Google Drive backups

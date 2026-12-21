@@ -2,7 +2,8 @@
 publish: true
 eleventyNavigation:
   key: Seed local demo data
-  parent: Cookbooks
+  parent: "Cookbooks: Development"
+  order: 3
 ---
 
 # Seed local demo data

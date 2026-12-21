@@ -2,7 +2,8 @@
 publish: true
 eleventyNavigation:
   key: Backup input dotfiles
-  parent: Cookbooks
+  parent: "Cookbooks: Operations"
+  order: 3
 ---
 
 # Sync production backup inputs to dotfiles

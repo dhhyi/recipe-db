@@ -2,7 +2,8 @@
 publish: true
 eleventyNavigation:
   key: Production release
-  parent: Cookbooks
+  parent: "Cookbooks: Operations"
+  order: 1
 ---
 
 # Release production in eleven steps
