@@ -10,8 +10,6 @@ eleventyNavigation:
 
 This guide helps contributors and AI agents choose where behavior should be tested and keep script tests targeted. Use it when adding tests or reviewing existing coverage.
 
-Related reading: [Project checks](project-checks.md).
-
 ## Contents
 
 - [Backend testing](#backend-testing)
@@ -28,6 +26,7 @@ Related reading: [Project checks](project-checks.md).
 - [Infrastructure and operational testing](#infrastructure-and-operational-testing)
 - [Test infrastructure](#test-infrastructure)
 - [Test credentials](#test-credentials)
+- [Related documents](#related-documents)
 
 ## Backend testing
 
@@ -56,7 +55,7 @@ Frontend coverage has three responsibilities:
 | **Mocked browser tests** | Verify browser-dependent behavior using controlled backend responses, without changing backend data. |
 | **Real-stack end-to-end tests** | Verify representative cross-application journeys, actual persistence and real integration boundaries. |
 
-Choose the lowest boundary that reliably protects the intended behavior. Do not repeat the same behavioral coverage across buckets.
+Choose the lowest boundary that reliably protects the intended behavior.
 
 The bucket describes what a test verifies, not merely how its environment starts. A mocked browser suite may use an application served by the running stack while intercepting its backend requests.
 
@@ -118,7 +117,7 @@ Use real-stack E2E when the contract depends on real integration, such as:
 
 Real-stack E2E is also appropriate when faithful mocking would require disproportionately complex or fragile fixtures.
 
-Keep E2E journeys focused. They should not repeat exhaustive lower-level permutations.
+Keep E2E journeys focused.
 
 ### Assertion boundaries
 
@@ -140,12 +139,9 @@ Register independent Playwright scenarios as separately named parameterized test
 
 Keep sequential journeys, collection assertions and shared-state or cross-user isolation checks together. Loops are appropriate for collections or repeated actions in a journey, but explicit steps may be clearer. Runtime-discovered Storybook stories may remain together in a smoke test. Parameterization does not change the E2E suite's shared-stack sequencing requirements.
 
-Within those boundaries:
+Mocked browser tests may also assert accessibility and requests to mocked backends; real-stack E2E assertions remain black-box.
 
-- **Mocked browser tests** assert rendered behavior, accessibility, focus, interaction and frontend requests to mocked backends.
-- **Real-stack E2E tests** remain black-box: assert what a user or external consumer can observe, including cross-application navigation and real persistence. Avoid exhaustive lower-level cases.
-
-E2E fixtures disable View Transitions by default, and the Playwright configuration requests reduced motion. Tests specifically covering View Transitions opt in with `test.extend({ viewTransitions: true })`; tests covering CSS motion also select `reducedMotion: "no-preference"`.
+E2E tests use reduced motion and disable View Transitions by default. Enable the relevant behavior when testing motion or View Transitions.
 
 Browse, image-editor, recipe-editor and E2E Playwright suites select profiles through explicit filename suffixes:
 
@@ -181,11 +177,7 @@ Follow the [screenshot baseline rules](../../CONTRIBUTING.md#e2e-screenshot-base
 
 ### Avoiding duplicate coverage
 
-Give each behavioral contract a clear testing home.
-
 Higher-level tests will naturally exercise lower-level functionality. That is acceptable when they verify a distinct boundary. Repeating the same edge cases and assertions at several levels is not.
-
-Keep exhaustive logic cases in unit tests, browser-specific cases in mocked browser tests, and representative real integration journeys in E2E.
 
 ### Checking and updating mocks
 
@@ -258,3 +250,7 @@ See [project configuration](project-configuration.md#graphql) for fail-closed Gr
 ## Test credentials
 
 Use generated credentials dedicated to isolated test clusters, never production credentials. Test credentials may appear in local and CI logs or artifacts; do not add redaction machinery or disable useful diagnostics solely to hide them. This does not apply to production or shared-environment credentials.
+
+## Related documents
+
+- [Project checks](project-checks.md)
