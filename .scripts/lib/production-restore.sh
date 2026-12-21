@@ -313,7 +313,14 @@ restore_open_public_ingress() {
   wait_ingress_service_convergence true || return 1
   local deadline=$((SECONDS + timeout))
   while ((SECONDS < deadline)); do
-    restore_helm_ingress_converged LoadBalancer && return 0
+    if restore_helm_ingress_converged LoadBalancer; then
+      kube --namespace kube-system rollout status deployment/traefik --timeout="${timeout}s" > /dev/null \
+        || {
+          printf 'production: public Traefik ingress rollout did not complete\n' >&2
+          return 1
+        }
+      return 0
+    fi
     sleep 1
   done
   printf 'production: public Traefik ingress did not reconcile with Helm\n' >&2

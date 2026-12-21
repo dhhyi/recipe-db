@@ -1786,6 +1786,11 @@ PY
       ! -f $MOCK_LOG.routes-applied ]]; then
       exit 1
     fi
+    if [[ ${MOCK_REOPEN_TRAEFIK_ROLLOUT_FAIL:-false} == true &&
+      $* == *"deployment/traefik"* && -f $MOCK_LOG.clusterip-patched &&
+      $(cat "$MOCK_LOG.service-type") == LoadBalancer ]]; then
+      exit 1
+    fi
     [[ $MOCK_ROLLOUT != true ]] ;;
   *"create secret generic recipe-db-routes"*)
     for argument in "$@"; do
