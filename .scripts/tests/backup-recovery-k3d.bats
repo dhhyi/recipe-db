@@ -961,7 +961,6 @@ SH
   source ./ratings-record-function.sh
   export result_directory="$FIXTURE_ROOT/results"
   mkdir -p "$result_directory"
-  printf 'null\n' > "$result_directory/ratings-availability.json"
   printf '[]\n' > "$result_directory/phases.json"
   : > "$result_directory/verifier-results.jsonl"
   jq -n '{data:{onlineServices:["ratings","images","images-edit","recipes-edit","inspirations"],

@@ -186,7 +186,7 @@ render() {
   render local-values.json
   jq -r '.items[] | select(.kind == "HelmChartConfig").spec.valuesContent' manifests.json > helm-values.yaml
   yq -o=json '.' helm-values.yaml | jq -e '
-      .service.type == "LoadBalancer" and .service.spec.allocateLoadBalancerNodePorts == false
+      .service.spec.type == "LoadBalancer" and .service.spec.allocateLoadBalancerNodePorts == false
       and .ports.websecure.expose.default == false and .ports["rest-internal"].expose.default == false'
 }
 
@@ -198,7 +198,7 @@ render() {
   render https-values.json
   jq -r '.items[] | select(.kind == "HelmChartConfig").spec.valuesContent' manifests.json > helm-values.yaml
   yq -o=json '.' helm-values.yaml | jq -e '
-    .service.type == "LoadBalancer" and .service.spec.allocateLoadBalancerNodePorts == false
+    .service.spec.type == "LoadBalancer" and .service.spec.allocateLoadBalancerNodePorts == false
     and .ports.web.port == 8000 and .ports.web.expose.default == false
     and .ports["public-http"].exposedPort == 8081
     and .ports["public-http"].port == 8001
@@ -264,7 +264,7 @@ render() {
   ' manifests.json
   jq -r '.items[] | select(.kind == "HelmChartConfig").spec.valuesContent' manifests.json \
     | yq -o=json '.' | jq -e '
-      .service.type == "LoadBalancer" and .service.spec.allocateLoadBalancerNodePorts == false
+      .service.spec.type == "LoadBalancer" and .service.spec.allocateLoadBalancerNodePorts == false
       and .ports["rest-internal"].expose.default == false
       and .ports["public-http"].exposedPort == 8081
       and .ports.websecure.exposedPort == 8443
@@ -977,7 +977,7 @@ for stop_signal in (signal.SIGTERM, signal.SIGQUIT):
       and .metrics.prometheus.addRoutersLabels == false
       and .metrics.prometheus.headerLabels == {}
       and .metrics.prometheus.buckets == "0.025,0.05,0.1,0.2,0.3,0.5,0.8,1.2,2.5,5,10,30"
-      and .service.type == "LoadBalancer"
+      and .service.spec.type == "LoadBalancer"
     '
   done
 }

@@ -249,18 +249,20 @@ load production-k3d-restore-setup
   [ ! -e "$MOCK_LOG.recovery-command-lease" ]
 }
 
-@test "restore waits for actual Traefik route convergence before importing data" {
+@test "restore keeps ingress closed when Traefik routes do not converge before reopening" {
   restore_fixture
   set_value '.timeoutSeconds=3'
   export MOCK_RESTORE_ROUTE_STALE=true
   run_restore
   [ "$status" -ne 0 ]
-  [[ $output == *"restore public barrier did not become active"* ]]
+  [[ $output == *"read-only public routes could not be safely exposed"* ]]
   [ -e "$MOCK_LOG.lease" ]
-  jq -e '.status == "recovery-required" and .phase == "installing-barrier"' \
+  jq -e '.status == "recovery-required" and .import.status == "complete"
+    and .writesMayHaveOpened == false' \
     "$RESTORE_STATE/restore-state.json"
   restore_public_ingress_closed
-  run ! grep -q 'exec -i restore-volume-' "$MOCK_LOG"
+  run grep -q 'exec -i restore-volume-' "$MOCK_LOG"
+  run ! grep -q '^public-service-patch LoadBalancer$' "$MOCK_LOG"
 }
 
 @test "restore loses shared Lease ownership mid-import without deleting another holder or opening clients" {

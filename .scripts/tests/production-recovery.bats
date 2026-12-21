@@ -2309,6 +2309,8 @@ kube() {
 restore_routes_apply() { cp "$1" "$work/installed-routes.json"; }
 restore_verify_installed_public_barrier() { restore_validate_public_barrier "$work/installed-routes.json"; }
 restore_set_public_ingress_type() { printf 'ingress-type %s\n' "$1" >> "$MOCK_LOG"; }
+restore_patch_public_ingress_type() { printf 'ingress-patch %s\n' "$1" >> "$MOCK_LOG"; }
+restore_ensure_route_secret() { :; }
 restore_wait_public_ingress_type() { printf 'ingress-wait %s\n' "$1" >> "$MOCK_LOG"; }
 restore_forward() {
   echo forward-start >> "$MOCK_LOG"
@@ -2330,6 +2332,7 @@ EOF
       and .http.routers["restore-public-barrier"] == null' work/installed-routes.json
   grep -q '^wait-active .*/restore-barrier-routes.json 12345$' "$MOCK_LOG"
   grep -q '^ingress-type ClusterIP$' "$MOCK_LOG"
+  grep -q '^ingress-patch ClusterIP$' "$MOCK_LOG"
   grep -q '^ingress-wait ClusterIP$' "$MOCK_LOG"
   grep -q '^forward-stop$' "$MOCK_LOG"
   awk '/^forward-stop$/ {if (!firstStop) firstStop=NR; stop=NR}

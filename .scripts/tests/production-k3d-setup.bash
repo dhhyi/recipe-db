@@ -55,7 +55,7 @@ smoke_verifier_cleanup_retained() {
 EOF
   use_mise_tools
   setup_mock_bin
-  printf 'service:\n  type: LoadBalancer\n' > "$MOCK_LOG.helm-values"
+  printf 'service:\n  spec:\n    type: LoadBalancer\n' > "$MOCK_LOG.helm-values"
   cp "$BATS_TEST_DIRNAME/production-k3d-transition-double.bash" bin/transition-double.bash
   export MOCK_TRANSITION_DOUBLE="$FIXTURE_ROOT/bin/transition-double.bash"
   export XDG_CACHE_HOME="$BATS_TEST_TMPDIR/cache"
@@ -155,6 +155,11 @@ application_project_metadata_to_jsonl() {
       '{"name":"search","category":"backend","backupRole":"derived-stateless","devcontainer":{"ports":[3000],"environment":{}}}' \
       '{"name":"browse","category":"frontend","devcontainer":{"ports":[3000],"environment":{}}}' \
       > "$2"
+    if [[ ${MOCK_WEB_ROUTES:-false} == true && ${MOCK_STARTUP_GROUPS:-false} != true ]]; then
+      printf '%s\n' \
+        '{"name":"graphql","category":"api","backupRole":"derived-stateless","devcontainer":{"ports":[4000],"environment":{}},"traefik":{"labels":{"http":{"services":{"recipe-db-graphql":{"loadBalancer":{}}},"routers":{"graphql":{"entrypoints":"web"},"graphql-bearer":{"entrypoints":"web"}}}}}}' \
+        >> "$2"
+    fi
     if [[ ${MOCK_STARTUP_GROUPS:-false} == true ]]; then
       jq -c 'if .name == "search" then .category = "api" else . end |
         .startupGroup = (if .name == "search" then "projection"
@@ -442,6 +447,9 @@ esac
         else echo '{"items":[]}'; fi
         exit ;;
       *"get secret recipe-db-routes"*)
+        if [[ $* == *"--ignore-not-found"* && ! -f $MOCK_LOG.routes-applied ]]; then
+          exit 0
+        fi
         if [[ ${MOCK_ABANDON_BAD_BARRIER:-false} == true ]]; then
           jq '.http.routers=null |
             {metadata:{labels:{"app.kubernetes.io/part-of":"recipe-db"}},
@@ -768,7 +776,7 @@ esac
               ;;
           esac
         done
-        echo '{"kind":"Secret"}'; exit ;;
+        echo '{"kind":"Secret","metadata":{"name":"recipe-db-routes"}}'; exit ;;
       *"get deployments -o json")
         if [[ ${MOCK_CUTOVER_CAPTURE:-false} == true ]]; then transition_deployments
         else cat "$MOCK_LOG.restore-deployments"; fi
@@ -788,7 +796,9 @@ esac
           '{data:{artifact:$artifact,revision:$revision}}'
         exit ;;
       *"get services,endpointslices.discovery.k8s.io -o json")
-        if [[ -s $MOCK_LOG.kubernetes-routes ]]; then
+        if [[ ${MOCK_ROUTES_REQUIRE_BACKENDS:-false} == true && ! -f $MOCK_LOG.restore-deployments ]]; then
+          echo '{"items":[]}'
+        elif [[ -s $MOCK_LOG.kubernetes-routes ]]; then
           yq -o=json -I=0 '.' "$MOCK_LOG.kubernetes-routes" |
             jq -sc --arg ns recipe-db '
             [.[] | select(.metadata.namespace == $ns and .kind == "IngressRoute")
@@ -1560,7 +1570,29 @@ PY
     if $handled; then exit 0; fi
   fi
   case "$*" in
+  *"get secret recipe-db-routes --ignore-not-found -o json"*)
+    echo '{"metadata":{"name":"recipe-db-routes"}}' ;;
+  *"get job helm-install-traefik -o json")
+    jq -n '{spec:{template:{metadata:{annotations:{
+      "helmcharts.helm.cattle.io/configHash":"SHA256=fixture"}}}},
+      status:{conditions:[{type:"Complete",status:"True"}]}}' ;;
+  *"get secrets -l owner=helm,name=traefik,status=deployed -o json")
+    release=$(jq -cn --slurpfile values "$MOCK_LOG.helm-values" \
+      --arg stale "${MOCK_HELM_STALE:-false}" --arg config_stale "${MOCK_HELM_CONFIG_STALE:-false}" \
+      --arg extra_stale "${MOCK_HELM_EXTRA_STALE:-false}" '
+      {info:{status:"deployed"},config:($values[0] |
+        if $stale == "true" then .service.spec.type = "LoadBalancer" else . end |
+        if $config_stale == "true" then .deployment.podAnnotations["recipe-db/ingress-transition"] = "stale" else . end |
+        if $extra_stale == "true" then .service.spec.allocateLoadBalancerNodePorts = false else . end)}' \
+      | gzip -c | base64 -w0 | base64 -w0)
+    jq -n --arg release "$release" '{items:[{metadata:{labels:{
+      "helmcharts.helm.cattle.io/configHash":"fixture",version:"1"}},data:{release:$release}}]}' ;;
   *"get service traefik -o json"*)
+    if [[ ${MOCK_HELM_DRIFT_ONCE:-false} == true && -f $MOCK_LOG.clusterip-patched &&
+      ! -f $MOCK_LOG.helm-drifted ]]; then
+      printf 'LoadBalancer\n' > "$MOCK_LOG.service-type"
+      touch "$MOCK_LOG.helm-drifted"
+    fi
     service_type=$MOCK_SERVICE_TYPE
     if [[ $service_type == auto && -f $MOCK_LOG.service-type ]]; then
       service_type=$(cat "$MOCK_LOG.service-type")
@@ -1597,6 +1629,12 @@ PY
         then .spec.ports |= map(. + {nodePort:30080}) else . end' ;;
   *"patch service traefik --type=strategic --patch-file "*restore-service-type-patch.json)
     [[ ${MOCK_SERVICE_TYPE_PATCH_FAIL:-false} != true ]] || exit 1
+    if [[ ${MOCK_DRIFT_PATCH_FAIL_ONCE:-false} == true && -f $MOCK_LOG.helm-drifted &&
+      ! -f $MOCK_LOG.drift-patch-failed ]]; then
+      touch "$MOCK_LOG.drift-patch-failed"
+      printf 'public-service-patch-failed ClusterIP\n' >> "$MOCK_LOG"
+      exit 1
+    fi
     patchfile="${*: -1}"
     jq -e --arg https "$MOCK_HTTPS" --arg private "${MOCK_PRIVATE_HTTP:-false}" '
       if .spec.type == "ClusterIP" then
@@ -1609,6 +1647,7 @@ PY
         .spec.allocateLoadBalancerNodePorts == false end
     ' "$patchfile" > /dev/null || exit 1
     jq -r '.spec.type' "$patchfile" > "$MOCK_LOG.service-type"
+    [[ $(cat "$MOCK_LOG.service-type") != ClusterIP ]] || touch "$MOCK_LOG.clusterip-patched"
     printf 'public-service-patch %s\n' "$(cat "$MOCK_LOG.service-type")" >> "$MOCK_LOG" ;;
   *"patch service traefik --type=strategic --patch-file "*)
     [[ ${MOCK_INGRESS_PATCH_FAIL:-false} != true ]] || exit 1
@@ -1665,6 +1704,10 @@ PY
         spec:{valuesContent:$values}}'
     fi ;;
   *"get helmchartconfig traefik --ignore-not-found -o json"*)
+    if [[ ${MOCK_HELM_READ_FAIL:-false} == true ]]; then
+      [[ ! -f $MOCK_LOG.helm-read-seen ]] || exit 1
+      touch "$MOCK_LOG.helm-read-seen"
+    fi
     if [[ $MOCK_FOREIGN_HELM = true ]]; then
       echo '{"metadata":{"labels":{"owner":"someone-else"}}}'
     elif [[ -f $MOCK_LOG.helm-values ]]; then
@@ -1738,7 +1781,17 @@ PY
     if [[ ${MOCK_REOPEN_CLOSEOUT_KILL:-false} == true && $phase == migration-reopened ]]; then
       kill -KILL "$PPID"
     fi ;;
-  *"rollout status "*) [[ $MOCK_ROLLOUT != true ]] ;;
+  *"rollout status "*)
+    if [[ ${MOCK_ROUTE_SECRET_REQUIRED:-false} == true && $* == *"deployment/traefik"* &&
+      ! -f $MOCK_LOG.routes-applied ]]; then
+      exit 1
+    fi
+    if [[ ${MOCK_REOPEN_TRAEFIK_ROLLOUT_FAIL:-false} == true &&
+      $* == *"deployment/traefik"* && -f $MOCK_LOG.clusterip-patched &&
+      $(cat "$MOCK_LOG.service-type") == LoadBalancer ]]; then
+      exit 1
+    fi
+    [[ $MOCK_ROLLOUT != true ]] ;;
   *"create secret generic recipe-db-routes"*)
     for argument in "$@"; do
       case "$argument" in
@@ -1819,13 +1872,18 @@ PY
     echo '{"kind":"Secret","data":{}}' ;;
   *"create namespace "* | *"create secret "*) echo '{"kind":"Secret","data":{}}' ;;
   *"apply -f -")
-    cat > /dev/null
+    input=$(cat)
     if [[ $MOCK_SECRET_ERROR = true ]]; then
       # Namespace creation is also piped through apply; fail only after acquiring the lock.
       if grep -q 'create -f .*lease.json' "$MOCK_LOG"; then
         echo 'unsafe-private-secret-contents' >&2
         exit 1
       fi
+    fi
+    if jq -e '.kind == "Secret" and .metadata.name == "recipe-db-routes"' \
+      <<< "$input" > /dev/null 2>&1; then
+      touch "$MOCK_LOG.routes-applied"
+      printf 'route-secret-applied\n' >> "$MOCK_LOG"
     fi ;;
   *"apply -f "*kubernetes-routes.yml)
     cp "${*: -1}" "$MOCK_LOG.kubernetes-routes" ;;
@@ -1845,10 +1903,11 @@ PY
   *"delete ingressroute.traefik.io"*)
     [[ ${MOCK_ROUTE_DELETE_FAIL:-false} != true ]] || exit 1 ;;
   *"apply -f "*restore-ingress-config.yml)
+    [[ ${MOCK_INGRESS_CONFIG_APPLY_FAIL:-false} != true ]] || exit 1
     yq -o=json -I=0 '.spec.valuesContent | from_yaml' "${*: -1}" \
       > "$MOCK_LOG.helm-values"
     jq -c . "$MOCK_LOG.helm-values" >> "$MOCK_LOG.helm-values-history"
-    jq -r '.service.type' "$MOCK_LOG.helm-values" > "$MOCK_LOG.service-type"
+    jq -r '.service.spec.type' "$MOCK_LOG.helm-values" > "$MOCK_LOG.service-type"
     printf 'public-service-type %s\n' "$(cat "$MOCK_LOG.service-type")" >> "$MOCK_LOG" ;;
   *"apply -f "*infrastructure.yml)
     last="${*: -1}"
@@ -1860,7 +1919,7 @@ PY
       "$last" > "$MOCK_LOG.route-checksum"
     yq -o=json -I=0 'select(.kind == "HelmChartConfig").spec.valuesContent | from_yaml' \
       "$last" > "$MOCK_LOG.helm-values"
-    jq -r '.service.type' "$MOCK_LOG.helm-values" > "$MOCK_LOG.service-type"
+    jq -r '.service.spec.type' "$MOCK_LOG.helm-values" > "$MOCK_LOG.service-type"
     cat "$MOCK_LOG.route-checksum" >> "$MOCK_LOG.route-checksums"
     [[ $* == *"--namespace kube-system apply"* ]] ;;
   *"apply -f "*application.yml)
@@ -2192,7 +2251,7 @@ if jq -e 'has("config")' "$2" > /dev/null; then
       }' "$2"
     done < <(jq -r '.config.volumes | keys[]' "$2")
   fi
-  printf '%s\n' '---' 'apiVersion: helm.cattle.io/v1' 'kind: HelmChartConfig' 'metadata:' '  name: traefik' '  namespace: kube-system' 'spec:' '  valuesContent: "service: {type: LoadBalancer, spec: {allocateLoadBalancerNodePorts: false}}\ndeployment: {}"'
+  printf '%s\n' '---' 'apiVersion: helm.cattle.io/v1' 'kind: HelmChartConfig' 'metadata:' '  name: traefik' '  namespace: kube-system' 'spec:' '  valuesContent: "service: {spec: {type: LoadBalancer, allocateLoadBalancerNodePorts: false}}\ndeployment: {}"'
 else
   jq -e --slurpfile config "$VALUES" '
     has("googleOAuthClientId") and

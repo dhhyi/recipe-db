@@ -62,7 +62,7 @@ EOF
     [ "$status" -eq 0 ]
     yq -o=json '.spec.valuesContent | from_yaml' work/rendered-base.yml \
       | jq -e '
-        .service.type == "LoadBalancer" and
+        .service.spec.type == "LoadBalancer" and
         .service.spec.allocateLoadBalancerNodePorts == false and
         .providers.kubernetesCRD.enabled == true and
         .providers.kubernetesCRD.allowEmptyServices == true and
@@ -79,6 +79,145 @@ EOF
   run bash ingress-harness.sh local loopback
   [ "$status" -ne 0 ]
   [[ $output == *"exactly one Traefik HelmChartConfig"* ]]
+}
+
+@test "restore enables CRD routes and excludes server-managed Traefik metadata" {
+  jq -n '{
+    apiVersion:"helm.cattle.io/v1",kind:"HelmChartConfig",
+    metadata:{name:"traefik",namespace:"kube-system",
+      labels:{"app.kubernetes.io/part-of":"recipe-db"},
+      annotations:{"example.org/keep":"value"},
+      resourceVersion:"123",uid:"fixture",creationTimestamp:"2026-01-01T00:00:00Z",
+      generation:2,managedFields:[]},
+    spec:{valuesContent:"service:\n  spec:\n    type: ClusterIP\nproviders:\n  kubernetesCRD:\n    enabled: false\n"},status:{}
+  }' > work/installed.json
+  jq 'del(.metadata.resourceVersion,.metadata.uid,.metadata.creationTimestamp,
+    .metadata.generation,.metadata.managedFields,.status)' work/installed.json > work/rendered.yml
+  cat > ingress-apply.sh << 'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+source "$FIXTURE_ROOT/.scripts/production-restore.sh"
+work="$FIXTURE_ROOT/work"
+namespace=recipe-db
+kube() {
+  case "$*" in
+    *"get helmchartconfig traefik"*) cat "$work/installed.json" ;;
+    *"annotate helmchartconfig traefik kubectl.kubernetes.io/last-applied-configuration-"*)
+      touch "$work/repaired" ;;
+    *"apply -f "*)
+      [[ ${POLLUTED:-false} != true || -f $work/repaired ]]
+      yq -o=json '.' "${*: -1}" | jq -e '
+        .metadata.labels["app.kubernetes.io/part-of"] == "recipe-db"
+        and .metadata.annotations["example.org/keep"] == "value"
+        and (.metadata | has("resourceVersion") | not)
+        and (.metadata | has("uid") | not)
+        and (.metadata | has("creationTimestamp") | not)
+        and (.metadata | has("generation") | not)
+        and (.metadata | has("managedFields") | not)
+        and (.metadata.annotations | has("kubectl.kubernetes.io/last-applied-configuration") | not)
+        and (has("status") | not)' > /dev/null ;;
+    *) return 1 ;;
+  esac
+}
+restore_patch_public_ingress_type() { :; }
+restore_set_public_ingress_type "$2" "$1"
+jq -e '.providers.kubernetesCRD.enabled == true
+  and .providers.kubernetesCRD.allowEmptyServices == true
+  and .providers.kubernetesCRD.namespaces == ["recipe-db"]
+  and .providers.kubernetesCRD.crossProviderNamespaces == ["recipe-db"]' \
+  "$work/restore-helm-desired.json" > /dev/null
+EOF
+  for source in installed rendered; do
+    rm -f work/repaired
+    run bash ingress-apply.sh "$source" ClusterIP
+    [ "$status" -eq 0 ]
+    [ ! -e work/repaired ]
+    run bash ingress-apply.sh "$source" LoadBalancer
+    [ "$status" -eq 0 ]
+    jq '.metadata.annotations["kubectl.kubernetes.io/last-applied-configuration"] =
+      ({metadata:{resourceVersion:"old",uid:"old"}} | tojson)' \
+      work/installed.json > work/polluted.json
+    mv work/polluted.json work/installed.json
+    POLLUTED=true run bash ingress-apply.sh "$source" ClusterIP
+    [ "$status" -eq 0 ]
+    [ -e work/repaired ]
+    jq 'del(.metadata.annotations["kubectl.kubernetes.io/last-applied-configuration"])' \
+      work/installed.json > work/clean.json
+    mv work/clean.json work/installed.json
+  done
+}
+
+@test "route Secret preparation preserves an existing Secret and reports failures" {
+  printf '{}\n' > work/restore-barrier-routes.json
+  cat > route-secret-harness.sh << 'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+source "$FIXTURE_ROOT/.scripts/production-restore.sh"
+work="$FIXTURE_ROOT/work"
+kube() {
+  case "$*" in
+    *"get secret recipe-db-routes"*)
+      case "$MODE" in
+        existing) echo '{"metadata":{"name":"recipe-db-routes"}}' ;;
+        read-failure) return 1 ;;
+      esac ;;
+    *"create secret generic recipe-db-routes"*)
+      [[ $MODE != create-failure ]] || return 1
+      echo '{"kind":"Secret","metadata":{"name":"recipe-db-routes"}}' ;;
+    *"apply -f -")
+      jq -e '.kind == "Secret" and .metadata.name == "recipe-db-routes"' > /dev/null || return 1
+      touch "$work/applied" ;;
+    *) return 1 ;;
+  esac
+}
+restore_ensure_route_secret
+EOF
+  MODE=existing run bash route-secret-harness.sh
+  [ "$status" -eq 0 ]
+  [ ! -e work/applied ]
+  for mode in read-failure create-failure; do
+    MODE="$mode" run bash route-secret-harness.sh
+    [ "$status" -ne 0 ]
+    [ ! -e work/applied ]
+  done
+}
+
+@test "public ingress convergence rejects Services with incorrect ownership or no ports" {
+  cat > ingress-identity.sh << 'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+source "$FIXTURE_ROOT/.scripts/production-restore.sh"
+work="$FIXTURE_ROOT/work"
+timeout=1
+restore_helm_ingress_converged() { return 0; }
+case_name=$1
+kube() {
+  if [[ $* == *"patch service traefik"* ]]; then
+    touch "$work/unexpected-patch"
+    return 0
+  fi
+  jq -n --arg invalid "$case_name" '
+    {metadata:{name:"traefik",namespace:"kube-system"},
+      spec:{type:"ClusterIP",selector:{"app.kubernetes.io/name":"traefik"},
+        ports:[{port:80}]},status:{loadBalancer:{}}} |
+    if $invalid == "name" then .metadata.name = "other"
+    elif $invalid == "namespace" then .metadata.namespace = "other"
+    elif $invalid == "selector" then .spec.selector["app.kubernetes.io/name"] = "other"
+    else .spec.ports = [] end'
+}
+if [[ $2 == patch ]]; then
+  restore_patch_public_ingress_type ClusterIP
+else
+  restore_wait_public_ingress_type ClusterIP
+fi
+EOF
+  for case_name in name namespace selector ports; do
+    run bash ingress-identity.sh "$case_name" wait
+    [ "$status" -ne 0 ]
+    run bash ingress-identity.sh "$case_name" patch
+    [ "$status" -ne 0 ]
+    [ ! -e work/unexpected-patch ]
+  done
 }
 
 @test "recovery barrier preserves the generated routes without adding a maintenance route" {
@@ -143,10 +282,23 @@ set -euo pipefail
 source "$FIXTURE_ROOT/.scripts/production-restore.sh"
 work="$FIXTURE_ROOT/work"
 namespace=recipe-db
-timeout=1
+timeout=${CRD_TIMEOUT:-1}
 kube() {
   printf '%s\n' "$*" >> "$MOCK_LOG"
   case "$*" in
+    "wait --for=create crd/ingressroutes.traefik.io "*)
+      [[ ${FAIL_ROUTE_CRD_CREATE:-false} != true ]] || return 1 ;;
+    "wait --for=condition=Established crd/ingressroutes.traefik.io "*)
+      if [[ ${CRD_CONDITIONS_PENDING:-false} == always ||
+        (${CRD_CONDITIONS_PENDING:-false} == true && ! -f $work/crd-observed) ]]; then
+        touch "$work/crd-observed"
+        echo 'error: .status.conditions accessor error: <nil> is of the type <nil>, expected []interface{}' >&2
+        return 1
+      fi
+      if [[ ${FAIL_ROUTE_CRD:-false} == true ]]; then
+        echo 'permission denied inspecting CRD' >&2
+        return 1
+      fi ;;
     *"apply -f "*)
       [[ ${FAIL_ROUTE_APPLY:-false} != true ]] || return 1 ;;
     *"get ingressroutes.traefik.io"*)
@@ -164,11 +316,40 @@ restore_apply_kubernetes_routes "$work/kubernetes-routes.json"
 EOF
   run bash reconcile-routes.sh
   [ "$status" -eq 0 ]
+  grep -Fxq 'wait --for=create crd/ingressroutes.traefik.io --timeout=1s' "$MOCK_LOG"
+  grep -Fxq 'wait --for=condition=Established crd/ingressroutes.traefik.io --timeout=1s' "$MOCK_LOG"
+  [ "$(awk '/wait --for=create crd\/ingressroutes.traefik.io/ {print NR; exit}' "$MOCK_LOG")" \
+    -lt "$(awk '/wait --for=condition=Established crd\/ingressroutes.traefik.io/ {print NR; exit}' "$MOCK_LOG")" ]
+  [ "$(awk '/wait --for=condition=Established crd\/ingressroutes.traefik.io/ {print NR; exit}' "$MOCK_LOG")" \
+    -lt "$(awk '/--namespace recipe-db apply -f / {print NR; exit}' "$MOCK_LOG")" ]
   grep -q '^--namespace recipe-db apply -f ' "$MOCK_LOG"
   grep -q 'delete --raw /apis/traefik.io/v1alpha1/namespaces/recipe-db/ingressroutes/stale' "$MOCK_LOG"
   jq -e '.apiVersion == "meta.k8s.io/v1" and .kind == "DeleteOptions"
     and .preconditions.uid == "stale-uid"' work/restore-delete-options.json
   run ! grep -q 'ingressroutes/keep' "$MOCK_LOG"
+  : > "$MOCK_LOG"
+  run env FAIL_ROUTE_CRD_CREATE=true bash reconcile-routes.sh
+  [ "$status" -ne 0 ]
+  [[ $output == *"Traefik IngressRoute CRD did not become established"* ]]
+  run ! grep -q 'wait --for=condition=Established\|apply -f ' "$MOCK_LOG"
+  : > "$MOCK_LOG"
+  run env FAIL_ROUTE_CRD=true bash reconcile-routes.sh
+  [ "$status" -ne 0 ]
+  [[ $output == *"permission denied inspecting CRD"* &&
+    $output == *"Traefik IngressRoute CRD did not become established"* ]]
+  [ "$(grep -c 'wait --for=condition=Established crd/ingressroutes.traefik.io' "$MOCK_LOG")" -eq 1 ]
+  run ! grep -q 'apply -f ' "$MOCK_LOG"
+  : > "$MOCK_LOG"
+  run env CRD_TIMEOUT=3 CRD_CONDITIONS_PENDING=true bash reconcile-routes.sh
+  [ "$status" -eq 0 ]
+  [ "$(grep -c 'wait --for=condition=Established crd/ingressroutes.traefik.io' "$MOCK_LOG")" -eq 2 ]
+  grep -q '^--namespace recipe-db apply -f ' "$MOCK_LOG"
+  : > "$MOCK_LOG"
+  run env CRD_TIMEOUT=2 CRD_CONDITIONS_PENDING=always bash reconcile-routes.sh
+  [ "$status" -ne 0 ]
+  [[ $output == *".status.conditions accessor error"* &&
+    $output == *"Traefik IngressRoute CRD did not become established"* ]]
+  run ! grep -q 'apply -f ' "$MOCK_LOG"
   : > "$MOCK_LOG"
   jq '.items += [{metadata:{name:"stale",namespace:"recipe-db",uid:"stale-uid",
     labels:{"recipe-db/traefik-managed":"true"}},spec:{}}]' \
@@ -2015,9 +2196,10 @@ restore_fixture_manifest="$work/fixtures.json"
 smoke_verifier_run() {
   printf '%s\n' "$*" >> "$MOCK_LOG"
   [[ $1 == "$work/pulled/release.json" && $2 == read-only &&
-    $3 == "$restore_fixture_manifest" ]]
+    $3 == "$restore_fixture_manifest" && $smoke_verifier_web_ingress == "${EXPECT_WEB:-true}" ]]
 }
 mkdir -p "$work/pulled"
+printf '{"https":%s}\n' "${HTTPS_CONFIG:-null}" > "$work/config.json"
 printf '{"schemaVersion":3,"smokeTest":"ghcr.io/dhhyi/recipe-db-smoke-test@sha256:%064d"}\n' 0 \
   > "$work/pulled/release.json"
 printf '{"fixture":"unchanged"}\n' > "$restore_fixture_manifest"
@@ -2030,6 +2212,8 @@ EOF
   [ "$status" -eq 0 ]
   [ "$(cat "$MOCK_LOG")" = "$FIXTURE_ROOT/work/pulled/release.json read-only $FIXTURE_ROOT/work/fixtures.json" ]
   run ! grep -Eq 'curl|query|mutation|deployment/(recipes|images|graphql|browse)' "$MOCK_LOG"
+  EXPECT_WEB=false HTTPS_CONFIG='{}' run bash readonly-verification.sh
+  [ "$status" -eq 0 ]
 }
 
 @test "restore verifier retries failures and blocks unavailable historical releases" {
