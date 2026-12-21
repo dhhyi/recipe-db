@@ -20,7 +20,7 @@ Each project's `.project.yaml` describes its development environment and reposit
 
 The first document configures the project's devcontainer. Its [schema](https://raw.githubusercontent.com/dhhyi/devcontainer-creator/dist/language_schema.json) describes the available development environment settings.
 
-The second document declares repository-specific project metadata. See the [project metadata schema](../../.scripts/project-schema.json) and [`graphql/.project.yaml`](../../graphql/.project.yaml) for an example. The [shared styling guide](shared-styling.md#contributing-frontend-styles) explains the styling declarations.
+The second document declares repository-specific project metadata. See the [project metadata schema](../../.scripts/project-schema.json) for available settings. The [shared styling guide](shared-styling.md#contributing-frontend-styles) explains the styling declarations.
 
 ## Project commands
 
