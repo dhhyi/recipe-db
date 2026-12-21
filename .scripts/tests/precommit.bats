@@ -66,9 +66,9 @@ EOF
   cp example/.project.yaml graphql/.project.yaml
   sed -i '1a graphqlSchema: schema' graphql/.project.yaml
   touch example/README.md example/AGENTS.md example/docs/guide.md \
-    browse/CACHE.md graphql/README.md
+    browse/README.md graphql/README.md
   git add example/README.md example/AGENTS.md example/docs/guide.md \
-    browse/CACHE.md graphql/README.md
+    browse/README.md graphql/README.md
 
   run bash .scripts/precommit.sh
 
