@@ -81,7 +81,7 @@ EOF
   [[ $output == *"exactly one Traefik HelmChartConfig"* ]]
 }
 
-@test "restore applies Traefik values without recording server-managed metadata" {
+@test "restore enables CRD routes and excludes server-managed Traefik metadata" {
   jq -n '{
     apiVersion:"helm.cattle.io/v1",kind:"HelmChartConfig",
     metadata:{name:"traefik",namespace:"kube-system",
@@ -89,7 +89,7 @@ EOF
       annotations:{"example.org/keep":"value"},
       resourceVersion:"123",uid:"fixture",creationTimestamp:"2026-01-01T00:00:00Z",
       generation:2,managedFields:[]},
-    spec:{valuesContent:"service:\n  spec:\n    type: ClusterIP\n"},status:{}
+    spec:{valuesContent:"service:\n  spec:\n    type: ClusterIP\nproviders:\n  kubernetesCRD:\n    enabled: false\n"},status:{}
   }' > work/installed.json
   jq 'del(.metadata.resourceVersion,.metadata.uid,.metadata.creationTimestamp,
     .metadata.generation,.metadata.managedFields,.status)' work/installed.json > work/rendered.yml
@@ -98,6 +98,7 @@ EOF
 set -euo pipefail
 source "$FIXTURE_ROOT/.scripts/production-restore.sh"
 work="$FIXTURE_ROOT/work"
+namespace=recipe-db
 kube() {
   case "$*" in
     *"get helmchartconfig traefik"*) cat "$work/installed.json" ;;
@@ -118,18 +119,26 @@ kube() {
     *) return 1 ;;
   esac
 }
-restore_set_public_ingress_type ClusterIP "$1"
+restore_patch_public_ingress_type() { :; }
+restore_set_public_ingress_type "$2" "$1"
+jq -e '.providers.kubernetesCRD.enabled == true
+  and .providers.kubernetesCRD.allowEmptyServices == true
+  and .providers.kubernetesCRD.namespaces == ["recipe-db"]
+  and .providers.kubernetesCRD.crossProviderNamespaces == ["recipe-db"]' \
+  "$work/restore-helm-desired.json" > /dev/null
 EOF
   for source in installed rendered; do
     rm -f work/repaired
-    run bash ingress-apply.sh "$source"
+    run bash ingress-apply.sh "$source" ClusterIP
     [ "$status" -eq 0 ]
     [ ! -e work/repaired ]
+    run bash ingress-apply.sh "$source" LoadBalancer
+    [ "$status" -eq 0 ]
     jq '.metadata.annotations["kubectl.kubernetes.io/last-applied-configuration"] =
       ({metadata:{resourceVersion:"old",uid:"old"}} | tojson)' \
       work/installed.json > work/polluted.json
     mv work/polluted.json work/installed.json
-    POLLUTED=true run bash ingress-apply.sh "$source"
+    POLLUTED=true run bash ingress-apply.sh "$source" ClusterIP
     [ "$status" -eq 0 ]
     [ -e work/repaired ]
     jq 'del(.metadata.annotations["kubectl.kubernetes.io/last-applied-configuration"])' \

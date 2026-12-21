@@ -167,7 +167,7 @@ restore_set_public_ingress_type() {
       printf 'production: cannot generate Traefik ingress transition identity\n' >&2
       return 1
     }
-  SERVICE_TYPE="$service_type" TRANSITION="$transition" yq '
+  SERVICE_TYPE="$service_type" TRANSITION="$transition" APP_NAMESPACE="$namespace" yq '
     select(.kind == "HelmChartConfig" and .metadata.name == "traefik" and
       .metadata.namespace == "kube-system") |
     (.spec.valuesContent) |=
@@ -175,6 +175,10 @@ restore_set_public_ingress_type() {
         if strenv(SERVICE_TYPE) == "ClusterIP" then
           del(.service.spec.allocateLoadBalancerNodePorts)
         else .service.spec.allocateLoadBalancerNodePorts = false end |
+        .providers.kubernetesCRD.enabled = true |
+        .providers.kubernetesCRD.allowEmptyServices = true |
+        .providers.kubernetesCRD.namespaces = [strenv(APP_NAMESPACE)] |
+        .providers.kubernetesCRD.crossProviderNamespaces = [strenv(APP_NAMESPACE)] |
         .deployment.podAnnotations."recipe-db/ingress-transition" = strenv(TRANSITION) | to_yaml)
   ' "$rendered" > "$work/restore-ingress-config.yml"
   [[ -s $work/restore-ingress-config.yml ]] || {
