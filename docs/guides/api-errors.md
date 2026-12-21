@@ -99,6 +99,6 @@ Entries without a matching argument have `argumentName: null` and retain the ori
 ## Related documents
 
 - [`graphql` project](../../graphql/README.md)
-- [Browser authentication and configured tokens](../browser-authentication.md)
+- [Authentication and authorization](authentication-and-authorization.md)
 - [Message bus](message-bus.md)
 - [Project overview](../projects.md)

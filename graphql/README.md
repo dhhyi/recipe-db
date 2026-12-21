@@ -20,4 +20,4 @@ From the repository root, run `mise run merge-graphql-schemas` to refresh and di
 - [Project overview](../docs/projects.md)
 - [`graphql-test` suite](../graphql-test/README.md)
 - [API errors](../docs/guides/api-errors.md)
-- [Browser authentication and configured tokens](../docs/browser-authentication.md)
+- [Authentication and authorization](../docs/guides/authentication-and-authorization.md)

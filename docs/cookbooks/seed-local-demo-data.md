@@ -27,7 +27,7 @@ Start the local development stack if it is not already running:
 mise run dev-up
 ```
 
-The launcher needs the generated local owner token in `e2e-test/.secrets/auth-tokens.json`, and GraphQL must have loaded the matching account fixture. Follow the [local token-identity setup](../browser-authentication.md#local-credential-free-and-token-identities) if the fixture is missing or GraphQL has not loaded it. Keep these credentials private.
+The launcher needs the generated local owner token in `e2e-test/.secrets/auth-tokens.json`, and GraphQL must have loaded the matching account fixture. If the fixture is missing, run `mise run create-auth-test-fixture` and restart GraphQL. See [development identities](../guides/authentication-and-authorization.md#development-identities) for the local policy and identity behavior. Keep these credentials private.
 
 ## Seed the data
 
@@ -60,5 +60,5 @@ If the launcher reports a missing owner token, follow the linked token-identity 
 ## Related documents
 
 - [`demo-data` project](../../demo-data/README.md)
-- [Local credential-free and token identities](../browser-authentication.md#local-credential-free-and-token-identities)
+- [Development identities](../guides/authentication-and-authorization.md#development-identities)
 - [Project overview](../projects.md)
