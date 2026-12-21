@@ -53,9 +53,9 @@ Tag search accepts a string `query`, optional `excludedTagIds`, and an optional 
 
 ## Availability and recovery
 
-Recipe and tag indexes have independent readiness. A recipe rebuild makes recipe search unavailable until it succeeds; a tag rebuild failure does not make recipe search unavailable. In backup mode, normal search and rebuild requests are unavailable while the health endpoint remains available. The [production operations guide](../production-kubernetes.md) owns the backup and restore lifecycle.
+Recipe and tag indexes have independent readiness. A recipe rebuild makes recipe search unavailable until it succeeds; a tag rebuild failure does not make recipe search unavailable. In backup mode, normal search and rebuild requests are unavailable while the health endpoint remains available. Use the [production operations guide](production-operations.md) to choose the applicable backup or restore workflow.
 
-Use the [search recovery cookbook](../cookbooks/search-recovery.md) to inspect and rebuild the indexes. Production Typesense credentials are ephemeral; their lifecycle is defined in [production configuration and recovery](../production-configuration.md#ownership-and-lifecycle). Local development credentials are separate fixtures.
+Use the [search recovery cookbook](../cookbooks/search-recovery.md) to inspect and rebuild the indexes. Production Typesense credentials are ephemeral; their lifecycle is defined in [production configuration and recovery](../production-configuration.md#input-ownership-and-recovery). Local development credentials are separate fixtures.
 
 ## Related documents
 
