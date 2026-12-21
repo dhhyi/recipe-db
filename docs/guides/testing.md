@@ -233,9 +233,9 @@ Classify tests by the boundary they verify, not their runner. Shell or Bats orch
 
 Use the smallest real environment that proves the contract. Reserve full rehearsals for risks lower-level tests cannot establish, rather than repeating their exhaustive cases. Use owned, isolated test resources, bound waits and report cleanup failures.
 
-Compose image health checks verify local service availability; startup dependencies wait for healthy prerequisites. They do not prove ingress routing, required assets, or Search index readiness. Integration tests retain checks for those behaviors and for fixture and mock routing. Kubernetes probes and message-bus restart checks use separate environments and remain independent of Compose startup.
+Compose startup dependencies wait for healthy prerequisites, but health checks do not prove ingress routing, required assets, Search index readiness, or fixture and mock routing. Verify these separately in integration tests. Kubernetes probes and message-bus restart checks remain independent of Compose startup.
 
-Asset and configuration checks, such as PWA icon dimensions or provisioning input validation, belong in their owning project's local tests; they do not require another testing layer.
+Asset and configuration checks belong in their owning project's local tests; they do not require another testing layer.
 
 ## Test infrastructure
 
