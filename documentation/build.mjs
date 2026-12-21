@@ -440,6 +440,7 @@ if (checkLinks) {
       layout: "layout.njk",
       permalink: "_find/index.html",
       eleventyNavigation: { key: "Search" },
+      eleventyExcludeFromCollections: true,
       searchPage: true,
     }),
   );

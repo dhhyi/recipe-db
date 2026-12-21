@@ -149,4 +149,9 @@ input.addEventListener("input", () => {
   input._searchTimer = setTimeout(runSearch, 150);
 });
 
-loadPagefind().catch(showError);
+showLoading();
+loadPagefind()
+  .then(() => {
+    if (!input.value.trim()) status.replaceChildren();
+  })
+  .catch(showError);
