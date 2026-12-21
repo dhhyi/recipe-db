@@ -13,7 +13,7 @@ Implemented in [Rust](https://www.rust-lang.org/) using [async-graphql](https://
 
 ## Schema generation
 
-From the repository root, run `mise run merge-graphql-schemas` to refresh and distribute the schema to its consumers; see [generated source synchronization](../CONTRIBUTING.md#generated-source-synchronization). Use `mise run --force merge-graphql-schemas` to refresh after external Docker or registry changes. Build or generation failures leave existing schemas unchanged.
+See [GraphQL schema distribution](../docs/cookbooks/development-synchronization.md#distribute-the-graphql-schema) for refreshing and distributing the schema to its consumers.
 
 ## Related documents
 

@@ -32,7 +32,7 @@ When developing or changing a service, follow the [backup-participant checklist]
 
 ## GitHub issue planning
 
-Follow [issue planning and refinement](CONTRIBUTING.md#issue-planning-and-refinement) and [completion rules](CONTRIBUTING.md#hierarchy-dependencies-and-completion).
+Follow [issue planning and refinement](docs/guides/issue-planning.md#planning-and-authorization) and [completion rules](docs/guides/issue-planning.md#completion).
 
 - Create future-work issues only when asked; reuse existing issues and preserve their agreed scope and discussion.
 
@@ -120,7 +120,7 @@ CI checks remain required before merging. Keep `[WIP]` in the title while a PR s
 
 ## Modifying .project.yaml files
 
-When modifying `.project.yaml` files, run `mise run sync` to apply the changes. Do not modify files in .devcontainer directories directly.
+When modifying `.project.yaml` files, follow the [project configuration guidance](docs/guides/project-configuration.md#configuration-documents). Do not modify files in .devcontainer directories directly.
 
 ### Peacock color palette
 

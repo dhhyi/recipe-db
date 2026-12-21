@@ -10,8 +10,6 @@ eleventyNavigation:
 
 This guide helps contributors and AI agents choose where behavior should be tested and keep script tests targeted. Use it when adding tests or reviewing existing coverage.
 
-Related reading: [Project checks, tests, and formatting](../../CONTRIBUTING.md#project-checks-tests-and-formatting).
-
 ## Contents
 
 - [Backend testing](#backend-testing)
@@ -28,6 +26,7 @@ Related reading: [Project checks, tests, and formatting](../../CONTRIBUTING.md#p
 - [Infrastructure and operational testing](#infrastructure-and-operational-testing)
 - [Test infrastructure](#test-infrastructure)
 - [Test credentials](#test-credentials)
+- [Related documents](#related-documents)
 
 ## Backend testing
 
@@ -56,7 +55,7 @@ Frontend coverage has three responsibilities:
 | **Mocked browser tests** | Verify browser-dependent behavior using controlled backend responses, without changing backend data. |
 | **Real-stack end-to-end tests** | Verify representative cross-application journeys, actual persistence and real integration boundaries. |
 
-Choose the lowest boundary that reliably protects the intended behavior. Do not repeat the same behavioral coverage across buckets.
+Choose the lowest boundary that reliably protects the intended behavior.
 
 The bucket describes what a test verifies, not merely how its environment starts. A mocked browser suite may use an application served by the running stack while intercepting its backend requests.
 
@@ -118,7 +117,7 @@ Use real-stack E2E when the contract depends on real integration, such as:
 
 Real-stack E2E is also appropriate when faithful mocking would require disproportionately complex or fragile fixtures.
 
-Keep E2E journeys focused. They should not repeat exhaustive lower-level permutations.
+Keep E2E journeys focused.
 
 ### Assertion boundaries
 
@@ -140,12 +139,9 @@ Register independent Playwright scenarios as separately named parameterized test
 
 Keep sequential journeys, collection assertions and shared-state or cross-user isolation checks together. Loops are appropriate for collections or repeated actions in a journey, but explicit steps may be clearer. Runtime-discovered Storybook stories may remain together in a smoke test. Parameterization does not change the E2E suite's shared-stack sequencing requirements.
 
-Within those boundaries:
+Mocked browser tests may also assert accessibility and requests to mocked backends; real-stack E2E assertions remain black-box.
 
-- **Mocked browser tests** assert rendered behavior, accessibility, focus, interaction and frontend requests to mocked backends.
-- **Real-stack E2E tests** remain black-box: assert what a user or external consumer can observe, including cross-application navigation and real persistence. Avoid exhaustive lower-level cases.
-
-E2E fixtures disable View Transitions by default, and the Playwright configuration requests reduced motion. Tests specifically covering View Transitions opt in with `test.extend({ viewTransitions: true })`; tests covering CSS motion also select `reducedMotion: "no-preference"`.
+E2E tests use reduced motion and disable View Transitions by default. Enable the relevant behavior when testing motion or View Transitions.
 
 Browse, image-editor, recipe-editor and E2E Playwright suites select profiles through explicit filename suffixes:
 
@@ -177,33 +173,27 @@ These assertions protect requirements independently of the screenshot baseline. 
 
 Combine screenshots and explicit assertions when they protect distinct contracts: approved appearance and specific requirements within that appearance. Do not add assertions for every CSS property or pixel already represented in a screenshot.
 
-Follow the [screenshot baseline rules](../../CONTRIBUTING.md#e2e-screenshot-baselines). Review baseline changes against the intended appearance and requirements rather than accepting them solely because the implementation changed.
+Playwright screenshot baselines use Git LFS. Install Git LFS and run `git lfs install` before cloning or updating the repository. If a checkout contains pointer files, run `git lfs pull` before running E2E tests or updating baselines; `git lfs ls-files` marks downloaded files with `*` and pointers with `-`.
+
+Review baseline changes against the intended appearance and requirements rather than accepting them solely because the implementation changed.
 
 ### Avoiding duplicate coverage
 
-Give each behavioral contract a clear testing home.
-
 Higher-level tests will naturally exercise lower-level functionality. That is acceptable when they verify a distinct boundary. Repeating the same edge cases and assertions at several levels is not.
-
-Keep exhaustive logic cases in unit tests, browser-specific cases in mocked browser tests, and representative real integration journeys in E2E.
 
 ### Checking and updating mocks
 
 #### Checking GraphQL mocks
 
-The shared GraphQL mock server validates actual operations and mock responses against its distributed schema during browser tests. Projects using it may rely on this runtime validation rather than duplicating it in `check`. Run all mocked browser tests in CI so their mocks are validated.
+Validate mocked GraphQL operations and responses against the schema, including selected fields and types. The shared mock server does this during browser tests; projects using it need not repeat validation in `check`. Run all mocked browser tests in CI.
 
-Other mocked browser projects must declare `graphqlSchema` in their metadata and use a GraphQL parser and schema-aware validator to validate queries, mutations and response data against the distributed schema, including selected fields and their types. Explicit mock documents can be validated in `check`; mocks identified by operation name and variables must be validated against the actual request document during browser tests, without requiring the application's operations file. Checking JSON syntax or matching field names alone is not sufficient. See the [schema distribution](../../CONTRIBUTING.md#generated-source-synchronization) and [project script contract](../../CONTRIBUTING.md#project-checks-tests-and-formatting).
+Other mocked browser projects must [declare the schema](project-configuration.md#graphql) and use schema-aware GraphQL validation. Explicit mock documents can be validated in `check`; mocks identified by operation name and variables must validate the actual request during browser tests without requiring the application's operations file. JSON syntax or field-name checks alone are insufficient.
 
-A GraphQL response can contain both data and errors. Compose mocks to reflect real backend responses, including scenarios where some data is available despite an error.
-
-Write mock responses for the scenario being tested. There is no need to record real responses or run every mocked scenario again against a real backend. Existing API and service contract tests check the real backend.
+Write scenario-specific mocks that reflect real backend responses, including scenarios with partial data and errors. Real responses need not be recorded, and mocked scenarios need not all be repeated against a real backend; API and service contract tests cover backend behavior.
 
 #### Updating mocks when the backend changes
 
-Passing schema validation does not prove that a mock matches the backend's behavior. For example, a mock can use the right field types but return an error code that the backend no longer uses.
-
-When backend behavior changes, check the mocks for that behavior and update them too. This includes changed error codes, returned fields and which data remains available after an error.
+Schema validity does not establish behavioral correctness. Update mocks when backend behavior changes, including error codes, returned fields and which data remains available after an error.
 
 ### Revisiting existing tests
 
@@ -245,16 +235,20 @@ Classify tests by the boundary they verify, not their runner. Shell or Bats orch
 
 Use the smallest real environment that proves the contract. Reserve full rehearsals for risks lower-level tests cannot establish, rather than repeating their exhaustive cases. Use owned, isolated test resources, bound waits and report cleanup failures.
 
-Compose image health checks verify local service availability; startup dependencies wait for healthy prerequisites. They do not prove ingress routing, required assets, or Search index readiness. Integration tests retain checks for those behaviors and for fixture and mock routing. Kubernetes probes and message-bus restart checks use separate environments and remain independent of Compose startup.
+Compose startup dependencies wait for healthy prerequisites, but health checks do not prove ingress routing, required assets, Search index readiness, or fixture and mock routing. Verify these separately in integration tests. Kubernetes probes and message-bus restart checks remain independent of Compose startup.
 
-Asset and configuration checks, such as PWA icon dimensions or provisioning input validation, belong in their owning project's local tests; they do not require another testing layer.
+Asset and configuration checks belong in their owning project's local tests; they do not require another testing layer.
 
 ## Test infrastructure
 
 Keep fixtures and test tooling simple. Prefer application tests that exercise them over separate tests of test infrastructure. Add focused infrastructure tests only when they protect a meaningful risk not already covered by application tests; avoid exhaustive meta-testing.
 
-Set `graphqlMock: true` for fail-closed GraphQL mock routing.
-
 ## Test credentials
 
 Use generated credentials dedicated to isolated test clusters, never production credentials. Test credentials may appear in local and CI logs or artifacts; do not add redaction machinery or disable useful diagnostics solely to hide them. This does not apply to production or shared-environment credentials.
+
+## Related documents
+
+- [Project checks](project-checks.md)
+- [Project commands](project-configuration.md#project-commands)
+- [GraphQL schema distribution](../cookbooks/development-synchronization.md#distribute-the-graphql-schema)

@@ -71,7 +71,7 @@ Network failures or remote blocking can produce external-check failures. Do not 
 
 ## Links and diagrams
 
-Use ordinary relative links in Markdown and Mermaid `click` links. Published pages link to the site; other files and directories link to the repository's default branch on GitHub. Local embedded images and other assets are not supported. The link check validates local targets and anchors in published pages. External links are checked only when requested.
+Use the same relative-link format in Mermaid `click` links. Published pages link to the site; other files and directories link to the repository's default branch on GitHub. Local embedded images and other assets are not supported.
 
 ## Build and serve the site
 
