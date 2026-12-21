@@ -28,6 +28,8 @@ The first document configures the project's devcontainer and shared resources su
 
 The second document declares repository-specific project metadata. See the [project metadata schema](../../.scripts/project-schema.json) for available settings.
 
+After changing `.project.yaml`, run `mise run sync` to synchronize generated files.
+
 ## Project category
 
 Every project declares a `category`. The `frontend`, `api` and `backend` categories identify production applications; `test` projects can declare integration tests. The schema also defines `job`, `static` and `tooling` categories for supporting projects.
@@ -83,8 +85,6 @@ When a test project enables `graphqlMock`, its resolved dependencies include the
 `docker.ignore` adds project-specific patterns to Docker build ignores. Use Docker ignore syntax and preserve files required by the build. Project-local builds use these patterns; Design's root-context build also applies Design's patterns. Other root-context builds use root-context rules instead.
 
 `prettier.ignore` adds project-specific patterns to the generated root Prettier ignore file. Both settings use project-relative patterns.
-
-After changing these settings, [synchronize the generated ignore files](../../CONTRIBUTING.md#ignore-file-synchronization). After changing Design's `docker.ignore`, also run `mise run sync-tailwind` to update its root-context rules.
 
 ## Shared styling
 
