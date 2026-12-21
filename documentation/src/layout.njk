@@ -138,7 +138,7 @@
       </nav>
     </header>
     <main{% if searchPage %} data-pagefind-ignore="all"{% endif %}>
-      {% if eleventyNavigation.key != "Home" and eleventyNavigation.key != "Projects" %}
+      {% if not searchPage and eleventyNavigation.key != "Home" and eleventyNavigation.key != "Projects" %}
         {% set breadcrumbs = collections.all | eleventyNavigationBreadcrumb(eleventyNavigation.key, { includeSelf: true }) %}
         <nav aria-label="breadcrumb" data-pagefind-ignore="all">
           <ul>

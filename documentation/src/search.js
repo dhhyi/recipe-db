@@ -51,7 +51,7 @@ function resultUrl(url) {
   return `${resolved.pathname}${resolved.search}${resolved.hash}`;
 }
 
-function addCard(title, excerpt, url) {
+function addCard(pageTitle, sectionTitle, excerpt, url) {
   const card = document.createElement("article");
   card.className = "card";
 
@@ -59,12 +59,36 @@ function addCard(title, excerpt, url) {
   heading.className = "text-xl";
   const link = document.createElement("a");
   link.href = resultUrl(url);
-  link.textContent = title || "Documentation";
+  link.textContent = sectionTitle || pageTitle;
   heading.append(link);
 
+  if (sectionTitle && sectionTitle !== pageTitle) {
+    const source = document.createElement("p");
+    source.textContent = pageTitle;
+    card.append(source);
+  }
+
   const copy = document.createElement("p");
-  copy.textContent = excerpt ? excerpt.replace(/<[^>]*>/g, "") : "";
-  card.append(heading, copy);
+  const template = document.createElement("template");
+  template.innerHTML = excerpt || "";
+  function appendExcerpt(parent, nodes) {
+    for (const node of nodes) {
+      if (node.nodeType === Node.TEXT_NODE) {
+        parent.append(document.createTextNode(node.textContent));
+      } else if (node.nodeType === Node.ELEMENT_NODE) {
+        if (node.tagName === "MARK") {
+          const mark = document.createElement("mark");
+          appendExcerpt(mark, node.childNodes);
+          parent.append(mark);
+        } else {
+          appendExcerpt(parent, node.childNodes);
+        }
+      }
+    }
+  }
+  appendExcerpt(copy, template.content.childNodes);
+  card.prepend(heading);
+  card.append(copy);
   results.append(card);
 }
 
@@ -108,7 +132,8 @@ async function runSearch() {
       const subResults = data.sub_results?.length ? data.sub_results : [data];
       for (const subResult of subResults) {
         addCard(
-          subResult.title || data.meta?.title || "Documentation",
+          data.meta?.title || "Documentation",
+          subResult.title,
           subResult.excerpt || data.excerpt,
           subResult.url || data.url,
         );
