@@ -631,10 +631,40 @@ EOF
   mv "$MOCK_LOG.recovery-checks-saved" "$STATE/backup-state.json"
   jq '.metadata.annotations["recipe-db/phase"]="migration-reopened"' "$MOCK_LOG.lease" \
     > "$MOCK_LOG.terminal-lease"
+  mv bin/kubectl bin/kubectl-reopen-real
+  cat > bin/kubectl << 'EOF'
+#!/usr/bin/env bash
+if [[ $* == *"rollout restart deployment/traefik"* && ! -e $MOCK_LOG.reopen-restart-failed ]]; then
+  touch "$MOCK_LOG.reopen-restart-failed"
+  exit 1
+fi
+exec "$(dirname "$0")/kubectl-reopen-real" "$@"
+EOF
+  chmod +x bin/kubectl
+  run bash .scripts/production-k3d.sh release-recovery-reopen \
+    "$VALUES" "$STATE" "$ARTIFACT" "OPEN-RECOVERY-$HOLDER-$revision"
+  [ "$status" -ne 0 ]
+  [ -e "$MOCK_LOG.reopen-restart-failed" ]
+  [ -e "$MOCK_LOG.lease" ]
+  jq -e '.status == "recovery-required" and .phase == "migration-reopen-failed"
+    and .migrationRecovery.status == "verified"' "$STATE/backup-state.json" > /dev/null
+  restore_public_ingress_closed
+  jq -e 'any(.items[]; .metadata.name == "graphql" and
+    any(.spec.template.spec.containers[]; .name == "graphql" and
+      any(.env[]?; .name == "MODE" and .value == "backup")))' \
+    "$MOCK_LOG.restore-deployments" > /dev/null
+  mv bin/kubectl-reopen-real bin/kubectl
+  local reopen_calls reopen_secret reopen_restart reopen_verified
+  reopen_calls=$(wc -l < "$MOCK_LOG")
   export MOCK_REOPEN_CLOSEOUT_KILL=true
   run bash .scripts/production-k3d.sh release-recovery-reopen \
     "$VALUES" "$STATE" "$ARTIFACT" "OPEN-RECOVERY-$HOLDER-$revision"
   [ "$status" -eq 137 ]
+  reopen_secret=$(awk -v start="$reopen_calls" 'NR > start && /create secret generic recipe-db-routes/ {print NR; exit}' "$MOCK_LOG")
+  reopen_restart=$(awk -v start="$reopen_secret" 'NR > start && /rollout restart deployment\/traefik/ {print NR; exit}' "$MOCK_LOG")
+  reopen_verified=$(awk -v start="$reopen_restart" 'NR > start && /get secret recipe-db-routes -o json/ {print NR; exit}' "$MOCK_LOG")
+  [ -n "$reopen_secret" ] && [ -n "$reopen_restart" ] && [ -n "$reopen_verified" ]
+  [ "$reopen_secret" -lt "$reopen_restart" ] && [ "$reopen_restart" -lt "$reopen_verified" ]
   kill "$(cat "$MOCK_LOG.latest-forward-pid")"
   jq -e '.status == "recovered" and .phase == "migration-reopened"
     and .migrationRecovery.status == "reopened"
