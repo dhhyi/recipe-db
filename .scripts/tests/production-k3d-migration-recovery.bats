@@ -654,17 +654,36 @@ EOF
       any(.env[]?; .name == "MODE" and .value == "backup")))' \
     "$MOCK_LOG.restore-deployments" > /dev/null
   mv bin/kubectl-reopen-real bin/kubectl
-  local reopen_calls reopen_secret reopen_restart reopen_verified
+  mv bin/ytt bin/ytt-reopen-real
+  cat > bin/ytt << 'EOF'
+#!/usr/bin/env bash
+set -o pipefail
+"$(dirname "$0")/ytt-reopen-real" "$@" | yq '
+  (select(.kind == "HelmChartConfig").spec.valuesContent) |=
+    (from_yaml | .providers.kubernetesCRD.enabled = false |
+      .providers.kubernetesCRD.namespaces = ["old-namespace"] | to_yaml)'
+EOF
+  chmod +x bin/ytt
+  local reopen_calls reopen_secret reopen_helm reopen_restart reopen_verified
   reopen_calls=$(wc -l < "$MOCK_LOG")
   export MOCK_REOPEN_CLOSEOUT_KILL=true
   run bash .scripts/production-k3d.sh release-recovery-reopen \
     "$VALUES" "$STATE" "$ARTIFACT" "OPEN-RECOVERY-$HOLDER-$revision"
   [ "$status" -eq 137 ]
+  jq -e '.providers.kubernetesCRD.enabled == true
+    and .providers.kubernetesCRD.allowEmptyServices == true
+    and .providers.kubernetesCRD.namespaces == ["recipe-db"]
+    and .providers.kubernetesCRD.crossProviderNamespaces == ["recipe-db"]
+    and .service.spec.type == "LoadBalancer"
+    and .service.spec.allocateLoadBalancerNodePorts == false' \
+    "$MOCK_LOG.infrastructure-helm-values" > /dev/null
   reopen_secret=$(awk -v start="$reopen_calls" 'NR > start && /create secret generic recipe-db-routes/ {print NR; exit}' "$MOCK_LOG")
-  reopen_restart=$(awk -v start="$reopen_secret" 'NR > start && /rollout restart deployment\/traefik/ {print NR; exit}' "$MOCK_LOG")
+  reopen_helm=$(awk -v start="$reopen_secret" 'NR > start && /get job helm-install-traefik -o json/ {print NR; exit}' "$MOCK_LOG")
+  reopen_restart=$(awk -v start="$reopen_helm" 'NR > start && /rollout restart deployment\/traefik/ {print NR; exit}' "$MOCK_LOG")
   reopen_verified=$(awk -v start="$reopen_restart" 'NR > start && /get secret recipe-db-routes -o json/ {print NR; exit}' "$MOCK_LOG")
-  [ -n "$reopen_secret" ] && [ -n "$reopen_restart" ] && [ -n "$reopen_verified" ]
-  [ "$reopen_secret" -lt "$reopen_restart" ] && [ "$reopen_restart" -lt "$reopen_verified" ]
+  [ -n "$reopen_secret" ] && [ -n "$reopen_helm" ] && [ -n "$reopen_restart" ] && [ -n "$reopen_verified" ]
+  [ "$reopen_secret" -lt "$reopen_helm" ] && [ "$reopen_helm" -lt "$reopen_restart" ] \
+    && [ "$reopen_restart" -lt "$reopen_verified" ]
   kill "$(cat "$MOCK_LOG.latest-forward-pid")"
   jq -e '.status == "recovered" and .phase == "migration-reopened"
     and .migrationRecovery.status == "reopened"

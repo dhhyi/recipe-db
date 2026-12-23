@@ -428,7 +428,8 @@ render() {
     --data-values-file "$work/template-values.json" > "$work/rendered-base.yml"
   if [[ $command == restore || $command == cutover-restore || $command == restore-recheck ||
     $command == maintenance-enter || $command == recovery-* || $command == release-stage ||
-    $command == release-fallback-stage || $command == release-migration-recover ]]; then
+    $command == release-fallback-stage || $command == release-migration-recover ||
+    $command == release-recovery-reopen ]]; then
     restore_ingress_values
   fi
   yq '(select(.kind == "HelmChartConfig").metadata.labels."app.kubernetes.io/part-of") = "recipe-db"' \
@@ -4275,6 +4276,8 @@ release_recovery_reopen() {
   apply_acme_contact
   kube --namespace kube-system apply -f "$work/infrastructure.yml" > /dev/null \
     || production_fail "previous release ingress configuration could not be restored; barrier and Lease are retained"
+  restore_open_public_ingress \
+    || production_fail "previous release ingress did not reconcile with Helm; barrier and Lease are retained"
   wait_traefik \
     || production_fail "public recovery routes could not be verified; access barrier and Lease are retained"
   guard_ingress_service \
