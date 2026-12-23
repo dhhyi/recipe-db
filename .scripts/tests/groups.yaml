@@ -40,6 +40,8 @@ release:
     - .scripts/tests/production-k3d-migration-claims.bats
     - .scripts/tests/production-k3d-migration-execution.bats
     - .scripts/tests/production-k3d-migration-recovery.bats
+    - .scripts/tests/production-k3d-migration-recovery-retry.bats
+    - .scripts/tests/production-k3d-migration-recovery-reopen.bats
     - .scripts/tests/production-k3d-release-fallback.bats
     - .scripts/tests/production-k3d-release-disposition.bats
     - .scripts/tests/production-k3d-release-finalize.bats
@@ -147,7 +149,40 @@ release:
     .scripts/tests/production-k3d-migration-plan.bats: *production-k3d-backup-inputs
     .scripts/tests/production-k3d-migration-claims.bats: *production-k3d-backup-inputs
     .scripts/tests/production-k3d-migration-execution.bats: *production-k3d-backup-inputs
-    .scripts/tests/production-k3d-migration-recovery.bats: *production-k3d-backup-inputs
+    .scripts/tests/production-k3d-migration-recovery.bats:
+      &production-k3d-migration-recovery-inputs
+      - .scripts/production-k3d.sh
+      - .scripts/lib/release-data-cache.sh
+      - .scripts/tests/production-k3d-setup.bash
+      - .scripts/tests/production-k3d-transition-double.bash
+      - .scripts/tests/production-k3d-transition-setup.bash
+      - .scripts/tests/production-k3d-backup-helpers.bash
+      - .scripts/tests/production-k3d-migration-recovery-journey.bash
+      - monitoring/**
+      - .scripts/lib/production-config.sh
+      - .scripts/lib/cluster-operation-lock.sh
+      - .scripts/lib/production-storage.sh
+      - .scripts/lib/production-restore.sh
+      - .scripts/lib/production-restore-backup.sh
+      - .scripts/lib/production-recovery.sh
+      - .scripts/validate-production-image-index.sh
+      - .scripts/validate-production-release.sh
+      - .scripts/validate-backup-snapshot.py
+      - .scripts/write-backup-archive.py
+      - .scripts/validate-backup-package.py
+      - provisioning/files/backup-upload.py
+      - provisioning/files/release-files.py
+      - .scripts/production-release.py
+      - .scripts/retrieve-verified-backup.py
+      - .scripts/templates/**
+      - .scripts/lib/project-metadata.sh
+      - ":(glob)*/.project.yaml"
+      - deploy/**
+      - browse-maintenance/unavailable.html
+      - design/nginx.conf
+      - package.json
+    .scripts/tests/production-k3d-migration-recovery-retry.bats: *production-k3d-migration-recovery-inputs
+    .scripts/tests/production-k3d-migration-recovery-reopen.bats: *production-k3d-migration-recovery-inputs
     .scripts/tests/production-k3d-release-fallback.bats: *production-k3d-backup-inputs
     .scripts/tests/production-k3d-release-disposition.bats: *production-k3d-backup-inputs
     .scripts/tests/production-k3d-release-finalize.bats: *production-k3d-backup-inputs
