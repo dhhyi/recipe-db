@@ -108,7 +108,7 @@ load_scenario_functions() {
   : > "$FIXTURE_ROOT/scenario-functions.sh"
   for function_name in validate_release_inventory candidate_release_schema source_release_schema backup_storage_versions_from_manifest \
     source_storage_versions_from_projects \
-    rehearsal_cluster_name \
+    rehearsal_cluster_name wait_for_rehearsal_traefik new_cluster run_logged \
     deployed_release_images_match_inventory \
     workload_image_inventory_matches_rendered recipe_sample_query normalize_sample verify_sample \
     run_migration_sequence successful_migration_outcome_is_valid \
@@ -417,6 +417,58 @@ JSONL
   [ "$failure_cluster" = recipe-db-rehearsal-0123456789-f ]
   [ "${#success_cluster}" -eq 32 ]
   [ "${#failure_cluster}" -eq 32 ]
+}
+
+@test "fresh rehearsal clusters wait for K3s Traefik before continuing" {
+  local root="$FIXTURE_ROOT" work="$FIXTURE_ROOT/work" phase=restore-production-backup
+  local failure_reason='' values=cluster.yaml run_id=123
+  local cluster='' cluster_driver='' cluster_values='' cluster_created=false
+  local cluster_check_count=0 create_line service_line deployment_line rollout_line
+  mkdir -p "$work/logs"
+  load_scenario_functions
+
+  yq() { printf '600\n'; }
+  lifecycle() { printf '%s\n' "$*" >> "$work/calls"; }
+  die() {
+    printf '%s\n' "$*" >&2
+    exit 1
+  }
+
+  new_cluster r "$values"
+
+  create_line=$(grep -n -F "$root false create-new $values" "$work/calls" | cut -d: -f1)
+  service_line=$(grep -n -F 'wait --for=create service/traefik' "$work/calls" | cut -d: -f1)
+  deployment_line=$(grep -n -F 'wait --for=create deployment/traefik' "$work/calls" | cut -d: -f1)
+  rollout_line=$(grep -n -F 'rollout status deployment/traefik' "$work/calls" | cut -d: -f1)
+  [ "$create_line" -lt "$service_line" ]
+  [ "$service_line" -lt "$deployment_line" ]
+  [ "$deployment_line" -lt "$rollout_line" ]
+}
+
+@test "rehearsal stops before restore when K3s Traefik does not appear" {
+  local root="$FIXTURE_ROOT" work="$FIXTURE_ROOT/work" phase=restore-production-backup
+  local failure_reason='' values=cluster.yaml run_id=123
+  local cluster='' cluster_driver='' cluster_values='' cluster_created=false
+  local cluster_check_count=0
+  mkdir -p "$work/logs"
+  load_scenario_functions
+
+  yq() { printf '600\n'; }
+  lifecycle() {
+    printf '%s\n' "$*" >> "$work/calls"
+    [[ " $* " != *' wait --for=create service/traefik '* ]]
+  }
+  die() {
+    printf '%s\n' "$*" >&2
+    exit 1
+  }
+
+  run new_cluster r "$values"
+
+  [ "$status" -ne 0 ]
+  [[ $output == *'K3s Traefik resource service/traefik did not become available before restore'* ]]
+  run ! grep -Fq 'wait --for=create deployment/traefik' "$work/calls"
+  run ! grep -Fq 'rollout status deployment/traefik' "$work/calls"
 }
 
 @test "live Deployment inventory rejects unaccounted regular and init containers" {
