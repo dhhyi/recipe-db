@@ -4279,12 +4279,8 @@ release_recovery_reopen() {
     || production_fail "public recovery routes could not be verified; access barrier and Lease are retained"
   guard_ingress_service \
     || production_fail "public recovery ingress did not converge safely; access barrier and Lease are retained"
-  restore_forward deployment/traefik 3000 "$work/recovery-route-forward.log" \
-    > "$work/recovery-route-port" \
-    || production_fail "could not inspect public route convergence; recovery remains blocked"
-  restore_graphql_port=$(cat "$work/recovery-route-port")
-  restore_wait_public_routes "$work/routes.yml" \
-    || production_fail "public recovery routes did not converge; access barrier and Lease are retained"
+  restore_reload_public_routes "$work/routes.yml" \
+    || production_fail "public recovery routes could not reload or converge; access barrier and Lease are retained"
   release_recovery_state_write recovered migration-reopened \
     "$(jq -cn --arg reopenedAt "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
       '{migrationRecovery:{status:"reopened",phase:"reopened",reopenedAt:$reopenedAt}}')" \
