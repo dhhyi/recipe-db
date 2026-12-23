@@ -840,6 +840,31 @@ rehearsal_cluster_name() {
   printf 'recipe-db-rehearsal-%s-%s' "${rehearsal_id:0:10}" "$suffix"
 }
 
+wait_for_rehearsal_traefik() {
+  local values=$1 timeout deadline remaining resource resource_log
+  timeout=$(yq -r '.timeoutSeconds' "$values")
+  [[ $timeout =~ ^[1-9][0-9]*$ && $timeout -le 3600 ]] \
+    || die 'local Traefik readiness timeout is invalid or exceeds the supported bound'
+  deadline=$((SECONDS + timeout))
+
+  for resource in service/traefik deployment/traefik; do
+    remaining=$((deadline - SECONDS))
+    ((remaining > 0)) || die 'timed out waiting for K3s Traefik before restore'
+    resource_log=${resource//\//-}
+    run_logged "$work/logs/traefik-$resource_log-create.log" \
+      lifecycle "$root" false kubectl "$values" --namespace kube-system \
+      wait --for=create "$resource" "--timeout=${remaining}s" \
+      || die "K3s Traefik resource $resource did not become available before restore"
+  done
+
+  remaining=$((deadline - SECONDS))
+  ((remaining > 0)) || die 'timed out waiting for K3s Traefik before restore'
+  run_logged "$work/logs/traefik-deployment-rollout.log" \
+    lifecycle "$root" false kubectl "$values" --namespace kube-system \
+    rollout status deployment/traefik "--timeout=${remaining}s" \
+    || die 'K3s Traefik did not become ready before restore'
+}
+
 new_cluster() {
   local suffix=$1 values=$2 expected_cluster
   cluster=$(rehearsal_cluster_name "$run_id" "$suffix")
@@ -860,6 +885,7 @@ new_cluster() {
     die "could not create isolated rehearsal cluster $expected_cluster"
   fi
   cluster_created=true
+  wait_for_rehearsal_traefik "$values"
 }
 
 prepare_fake_upload() {
