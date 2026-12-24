@@ -648,7 +648,10 @@ routes() {
             ($projectNames | index($backend.name)))
         | select(any(($router.entrypoints // [])[];
             . == "rest-internal" or
-              . == (if $config[0].https then "websecure" else "web" end)))
+              . == (if $config[0].https then "websecure" else "web" end) or
+              ($config[0].https and . == "web" and
+                ($routerName == "graphql" or $routerName == "graphql-cookie" or
+                  $routerName == "graphql-bearer"))))
         | ingress_route("route-" + $routerName; $router; $backend;
             $router.entrypoints)
       ]
