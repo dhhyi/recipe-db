@@ -183,7 +183,7 @@ application_project_metadata_to_jsonl() {
     printf '%s\n' \
       '{"name":"images","category":"backend","backupRole":"cleanup-participant","backupCompact":true,"devcontainer":{"ports":[8082],"environment":{}},"traefik":{"labels":{"http":{"services":{"recipe-db-images":{"loadBalancer":{}}},"routers":{"images":{"entrypoints":"rest-internal"},"images-public":{"entrypoints":"web"}}}}}}' \
       '{"name":"graphql","category":"api","devcontainer":{"ports":[4000],"environment":{}},"traefik":{"labels":{"http":{"services":{"recipe-db-graphql":{"loadBalancer":{}}},"routers":{"graphql":{"entrypoints":"web"},"graphql-cookie":{"entrypoints":"web"},"graphql-bearer":{"entrypoints":"web"}}}}}}' \
-      '{"name":"mcp","category":"frontend","devcontainer":{"ports":[8080],"environment":{}},"traefik":{"labels":{"http":{"services":{"recipe-db-mcp":{"loadBalancer":{}}},"routers":{"mcp":{"entrypoints":"web"}}}}}}' \
+      '{"name":"mcp","category":"frontend","devcontainer":{"ports":[5000],"environment":{}},"traefik":{"labels":{"http":{"services":{"recipe-db-mcp":{"loadBalancer":{"server":{"port":5001,"scheme":"h2c"}}}},"routers":{"mcp":{"entrypoints":"web"}}}}}}' \
       >> "$2"
   else
     printf '%s\n' \

@@ -2590,7 +2590,7 @@ restore_graphql() {
 }
 
 restore_verify_reads() {
-  local smoke_verifier_web_ingress=false https_configured
+  local smoke_verifier_web_ingress=${restore_barrier:-false}
   smoke_verifier_timeout=${smoke_verifier_timeout:-$timeout}
   smoke_verifier_retain_success=true
   smoke_verifier_resources_file=${smoke_verifier_resources_file:-"$work/restore-readonly-verifier-resources"}
@@ -2599,13 +2599,6 @@ restore_verify_reads() {
   fi
   [[ -f $smoke_verifier_resources_file ]] || : > "$smoke_verifier_resources_file" || return 1
   smoke_verifier_private_ingress=${restore_barrier:-false}
-  if [[ $smoke_verifier_private_ingress == true ]]; then
-    https_configured=$(jq -r '.https != null' "$work/config.json") || {
-      printf 'production: cannot inspect HTTPS configuration for restore verification\n' >&2
-      return 1
-    }
-    if [[ $https_configured == false ]]; then smoke_verifier_web_ingress=true; fi
-  fi
   smoke_verifier_run "$work/pulled/release.json" read-only "${restore_fixture_manifest:-}"
 }
 

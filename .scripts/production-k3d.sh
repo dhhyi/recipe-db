@@ -647,8 +647,8 @@ routes() {
         | select(($applicationServices | index($router.service)) or
             ($projectNames | index($backend.name)))
         | select(any(($router.entrypoints // [])[];
-            . == "rest-internal" or
-              . == (if $config[0].https then "websecure" else "web" end)))
+            . == "rest-internal" or . == "web" or
+              ($config[0].https and . == "websecure")))
         | ingress_route("route-" + $routerName; $router; $backend;
             $router.entrypoints)
       ]
