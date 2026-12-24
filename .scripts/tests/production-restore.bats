@@ -2212,7 +2212,7 @@ EOF
   [ "$status" -eq 0 ]
   [ "$(cat "$MOCK_LOG")" = "$FIXTURE_ROOT/work/pulled/release.json read-only $FIXTURE_ROOT/work/fixtures.json" ]
   run ! grep -Eq 'curl|query|mutation|deployment/(recipes|images|graphql|browse)' "$MOCK_LOG"
-  EXPECT_WEB=false HTTPS_CONFIG='{}' run bash readonly-verification.sh
+  HTTPS_CONFIG='{}' run bash readonly-verification.sh
   [ "$status" -eq 0 ]
 }
 

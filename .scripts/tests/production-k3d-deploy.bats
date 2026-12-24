@@ -92,10 +92,12 @@ kubernetes_routes() {
   ' "$MOCK_LOG.routers"
   kubernetes_routes | jq -e '
       [.[] | .metadata.name] | sort ==
-        ["route-graphql","route-graphql-bearer","route-images",
+        ["route-browse","route-design","route-graphql","route-graphql-bearer","route-images",
+         "route-images-edit","route-images-public","route-mcp",
          "route-public-browse","route-public-design","route-public-graphql",
          "route-public-graphql-bearer","route-public-images-edit","route-public-images-public",
-         "route-public-mcp","route-public-pwa","route-public-recipes-edit","route-pwa-internal"]
+         "route-public-mcp","route-public-pwa","route-public-recipes-edit","route-pwa",
+         "route-pwa-internal","route-recipes-edit"]
     '
   kubernetes_routes | jq -e '
     all(.[] | select(.metadata.name == "route-images" or .metadata.name == "route-pwa-internal");
@@ -106,6 +108,18 @@ kubernetes_routes() {
     length == 2 and all(.[];
       .spec.entryPoints == ["web"] and .spec.tls == null
       and (.spec.routes[0].middlewares | map(.name)) == ["graphql-ingress@file"])
+  '
+  kubernetes_routes | jq -e '
+    [.[] | select(.metadata.name as $name |
+      ["route-browse","route-design","route-images-edit","route-images-public",
+       "route-mcp","route-pwa","route-recipes-edit"] | index($name))] |
+    length == 7 and all(.[];
+      .spec.entryPoints == ["web"] and .spec.tls == null)
+  '
+  kubernetes_routes | jq -e '
+    .[] | select(.metadata.name == "route-mcp") |
+    .spec.routes[0].match == "PathPrefix(`/mcp`)" and
+    .spec.routes[0].services == [{name:"mcp",port:5001,scheme:"h2c"}]
   '
   jq -e '
     .images == null and .["pwa-internal"] == null
@@ -186,19 +200,21 @@ google_https_values() {
   kubernetes_routes | jq -e '
     . as $routes |
     ([ $routes[].metadata.name ] | sort) == [
-      "route-graphql","route-graphql-bearer","route-graphql-cookie","route-images",
+      "route-browse","route-design","route-graphql","route-graphql-bearer","route-graphql-cookie",
+      "route-images","route-images-edit","route-images-public","route-mcp",
       "route-public-browse","route-public-design","route-public-graphql",
       "route-public-graphql-bearer","route-public-graphql-cookie",
       "route-public-images-edit","route-public-images-public","route-public-mcp",
-      "route-public-pwa","route-public-recipes-edit","route-pwa-internal"
+      "route-public-pwa","route-public-recipes-edit","route-pwa","route-pwa-internal",
+      "route-recipes-edit"
     ]
     and all($routes[]; if (.metadata.name | startswith("route-public-")) then
       .spec.entryPoints == ["websecure"]
       and .spec.tls.certResolver == "letsencrypt"
       and .spec.routes[0].middlewares[0].name == "identity-strip@file"
-      elif (.metadata.name | startswith("route-graphql")) then
-        .spec.entryPoints == ["web"] and .spec.tls == null
-      else .spec.entryPoints == ["rest-internal"] and .spec.tls == null end)
+      elif (.metadata.name == "route-images" or .metadata.name == "route-pwa-internal") then
+        .spec.entryPoints == ["rest-internal"] and .spec.tls == null
+      else .spec.entryPoints == ["web"] and .spec.tls == null end)
     and ([$routes[] | select(.metadata.name == "route-graphql")][0] |
       .spec.routes[0].priority == 100
       and .spec.routes[0].match == "PathPrefix(`/graphql`)"
@@ -368,19 +384,20 @@ google_https_values() {
   kubernetes_routes | jq -e '
     . as $routes |
     ([ $routes[].metadata.name ] | sort) == [
-      "route-graphql","route-graphql-bearer","route-images",
+      "route-browse","route-design","route-graphql","route-graphql-bearer","route-images",
+      "route-images-edit","route-images-public","route-mcp",
       "route-public-browse","route-public-design","route-public-graphql",
       "route-public-graphql-bearer","route-public-images-edit",
       "route-public-images-public","route-public-mcp","route-public-pwa",
-      "route-public-recipes-edit","route-pwa-internal"
+      "route-public-recipes-edit","route-pwa","route-pwa-internal","route-recipes-edit"
     ]
     and all($routes[]; if (.metadata.name | startswith("route-public-")) then
       .spec.entryPoints == ["websecure"]
       and .spec.tls.certResolver == "letsencrypt"
       and (.spec.routes[0].match | startswith("Host(`recipes.example.org`) && "))
-      elif (.metadata.name | startswith("route-graphql")) then
-        .spec.entryPoints == ["web"] and .spec.tls == null
-      else .spec.entryPoints == ["rest-internal"] and .spec.tls == null end)
+      elif (.metadata.name == "route-images" or .metadata.name == "route-pwa-internal") then
+        .spec.entryPoints == ["rest-internal"] and .spec.tls == null
+      else .spec.entryPoints == ["web"] and .spec.tls == null end)
     and ([$routes[] | select(.metadata.name == "route-public-graphql")][0] |
       (.spec.routes[0].middlewares | map(.name)) == ["identity-strip@file","graphql-ingress@file"])
     and ([$routes[] | select(.metadata.name == "route-public-browse")][0] |
