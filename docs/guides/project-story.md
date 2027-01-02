@@ -17,7 +17,7 @@ eleventyNavigation:
 
 ## A home for recipes
 
-I wanted a place to collect recipes, keep notes and use my own photos, imperfect as they might be. Google Keep worked for collecting recipes, but organizing and sharing them with my family was harder than I wanted it to be. I could have looked for another app, but as a developer, I wanted to build my own.
+I wanted a place to collect recipes and use my own photos, imperfect as they might be. Google Keep worked for collecting recipes, but organizing and sharing them with my family was harder than I wanted it to be. I could have looked for another app, but as a developer, I wanted to build my own.
 
 ## A playground for learning
 
@@ -29,6 +29,6 @@ The app ran with Docker Compose and devcontainers, but the Julia-based image man
 
 In 2026, nearly three years later, I came back with new skills and ideas: work with AI, practice specification-driven development and run the project on a Raspberry Pi I already had. With AI's help, I rebuilt and slimmed down services while keeping JavaScript to a minimum.
 
-I had also learned more about design. I wanted a coherent experience, with focused components and shared principles—from spacing to styling—even across apps built with different technologies. That became the project's [shared design](shared-styling.md).
+I had also learned more about design. I wanted a coherent experience, with focused components and shared principles, from spacing to styling, even across apps built with different technologies. That became the project's [shared design](shared-styling.md).
 
 The result is still a recipe collection, but also a full-stack playground that keeps evolving.
