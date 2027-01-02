@@ -6,9 +6,7 @@
 
 A personal recipe collection and a playground for learning, running proudly on a Raspberry Pi. [Read the project story](docs/guides/project-story.md).
 
-This project is intended to be a playground for a microservice architecture in the domain of a recipe collection.
-
-As part of the exercise, I want to try as many different programming languages, frameworks and methods as possible. The goal is to learn how to deal with problems that arise in this polyglot architecture.
+I use it to explore as many programming languages, frameworks and methods as possible, and learn how they work together in a microservice architecture.
 
 There are really just three rules:
 
