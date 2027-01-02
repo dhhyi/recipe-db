@@ -31,6 +31,7 @@ const root = await realpath(path.resolve(".."));
 const prefix = "/documentation/";
 const github = "https://github.com/dhhyi/recipe-db/blob/HEAD/";
 const external = new Set();
+const images = new Set();
 const markdown = new MarkdownIt({ html: true }).use(anchor, { slugify: slug });
 const fence = markdown.renderer.rules.fence;
 markdown.renderer.rules.fence = (tokens, index, options, env, renderer) => {
@@ -200,9 +201,14 @@ for (const source of files.sort()) {
     throw new Error(
       `${source}: route ${url} collides with ${routes.get(url.toLowerCase())}`,
     );
-  if (url === "/_find/" || url.startsWith("/_find/")) {
+  if (
+    url === "/_find/" ||
+    url.startsWith("/_find/") ||
+    url === "/_media/" ||
+    url.startsWith("/_media/")
+  ) {
     throw new Error(
-      `${source}: route ${url} collides with reserved search route /_find/`,
+      `${source}: route ${url} collides with a reserved documentation route`,
     );
   }
   const page = { source, body, nav, url };
@@ -280,17 +286,24 @@ async function target(page, raw, image = false) {
   ) {
     throw new Error(`${page.source}: link outside repository ${raw}`);
   }
-  if (image) {
+  if (image && image !== "image") {
     throw new Error(
       `${page.source}: local embedded assets are not supported: ${raw}`,
     );
+  }
+  if (
+    image &&
+    (!relative.startsWith("docs/assets/") ||
+      !/\.(?:jpe?g|png|webp)$/i.test(relative))
+  ) {
+    throw new Error(`${page.source}: unsupported local image ${raw}`);
   }
   if (isExcluded(relative)) {
     throw new Error(
       `${page.source}: ignored or private local target ${raw} (${relative})`,
     );
   }
-  if (checkLinks || /\.md$/i.test(relative)) {
+  if (checkLinks || image || /\.md$/i.test(relative)) {
     const absolute = path.join(root, relative);
     let info;
     let resolved;
@@ -316,6 +329,17 @@ async function target(page, raw, image = false) {
         `${page.source}: ignored or private local target ${raw} (resolves to ${realRelative})`,
       );
     }
+    if (image && (!info.isFile() || !realRelative.startsWith("docs/assets/"))) {
+      throw new Error(`${page.source}: invalid local image ${raw}`);
+    }
+  }
+  if (image) {
+    images.add(relative);
+    const repositoryPath = relative
+      .split("/")
+      .map(encodeURIComponent)
+      .join("/");
+    return `${prefix}_media/${repositoryPath}${query}${hash}`;
   }
   const destination = pages.get(relative);
   if (destination) {
@@ -364,7 +388,11 @@ for (const page of pages.values()) {
       ) &&
       node.attribs.src !== undefined
     ) {
-      node.attribs.src = await target(page, node.attribs.src, true);
+      node.attribs.src = await target(
+        page,
+        node.attribs.src,
+        node.name === "img" ? "image" : true,
+      );
     }
     if (
       ["img", "source"].includes(node.name) &&
@@ -472,6 +500,11 @@ if (checkLinks) {
   }
   run("pnpm", ["exec", "eleventy"]);
   run("pnpm", ["exec", "pagefind", "--site", "_site", "--glob", "**/*.html"]);
+  for (const image of images) {
+    const destination = path.join("_site", "_media", image);
+    await mkdir(path.dirname(destination), { recursive: true });
+    await cp(path.join(root, image), destination);
+  }
   await mkdir("_site/assets", { recursive: true });
   await cp(
     "node_modules/mermaid/dist/mermaid.min.js",

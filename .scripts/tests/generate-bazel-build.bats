@@ -438,7 +438,7 @@ EOF
 }
 
 @test "documentation project and link validation track distinct repository inputs" {
-  mkdir -p documentation/.devcontainer docs private
+  mkdir -p documentation/.devcontainer docs/assets private
   cat > documentation/.project.yaml << 'EOF'
 name: documentation
 ---
@@ -447,7 +447,7 @@ EOF
   printf '%s\n' '.devcontainer/' 'private/' > .gitignore
   printf '%s\n' 'ignored.md' > docs/.gitignore
   touch documentation/.devcontainer/devcontainer.json documentation/.devcontainer/Dockerfile \
-    documentation/site.js docs/page.MD docs/ignored.md private/secret.md example/asset.svg
+    documentation/site.js docs/page.MD docs/ignored.md docs/assets/photo.jpg private/secret.md example/asset.svg
   git add -f docs/ignored.md private/secret.md
 
   run bash .scripts/generate-bazel-build.sh
@@ -456,7 +456,7 @@ EOF
     sed -n "/name = \"$target\"/,/^)/p" BUILD.bazel > "$BATS_TEST_TMPDIR/$target"
     for file in documentation/.project.yaml documentation/site.js \
       documentation/.devcontainer/devcontainer.json documentation/.devcontainer/Dockerfile \
-      docs/page.MD docs/.gitignore .gitignore .scripts/run-in-devcontainer.sh; do
+      docs/page.MD docs/assets/photo.jpg docs/.gitignore .gitignore .scripts/run-in-devcontainer.sh; do
       [ "$(grep -Fxc "        \"$file\"," "$BATS_TEST_TMPDIR/$target")" -eq 1 ]
     done
     run -1 grep -E 'docs/ignored.md|private/secret.md|BUILD.bazel' "$BATS_TEST_TMPDIR/$target"

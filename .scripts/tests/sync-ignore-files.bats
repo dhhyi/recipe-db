@@ -123,6 +123,9 @@ EOF
   [ "$status" -eq 0 ]
   context=documentation/Dockerfile.dockerignore
   for rule in '**' '!**/*.[mM][dD]' '!**/.gitignore' '!/documentation' '!/documentation/**' \
+    '!/docs' '!/docs/assets' '!/docs/assets/**/*.[jJ][pP][gG]' \
+    '!/docs/assets/**/*.[jJ][pP][eE][gG]' '!/docs/assets/**/*.[pP][nN][gG]' \
+    '!/docs/assets/**/*.[wW][eE][bB][pP]' \
     '!/design' '!/design/src' '!/design/src/assets' '!/design/src/assets/banner.svg' \
     '/.secrets' '/.secrets/**' '/data/' '/data/**' \
     '/example/nested/**/*.md' '/example/nested/**/*.md/**' \

@@ -22,6 +22,12 @@ echo "Writing documentation/Dockerfile.dockerignore ..."
   echo '!**/.gitignore'
   echo '!/documentation'
   echo '!/documentation/**'
+  echo '!/docs'
+  echo '!/docs/assets'
+  echo '!/docs/assets/**/*.[jJ][pP][gG]'
+  echo '!/docs/assets/**/*.[jJ][pP][eE][gG]'
+  echo '!/docs/assets/**/*.[pP][nN][gG]'
+  echo '!/docs/assets/**/*.[wW][eE][bB][pP]'
   echo
   # With a deny-all prefix, explicitly match ignored descendants as well as
   # their parents. Keep negations in order, including their subtree semantics.

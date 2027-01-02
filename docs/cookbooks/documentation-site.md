@@ -71,7 +71,7 @@ Network failures or remote blocking can produce external-check failures. Do not 
 
 ## Links and diagrams
 
-Use the same relative-link format in Mermaid `click` links. Published pages link to the site; other files and directories link to the repository's default branch on GitHub. Local embedded images and other assets are not supported.
+Use the same relative-link format in Mermaid `click` links. Published pages link to the site; other files and directories link to the repository's default branch on GitHub. Local JPEG, PNG and WebP images in `docs/assets/` can be embedded using relative Markdown image links. Other local embedded assets are not supported.
 
 ## Build and serve the site
 
