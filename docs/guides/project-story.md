@@ -7,8 +7,6 @@ eleventyNavigation:
 
 # The story of Recipe DB
 
-<p><img src="../assets/raspberry-pi.jpg" alt="The Raspberry Pi running Recipe DB" width="303"></p>
-
 ## Contents
 
 - [A home for recipes](#a-home-for-recipes)
@@ -32,3 +30,5 @@ In 2026, nearly three years later, I came back with new skills and ideas: practi
 I had also learned more about design. I wanted a coherent experience, with focused components and shared principles, from spacing to styling, even across apps built with different technologies. That became the project's [shared design](shared-styling.md).
 
 The result is still a recipe collection, but also a [full-stack playground](../projects.md) that keeps evolving.
+
+<p><img src="../assets/raspberry-pi.jpg" alt="The Raspberry Pi running Recipe DB" width="303"></p>
