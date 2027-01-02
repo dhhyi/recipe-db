@@ -10,7 +10,7 @@ eleventyNavigation:
 
 Use this cookbook when incompatible infrastructure or release-workflow changes require a dedicated production cutover instead of the [normal release cookbook](production-release-cookbook.md). It is written for the operator and does not authorize erasing or changing the live Pi. The operator must review and approve the steps before execution.
 
-The cutover release changes infrastructure and wiring only. Service data contents, formats and storage-version markers remain unchanged: no migrations, data-format changes, compatibility layers or unrelated release work. If that precondition is not true, stop and plan a separate change.
+The cutover release may include other changes, such as user interface updates. It must not require data migration or change existing service data contents, formats or storage-version markers during cutover. The candidate must read the previous release's data unchanged and support the cutover backup and restore procedure. If these conditions are not met, stop and plan a separate change.
 
 The [production configuration guide](../guides/production-configuration.md) is authoritative for private inputs. Use the [production operations guide](../guides/production-operations.md) to select the workflow; the [Production Kubernetes operations reference](../guides/production-kubernetes.md) describes deployment boundaries. Follow the [clean-Pi rebuild cookbook](raspberry-pi-rebuild.md) for host reconstruction.
 
@@ -59,8 +59,8 @@ Continue only if the digest-addressed pull and both metadata checks pass.
 
 Before proceeding, confirm:
 
-- The candidate contains only the agreed infrastructure and wiring changes.
-- The candidate reads the previous release's data and storage-version markers unchanged.
+- The candidate requires no data migration or changes to existing service data contents, formats or storage-version markers during cutover, and reads the previous release's data unchanged.
+- The candidate supports preparing and restoring the cutover backup.
 - The immutable artifact, its source revision, operator-held old and new configuration, and required application secrets are available.
 - The operator can reauthorize the dedicated Drive account on a newly provisioned Pi.
 - The cutover's Pi values select production HTTPS (`https`), omit `runtime.ingressMode`, and use the reviewed new firewall and route values.
