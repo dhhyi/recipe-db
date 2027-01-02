@@ -6,7 +6,7 @@
 
 A personal recipe collection and a playground for learning, running proudly on a Raspberry Pi. [Read the project story](docs/guides/project-story.md).
 
-I use it to explore as many programming languages, frameworks and methods as possible, and learn how they work together in a microservice architecture.
+I want to explore as many programming languages and frameworks as possible.
 
 There are really just three rules:
 
