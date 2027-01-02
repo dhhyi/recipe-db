@@ -2,9 +2,11 @@
 
 [Visit the live Recipe DB](https://rezept-db.freeddns.org/)
 
-This project is intended to be a playground for a microservice architecture in the domain of a recipe collection.
+<p><img src="docs/assets/raspberry-pi.jpg" alt="The Raspberry Pi running Recipe DB" width="303"></p>
 
-As part of the exercise, I want to try as many different programming languages, frameworks and methods as possible. The goal is to learn how to deal with problems that arise in this polyglot architecture.
+A personal recipe collection and a playground for learning, running proudly on a Raspberry Pi. [Read the project story](docs/guides/project-story.md).
+
+I want to explore as many programming languages and frameworks as possible, and learn about the problems that arise when combining them in a microservice architecture.
 
 There are really just three rules:
 

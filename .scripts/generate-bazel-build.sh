@@ -122,7 +122,7 @@ for project_file in */.project.yaml; do
     while IFS= read -r -d '' file; do
       [[ -f "$file" && -z ${included_files["$file"]+x} ]] || continue
       case "${file,,}" in
-        *.md | */.gitignore | .gitignore) ;;
+        *.md | */.gitignore | .gitignore | docs/assets/*.jpg | docs/assets/*.jpeg | docs/assets/*.png | docs/assets/*.webp) ;;
         *) continue ;;
       esac
       git check-ignore --no-index -q -- "$file" && continue
