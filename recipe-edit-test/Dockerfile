@@ -2,7 +2,7 @@ FROM node:26-trixie@sha256:6d2c7d5d074bf72f81ddc252b4fbb5d625bc028eeda49cb4b8c2f
 
 ARG PLAYWRIGHT_VERSION
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
-RUN npm install -g pnpm@12.6.0 playwright@${PLAYWRIGHT_VERSION}
+RUN npm install -g pnpm@12.31.0 playwright@${PLAYWRIGHT_VERSION}
 WORKDIR /app
 RUN playwright install --with-deps chromium
 COPY package.json pnpm-lock.yaml ./

@@ -1,6 +1,6 @@
 FROM node:lts-alpine@sha256:c6ad9e9c1d80f6eb607c26b4b0a132ff7a2344fad1c78ea3baa2a7d4c8de6d94 AS builder
 RUN --mount=type=cache,id=design-npm,target=/root/.npm,sharing=locked \
-  npm i -g pnpm@12.6.0
+  npm i -g pnpm@12.31.0
 WORKDIR /ws
 COPY design/package.json design/pnpm-*.yaml /ws/
 RUN --mount=type=cache,id=design-pnpm,target=/ws/.pnpm-store,sharing=locked \

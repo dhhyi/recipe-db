@@ -4,7 +4,7 @@ FROM clojure:temurin-21-tools-deps-trixie-slim@sha256:46a6325db658150fb2601756cf
 COPY --from=node /usr/local /usr/local
 RUN apt-get update && apt-get install -y --no-install-recommends libatomic1 && rm -rf /var/lib/apt/lists/*
 RUN --mount=type=cache,id=recipes-edit-npm,target=/root/.npm,sharing=locked \
-  npm install --global pnpm@12.6.0
+  npm install --global pnpm@12.31.0
 
 WORKDIR /app
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./

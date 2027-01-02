@@ -11,7 +11,7 @@ require (
 	github.com/nats-io/nats-server/v2 v2.12.12
 	github.com/nats-io/nats.go v1.51.0
 	github.com/vektah/gqlparser/v2 v2.5.19
-	golang.org/x/text v0.38.0
+	golang.org/x/text v0.39.0
 )
 
 require (

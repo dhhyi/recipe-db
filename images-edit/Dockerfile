@@ -3,7 +3,7 @@ RUN apt-get update \
   && apt-get install -y --no-install-recommends ca-certificates \
   && rm -rf /var/lib/apt/lists/*
 RUN --mount=type=cache,id=images-edit-npm,target=/root/.npm,sharing=locked \
-  npm i -g pnpm@12.6.0
+  npm i -g pnpm@12.31.0
 WORKDIR /app
 COPY package.json pnpm-*.yaml /app/
 COPY patches /app/patches/
