@@ -2,7 +2,7 @@
 
 [Visit the live Recipe DB](https://rezept-db.freeddns.org/)
 
-![The Raspberry Pi running Recipe DB](docs/assets/raspberry-pi.jpg)
+<img src="docs/assets/raspberry-pi.jpg" alt="The Raspberry Pi running Recipe DB" width="303">
 
 A personal recipe collection and a playground for learning. [Read the project story](docs/guides/project-story.md).
 

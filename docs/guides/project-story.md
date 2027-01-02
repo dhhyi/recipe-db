@@ -7,7 +7,7 @@ eleventyNavigation:
 
 # The story of Recipe DB
 
-![The Raspberry Pi running Recipe DB](../assets/raspberry-pi.jpg)
+<img src="../assets/raspberry-pi.jpg" alt="The Raspberry Pi running Recipe DB" width="303">
 
 ## Contents
 
