@@ -17,7 +17,7 @@ eleventyNavigation:
 
 ## A home for recipes
 
-I wanted a place to collect recipes and use [my own photos](image-handling.md), imperfect as they might be. Google Keep worked for collecting recipes, but organizing and sharing them with my family was harder than I wanted it to be. I could have looked for another app, but as a developer, I wanted to build my own.
+I wanted a place to collect recipes and use my own photos, imperfect as they might be. Google Keep worked for collecting recipes, but organizing and sharing them with my family was harder than I wanted it to be. I could have looked for another app, but as a developer, I wanted to build my own.
 
 ## A playground for learning
 
