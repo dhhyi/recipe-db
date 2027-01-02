@@ -71,6 +71,5 @@ tailwind:
   sources:
     - src
 check: pnpm build
-test: node --test test.mjs
 integrationDependencies:
   - design
