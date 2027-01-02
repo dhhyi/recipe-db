@@ -6,7 +6,7 @@
 
 A personal recipe collection and a playground for learning, running proudly on a Raspberry Pi. [Read the project story](docs/guides/project-story.md).
 
-I want to explore as many programming languages and frameworks as possible.
+I want to explore as many programming languages and frameworks as possible, and learn about the problems that arise when combining them in a microservice architecture.
 
 There are really just three rules:
 
