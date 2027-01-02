@@ -2,9 +2,9 @@
 
 [Visit the live Recipe DB](https://rezept-db.freeddns.org/)
 
-<img src="docs/assets/raspberry-pi.jpg" alt="The Raspberry Pi running Recipe DB" width="303">
+<p><img src="docs/assets/raspberry-pi.jpg" alt="The Raspberry Pi running Recipe DB" width="303"></p>
 
-A personal recipe collection and a playground for learning. [Read the project story](docs/guides/project-story.md).
+A personal recipe collection and a playground for learning, running proudly on a Raspberry Pi. [Read the project story](docs/guides/project-story.md).
 
 This project is intended to be a playground for a microservice architecture in the domain of a recipe collection.
 
