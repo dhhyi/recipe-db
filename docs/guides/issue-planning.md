@@ -14,6 +14,7 @@ Use GitHub issues to capture and refine future work. Issue types describe the ki
 
 - [Planning and authorization](#planning-and-authorization)
 - [Workflow labels](#workflow-labels)
+- [Issue statuses](#issue-statuses)
 - [Issue types](#issue-types)
 - [Hierarchy and relationships](#hierarchy-and-relationships)
 - [Umbrella diagrams](#umbrella-diagrams)
@@ -55,6 +56,22 @@ flowchart TD
 Solid arrows change workflow labels; dashed arrows create children or reference contracts, not blockers. Nodes represent workflow categories, not individual issues.
 
 Replace the workflow label only when the category changes; preserve other metadata except for the [decision type rule](#issue-types). Resolve missing or conflicting workflow labels with the operator.
+
+## Issue statuses
+
+Issue status tracks execution progress, independently of issue type and workflow labels. It is separate from the issue's open or closed state. The repository's RecipeDB project syncs its **Status** field with matching native issue statuses; keep the two in sync by changing the issue status or moving its project item to the matching option.
+
+Use these transitions:
+
+| When | Native issue status |
+| --- | --- |
+| Work is captured but not yet refined | **Backlog** |
+| Refinement is concluded and the workflow label is set to `spec` or `manual` | Move from **Backlog** to **Todo** |
+| Authorized implementation is starting and blockers are resolved | **In progress** |
+
+Only make the refinement transition from **Backlog**; preserve an issue's other existing status. Assigning `idea`, `umbrella` or `decision` does not by itself move an issue to **Todo**. A `manual` issue can be **Todo** while its documented human actions remain to be done.
+
+Project synchronization only applies when a project's **Status** option matches the native issue status. Do not assume changing a workflow label changes issue status, or that a project column with a different name will sync.
 
 ## Issue types
 

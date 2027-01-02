@@ -45,6 +45,7 @@ Follow the guide's [workflow labels](../../../docs/guides/issue-planning.md#work
 
 1. Present the proposed issue content and related changes, then end the turn and wait for confirmation. Announcing a plan is not confirmation; approval to persist refinement is not approval to implement.
 2. Update the existing issue's description and metadata according to the guide.
+   - When refinement concludes with the issue classified as `spec` or `manual`, move an open issue from **Backlog** to **Todo** as specified in the [issue status workflow](../../../docs/guides/issue-planning.md#issue-statuses).
 3. For an umbrella, create the agreed native sub-issues or attach existing ones without duplicating work.
 4. Update dependencies and decision relationships according to the [relationship rules](../../../docs/guides/issue-planning.md#hierarchy-and-relationships).
 5. Update affected umbrellas, including base-contract links, progress, open questions, next steps and [diagrams](../../../docs/guides/issue-planning.md#umbrella-diagrams).

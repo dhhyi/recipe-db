@@ -8,6 +8,7 @@ description: Implement a GitHub issue or story, validate it, and obtain independ
 - Follow [repository instructions](../../../AGENTS.md) and [issue completion rules](../../../docs/guides/issue-planning.md#completion).
 - Read the issue, discussion, decisions, parent contract, and blockers.
 - Resolve blockers before implementing. Follow authorized, settled `spec`s, or work on `manual` issues one operator-approved step at a time; leave human-only actions to the operator.
+- When authorized implementation is starting and blockers are resolved, set the open issue's native status to **In progress** as specified in the [issue status workflow](../../../docs/guides/issue-planning.md#issue-statuses).
 - Track every requirement and acceptance criterion; inspect relevant code and preserve unrelated changes. Ask the user about serious conflicts, unresolved decisions, or blockers.
 - Implement the agreed scope and run targeted checks using repository/project instructions. Delegate other work when useful. Update documentation when an observable contract or procedure changed, existing reader-facing guidance became inaccurate, or a separately approved scope requires new dedicated reader-facing documentation. Otherwise avoid adding it. Follow the [documentation standards](../../../docs/guides/documentation.md).
 - When backend behavior changes, check and update affected mocks using the [mock guidance](../../../docs/guides/testing.md#checking-and-updating-mocks). Supply reviewers with the updates or explain why existing fixtures remain valid.
