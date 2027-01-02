@@ -27,7 +27,7 @@ The app ran with Docker Compose and devcontainers, but the Julia-based image man
 
 ## A fresh start
 
-In 2026, nearly three years later, I came back with new skills and ideas: work with AI, practice [specification-driven development](issue-planning.md) and run the project on a [Raspberry Pi](production-operations.md) I already had. With AI's help, I rebuilt and slimmed down services while keeping JavaScript to a minimum.
+In 2026, nearly three years later, I came back with new skills and ideas: practice AI-backed [specification-driven development](issue-planning.md) and run the project on a [Raspberry Pi](production-operations.md) I already had. With AI's help, I rebuilt and slimmed down services while keeping JavaScript to a minimum.
 
 I had also learned more about design. I wanted a coherent experience, with focused components and shared principles, from spacing to styling, even across apps built with different technologies. That became the project's [shared design](shared-styling.md).
 
